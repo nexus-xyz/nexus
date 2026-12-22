@@ -1,6 +1,7 @@
 //! Answers this window did not ask for: the web app, a phone or another window did. The core protocol tells of them, and
 //! the open chat shows them as it shows its own. A Gateway without the protocol tells of none, so nothing here runs.
 use super::super::View;
+use super::over_core::InLog;
 use super::*;
 use crate::gateway::chat_turn::{ChatTurn, End};
 use nexus_desktop_protocol::{SessionFeed, change, words};
@@ -57,6 +58,7 @@ impl AskedHere {
 /// A chat the protocol tells of.
 pub(super) struct Followed {
     feed: Entity<SessionFeed>,
+    client: Client,
     /// The start of the last turn the window knows. None: the server has not caught up yet.
     known: Option<Seq>,
     /// A turn from elsewhere that runs, for the window to show.
@@ -77,21 +79,27 @@ impl Owner {
     fn follow(&mut self, open: Option<&str>, client: Option<Client>, cx: &mut Context<Self>) {
         let state = self.state.borrow();
         self.followed.retain(|session, _| {
-            let answering = |run: &Run| run.running && run.followed.is_some() && run.id.as_ref() == Some(session);
+            let answering = |run: &Run| run.running && run.log.is_some() && run.id.as_ref() == Some(session);
             open == Some(session) || state.runs.values().any(answering)
         });
         drop(state);
+        let followed = &self.followed;
+        self.state
+            .borrow_mut()
+            .routes
+            .retain(|session, _| followed.contains_key(session));
         let (Some(open), Some(client)) = (open, client) else {
             return;
         };
         if self.followed.contains_key(open) {
             return;
         }
-        let feed = cx.new(|cx| SessionFeed::new(client, open, cx));
+        let feed = cx.new(|cx| SessionFeed::new(client.clone(), open, cx));
         let session = open.to_owned();
         let changes = cx.observe(&feed, move |owner, _, cx| owner.look(&session, cx));
         let followed = Followed {
             feed,
+            client,
             known: None,
             news: None,
             missed: false,
@@ -110,17 +118,39 @@ impl Owner {
         if !state.current() || *store.phase() != Phase::Live {
             return;
         }
+        // A server that does not list what waits cannot say that it holds a question.
+        match store.queue() {
+            Some(_) => state.routes.insert(session.to_owned(), followed.client.clone()),
+            None => state.routes.remove(session),
+        };
         let mut told = false;
+        // The turn that feeds this window's run.
+        let mut fed = None;
         let answering = |run: &Run| run.running && run.id.as_deref() == Some(session);
         let running = state.runs.iter().find(|(_, run)| answering(run)).map(|(key, _)| *key);
         if let Some(key) = running
             && let Some(mut run) = state.runs.remove(&key)
         {
-            if let Some(turn) = run.followed.clone() {
-                let turn = ChatTurn::read(store, &turn);
-                // The server's log starts anew without this turn.
-                followed.missed |= turn.is_none();
-                told |= state.told(&mut run, turn);
+            if let Some(id) = run.log.as_ref().and_then(|log| log.turn.clone()) {
+                if let Some(turn) = ChatTurn::read(store, &id) {
+                    told |= !std::mem::replace(&mut run.accepted, true);
+                    run.sent = None;
+                    run.edit = None;
+                    told |= state.told(&mut run, turn);
+                } else if run.accepted {
+                    // The server's log starts anew without this turn.
+                    state.settle(&mut run, Outcome::Stopped);
+                    followed.missed = true;
+                    told = true;
+                } else if store
+                    .queue()
+                    .into_iter()
+                    .flatten()
+                    .any(|one| one.turn == id && one.held)
+                {
+                    state.take_back_held(&mut run);
+                }
+                fed = Some(id);
             }
             state.runs.insert(key, run);
         }
@@ -135,6 +165,10 @@ impl Owner {
             store.turns().iter().rev().find(ended).map_or(Seq(0), |span| span.first)
         });
         for span in store.turns().iter().filter(|span| span.first > known) {
+            if fed.as_ref() == Some(&span.id) {
+                followed.known = Some(span.first);
+                continue;
+            }
             let question = ChatTurn::read(store, &span.id)
                 .map(|turn| turn.question)
                 .unwrap_or_default();
@@ -162,6 +196,7 @@ impl Owner {
             followed.news = None;
         }
         drop(state);
+        self.send_all(cx);
         if told {
             cx.notify();
         }
@@ -170,11 +205,7 @@ impl Owner {
 
 impl State {
     /// Brings `run`'s answer up to what the protocol tells of its turn. Returns whether something changed.
-    fn told(&mut self, run: &mut Run, turn: Option<ChatTurn>) -> bool {
-        let Some(turn) = turn else {
-            self.settle(run, Outcome::Stopped);
-            return true;
-        };
+    fn told(&mut self, run: &mut Run, turn: ChatTurn) -> bool {
         let Some(entry) = run.entries.last_mut() else {
             return false;
         };
@@ -239,7 +270,10 @@ impl Workspace {
         let key = self.chat_run.at.unwrap_or(turn);
         let mut run = self.capture_gateway_run(key, turn, cx);
         run.accepted = true;
-        run.followed = Some(news.turn);
+        run.log = Some(InLog {
+            turn: Some(news.turn),
+            mine: false,
+        });
         // A chat read while its answer runs ends with the question.
         let asked = run
             .entries

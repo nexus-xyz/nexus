@@ -2659,6 +2659,11 @@ impl Gateway {
     }
 }
 
+/// Whether `prompt` starts with an @-mention, so [`Gateway::ask`] may send it to a bot.
+pub fn mentions_bot(prompt: &str) -> bool {
+    bot_mention::parse(prompt).is_some()
+}
+
 /// The @-mention's round trip (`bot_mention`): the bot `name` names, its session (opened on first use), the message,
 /// then the run's card read again until the run settles or [`bot_mention::WAIT`] passes. The card shows at once and
 /// is the answer at the end. None when `name` is no bot this person sees, or the bot list does not read (Bots off for

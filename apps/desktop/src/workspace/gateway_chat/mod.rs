@@ -15,6 +15,7 @@ mod first_token;
 mod followed;
 mod lifecycle;
 mod model;
+mod over_core;
 mod projection;
 pub(super) use entries::Projected;
 use followed::{AskedHere, Followed};
@@ -32,6 +33,9 @@ pub(super) struct State {
     queues: Queues<Draft>,
     rewrite: Option<(String, u64, String)>,
     asked: AskedHere,
+    /// The connection of each chat whose server takes questions over the core protocol (`over_core.rs`).
+    routes: HashMap<String, nexus_protocol_client::Client>,
+    sending: Vec<over_core::Sending>,
 }
 impl State {
     fn current(&mut self) -> bool {
@@ -56,6 +60,8 @@ impl State {
         self.queues = Queues::default();
         self.rewrite = None;
         self.asked = AskedHere::default();
+        self.routes.clear();
+        self.sending.clear();
     }
     fn turn(&mut self) -> u64 {
         self.next_turn = self.next_turn.checked_add(1).expect("chat turn counter exhausted");
@@ -65,7 +71,13 @@ impl State {
         self.next_entry += 1;
         self.next_entry
     }
-    fn launch(&mut self, run: &Run, text: String, payload: Draft) {
+    fn launch(&mut self, run: &mut Run, text: String, payload: Draft) {
+        if !self.send_over_core(run, &text, &payload) {
+            self.launch_over_rest(run, text, payload);
+        }
+    }
+    fn launch_over_rest(&mut self, run: &mut Run, text: String, payload: Draft) {
+        run.log = None;
         self.launched.insert(run.turn);
         self.asked.push(run.turn, run.id.clone(), &text);
         self.backend.ask(
@@ -81,7 +93,6 @@ impl State {
         run.turn = self.turn();
         run.running = true;
         run.accepted = false;
-        run.followed = None;
         let web_search = if run.panel || run.id.is_none() {
             run.choices.web_search
         } else {
@@ -277,6 +288,8 @@ impl Owner {
             queues: Queues::default(),
             rewrite: None,
             asked: AskedHere::default(),
+            routes: HashMap::new(),
+            sending: Vec::new(),
         }));
         let receiver = events.clone();
         let task = cx.spawn(async move |owner, cx| {
@@ -306,6 +319,7 @@ impl Owner {
         for session in self.followed.keys().cloned().collect::<Vec<_>>() {
             self.look(&session, cx);
         }
+        self.send_all(cx);
         cx.notify();
     }
     /// Before a requested draw, apply only enough queued events to reach the visible turn's first text.

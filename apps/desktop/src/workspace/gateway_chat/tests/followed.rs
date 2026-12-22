@@ -13,16 +13,18 @@ use nexus_protocol_client::{Client, Config};
 use serde_json::{Value, json};
 
 /// The server's side of one connection. It says yes to every call, and keeps the calls.
-struct Server {
+pub(super) struct Server {
     side: ServerSide,
-    calls: Vec<Value>,
+    pub calls: Vec<Value>,
     /// The last event's number.
     head: u64,
+    /// It lists what waits, as a server that takes a window's questions does.
+    pub lists: bool,
 }
 
 impl Server {
     /// Connects `probe`'s windows.
-    fn start(probe: &Probe, cx: &mut TestAppContext) -> Server {
+    pub fn start(probe: &Probe, cx: &mut TestAppContext) -> Server {
         let (transport, mut connections) = pair();
         let config = Config::new("test", "1", "t".to_owned());
         let (client, driver) = Client::new(config, transport, GpuiRuntime::new(cx.executor()));
@@ -45,15 +47,24 @@ impl Server {
             side,
             calls: Vec::new(),
             head: 0,
+            lists: false,
         }
     }
 
-    fn answer(&mut self, cx: &mut VisualTestContext) {
+    pub fn answer(&mut self, cx: &mut VisualTestContext) {
         cx.run_until_parked();
         while let Some(frame) = self.side.try_receive() {
             let call: Value = serde_json::from_str(&frame).expect("JSON");
             if let Some(id) = call.get("id") {
-                let answer = json!({"id": id, "ok": {"sub": 1, "head": self.head}});
+                let ok = match call["call"].as_str() {
+                    Some("sendSessionMessage") => {
+                        let turn = ["tu_mine", "tu_next"][self.called("sendSessionMessage")];
+                        json!({"turn": turn, "queued": false})
+                    }
+                    Some("configureSession") => json!({ "row": row() }),
+                    _ => json!({"sub": 1, "head": self.head}),
+                };
+                let answer = json!({"id": id, "ok": ok});
                 self.side.send(Incoming::Text(answer.to_string()));
                 self.calls.push(call);
             }
@@ -61,7 +72,7 @@ impl Server {
         }
     }
 
-    fn push(&mut self, event: &str, payload: Value, cx: &mut VisualTestContext) {
+    pub fn push(&mut self, event: &str, payload: Value, cx: &mut VisualTestContext) {
         // The client knows a subscription from the answer that made it.
         self.answer(cx);
         let push = json!({"event": event, "sub": 1, "payload": payload});
@@ -77,12 +88,15 @@ impl Server {
         self.push("sessionEvents", json!({"session": "a", "events": events}), cx);
     }
 
-    fn live(&mut self, cx: &mut VisualTestContext) {
-        let live = json!({"session": "a", "head": self.head, "partials": [], "prompts": [], "turn": null});
+    pub fn live(&mut self, cx: &mut VisualTestContext) {
+        let mut live = json!({"session": "a", "head": self.head, "partials": [], "prompts": [], "turn": null});
+        if self.lists {
+            live["queue"] = json!([]);
+        }
         self.push("sessionLive", live, cx);
     }
 
-    fn starts(&mut self, turn: &str, question: &str, cx: &mut VisualTestContext) {
+    pub fn starts(&mut self, turn: &str, question: &str, cx: &mut VisualTestContext) {
         let events = [
             json!({"kind": "user", "text": question}),
             json!({"kind": "turnStart", "turnId": turn}),
@@ -90,7 +104,7 @@ impl Server {
         self.events(&events, cx);
     }
 
-    fn ends(&mut self, turn: &str, answer: &str, status: &str, cx: &mut VisualTestContext) {
+    pub fn ends(&mut self, turn: &str, answer: &str, status: &str, cx: &mut VisualTestContext) {
         let events = [
             json!({"kind": "text", "id": format!("{turn}:text"), "text": answer, "parent": null}),
             json!({"kind": "turnEnd", "turnId": turn, "status": status, "costUsd": null, "durationMs": 1, "error": null}),
@@ -98,9 +112,17 @@ impl Server {
         self.events(&events, cx);
     }
 
-    fn called(&self, name: &str) -> usize {
+    pub fn called(&self, name: &str) -> usize {
         self.calls.iter().filter(|call| call["call"] == name).count()
     }
+}
+
+fn row() -> Value {
+    json!({
+        "id": "a", "kind": "chat", "title": "A", "state": "running", "busy": false, "openPrompts": 0, "queued": 0,
+        "where": {"kind": "cloud", "machine": null}, "org": "org_1", "project": null, "agent": null, "model": null,
+        "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z",
+    })
 }
 
 /// The chat as Gateway's own read has it: one text for each message, questions first.
@@ -124,13 +146,13 @@ fn read(workspace: &Entity<Workspace>, probe: &Probe, texts: &[&str], cx: &mut V
     cx.run_until_parked();
 }
 
-fn open(workspace: &Entity<Workspace>, probe: &Probe, texts: &[&str], cx: &mut VisualTestContext) {
+pub(super) fn open(workspace: &Entity<Workspace>, probe: &Probe, texts: &[&str], cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.open(&chat("a"), window, cx));
     read(workspace, probe, texts, cx);
 }
 
 /// What the chat shows, and whether an answer runs.
-fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<String>, bool) {
+pub(super) fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Vec<String>, bool) {
     workspace.read_with(cx, |workspace, cx| {
         let entries = workspace.open_chat.entries(cx).iter();
         let texts = entries.map(|entry| match entry.role {

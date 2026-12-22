@@ -14,6 +14,7 @@ mod followed;
 mod frame_cost;
 mod frame_demand;
 mod incremental;
+mod over_core;
 mod queued_rewrite;
 mod receipts;
 mod redraw;

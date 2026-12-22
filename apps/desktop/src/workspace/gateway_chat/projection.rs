@@ -156,7 +156,7 @@ impl Workspace {
             archived: self.open_chat.head(cx).archived(),
             running: true,
             accepted: false,
-            followed: None,
+            log: None,
             sent: None,
             edit: None,
             restore_edit: None,
@@ -190,9 +190,11 @@ impl Workspace {
                 .next_entry
                 .max(run.entries.iter().map(|entry| entry.id).max().unwrap_or(0));
             state.queues.rename("", &run.queue_key);
-            state.launch(&run, prompt, attachments);
+            state.launch(&mut run, prompt, attachments);
             state.runs.insert(key, run);
             let current = state.current();
+            drop(state);
+            owner.send_all(cx);
             cx.notify();
             current
         })
@@ -410,6 +412,7 @@ impl Workspace {
         self.chat_queue.queues = queues;
         self.open_chat.taken_up_to(next_entry, cx);
         if let Some(run) = run.filter(|_| matches!(self.view, View::Chat)) {
+            let from_elsewhere = run.from_elsewhere();
             let old_id = self.open_chat.head(cx).id().map(String::from);
             self.open_chat.edit_head(cx, |head| {
                 head.show(run.id.clone(), run.title);
@@ -454,14 +457,14 @@ impl Workspace {
                 if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.read_chat(id.clone());
                     if success
-                        && run.followed.is_none()
+                        && !from_elsewhere
                         && let Some(account) = self.account_gateway()
                     {
                         account.suggest(id);
                     }
                 }
                 // A page written for someone elsewhere waits in the chat. It opens over nobody's work.
-                if success && run.followed.is_none() {
+                if success && !from_elsewhere {
                     if let Some(page) = page {
                         self.open_page_block(&page, true, cx);
                     }
@@ -551,8 +554,8 @@ impl Workspace {
             }
         }
         // The protocol tells no message ids, which Edit and Rewind need.
-        let missed = run.followed.is_some() && run.entries.len() != chat.messages.len();
-        if run.followed.is_some() && !missed {
+        let missed = run.log.is_some() && run.entries.len() != chat.messages.len();
+        if run.log.is_some() && !missed {
             for (entry, message) in run.entries.iter_mut().zip(&chat.messages) {
                 if entry.role == message.role && entry.stored.id.is_none() {
                     entry.stored = message.stored.clone();
@@ -596,7 +599,7 @@ impl Workspace {
         let mut elsewhere = None;
         let stopped = binding.owner.update(cx, |owner, cx| {
             let mut state = owner.state.borrow_mut();
-            let followed = |run: &&Run| run.running && run.followed.is_some();
+            let followed = |run: &&Run| run.running && run.log.is_some() && run.accepted;
             if let Some(run) = state.runs.get(&key).filter(followed) {
                 elsewhere = run.id.clone();
                 return true;
@@ -608,9 +611,14 @@ impl Workspace {
             if stopped {
                 state.backend.stop(run.turn);
                 state.launched.remove(&run.turn);
+                if let Some(withdrawn) = state.withdraw(&run) {
+                    cx.spawn(async move |_, _| withdrawn.await).detach();
+                }
                 state.settle(&mut run, Outcome::Stopped);
             }
             state.runs.insert(key, run);
+            drop(state);
+            owner.send_all(cx);
             cx.notify();
             stopped
         });
