@@ -33,6 +33,8 @@ pub(super) struct NewPays {
     pub payer: Option<Payer>,
     /// The login picked, to pin for the bot (`""`: the agent's own). None: the bot follows new sessions.
     pub account: Option<String>,
+    /// Holds first sign-ins while Create bot waits for Gateway and the login picked is saved.
+    pub hold: Option<nexus_cloud::desktop::SignInHold>,
 }
 
 impl NewBotForm {
@@ -84,8 +86,19 @@ impl NewBotForm {
         self.pays.account.clone()
     }
 
-    /// Pins the login picked for bot `id`, once Gateway made it.
-    pub(super) fn save_account(&self, id: &str, cx: &App) {
+    /// Holds every bot's first sign-in from Create bot until the login picked is saved
+    /// ([`Self::save_account`]), so the app's poll cannot sign the new bot in on another login first. Nothing to hold
+    /// when no login is picked.
+    pub(super) fn hold_sign_ins(&mut self, cx: &App) {
+        self.pays.hold = self
+            .account_to_save(cx)
+            .and_then(|_| nexus_desktop_sessions::cloud::get())
+            .map(|cloud| cloud.hold_bot_sign_ins(None));
+    }
+
+    /// Pins the login picked for bot `id`, once Gateway made it, then lets its first sign-in go.
+    pub(super) fn save_account(&mut self, id: &str, cx: &App) {
+        let hold = self.pays.hold.take();
         let Some(login) = self.account_to_save(cx) else {
             return;
         };
@@ -97,6 +110,7 @@ impl NewBotForm {
             if let Err(error) = cloud.set_bot_login(&bot, Some(&login)) {
                 eprintln!("nexus-desktop: new bot account: {error}");
             }
+            drop(hold);
         });
     }
 
