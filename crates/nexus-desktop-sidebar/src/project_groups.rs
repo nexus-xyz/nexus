@@ -129,6 +129,11 @@ pub struct Groups {
     /// sessions show in that project's group. Gateway's lists do not name the project yet.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     gateway_machines: BTreeMap<String, String>,
+    /// A folder on one of the person's servers that is a Gateway project's own copy there, by the server's id, then
+    /// the folder's project id on that server: the Gateway project's id (`project_groups_server_links.rs`). Kept apart from
+    /// `gateway_links`, which are this computer's folders and go to its runner.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_server_links: BTreeMap<String, BTreeMap<String, String>>,
     /// The accounts (`projects_mode::scope`) that dismissed the offer to import this computer's projects.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     import_dismissed: std::collections::BTreeSet<String>,
@@ -698,6 +703,9 @@ pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String
     nexus_desktop_core::atomic_file::write_atomic(file, &bytes).map_err(|error| error.to_string())?;
     Ok(saved)
 }
+
+#[path = "project_groups_server_links.rs"]
+mod server_links;
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
