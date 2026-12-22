@@ -100,6 +100,12 @@ impl SessionAgent {
             SessionAgent::Opencode => "opencode",
             #[cfg(feature = "grok")]
             SessionAgent::Grok => "grok",
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => "copilot",
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => "mistral",
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => "meta",
         }
     }
 
