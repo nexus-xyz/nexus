@@ -94,7 +94,7 @@ fn a_copy_being_withdrawn_reads_as_off_for_every_reader() {
 
     // The removal finishes: nothing stays, the mark included.
     machine.remove_copy().expect("removed");
-    assert!(!withdrawing(machine.root()));
+    assert!(!withdrawing(machine.root(), None));
     assert_eq!(machine.copy_mark(), None);
     assert_eq!(fs::read_dir(sibling(machine.root(), "v")).expect("versions").count(), 0);
 }
@@ -132,6 +132,11 @@ fn a_removal_that_cannot_unlink_the_copy_still_turns_it_off() {
         .expect("installed");
 
     set_mode(&host, 0o500);
+    if fs::File::create(host.join("probe")).is_ok() {
+        // A runner that writes past the mode (root) cannot make the removal fail here.
+        writable(tmp.path());
+        return;
+    }
     let removed = machine.remove_copy();
     let enabled = machine.enabled();
     writable(tmp.path());
@@ -155,6 +160,64 @@ fn a_reader_reads_one_version_for_a_whole_call() {
         .expect("installed");
     assert_eq!(shown(&pinned), ["Old repository", "Old shared"]);
     assert_eq!(shown(&machine), ["New repository", "New shared"]);
+}
+
+/// A reader that pinned a version keeps reading all of it across two publishes during its call.
+#[test]
+fn a_pinned_version_stays_whole_across_two_publishes() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "First shared", "First repository"))
+        .expect("installed");
+    let pinned = machine.pinned().expect("a published copy");
+
+    machine
+        .install_copy(&copy(tmp.path(), "Second shared", "Second repository"))
+        .expect("installed");
+    machine
+        .install_copy(&copy(tmp.path(), "Third shared", "Third repository"))
+        .expect("installed");
+    assert_eq!(shown(&pinned), ["First repository", "First shared"]);
+}
+
+/// A reader that pinned the version a removal withdraws finds it off, also once a later publish moved the link on
+/// before the withdrawing mark went.
+#[test]
+fn a_pinned_version_being_withdrawn_reads_as_off() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Plan Zeta", "Plan Theta"))
+        .expect("installed");
+    let pinned = machine.pinned().expect("a published copy");
+    mark(machine.root()).expect("marked");
+    let marked = fs::read(sibling(machine.root(), "withdrawn")).expect("the mark");
+
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    fs::write(sibling(machine.root(), "withdrawn"), marked).expect("the mark again");
+    assert!(!pinned.enabled().expect("read"));
+    assert!(machine.enabled().expect("read"));
+}
+
+/// A folder a swap took out of the copy's place, left when the host stopped before deleting it, never blocks the
+/// next publish.
+#[test]
+fn a_folder_left_by_a_stopped_swap_does_not_block_a_publish() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let root = tmp.path().join("memory-copy");
+    let left = sibling(&root, "next");
+    fs::create_dir_all(left.join("shared")).expect("the folder left");
+    fs::write(left.join("shared").join("note.md"), b"Old").expect("a note in it");
+
+    let machine = Store::new(root);
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    assert_eq!(shown(&machine), ["New repository", "New shared"]);
+    assert!(!left.exists());
 }
 
 /// A copy a host wrote in place, before this layout, is replaced the same way, and nothing of it stays.

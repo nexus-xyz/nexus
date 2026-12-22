@@ -184,7 +184,11 @@ impl Store {
     pub fn enabled(&self) -> io::Result<bool> {
         // A cloud machine's copy that is being withdrawn reads as off, for every reader (#2340).
         #[cfg(unix)]
-        if cloud_publish::withdrawing(self.public.as_deref().unwrap_or(&self.root)) {
+        let (copy, pinned) = match &self.public {
+            Some(public) => (public.as_path(), Some(self.root.as_path())),
+            None => (self.root.as_path(), None),
+        };
+        if cloud_publish::withdrawing(copy, pinned) {
             return Ok(false);
         }
         if let Some(generation) = self.generation {
