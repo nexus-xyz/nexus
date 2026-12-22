@@ -27,6 +27,8 @@ pub(super) struct InLog {
 pub(super) enum Untaken {
     /// The server does not have it.
     Refused,
+    /// It was behind an answer that was stopped or failed, so it waits for the person.
+    Held,
     /// The server did not answer, so nobody knows.
     Unheard(CallError),
 }
@@ -95,8 +97,9 @@ impl State {
         true
     }
 
-    /// The server holds `run`'s question: it could not ask it. Takes it back, to ask over the REST API.
-    pub(super) fn take_back_held(&mut self, run: &mut Run) {
+    /// The server holds `run`'s question. Takes it back: to ask over the REST API when the server could not ask it
+    /// (`failed`), else to wait in this window's tray.
+    pub(super) fn take_back_held(&mut self, run: &mut Run, failed: bool) {
         let Some((session, client)) = run.id.as_ref().and_then(|id| self.routes.get_key_value(id)) else {
             return;
         };
@@ -106,7 +109,8 @@ impl State {
         let taken = take_back(client, session, &turn);
         let answer = async move {
             match taken.await {
-                Ok(_) => Err(Untaken::Refused),
+                Ok(_) if failed => Err(Untaken::Refused),
+                Ok(_) => Err(Untaken::Held),
                 // It was asked in the meantime.
                 Err(_) => Ok(turn),
             }
@@ -142,6 +146,20 @@ impl State {
                 let asked = run.entries.iter().rev().nth(1);
                 let text = asked.map(|entry| entry.text.to_string()).unwrap_or_default();
                 self.launch_over_rest(&mut run, text, Draft::default());
+            }
+            Err(Untaken::Held) => {
+                let asked = run.entries.iter().rev().nth(1);
+                let text = asked.map(|entry| entry.text.to_string()).unwrap_or_default();
+                // One that came from the tray goes back there by itself.
+                let typed = run.sent.is_none();
+                self.settle(&mut run, Outcome::Stopped);
+                if typed {
+                    self.queues.update(&run.queue_key, |queue| {
+                        let seq = queue.enqueue(text, Draft::default());
+                        queue.promote(seq);
+                        queue.hold();
+                    });
+                }
             }
             Err(Untaken::Unheard(error)) => {
                 if let Some(entry) = run.entries.last_mut() {

@@ -141,13 +141,10 @@ impl Owner {
                     state.settle(&mut run, Outcome::Stopped);
                     followed.missed = true;
                     told = true;
-                } else if store
-                    .queue()
-                    .into_iter()
-                    .flatten()
-                    .any(|one| one.turn == id && one.held)
+                } else if let Some(waiting) = store.queue().into_iter().flatten().find(|one| one.turn == id)
+                    && waiting.held
                 {
-                    state.take_back_held(&mut run);
+                    state.take_back_held(&mut run, waiting.error.is_some());
                 }
                 fed = Some(id);
             }

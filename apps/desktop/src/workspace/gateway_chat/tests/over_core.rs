@@ -67,7 +67,8 @@ fn a_question_the_server_holds_goes_over_the_rest_api(cx: &mut TestAppContext) {
     let (mut server, workspace, cx) = chat(&probe, cx);
     send(&workspace, "Mine", cx);
     server.answer(cx);
-    let held = json!([{"turn": "tu_mine", "text": "Mine", "held": true}]);
+    let error = json!({"type": "billing_error", "code": "limit_reached", "message": "The limit was reached."});
+    let held = json!([{"turn": "tu_mine", "text": "Mine", "held": true, "error": error}]);
     server.push("sessionQueue", json!({"session": "a", "queue": held}), cx);
     server.push("sessionQueue", json!({"session": "a", "queue": []}), cx);
     assert_eq!(server.called("changeQueuedMessage"), 1);
@@ -78,6 +79,25 @@ fn a_question_the_server_holds_goes_over_the_rest_api(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let texts = ["One", "Two", "Mine", "Your plan has no more messages."].map(String::from);
     assert_eq!(shown(&workspace, cx), (texts.to_vec(), false));
+}
+
+#[gpui_kit::test]
+fn a_question_that_a_stop_elsewhere_holds_waits_in_the_tray(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (mut server, workspace, cx) = chat(&probe, cx);
+    send(&workspace, "Mine", cx);
+    server.answer(cx);
+    let held = json!([{"turn": "tu_mine", "text": "Mine", "held": true}]);
+    server.push("sessionQueue", json!({"session": "a", "queue": held}), cx);
+    server.push("sessionQueue", json!({"session": "a", "queue": []}), cx);
+    assert_eq!(server.called("changeQueuedMessage"), 1);
+    assert!(probe.asks().is_empty() && !shown(&workspace, cx).1);
+    workspace.read_with(cx, |workspace, _| {
+        let queue = workspace.chat_queue.queues.get("a").expect("a tray");
+        assert!(queue.held());
+        assert_eq!(queue.items()[0].text, "Mine");
+    });
 }
 
 #[gpui_kit::test]
