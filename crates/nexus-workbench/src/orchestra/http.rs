@@ -112,7 +112,7 @@ pub(crate) async fn bind(inner: Weak<Inner>, timing: Timing) -> std::io::Result<
         connections: AtomicUsize::new(0),
         unauthenticated: AtomicUsize::new(0),
     });
-    let accept = tokio::spawn(accept(listener, shared)).abort_handle();
+    let accept = nexus_task::spawn(accept(listener, shared)).abort_handle();
     Ok(Server { port, accept })
 }
 
@@ -135,7 +135,7 @@ async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         let Some(connection) = Connection::open(&shared) else {
             continue;
         };
-        tokio::spawn(serve(stream, connection));
+        nexus_task::spawn(serve(stream, connection));
     }
 }
 
@@ -230,10 +230,28 @@ fn accepted() -> Response<Body> {
 /// Why a request was refused: its status and a line for the body.
 type Refusal = (StatusCode, &'static str);
 
+const UNAUTHORIZED: Refusal = (StatusCode::UNAUTHORIZED, "Unauthorized.");
+
+enum Caller {
+    BuiltIn(String),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    LocalMemory(Arc<crate::local_acp::memory_tools::Access>),
+}
+
+impl Caller {
+    fn built_in(&self) -> Option<&str> {
+        match self {
+            Self::BuiltIn(id) => Some(id),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::LocalMemory(_) => None,
+        }
+    }
+}
+
 /// A request that passed every check: the session it calls as, its grant and the message.
 struct Checked {
     workbench: Workbench,
-    caller: String,
+    caller: Caller,
     grant: Grant,
     message: Map<String, Value>,
 }
@@ -261,7 +279,6 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
         return Err((StatusCode::FORBIDDEN, "Forbidden."));
     }
     // One answer for an unknown id and a wrong token, before any body byte is read.
-    let unauthorized = (StatusCode::UNAUTHORIZED, "Unauthorized.");
     let agent_id = request.uri().path().strip_prefix("/mcp/").unwrap_or_default();
     let mut authorizations = headers.get_all(header::AUTHORIZATION).iter();
     let token = match (authorizations.next(), authorizations.next()) {
@@ -276,9 +293,16 @@ async fn checked(connection: &Connection, request: Request<Incoming>) -> Result<
         return Err((StatusCode::SERVICE_UNAVAILABLE, "Nexus is closing."));
     };
     let workbench = Workbench { inner };
-    let Some((caller, grant)) = workbench.grant_for(agent_id, token) else {
-        return Err(unauthorized);
-    };
+    let grant = workbench
+        .grant_for(agent_id, token)
+        .map(|(id, grant)| (Caller::BuiltIn(id), grant));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let grant = grant.or_else(|| {
+        let access = workbench.local_memory_access(agent_id, token)?;
+        let grant = access.grant().clone();
+        Some((Caller::LocalMemory(access), grant))
+    });
+    let (caller, grant) = grant.ok_or(UNAUTHORIZED)?;
     connection.authenticated();
     if request.method() != Method::POST {
         return Err((StatusCode::METHOD_NOT_ALLOWED, "Only POST."));
@@ -384,13 +408,18 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .iter()
                 .find(|version| Some(**version) == asked)
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
-            let read_hint = grant.toolsets.report
-                && workbench
-                    .live(&caller)
-                    .is_some_and(|live| live.state().opencode_mcp_reads == Some(false));
-            let mcp_setup =
-                grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, &caller, &grant);
-            let acp_setup = crate::app_actions::acp_setup::available(&workbench, &caller, Some(&grant)).await;
+            let (read_hint, mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
+                (
+                    grant.toolsets.report
+                        && workbench
+                            .live(caller)
+                            .is_some_and(|live| live.state().opencode_mcp_reads == Some(false)),
+                    grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, caller, &grant),
+                    crate::app_actions::acp_setup::available(&workbench, caller, Some(&grant)).await,
+                )
+            } else {
+                (false, false, false)
+            };
             let instructions = [
                 mcp_setup.then(crate::app_actions::mcp::instructions),
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
@@ -400,6 +429,8 @@ async fn answer(checked: Checked) -> Response<Body> {
                 // Codex previews only the first ~250 characters. Keep setup hints after the app tool guidance.
                 (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
                 acp_setup.then_some(crate::app_actions::acp_setup::INSTRUCTIONS),
+                (caller.built_in().is_none() && grant.toolsets.memory)
+                    .then_some("Use find_app_action to discover session.current and do_app_action to read it."),
             ]
             .into_iter()
             .flatten()
@@ -418,27 +449,106 @@ async fn answer(checked: Checked) -> Response<Body> {
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
             grant.tools_discovered.store(true, Ordering::Release);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let local_actions = if let Caller::LocalMemory(access) = &caller {
+                let access = access.clone();
+                let wb = workbench.clone();
+                let Some(actions) =
+                    nexus_task::spawn_blocking(move || access.while_current(&wb, || access.action_definitions()))
+                        .await
+                        .ok()
+                        .flatten()
+                else {
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+                };
+                actions
+            } else {
+                Vec::new()
+            };
             let steers_mid_turn = grant.toolsets.terminal
-                && workbench
-                    .record(&caller)
-                    .ok()
-                    .is_some_and(|record| workbench.live_steering(&caller, record.summary.agent));
-            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
-            if !result_pages_supported(&workbench, &caller) {
+                && caller.built_in().is_some_and(|caller| {
+                    workbench
+                        .record(caller)
+                        .ok()
+                        .is_some_and(|record| workbench.live_steering(caller, record.summary.agent))
+                });
+            let mut agents = workbench.config().subsession_agents;
+            let sandboxed = caller
+                .built_in()
+                .and_then(|caller| workbench.record(caller).ok())
+                .is_some_and(|record| {
+                    workbench
+                        .allow_nexus(&record, crate::event::SessionAgent::Nexus)
+                        .is_err()
+                });
+            if sandboxed {
+                agents = agents.with(crate::event::SessionAgent::Nexus, false);
+            }
+            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, agents);
+            if sandboxed {
+                for tool in &mut listed {
+                    let note = match tool["name"].as_str().unwrap_or_default() {
+                        "terminal_open" => "The shell runs in this session's sandbox.",
+                        "terminal_run" => "The command runs in this session's sandbox, including after approval.",
+                        "terminal_request_user" => {
+                            "Approval keeps an unchanged command in the sandbox. An edited command runs outside it."
+                        }
+                        "terminal_input" => "Use terminal_open for a sandboxed shell that can take input.",
+                        "create_bot" | "message_bot" | "start_worker" => {
+                            "This session cannot use this tool with a bot that runs Nexus."
+                        }
+                        _ => continue,
+                    };
+                    tool["description"] = json!(format!("{} {note}", tool["description"].as_str().unwrap_or_default()));
+                }
+            }
+            if !caller
+                .built_in()
+                .is_some_and(|caller| result_pages_supported(&workbench, caller))
+            {
                 listed.retain(|tool| tool["name"] != tools::READ_SESSION_RESULT);
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            listed.extend(local_actions);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = params.get("arguments");
+            // One variant on Windows, two where local memory tools exist.
+            #[cfg_attr(
+                not(any(target_os = "linux", target_os = "macos")),
+                allow(clippy::infallible_destructuring_match)
+            )]
+            let caller = match caller {
+                Caller::BuiltIn(caller) => caller,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Caller::LocalMemory(access) => {
+                    let name = name.to_owned();
+                    let arguments = arguments.cloned().unwrap_or_else(|| json!({}));
+                    let answer = nexus_task::spawn_blocking(move || {
+                        use crate::local_acp::memory_tools::ToolReply;
+                        access.call(&workbench, &name, &arguments).map(|reply| match reply {
+                            ToolReply::Answer(result) => rpc_result(&id, tools::result(result)),
+                            ToolReply::Unknown => rpc_error(&id, -32602, &format!("Unknown tool: {name}")),
+                        })
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    return match answer {
+                        Some(answer) => json_response(&answer),
+                        None => refuse(UNAUTHORIZED.0, UNAUTHORIZED.1),
+                    };
+                }
+            };
             // Checked again here, and before a wait: the run may have ended or restarted since the request
             // authenticated, while its body was on its way.
             if !still_granted(&workbench, &caller, &grant) {
-                return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             if grant.choice_identity != workbench.inner.host.session_choice_identity() {
-                return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             if grant.toolsets.terminal
                 && let Some(result) = crate::terminal::tools::call(
@@ -452,7 +562,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 if !still_granted(&workbench, &caller, &grant)
                     || grant.choice_identity != workbench.inner.host.session_choice_identity()
                 {
-                    return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }
                 return json_response(&rpc_result(&id, result));
             }
@@ -477,7 +587,16 @@ async fn answer(checked: Checked) -> Response<Body> {
                 && let Some(result) = super::bots::call(&workbench, &caller, name, arguments).await
             {
                 if !still_granted(&workbench, &caller, &grant) {
-                    return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+                }
+                return json_response(&rpc_result(&id, result));
+            }
+            if grant.toolsets.bot_memory
+                && let Some(result) =
+                    super::bot_memory::call_with(workbench.inner.host.bots_gateway(), name, arguments).await
+            {
+                if !still_granted(&workbench, &caller, &grant) {
+                    return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }
                 return json_response(&rpc_result(&id, result));
             }
@@ -502,11 +621,11 @@ async fn answer(checked: Checked) -> Response<Body> {
                         && (!still_granted(&workbench, &caller, &grant)
                             || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
                 {
-                    refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
+                    refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
                 }
                 Some(Call::Now(result)) => json_response(&rpc_result(&id, result)),
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
-                    refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
+                    refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
                 }
                 Some(Call::Start(child, placement, account, origin)) => {
                     let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();

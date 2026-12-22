@@ -144,7 +144,10 @@ async fn desktop_started_child_proposes_and_saves_disabled() {
         .iter()
         .map(|action| &action["id"])
         .collect();
-    assert_eq!(actions, [&json!(ADD), &json!(STATUS)]);
+    assert_eq!(
+        actions,
+        [&json!(crate::app_actions::acp_setup::HELP), &json!(ADD), &json!(STATUS)]
+    );
     let denied = child
         .tool(
             "do_app_action",
@@ -210,7 +213,11 @@ async fn a_cli_message_in_the_same_inbox_batch_removes_setup_rights() {
         t.cli_send(&parent_id, &child_id).await.status,
         crate::linked::messages::MessageStatus::Queued
     );
-    finish_turn(&t.wb, &child_id).await;
+    complete_turn(&t.wb, &child_id);
+    // The inbox turn can start only after the prior turn's Git checkpoint.
+    if let Some(mut checkpoint) = t.wb.pending_checkpoint(&child_id) {
+        checkpoint.wait_for(|written| *written).await.expect("child checkpoint");
+    }
     t.next_turn(&child_id, Some(&previous)).await;
     assert!(
         t.wb.reader()
@@ -618,6 +625,11 @@ async fn a_reopened_workbench_clears_restored_inbox_setup_rights() {
             .expect("inbox store")
             .expect("restored row");
     assert!(t.wb.inbox_setup_authority(std::slice::from_ref(&row)).is_some());
+
+    // A halted child takes no inbox delivery. The reopened workbench
+    // otherwise pumps this waiting message at startup. That races the read below.
+    t.wb.change(&child_id, |record| record.halt = Some("person".into()))
+        .expect("halt the child");
 
     let restarted = Workbench::new(
         crate::store::Store::open(&t.root_dir.path().join("sessions.sqlite")).expect("reopen session store"),

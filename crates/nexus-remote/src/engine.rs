@@ -6,6 +6,7 @@
 //! commands read the same either way. Over the service, a method is the shared `wb_*` command, with the same arguments
 //! (`nexus_workbench::api::Api::call`).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -28,7 +29,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
 /// A store read or write off the async threads, as `nexus_workbench::api` runs its own.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -267,6 +268,13 @@ impl Engine {
         }
     }
 
+    pub async fn set_same_network(&self, on: bool) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_same_network_set", json!({"on":on})).await,
+            None => self.api.set_same_network(on).await,
+        }
+    }
+
     pub async fn answer_remote_control(
         &self,
         accept: bool,
@@ -278,6 +286,21 @@ impl Engine {
                 Self::relay(remote, "wb_remote_control_answer", args).await
             }
             None => self.api.answer_remote_control(accept, signed_in_at).await,
+        }
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer.
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: nexus_workbench::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"deviceId": device_id, "answer": answer});
+                Self::relay(remote, "wb_controller_answer", args).await
+            }
+            None => self.api.answer_controller(device_id, answer).await,
         }
     }
 
@@ -400,11 +423,19 @@ impl Engine {
 
     /// `nexus sessions send` run by session `from`'s agent, with its run's grant `token`: the message goes to
     /// `thread_id`'s inbox as that session's (`Api::send_as_session`). Its `messageId` and `status`. A service too old
-    /// to know the call refuses it: the message never falls back to the person's path.
-    pub async fn send_as_session(&self, from: &str, token: &str, thread_id: &str, text: &str) -> Result<Value, String> {
+    /// to know the call refuses it: the message never falls back to the person's path. A retry with the same `key`
+    /// sends nothing again.
+    pub async fn send_as_session(
+        &self,
+        from: &str,
+        token: &str,
+        thread_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<Value, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text });
+                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text, "key": key });
                 Self::relay(remote, "wb_send_as_session", args).await
             }
             None => {
@@ -414,9 +445,29 @@ impl Engine {
                         token: token.into(),
                         thread_id: thread_id.into(),
                         text: text.into(),
+                        key: key.map(str::to_string),
                     })
                     .await
             }
+        }
+    }
+
+    /// Whether `nexus sessions send` from session `from`'s agent, with its run's send `token`, would reach each of
+    /// `thread_ids`: each id with `ok` or the refusal (`Api::session_reach`). A service too old to know the call
+    /// refuses it.
+    pub async fn session_reach(&self, from: &str, token: &str, thread_ids: &[String]) -> Result<Value, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "from": from, "token": token, "threadIds": thread_ids });
+                Self::relay(remote, "wb_session_reach", args).await
+            }
+            None => Ok(Value::Object(self.api.session_reach(
+                nexus_workbench::api::SessionReachArgs {
+                    from: from.into(),
+                    token: token.into(),
+                    thread_ids: thread_ids.to_vec(),
+                },
+            ))),
         }
     }
 
@@ -952,7 +1003,7 @@ impl Engine {
     pub fn clone_progress(&self, request_id: &str, runtime: &tokio::runtime::Handle) -> Option<(String, Option<u8>)> {
         if let Some(remote) = self.service.clone() {
             let (clones, id) = (self.clones.clone(), request_id.to_string());
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 let asked = remote
                     .call("wb_project_clone_progress", json!({ "requestId": id }))
                     .await;
@@ -1058,20 +1109,25 @@ impl Engine {
         }
     }
 
-    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`).
+    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`), while `valid` holds: it
+    /// is read again through any wait for the background service, and a write it no longer allows is not sent.
     pub async fn project_links_set(
         &self,
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
+        valid: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "gateway": gateway, "links": links });
-                Self::relay::<Value>(remote, "wb_project_links_set", args)
+                let args = json!({ "gateway": gateway, "links": links, "drops": drops });
+                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(&*valid))
                     .await
                     .map(drop)
             }
-            None => self.api.project_links_set(gateway, links).await,
+            None if !valid() => Err("This command's original source authority expired.".into()),
+            // Asked again on the database worker: the window may leave the account while the write waits for one.
+            None => self.api.project_links_set_while(gateway, links, drops, valid).await,
         }
     }
 
@@ -1245,3 +1301,5 @@ impl Engine {
 
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_tests;

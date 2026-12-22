@@ -27,12 +27,12 @@ pub use desktop::{Desktop, exchange};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (
-        "list [--project P] [--archived] [--limit N] [--json]",
-        "Code sessions in Nexus for desktop, newest first: id, status, name, title and project",
+        "list [--project P] [--archived] [--limit N] [--pr <url|owner/repo#N>] [--json]",
+        "Code sessions in Nexus for desktop, newest first: id, status, name, branch, pull requests (* marks one the session created), title and project. --pr lists only the sessions that hold that pull request, its owner first (the session that created it). Run in a session, --json also says whether that session can reach each one",
     ),
     (
-        "show <id|name|title> [--turns N] [--json]",
-        "A session's status and its latest turns: each prompt, the agent's last answer and how the turn ended. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
+        "show <id|name|title|pr> [--turns N] [--json]",
+        "A session's status and its latest turns: each prompt, the agent's last answer and how the turn ended. Name a session by its id (a word starting with t_), by a pull request it owns (its link or owner/repo#N), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
     ),
     (
         sessions_wait::USAGE,
@@ -47,7 +47,7 @@ pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
         "Start a headless cloud session through Gateway, signed in, instead of in Nexus for desktop: its machine clones --repo and its agent (claude or codex; with no --agent, --model picks it) gets the prompt. Prints the session's id; --wait reads it until it runs, stops or fails",
     ),
     (
-        "send <id|name|title> \"<message>\"",
+        "send <id|name|title> \"<message>\" [--key K]",
         "Message a session; a busy one gets it after its current turn (- reads stdin). Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
     ),
     (
@@ -201,13 +201,44 @@ fn person_only(ctx: &Context, command: &str) -> Result<()> {
     .into())
 }
 
-/// `send_message`'s arguments, with `as_session` from [`sender`].
-fn send_arguments(id: &str, text: &str, as_session: Option<Value>) -> Value {
+/// `list_sessions`' `as_session`, so each session listed says whether this one can reach it: only when the command
+/// runs in a session with its send token. Without the token the list is the plain one.
+fn lister(ctx: &Context) -> Option<Value> {
+    let var = |name: &str| ctx.var(name).filter(|value| !value.is_empty());
+    Some(json!({"session_id": var("NEXUS_SESSION_ID")?, "token": var(SEND_TOKEN_VAR)?}))
+}
+
+/// Whether `word` names a pull request, not a session: a pull request's link, or `owner/repo#N`. A title has spaces.
+fn names_pull(word: &str) -> bool {
+    !word.contains(char::is_whitespace)
+        && (word.contains("/pull/")
+            || word.contains("/-/merge_requests/")
+            || (word.contains('/') && word.contains('#')))
+}
+
+/// `send_message`'s arguments, with `as_session` from [`sender`]. A session's message carries a key: `key`, else one
+/// from its sender, target and text. An agent that runs the command again after a timeout then reaches the first
+/// message, not a second one.
+fn send_arguments(id: &str, text: &str, as_session: Option<Value>, key: Option<&str>) -> Value {
     let mut arguments = json!({"session_id": id, "text": text});
     if let Some(as_session) = as_session {
+        let from = as_session["session_id"].as_str().unwrap_or_default();
+        arguments["key"] = json!(key.map_or_else(|| send_key(from, id, text), str::to_string));
         arguments["as_session"] = as_session;
     }
     arguments
+}
+
+/// The default key of a message from session `from` to `target`: a hash of the three, so the same send gives the same
+/// key.
+fn send_key(from: &str, target: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [from, target, text] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Where the tokens the app granted are kept: beside the CLI's config.
@@ -286,10 +317,20 @@ fn session_not_found(message: &str, word: &str) -> bool {
 /// case (the app's `lower(name)` index), so at most one matches. When none does but a title matches (exactly, not
 /// trimmed), the app's own lookup (id, then name, among all its sessions) runs first, because a name wins over a
 /// title: its session when it finds one, the title's only on its "No session" answer. When nothing matches, `word`
-/// goes to the app as it is. Several sessions with that title are refused with their ids.
+/// goes to the app as it is. Several sessions with that title are refused with their ids. A pull request's link or
+/// `owner/repo#N` names the session that owns it (`list_sessions` with `pull_request`, owner first).
 pub(crate) fn session_of(desktop: &Desktop, word: &str) -> Result<String> {
     if word.starts_with(ID_PREFIX) {
         return Ok(word.to_string());
+    }
+    if names_pull(word) {
+        let held = desktop.call("list_sessions", json!({"pull_request": word, "limit": 1}))?;
+        return match held["sessions"][0]["id"].as_str() {
+            Some(id) => Ok(id.to_string()),
+            None => Err(desktop
+                .cli_error(format!("No session holds {word}."), SESSION_NOT_FOUND)
+                .into()),
+        };
     }
     let listed = desktop
         .call("list_sessions", json!({"archived": true, "limit": TITLE_LIMIT}))
@@ -399,16 +440,45 @@ pub fn sessions_help(style: &Style) -> Vec<String> {
     lines
 }
 
-/// One session's line in `list`. `names` is the name column's width: 0 when no listed session has a name, and then
+/// The columns of `list` that only some sessions fill: name, branch and pull requests.
+const COLUMNS: [fn(&Value) -> String; 3] = [
+    |session| session["name"].as_str().unwrap_or_default().to_string(),
+    |session| session["worktree"]["branch"].as_str().unwrap_or_default().to_string(),
+    pulls_of,
+];
+
+/// The pull requests a listed session holds, by number (`#12 #34`), a `*` on each its agent created.
+fn pulls_of(session: &Value) -> String {
+    let created = &session["createdPullRequests"];
+    let created = |url: &str| {
+        created
+            .as_array()
+            .is_some_and(|all| all.iter().any(|known| known == url))
+    };
+    let urls = session["pullRequests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    urls.map(|url| {
+        let number = url.trim_end_matches('/').rsplit('/').next().unwrap_or(url);
+        format!("#{number}{}", if created(url) { "*" } else { "" })
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// One session's line in `list`. `widths` are the [`COLUMNS`]' widths: 0 when no listed session fills one, and then
 /// the line has no such column.
-fn line_of(style: &Style, session: &Value, names: usize) -> String {
+fn line_of(style: &Style, session: &Value, widths: &[usize]) -> String {
     let status = session["status"].as_str().unwrap_or_default();
     let project = session["project"]["name"].as_str().unwrap_or_default();
-    let name = if names == 0 {
-        String::new()
-    } else {
-        pad_end(session["name"].as_str().unwrap_or_default(), names + 2)
-    };
+    let name: String = COLUMNS
+        .iter()
+        .zip(widths)
+        .filter(|(_, width)| **width > 0)
+        .map(|(column, width)| pad_end(&column(session), width + 2))
+        .collect();
     format!(
         "{}  {}{name}{}{}",
         style.cyan(session["id"].as_str().unwrap_or_default()),
@@ -462,23 +532,34 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             if let Some(limit) = number(args, "limit")? {
                 arguments.insert("limit".into(), json!(limit));
             }
+            let pull = args.flag_set("pr");
+            if let Some(pull) = pull {
+                arguments.insert("pull_request".into(), json!(pull));
+            }
+            if let Some(as_session) = lister(ctx) {
+                arguments.insert("as_session".into(), as_session);
+            }
             let listed = Desktop::new(ctx, CLIENT)?.call("list_sessions", Value::Object(arguments))?;
             if json {
                 return print(&listed);
             }
             let sessions = listed["sessions"].as_array().cloned().unwrap_or_default();
             if sessions.is_empty() {
-                out("No Code sessions in Nexus for desktop.");
+                match pull {
+                    Some(pull) => out(&format!("No session holds {pull}.")),
+                    None => out("No Code sessions in Nexus for desktop."),
+                }
                 return Ok(0);
             }
-            let names = sessions
+            let widths: Vec<usize> = COLUMNS
                 .iter()
-                .filter_map(|session| session["name"].as_str())
-                .map(|name| name.chars().count())
-                .max()
-                .unwrap_or(0);
+                .map(|column| {
+                    let width = |session: &Value| column(session).chars().count();
+                    sessions.iter().map(width).max().unwrap_or(0)
+                })
+                .collect();
             for session in &sessions {
-                out(&line_of(style, session, names));
+                out(&line_of(style, session, &widths));
             }
             Ok(0)
         }
@@ -575,13 +656,23 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             Ok(0)
         }
         "send" => {
-            const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\"";
+            const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\" [--key K]";
             let word = word_of(USAGE)?;
             let text = text_of(ctx, rest.get(2), "message", USAGE)?;
             let as_session = sender(ctx, &word)?;
+            let key = args.flag_set("key").filter(|key| !key.is_empty());
+            if key.is_none() && (args.flags.contains_key("key") || args.has("key")) {
+                return usage("--key needs a value.", Some(USAGE));
+            }
+            if key.is_some() && as_session.is_none() {
+                return usage(
+                    "--key is for a session's message: only a command a session's agent runs sends with one.",
+                    Some(USAGE),
+                );
+            }
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
-            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session))?;
+            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session, key))?;
             if json {
                 return print(&sent);
             }

@@ -13,11 +13,11 @@ mod checkpoint_revert;
 mod claude_session;
 mod claude_trust;
 mod claude_wake;
-mod cli_control;
 mod code_control;
 mod codex_session;
 #[cfg(unix)]
 mod device_link;
+mod dormant_sessions;
 #[cfg(feature = "grok")]
 mod grok_session;
 mod linked;
@@ -74,6 +74,7 @@ mod session_id;
 mod session_name;
 mod setup_script;
 mod shared_memory;
+mod stand_in_words;
 mod support;
 mod terminal;
 #[cfg(unix)]

@@ -53,19 +53,26 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
+mod auto_retry;
+pub use auto_retry::AUTO_RETRIES;
 mod bot_plan;
 pub mod codex_sign_in;
+mod delete_check;
+pub use delete_check::{Deleted, Unchecked};
 pub mod files;
 pub mod gateway;
 pub mod history;
+mod local_host;
+pub use local_host::LocalHostError;
 mod plan_accounts;
 mod repos;
 pub mod sessions;
 
-pub use bot_plan::BotAccounts;
+pub use bot_plan::{BotAccounts, PlanLogin, PlanLogins};
 pub use plan_accounts::MAIN as MAIN_ACCOUNT;
 pub use repos::RepositoryList;
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -414,6 +421,10 @@ pub struct CloudProgress {
     /// machine", not "Starting a machine", although the provider says it starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wake: bool,
+    /// Which of the [`AUTO_RETRIES`] retries after a failure only a person can fix this step belongs to (1 for the
+    /// first); None outside one. On a failed step, the retries already used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u32>,
 }
 
 /// Why a step failed: its words, and Gateway's code when Gateway refused it.
@@ -578,6 +589,8 @@ struct Live {
     progress: Mutex<Option<CloudProgress>>,
     /// Why the last create, wake or connect failed, for a call waiting on it; cleared by the next try.
     failed: Mutex<Option<String>>,
+    /// The retries calls made by themselves since that failure ([`auto_retry`]).
+    retries: auto_retry::AutoRetry,
     /// Its previews' port forwards (`nexus_remote::forward`).
     forwards: Forwards,
     /// The create in the background.
@@ -640,6 +653,9 @@ impl Live {
     }
 
     fn set_failed(&self, error: Option<String>) {
+        if error.is_some() {
+            self.retries.failed(Instant::now());
+        }
         if let Ok(mut failed) = self.failed.lock() {
             *failed = error;
         }
@@ -813,6 +829,13 @@ pub fn agent_env(claude: Option<String>) -> Option<String> {
     (!lines.is_empty()).then_some(lines)
 }
 
+/// Read the local Git identity again on each connect so changes reach the machine.
+async fn git_identity<F: Future<Output = Option<String>>>(
+    read: impl Fn(&'static str) -> F,
+) -> (Option<String>, Option<String>) {
+    tokio::join!(read("user.name"), read("user.email"))
+}
+
 /// The person's own instructions and skills for their machine (`nexus_workbench::personal_files`), read off the async
 /// threads: this computer's when `on` (Settings › Cloud), else every agent with nothing, so the machine removes an
 /// earlier copy. None when the home folder is unknown: the machine keeps what it has.
@@ -824,7 +847,7 @@ async fn personal_files(on: bool) -> Option<nexus_workbench::personal_files::Per
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)?;
-    let files = tokio::task::spawn_blocking(move || gather(&home, |var| std::env::var_os(var)))
+    let files = nexus_task::spawn_blocking(move || gather(&home, |var| std::env::var_os(var)))
         .await
         .ok()?;
     if !files.left_out.is_empty() {
@@ -1089,7 +1112,7 @@ impl Cloud {
         let poll = {
             let weak = inner.me.clone();
             let every = inner.options.poll;
-            inner.runtime.spawn(async move {
+            inner.runtime.spawn_boxed(async move {
                 loop {
                     if let Some(inner) = weak.upgrade() {
                         let _ = inner.sync().await;
@@ -1106,7 +1129,7 @@ impl Cloud {
         // A sign-in, a sign-out or an organization switch: a local look every 2 seconds, no call.
         let session = {
             let weak = inner.me.clone();
-            inner.runtime.spawn(async move {
+            inner.runtime.spawn_boxed(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let Some(inner) = weak.upgrade() else { return };
@@ -1242,7 +1265,7 @@ impl Cloud {
     pub fn focused(&self) {
         if self.inner.stale() {
             let inner = self.inner.clone();
-            self.inner.runtime.spawn(async move {
+            self.inner.runtime.spawn_boxed(async move {
                 let _ = inner.sync().await;
             });
         }
@@ -1253,7 +1276,7 @@ impl Cloud {
     pub fn session_changed(&self) {
         let _ = self.inner.owner();
         let inner = self.inner.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let _ = inner.sync().await;
         });
     }
@@ -1336,6 +1359,7 @@ impl Cloud {
                 inner.cloud_setting(id)?;
                 let live = inner.live_of(id);
                 live.set_failed(None);
+                live.retries.reset();
                 if live.remote().is_none() {
                     if !live.creating() {
                         inner.spawn_bring_up(owner, id, &live);
@@ -1351,7 +1375,12 @@ impl Cloud {
     pub fn wake(&self, id: &str) -> Result<(), String> {
         let owner = self.inner.owner()?;
         self.inner
-            .while_owner(owner, || self.inner.wake(owner, id))
+            .while_owner(owner, || {
+                if let Some(live) = self.inner.live_get(id) {
+                    live.retries.reset();
+                }
+                self.inner.wake(owner, id)
+            })
             .ok_or_else(|| CHANGED.to_string())?
     }
 
@@ -1395,7 +1424,7 @@ impl Cloud {
         // Follow it until it is asleep, so `cloud:state` says so without waiting for the next poll.
         let weak = inner.me.clone();
         let id = id.to_string();
-        inner.runtime.spawn(async move {
+        inner.runtime.spawn_boxed(async move {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(180) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1409,24 +1438,30 @@ impl Cloud {
         Ok(())
     }
 
-    /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`, first lists the worktrees on it holding commits
-    /// that are on no remote, and deletes nothing when there are any. A machine that never ran (queued, or still being
-    /// made) holds no work, so it is not woken to be checked.
-    pub async fn delete(&self, id: &str, force: bool) -> Result<Vec<String>, String> {
+    /// Deletes it through Gateway and forgets it here (the other devices forget it on their next sync). Unless `force`,
+    /// first lists the worktrees on it holding commits that are on no remote, and deletes nothing when there are any.
+    /// The check never wakes the machine: one that does not run now, or does not answer in time, is deleted only when
+    /// forced ([`Deleted::Unchecked`]). A machine that never ran (queued, or still being made) holds no work.
+    pub async fn delete(&self, id: &str, force: bool) -> Result<Deleted, String> {
         let inner = &self.inner;
         let owner = inner.owner()?;
         let machine = inner.cloud_setting(id)?;
-        let unchecked = matches!(
-            machine.state,
-            CloudState::Gone | CloudState::Failed | CloudState::Queued | CloudState::Creating
-        );
-        if !force && !unchecked {
-            let unpushed = self
-                .unpushed(owner, id)
-                .await
-                .map_err(|error| format!("Could not check the machine for unpushed work: {error}"))?;
-            if !unpushed.is_empty() {
-                return Ok(unpushed);
+        let reached = inner
+            .live_get(id)
+            .is_some_and(|live| live.reached() && !live.asleep.load(Ordering::SeqCst));
+        match delete_check::check_by(machine.state, force, reached) {
+            delete_check::CheckBy::Skip => {}
+            delete_check::CheckBy::Confirm => return Ok(Deleted::Unchecked(Unchecked::NotRunning)),
+            delete_check::CheckBy::Ask => {
+                match tokio::time::timeout(delete_check::CHECK_WAIT, self.unpushed(owner, id)).await {
+                    Ok(Ok(unpushed)) if unpushed.is_empty() => {}
+                    Ok(Ok(unpushed)) => return Ok(Deleted::Unpushed(unpushed)),
+                    Ok(Err(error)) => {
+                        eprintln!("nexus-cloud: delete {id}: could not check for unpushed work: {error}");
+                        return Ok(Deleted::Unchecked(Unchecked::NoAnswer));
+                    }
+                    Err(_) => return Ok(Deleted::Unchecked(Unchecked::NoAnswer)),
+                }
             }
         }
         let (live, was_asleep) = inner
@@ -1464,7 +1499,7 @@ impl Cloud {
                 inner
                     .env
                     .emit("cloud:state", json!({ "machine": id, "cloud": CloudInfo::from(&gone) }));
-                Ok(Vec::new())
+                Ok(Deleted::Gone)
             })
             .ok_or_else(|| CHANGED.to_string())?
     }
@@ -1538,7 +1573,16 @@ impl Cloud {
         }
         let parked = live.asleep.load(Ordering::SeqCst) || live.remote().is_none_or(|r| r.is_held());
         let state = inner.cloud_setting(id).map(|c| c.state).unwrap_or(CloudState::Ready);
-        match connect_by(parked, state, &inner.status(id)) {
+        let by = connect_by(parked, state, &inner.status(id));
+        // The last try stopped on a failure only a person can fix: a call tries again by itself only
+        // [`AUTO_RETRIES`] times, spaced out; otherwise each read would wake the machine again.
+        if by != ConnectBy::Wait
+            && let Some(error) = live.failed()
+            && !live.retries.take(Instant::now())
+        {
+            return Err(error);
+        }
+        match by {
             ConnectBy::Wake => inner
                 .while_owner(owner, || inner.wake(owner, id))
                 .ok_or_else(|| CHANGED.to_string())??,
@@ -1572,6 +1616,11 @@ impl Cloud {
     /// own and the person's opening a session to look at it ([`activity::wakes`]). Every failure before the call goes
     /// out is [`CallError::NotSent`].
     pub async fn call(&self, id: &str, call: &str, args: Value) -> Result<Value, CallError> {
+        self.call_with_remote(id, call, args).await.map(|(_, answer)| answer)
+    }
+
+    /// A call and the relay that supplied its successful answer.
+    pub async fn call_with_remote(&self, id: &str, call: &str, args: Value) -> Result<(Remote, Value), CallError> {
         // A changed sign-in ends the previous one's machines here first: their relays are gone.
         let owner = self.inner.owner().map_err(CallError::NotSent)?;
         let live = self
@@ -1591,7 +1640,7 @@ impl Cloud {
         let answer = remote.call(call, args).await;
         // An answer that arrives after the sign-in changed goes nowhere, but the call went out.
         self.inner.still(owner).map_err(CallError::MaybeApplied)?;
-        answer
+        answer.map(|answer| (remote, answer))
     }
 
     /// Asks Gateway for every machine's state now (what the 30-second poll does).
@@ -1680,7 +1729,7 @@ impl Cloud {
         let env = self.inner.env.clone();
         let weak = self.inner.me.clone();
         let machine = id.to_string();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             // Nothing of it reaches the webview or the keychain once the person left the sign-in.
             let owned = || weak.upgrade().is_some_and(|inner| inner.owns(owner));
             let emit = |payload: Value| {
@@ -2536,16 +2585,19 @@ impl Inner {
             error: error.map(String::from),
             code: None,
             wake: false,
+            retry: None,
         });
     }
 
-    fn say(&self, progress: CloudProgress) {
-        let id = progress.machine.as_str();
-        if self.setting(id).is_none() {
+    fn say(&self, mut progress: CloudProgress) {
+        if self.setting(&progress.machine).is_none() {
             return;
         }
         let step = progress.step;
-        if let Some(live) = self.live_get(id) {
+        if let Some(live) = self.live_get(&progress.machine) {
+            // Each step of a retry, and its failure, says which retry it is.
+            let used = live.retries.used();
+            progress.retry = progress.retry.or((used > 0).then_some(used));
             if let Ok(mut last) = live.step.lock() {
                 *last = Some(step);
             }
@@ -2560,6 +2612,7 @@ impl Inner {
     /// A step failed: said on `cloud:progress`, kept for a call waiting on it.
     fn fail(&self, id: &str, step: CloudStep, failure: impl Into<Failure>) -> String {
         let Failure { message, code } = failure.into();
+        let lasts = code.as_deref().is_some_and(crate::lasts);
         self.say(CloudProgress {
             machine: id.to_string(),
             step,
@@ -2567,9 +2620,14 @@ impl Inner {
             error: Some(message.clone()),
             code,
             wake: false,
+            retry: None,
         });
         if let Some(live) = self.live_get(id) {
             live.set_failed(Some(message.clone()));
+            // A spent budget or a used-up limit stands until the person acts: no call wakes the machine again.
+            if lasts {
+                live.retries.spend();
+            }
         }
         message
     }
@@ -2625,7 +2683,7 @@ impl Inner {
     fn spawn_bring_up(&self, owner: Owner, id: &str, live: &Arc<Live>) {
         let weak = self.me.clone();
         let machine = id.to_string();
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_boxed(async move {
             if let Some(inner) = weak.upgrade() {
                 inner.bring_up(owner, &machine).await;
             }
@@ -2739,12 +2797,14 @@ impl Inner {
         };
         let personal = personal_files(self.env.settings().cloud_personal_files_on()).await;
         self.still(owner)?;
+        let agent_env = agent_env(self.machine_sign_in(owner, id, secrets.claude));
+        let (git_name, git_email) = git_identity(git).await;
         Ok(Provision {
-            agent_env: agent_env(self.machine_sign_in(owner, id, secrets.claude)),
+            agent_env,
             keep_agent_env: !secrets.account.claude_cleared,
             mcp_json: Some(playwright_config()),
-            git_name: git("user.name").await,
-            git_email: git("user.email").await,
+            git_name,
+            git_email,
             github_token: secrets.github,
             git_credential: crate::link::git_credential_on(),
             claude_md: Some(AGENT_INSTRUCTIONS.into()),
@@ -2805,6 +2865,7 @@ impl Inner {
             error: None,
             code: None,
             wake: last.wake,
+            retry: None,
         });
     }
 
@@ -2874,6 +2935,7 @@ impl Inner {
                 error: None,
                 code: None,
                 wake: steps == Steps::Wake,
+                retry: None,
             });
         }
     }
@@ -2970,6 +3032,7 @@ impl Inner {
         live.set_way(Way::Relay);
         self.while_owner(owner, || {
             live.wake.store(false, Ordering::SeqCst);
+            live.retries.reset();
             self.set_state(id, CloudState::Ready, None, None);
         })
         .ok_or_else(|| CHANGED.to_string())?;
@@ -3053,6 +3116,11 @@ impl Inner {
         let machine = found.machine();
         self.still(owner)?;
         self.check_state(owner, id, &live, &machine)?;
+        // A reconnect can outlive the local build. Stop before SSH and agent setup if its host is gone.
+        let source = self.env.source();
+        local_host::check(&source)
+            .await
+            .map_err(|error| self.stop(owner, id, CloudStep::Install, error))?;
         // A person's own server is not a cloud machine: its host never takes the person's setup through Gateway.
         let cloud_machine = found.provider != "own";
         let key = keys::load_or_generate(&cloud.key)
@@ -3084,6 +3152,7 @@ impl Inner {
         // Kept only while `owner` is the sign-in: an end of it forgets the address.
         self.while_owner(owner, || {
             live.wake.store(false, Ordering::SeqCst);
+            live.retries.reset();
             self.set_state(id, CloudState::Ready, None, None);
             if let Ok(mut slot) = live.target.lock() {
                 *slot = Some(target.clone());
@@ -3137,7 +3206,7 @@ impl Inner {
             .env
             .open_host(Installer {
                 target,
-                source: self.env.source(),
+                source,
                 fetch: self.env.fetch(),
             })
             .await
@@ -3471,6 +3540,12 @@ impl Sink for CloudSink {
         }
     }
 
+    fn retire_draft(&self, thread: &str, target: nexus_workbench::draft_boundary::DraftTarget<'_>) {
+        if self.owned().is_some() {
+            self.app.retire_draft(thread, target);
+        }
+    }
+
     fn status(&self, status: &Status) {
         let Some(inner) = self.owned() else { return };
         self.app.status(status);
@@ -3497,6 +3572,18 @@ impl Sink for CloudSink {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn caught_up(&self, remote: &Remote) {
+        if let Some(inner) = self.owned()
+            && inner
+                .live_get(&self.id)
+                .and_then(|live| live.remote())
+                .is_some_and(|current| current.same_relay(remote))
+            && inner.owns(self.owner)
+        {
+            self.app.caught_up(remote);
         }
     }
 }

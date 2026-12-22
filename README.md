@@ -45,6 +45,8 @@ The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs),
 
 ## Install
 
+You need a Nexus account to use the app. If you have none, the first sign-in in your browser creates it.
+
 **Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download),
 or install it with one command.
 
@@ -76,7 +78,7 @@ irm https://api.nexus.inc/install.ps1 | iex
 
 **Phone.** [The mobile app](#the-mobile-app) is in `apps/mobile`, and you can build it from this repository.
 
-You need a Nexus account to sign in. The app talks to the Nexus Gateway through the `nexus-client` crate.
+The app talks to the Nexus Gateway through the `nexus-client` crate.
 Point it at another Gateway with the `NEXUS_URL` environment variable.
 
 ## Features
@@ -136,7 +138,7 @@ maps the repository, and the [contributor guide](docs/guides/contributing.md) sa
 
 ## Build from source
 
-You need Rust 1.97, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
+You need Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
 the first time you run `cargo` in the repository.
 
 Then install the system packages for your platform.

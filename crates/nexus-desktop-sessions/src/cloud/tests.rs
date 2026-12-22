@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use nexus_cloud::fake::{Config, FakeBoat};
 use nexus_cloud::fake_gateway::{FakeGateway, GatewayConfig};
 use nexus_cloud::link::Provision;
 use nexus_desktop_core::secrets::Vault;
-use nexus_desktop_core::settings::Settings;
+use nexus_desktop_core::settings::{CloudSetting, MachineSetting, Settings};
 use nexus_remote::install::{Fetch, Installer, Source};
 use nexus_remote::machine::{Backoff, Opened, Sink, Status};
 use nexus_remote::ssh::Target;
@@ -65,6 +65,7 @@ struct TestEnv {
     settings: Mutex<Settings>,
     vault: Vault,
     gateway: Mutex<Option<Client>>,
+    gateway_reads: AtomicUsize,
     machines: Arc<Machines>,
     host: Arc<Fake>,
     data: PathBuf,
@@ -88,6 +89,7 @@ impl CloudEnv for TestEnv {
     }
 
     fn gateway(&self) -> Option<Client> {
+        self.gateway_reads.fetch_add(1, Ordering::Relaxed);
         self.gateway.lock().ok().and_then(|g| g.clone())
     }
 
@@ -104,7 +106,7 @@ impl CloudEnv for TestEnv {
 
     fn source(&self) -> Source {
         Source::Local {
-            path: self.data.join("unused"),
+            path: self.data.join("nexus-host"),
         }
     }
 
@@ -188,11 +190,14 @@ fn device(dir: &Path, gateway: &FakeGateway, token: &str) -> (Arc<Machines>, Arc
         settings: Mutex::new(Settings::default()),
         vault: Vault::Memory(Default::default()),
         gateway: Mutex::new(None),
+        gateway_reads: AtomicUsize::default(),
         machines: machines.clone(),
         host: host.clone(),
         data: dir.join(format!("data-{token}")),
         events: Mutex::new(Vec::new()),
     });
+    std::fs::create_dir_all(&env.data).expect("host folder");
+    std::fs::write(env.data.join("nexus-host"), b"host for another OS").expect("readable host");
     env.sign_in(gateway, Some(token));
     let options = Options {
         local_gh: dir.join("no-local-gh"),
@@ -285,6 +290,62 @@ fn machine_info(state: CloudState) -> CloudInfo {
         repo: None,
         thread_id: None,
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_local_host_keeps_the_start_for_retry_without_sending_the_prompt() {
+    let dir = Scratch::new("missing-host");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let path = env.data.join("nexus-host");
+    std::fs::remove_file(&path).expect("remove the host");
+    let mut plan = start(SESSION_1);
+    plan.new.attachments.files.push(file("notes.txt"));
+    assert!(matches!(plan.waiting.push(typed("Then the docs")), Push::Queued));
+    let settings = || env.settings();
+    let error = project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect_err("missing host");
+    assert_eq!(
+        words::start_failure(&plan, &error),
+        nexus_cloud::LocalHostError::Missing.message()
+    );
+    assert!(plan.run.take_refused().is_none(), "not a Gateway refusal");
+    assert!(plan.run.session().is_none());
+    assert!(
+        gateway
+            .calls()
+            .iter()
+            .all(|call| call.path != "/sessions" || call.method != "POST")
+    );
+    assert_eq!(host.opened.load(Ordering::SeqCst), 0);
+    let saved = serde_json::to_value(plan.run.saved()).expect("saved start");
+    assert_eq!(saved["local_host_error"], "missing");
+    assert!(!saved.to_string().contains(&*env.data.to_string_lossy()));
+    plan.run = project_start::ProjectRun::restored(serde_json::from_value(saved).expect("read start"));
+    plan.waiting = Waiting::restored(plan.waiting.saved());
+    assert!(!plan.run.reconnecting());
+    std::fs::write(path, b"restored host").expect("restore the host");
+    project_start::start(&machines, &cloud, &settings, &plan)
+        .await
+        .expect("retry");
+    assert!(plan.run.local_host_error().is_none());
+    let prompts: Vec<_> = gateway
+        .calls()
+        .into_iter()
+        .filter(|call| call.path == "/sessions" && call.method == "POST")
+        .map(|call| call.body["prompt"].clone())
+        .collect();
+    assert_eq!(prompts, [plan.new.text]);
+    let host = host.host.lock().expect("host");
+    let sends: Vec<_> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| call.starts_with("wb_send"))
+        .collect();
+    assert_eq!(sends, ["wb_send_files", "wb_send"]);
+    assert_eq!(host.sent, ["Then the docs"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -400,6 +461,7 @@ async fn an_end_before_a_thread_names_its_start_by_the_gateway_session() {
 
     // The host does not start: Gateway answered with a session and a machine, and no thread came.
     host.up.store(false, Ordering::SeqCst);
+    gateway.hold_threads(true);
     let plan = start(SESSION_5);
     assert!(project_start::start(&machines, &cloud, &settings, &plan).await.is_err());
     let session = plan.machine_session().expect("Gateway's session");
@@ -410,6 +472,31 @@ async fn an_end_before_a_thread_names_its_start_by_the_gateway_session() {
         plan.is_session(&named),
         "the start is found by it, so End ends its start"
     );
+}
+
+/// The app can't reach a machine that runs, and Gateway starts the session there once its wait for the app ends: the
+/// start answers that session, and never says the machine could not start while it runs (#2170). The machine's card
+/// still says which step failed here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_gateway_runs_without_the_app_is_no_failed_start() {
+    let dir = Scratch::new("gateway-runs");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    host.up.store(false, Ordering::SeqCst);
+    let plan = start(SESSION_3);
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    let session = plan.machine_session().expect("Gateway's session");
+    let thread = made.expect("no failed start while Gateway runs the session");
+    assert_eq!(
+        Some(thread.clone()),
+        gateway.thread(&session),
+        "the session Gateway runs"
+    );
+    assert_eq!(plan.thread(), Some(thread));
+    let progress = only(&machines).progress.expect("the step that failed here");
+    assert_eq!((progress.step, progress.error.is_some()), (CloudStep::Install, true));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -689,15 +776,37 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
         .expect("started on the other device");
     let session = plan.run.session().expect("Gateway's session");
 
+    // It goes to sleep before the laptop looks. A machine listed awake would be connected in the background by the
+    // laptop's list, so whether the archive below finds it running would be a race.
+    let id = only(&desktop).id;
+    desktop_cloud.sleep(&id).await.expect("asleep");
+    for _ in 0..100 {
+        desktop_cloud.refresh().await;
+        if only(&desktop).info.state == CloudState::Sleeping {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(only(&desktop).info.state, CloudState::Sleeping);
+
     // The laptop lists the session made on the other device once Gateway is asked.
     laptop_cloud.sync().await.expect("listed");
     assert!(laptop_env.saw("cloud:machines"));
     let listed = only(&laptop);
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
+    assert_eq!(listed.info.state, CloudState::Sleeping);
 
-    // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
+    // It does not run, so archiving it there asks first instead of waking it to look for unpushed commits.
+    let ended = end_session(&laptop, &laptop_cloud, &listed.id, words::End::Archive, false).await;
+    assert_eq!(ended, Ok(Ended::Unchecked(Unchecked::NotRunning)));
+    let woken = || gateway.calls().iter().any(|call| call.path.ends_with("/wake"));
+    assert!(!woken());
+    assert_eq!(laptop.cloud().len(), 1, "nothing deleted before the person answers");
+
+    // Archive anyway deletes the machine everywhere, still without waking it.
     let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
+    assert!(!woken());
     assert!(desktop.cloud().is_empty());
     laptop_cloud.sync().await.expect("listed");
     assert!(laptop.cloud().is_empty(), "forgotten on the laptop at its next look");
@@ -764,10 +873,13 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     gateway.refuse(None);
     assert!(machines.cloud().is_empty());
 
-    // The install fails: the step says why, the session's page shows it with Try again.
+    // The install fails and Gateway does not start the session either: the step says why, the session's page shows
+    // it with Try again.
     host.up.store(false, Ordering::SeqCst);
+    gateway.hold_threads(true);
+    // Gateway still holds the session for the app: it may yet run it, so the start is unconfirmed, not failed.
     let failed = project_start::start(&machines, &cloud, &settings, &start(SESSION_4)).await;
-    assert_eq!(failed, Err("Could not install nexus-host: the download failed.".into()));
+    assert_eq!(failed, Err(project_start::UNCONFIRMED.into()));
     let machine = only(&machines);
     let progress = machine.progress.clone().expect("the failed step");
     assert_eq!((progress.step, progress.error.is_some()), (CloudStep::Install, true));
@@ -780,6 +892,7 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
 
     // Try again: the same session resumes its machine from the step that failed.
     host.up.store(true, Ordering::SeqCst);
+    gateway.hold_threads(false);
     let plan = start(SESSION_4);
     let made = project_start::start(&machines, &cloud, &settings, &plan).await;
     assert!(made.is_ok(), "{made:?}");
@@ -1035,6 +1148,72 @@ async fn an_ended_start_makes_no_session_and_sends_nothing() {
     assert!(host.threads.is_empty());
 }
 
+fn saved_machine(id: &str, state: CloudState) -> MachineSetting {
+    MachineSetting {
+        id: id.into(),
+        name: "Cloud".into(),
+        kind: "cloud".into(),
+        ssh: String::new(),
+        cloud: Some(CloudSetting {
+            state,
+            ..Default::default()
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_readiness_check_does_not_read_the_account_again_for_other_machines() {
+    use futures::FutureExt;
+
+    let dir = Scratch::new("readiness");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, _cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    // Poll once without yielding to the device's background sync. The last machine still awaits its host.
+    let reads = |count| {
+        machines.sync(&Settings {
+            machines: (1..count)
+                .map(|i| saved_machine(&format!("cm_{i}"), CloudState::Failed))
+                .chain([saved_machine("cm_0", CloudState::Ready)])
+                .collect(),
+            ..Default::default()
+        });
+        let before = env.gateway_reads.load(Ordering::Relaxed);
+        assert!(
+            running(&machines, "cm_0", None, &Waiting::default())
+                .now_or_never()
+                .is_none()
+        );
+        env.gateway_reads.load(Ordering::Relaxed) - before
+    };
+    let one = reads(1);
+    assert!(one > 0, "the target still checks its account");
+    assert_eq!(reads(8), one);
+    assert_eq!(machines.cloud_view("cm_0"), machines.cloud().pop());
+}
+
+#[tokio::test]
+async fn a_queued_start_can_end_without_a_machine_notification() {
+    let machines = machines(&Fake::new(PROTOCOL));
+    machines.sync(&Settings {
+        machines: vec![saved_machine("queued", CloudState::Queued)],
+        ..Default::default()
+    });
+    assert_eq!(machines.cloud_view("queued"), machines.cloud().pop());
+    let waiting = Waiting::default();
+    assert_eq!(
+        running(&machines, "missing", None, &waiting).await,
+        Err("The machine for this session was deleted.".into())
+    );
+    let start = running(&machines, "queued", None, &waiting);
+    tokio::pin!(start);
+    assert!(futures::poll!(&mut start).is_pending());
+    waiting.end();
+    let result = tokio::time::timeout(Duration::from_secs(3), start)
+        .await
+        .expect("cancellation");
+    assert_eq!(result, Err(ENDED.into()));
+}
+
 #[test]
 fn a_start_is_stuck_only_after_the_machines_own_wait_in_each_step() {
     use super::Step::{Booting, Connecting, Queued};
@@ -1126,6 +1305,7 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         error: None,
         code: None,
         wake: false,
+        retry: None,
     };
     let view = |info: CloudInfo, progress: Option<CloudProgress>| CloudView {
         id: "cm_1".into(),
@@ -1207,6 +1387,33 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         Some(busy("Waking the machine · Connecting"))
     );
     assert_eq!(words::step_line(CloudStep::Connect), "Starting Nexus");
+
+    // A retry after a refusal says which one, and its failure how many ran; the last says they stopped.
+    let retrying = CloudProgress {
+        retry: Some(2),
+        wake: true,
+        ..progress.clone()
+    };
+    assert_eq!(
+        words::machine_line(&view(info(CloudState::Starting), Some(retrying)), now()),
+        Some(busy("Waking the machine · Retry 2 of 3"))
+    );
+    let refused = |retry| CloudProgress {
+        error: Some("over budget".into()),
+        code: Some("budget_exceeded".into()),
+        retry,
+        ..progress.clone()
+    };
+    assert_eq!(words::retries_note(Some(&refused(None))), None);
+    assert_eq!(
+        words::retries_note(Some(&refused(Some(1)))).as_deref(),
+        Some("Retried 1 of 3 times.")
+    );
+    assert_eq!(
+        words::retries_note(Some(&refused(Some(3)))).as_deref(),
+        Some("Stopped retrying after 3 tries. Fix the cause, then Try again.")
+    );
+    assert_eq!(words::retries_note(Some(&progress)), None, "no failure, no note");
 }
 
 /// A start waiting out an error that heals reads as busy, never as the red failure with Gateway's raw code.
@@ -1226,6 +1433,7 @@ fn a_start_that_waits_out_an_error_reads_as_reconnecting() {
             error: None,
             code: None,
             wake: false,
+            retry: None,
         }),
         read: false,
     };
@@ -1245,6 +1453,7 @@ fn a_running_or_waking_machine_never_reads_as_a_new_one() {
         error: None,
         code: None,
         wake,
+        retry: None,
     };
     let view = |state, status: Status, progress| CloudView {
         id: "cm_1".into(),
@@ -1308,6 +1517,7 @@ fn a_cloud_error_reads_in_plain_words_everywhere_it_shows() {
             error: Some(error.into()),
             code: None,
             wake: false,
+            retry: None,
         }),
         read: false,
     };
@@ -1687,6 +1897,74 @@ async fn a_sleeping_session_opens_from_gateways_history_on_another_device() {
         !awake.blocks.contains(&Block::Omitted),
         "the machine's own copy of 640 replaced Gateway's placeholder"
     );
+}
+
+/// The laptop missed a whole wake and sleep while another device used the machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_sleep_refreshes_an_empty_history_once_without_waking_the_machine() {
+    let dir = Scratch::new("history-refresh");
+    let (boat, gateway) = rig().await;
+    let (desktop, env, cloud, _) = device(dir.path(), &gateway, DESKTOP);
+    let thread = project_start::start(&desktop, &cloud, &move || env.settings(), &start(SESSION_7))
+        .await
+        .expect("started");
+    let id = only(&desktop).id;
+    let boat_id = gateway.boat_id(&id).expect("its boat machine");
+    cloud.sleep(&id).await.expect("sleep requested");
+    until("asleep", || boat.state(&boat_id).as_deref() == Some("archived")).await;
+
+    // Start the laptop only now so its initial sync cannot connect to a still-running machine.
+    let (laptop, laptop_env, laptop_cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    until("the laptop's first list", || laptop_env.saw("cloud:machines")).await;
+    laptop_cloud.remember_thread(&id, &thread);
+    let read = || laptop.transcript(&id, &thread, false);
+
+    // The fake provider always reports the same sleep time. Deliver timestamps as cloud state events.
+    let since = only(&laptop).info.sleeping_since.expect("first sleep");
+    let asleep = |time| {
+        laptop_env
+            .update_settings(&mut |settings| settings.machines[0].cloud.as_mut().unwrap().sleeping_since = time)
+            .expect("set the sleep time");
+        laptop_env.emit("cloud:state", serde_json::json!({"machine": id}));
+    };
+    asleep(None);
+    until("the sleeping machine's answer", || read().is_some()).await;
+    assert_eq!(laptop.history(&id, &thread), Some(HistoryRead::Empty));
+    for time in [since, since - 1, since] {
+        asleep(Some(time));
+        assert!(matches!(read(), Some(Err(_))));
+    }
+    assert_eq!(history_reads(&gateway, &id, &thread).len(), 1);
+
+    // An empty refresh must not cause a loop. A thread with history off must not refresh at all.
+    gateway.set_history_enabled(false);
+    let off = || laptop.transcript(&id, "t_off", false);
+    until("history off", || off().is_some()).await;
+    gateway.set_history_enabled(true);
+    asleep(Some(since + 1));
+    assert!(read().is_none(), "a later sleep can have new events");
+    until("another empty page", || read().is_some()).await;
+    for _ in 0..3 {
+        asleep(Some(since + 1));
+        assert!(matches!(read(), Some(Err(_))));
+        assert!(matches!(off(), Some(Err(_))));
+    }
+    assert_eq!(history_reads(&gateway, &id, &thread).len(), 2);
+    assert_eq!(history_reads(&gateway, &id, "t_off").len(), 1);
+
+    gateway.store_history(&id, &thread, &[(1, 1, Some(&said(1).to_string()))]);
+    asleep(Some(since + 2));
+    assert!(read().is_none(), "the next sleep can have a new upload");
+    until("the stored message", || {
+        matches!(read(), Some(Ok(page)) if matches!(page.blocks.as_slice(), [Block::User { text, .. }] if text == "Step 1"))
+    })
+    .await;
+    asleep(Some(since + 3));
+    assert!(matches!(read(), Some(Ok(_))));
+    assert_eq!(history_reads(&gateway, &id, &thread).len(), 3);
+    assert_eq!(host.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(boat.state(&boat_id).as_deref(), Some("archived"));
+    assert!(!gateway.calls().iter().any(|call| call.path.ends_with("/wake")));
 }
 
 /// With cloud history off for the organization, or Gateway failing, a sleeping session reads as before (nothing until

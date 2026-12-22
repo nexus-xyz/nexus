@@ -6,9 +6,11 @@
 //!
 //! Each kind of work takes a [`Claim`]: a turn (one that waits for an approval too), a message on its way to an agent,
 //! a command left running, a watched command, a sub-agent, a wake-up the agent set, a wait on linked sessions, the
-//! machine's own setup, a job in the person's own shells and a keep-awake hold. Some claims end by themselves
-//! ([`Claim::until`]): a wake-up past its grace, a hold at its end, and on a cloud machine a question to the person
-//! after the person's answer wait ([`crate::machine_awake`]). [`Workbench::lease`] reads them all at once. The sessions' part is read under the lock that
+//! machine's own setup, a job in the person's own shells, a keep-awake hold and, on a cloud machine, a scheduled run
+//! due soon ([`schedule_claim`]). Some claims end by themselves ([`Claim::until`]): a wake-up past its grace, a hold
+//! at its end, a run due soon a little past its time, and on a cloud machine a question to the person after the
+//! person's answer wait ([`crate::machine_awake`]). A cloud machine also counts an MCP call in flight, a browser its
+//! agents drive and a server someone previews. [`Workbench::lease`] reads them all at once. The sessions' part is read under the lock that
 //! admits new turns, so [`Workbench::reserve`] can refuse while any claim stands, or close admission until the host
 //! stops. A stop that comes anyway (a cloud provider's stop, a signal) ends the turns with the machine's own notice,
 //! and the start after it resumes them (`restart_resume`).
@@ -32,6 +34,24 @@ pub const RESERVE_FEATURE: &str = "reserve";
 pub const RESERVE_FOR: Duration = Duration::from_secs(2 * 60);
 #[cfg(test)]
 pub const RESERVE_FOR: Duration = Duration::from_millis(200);
+
+/// How long before a scheduled run is due the machine stays awake for it. Further off, nothing holds it: Gateway
+/// sleeps an idle machine and wakes it for the heartbeat's `nextRunAt`. Closer, a sleep would save a few minutes of
+/// running time, and the run would wait for a sleep and a wake, each a minute or more. A run more than
+/// [`crate::schedules::LATE_MS`] (5 minutes) late counts as missed, so the window is twice that.
+pub const SCHEDULE_AHEAD: Duration = Duration::from_secs(10 * 60);
+/// How long past its time a due run still holds the machine. The host starts it at its next once-a-minute tick, and
+/// from then on its turn holds the machine. Two ticks cover a slow one. A run that never starts (a schedule past its
+/// daily limit moves on without one) lets the machine go.
+pub const SCHEDULE_LATE: Duration = Duration::from_secs(2 * 60);
+
+/// The claim of a scheduled run due at `at`, read at `now` (epoch ms): from [`SCHEDULE_AHEAD`] before its time until
+/// [`SCHEDULE_LATE`] past it. None outside that window.
+pub fn schedule_claim(at: i64, now: i64) -> Option<Claim> {
+    let ahead = SCHEDULE_AHEAD.as_millis() as i64;
+    let until = at.saturating_add(SCHEDULE_LATE.as_millis() as i64);
+    (now >= at.saturating_sub(ahead) && now < until).then(|| Claim::new("", Work::Schedule).until(until))
+}
 
 /// A kind of work that holds the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,6 +79,18 @@ pub enum Work {
     Shell,
     /// The person or an agent asked to keep the cloud machine awake until a time ([`crate::machine_awake`]).
     KeepAwake,
+    /// A scheduled run is due soon ([`schedule_claim`]).
+    Schedule,
+    /// A browser on a cloud machine that an agent drives, or that the person follows (`nexus-host`'s
+    /// `cloud_browser`).
+    Browser,
+    /// An MCP tool call in flight ([`crate::mcp_calls`]).
+    Mcp,
+    /// A server the agent left running (`keep_running`) while someone previews it: a connection to its port is open
+    /// (`nexus-host`'s `previews`).
+    Preview,
+    /// The person keeps a cloud machine awake until they archive a session ([`crate::machine_awake::SessionHold`]).
+    SessionHold,
 }
 
 impl Work {
@@ -68,7 +100,9 @@ impl Work {
     }
 
     /// As the app's keep-awake setting reads it ([`awake::Activity`]). None for a watched command (its command holds
-    /// already), the person's own shells and a keep-awake hold: the app's keep-awake never counted them.
+    /// already), the person's own shells, a keep-awake hold, a run due soon, and a cloud machine's browser, MCP call
+    /// and preview: the app's keep-awake never counted them. An MCP call runs under a turn, and a preview's server is a
+    /// command already.
     fn activity(self) -> Option<Activity> {
         match self {
             Work::Turn | Work::Approval | Work::Starting | Work::Setup => Some(Activity::Turn),
@@ -76,14 +110,46 @@ impl Work {
             Work::Command => Some(Activity::Command),
             Work::Subagent => Some(Activity::Subagent),
             Work::Wakeup => Some(Activity::Wakeup),
-            Work::Watch | Work::Shell | Work::KeepAwake => None,
+            Work::Watch
+            | Work::Shell
+            | Work::KeepAwake
+            | Work::Schedule
+            | Work::Browser
+            | Work::Mcp
+            | Work::Preview
+            | Work::SessionHold => None,
         }
     }
 
     /// Whether a host's replacement waits for it. The person's own shells and a keep-awake hold do not hold an update
-    /// back, as `host_status` never reported them.
+    /// back, as `host_status` never reported them. Nor does a run due soon: nothing runs yet, so a replacement cuts
+    /// nothing, and the new host's first tick starts the run. Nor do a browser and a preview: the browser waits for
+    /// the agent's next call, and a preview's server is a command, which holds an update itself.
     fn holds_an_update(self) -> bool {
-        !matches!(self, Work::Shell | Work::KeepAwake)
+        !matches!(
+            self,
+            Work::Shell | Work::KeepAwake | Work::Schedule | Work::Browser | Work::Preview | Work::SessionHold
+        )
+    }
+
+    /// What it is, for the person who asked for a stop that it refused.
+    fn words(self) -> &'static str {
+        match self {
+            Work::Turn | Work::Linked | Work::Starting => "an agent is working",
+            Work::Approval => "an agent waits for your answer",
+            Work::Command => "a command runs in the background",
+            Work::Watch => "a watched command runs",
+            Work::Subagent => "a sub-agent runs",
+            Work::Wakeup => "an agent wakes up soon",
+            Work::Setup => "the machine sets itself up",
+            Work::Shell => "a job runs in your shell",
+            Work::KeepAwake => "someone asked to keep it awake",
+            Work::Schedule => "a scheduled run starts soon",
+            Work::Browser => "its browser is in use",
+            Work::Mcp => "an agent waits for a tool",
+            Work::Preview => "someone previews a server on it",
+            Work::SessionHold => "it stays awake until you archive a session",
+        }
     }
 }
 
@@ -109,6 +175,10 @@ pub struct Claim {
     /// The agent's own background work while its turn runs: the turn's hold covers it for the app's keep-awake.
     #[serde(skip)]
     folded: bool,
+    /// A command the agent left running on purpose (`keep_running`), such as a dev server. On a cloud machine with the
+    /// person's settings it holds the machine only while someone previews it ([`Work::Preview`]).
+    #[serde(skip)]
+    pub serves: bool,
 }
 
 impl Claim {
@@ -120,6 +190,7 @@ impl Claim {
             since: None,
             until: None,
             folded: false,
+            serves: false,
         }
     }
 
@@ -132,7 +203,7 @@ impl Claim {
     }
 
     /// Whether it still holds the machine at `now` ([`Claim::until`]).
-    fn live(&self, now: i64) -> bool {
+    pub(crate) fn live(&self, now: i64) -> bool {
         self.until.is_none_or(|until| until > now)
     }
 
@@ -193,6 +264,11 @@ impl Lease {
         &self.claims
     }
 
+    /// When it was read, epoch ms.
+    pub fn now(&self) -> i64 {
+        self.now
+    }
+
     /// Whether session `thread` has a claim of a kind `kind` accepts, past its [`Claim::until`] or not.
     pub fn holds(&self, thread: &str, kind: impl Fn(Work) -> bool) -> bool {
         self.claims
@@ -204,10 +280,15 @@ impl Lease {
     /// ([`Lease::held`]). An update waits for every claim but the person's shells and a keep-awake hold: it waits for
     /// a question past its answer wait too, since only a sleep lets the person's answer wait run out.
     pub fn held_for(&self, why: Reserve) -> bool {
-        match why {
-            Reserve::Sleep => self.held(),
-            Reserve::Update => self.claims.iter().any(|claim| claim.work.holds_an_update()),
-        }
+        self.holding(why).next().is_some()
+    }
+
+    /// The claims that hold the machine against a stop for `why` ([`Lease::held_for`]).
+    pub fn holding(&self, why: Reserve) -> impl Iterator<Item = &Claim> {
+        self.claims.iter().filter(move |claim| match why {
+            Reserve::Sleep => claim.live(self.now),
+            Reserve::Update => claim.work.holds_an_update(),
+        })
     }
 
     /// Whether work a host replacement would end holds the machine (`host_status`'s `activeWork`): what
@@ -276,28 +357,39 @@ impl Reserve {
     }
 }
 
-/// A reservation refused: work still holds the machine.
+/// A reservation for a stop refused: work still holds the machine against it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Busy(pub Lease);
+pub struct Busy(pub Lease, pub Reserve);
+
+/// How a refusal starts ([`Busy`]'s text): a client tells it from other errors by this code alone, and shows the rest
+/// to the person as it is. The phone's Put to sleep does (`packages/kit/src/cloud-relay.ts`).
+pub const BUSY: &str = "busy: ";
 
 impl std::fmt::Display for Busy {
+    /// `busy: This machine is still in use: an agent waits for your answer and a command runs in the background.`
+    /// It names only the work that holds the machine against this stop, each kind once.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut kinds: Vec<String> = Vec::new();
-        for claim in self.0.claims() {
-            let kind = serde_json::to_value(claim.work)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            if !kinds.contains(&kind) {
-                kinds.push(kind);
+        let mut words: Vec<&str> = Vec::new();
+        for claim in self.0.holding(self.1) {
+            let said = claim.work.words();
+            if !words.contains(&said) {
+                words.push(said);
             }
         }
-        write!(f, "busy: Work still holds this machine ({}).", kinds.join(", "))
+        let list = match words.split_last() {
+            Some((last, [])) => (*last).to_string(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => "work holds it".to_string(),
+        };
+        write!(f, "{BUSY}This machine is still in use: {list}.")
     }
 }
 
 /// Work outside the sessions, asked at each read: the machine's own setup, the person's own shells.
 pub type Source = Box<dyn Fn() -> Option<Claim> + Send + Sync>;
+
+/// Work outside the sessions that may be several claims at once: a cloud machine's browsers and previews.
+pub type Claims = Box<dyn Fn() -> Vec<Claim> + Send + Sync>;
 
 /// New turns stay out until `until`, for `why`.
 #[derive(Debug, Clone, Copy)]
@@ -313,6 +405,11 @@ pub(crate) struct Outside {
     watched: HashSet<String>,
     waiting: HashSet<String>,
     claims: Vec<Claim>,
+    /// When a cloud machine's next scheduled run is due, epoch ms. Read from the store, which no lease may wait for
+    /// under `live`.
+    next_run: Option<i64>,
+    /// The commands left running on purpose (`keep_running`): their claims serve ([`Claim::serves`]).
+    serving: Vec<crate::running_work::Serving>,
 }
 
 /// How a lease reads a session's question to the person: on a cloud machine, it holds the machine only for the
@@ -359,6 +456,11 @@ fn session_claims(
     if ((state.owed > 0 && !turn) || state.agents_running()) && !listed {
         claims.push(Claim::new(id, Work::Subagent));
     }
+    // An MCP call in flight, the session's own or a sub-agent's.
+    claims.extend(state.mcp_calls.open().into_iter().map(|call| Claim {
+        since: Some(call.since),
+        ..Claim::titled(id, Work::Mcp, &call.label)
+    }));
     for claim in &mut claims[first..] {
         claim.folded = turn;
     }
@@ -417,7 +519,7 @@ impl Workbench {
         let lives = self.inner.live.lock().unwrap_or_else(|p| p.into_inner());
         let lease = self.lease_of(&try_lock(&lives), outside);
         if lease.held_for(why) {
-            return Err(Busy(lease));
+            return Err(Busy(lease, why));
         }
         *self.reserved() = Some(Reserved {
             why,
@@ -428,11 +530,16 @@ impl Workbench {
 
     /// Adds work outside the sessions that every lease asks about, such as a host's shells for the person.
     pub fn add_lease_source(&self, source: Source) {
+        self.add_lease_claims(Box::new(move || source().into_iter().collect()));
+    }
+
+    /// Adds work outside the sessions that may be several claims at once, such as a cloud machine's browsers.
+    pub fn add_lease_claims(&self, claims: Claims) {
         self.inner
             .lease_sources
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(source);
+            .push(claims);
     }
 
     /// Why a new turn is refused now: an update restart, or a reservation that has not run out. Read under the `live`
@@ -458,19 +565,34 @@ impl Workbench {
 
     /// Read before the `live` lock is taken: the terminal and the links have locks of their own.
     pub(crate) fn outside(&self) -> Outside {
-        let claims = self
+        let mut claims: Vec<Claim> = self
             .inner
             .lease_sources
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
-            .filter_map(|source| source())
+            .flat_map(|source| source())
             .collect();
+        let serving = self.serving_commands();
+        // Only a cloud machine's servers count while previewed: Gateway sleeps it.
+        if let Some(awake) = self.config().machine_awake.clone() {
+            claims.extend(awake.preview_claims(&serving));
+            // The person's session holds, while their session is open. The store is read here, outside `live`.
+            claims.extend(awake.session_claims(now_ms(), |session| self.session_open(session)));
+        }
         Outside {
+            serving,
             commands: self.terminal_commands(),
             watched: self.inner.terminals.watched_running(&self.config().scope),
             waiting: self.waiting_parents(),
             claims,
+            // Only a cloud machine's: Gateway sleeps it. A computer's own sleep is the app's keep-awake setting.
+            next_run: self
+                .config()
+                .machine_awake
+                .is_some()
+                .then(|| self.next_schedule_at())
+                .flatten(),
         }
     }
 
@@ -479,7 +601,7 @@ impl Workbench {
         let config = self.config();
         let (now, grace) = (now_ms(), config.wake_timing.grace);
         let awake = config.machine_awake.clone();
-        let answer = awake.as_ref().map(|awake| awake.settings());
+        let answer = awake.as_ref().map(|awake| awake.applied_settings());
         let mut claims: Vec<Claim> = sessions
             .iter()
             .flat_map(|session| match &session.state {
@@ -500,17 +622,16 @@ impl Workbench {
                 ..Claim::titled(&hold.thread, Work::KeepAwake, &hold.reason)
             });
         }
-        claims.extend(
-            outside
-                .commands
-                .iter()
-                .map(|(thread, work)| Claim::of_work(thread, work)),
-        );
+        claims.extend(outside.commands.iter().map(|(thread, work)| Claim {
+            serves: outside.serving.iter().any(|server| server.is(thread, work)),
+            ..Claim::of_work(thread, work)
+        }));
         claims.extend(outside.watched.iter().map(|thread| Claim::new(thread, Work::Watch)));
         if self.inner.update_activities.load(std::sync::atomic::Ordering::SeqCst) != 0 {
             claims.push(Claim::titled("", Work::Starting, "Updating"));
         }
         claims.extend(outside.claims);
+        claims.extend(outside.next_run.and_then(|at| schedule_claim(at, now)));
         Lease { claims, now }
     }
 }

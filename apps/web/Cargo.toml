@@ -1,0 +1,52 @@
+# Nexus in the browser: GPUI on its web platform (WebGPU, else WebGL2), built to WebAssembly. nexus.inc serves the
+# page and owns sign-in, sign-up and sign-out; this app asks the page's origin for a Gateway token
+# (`POST /app/api/session`) and calls Gateway through the same origin (`/v1/...`). See README.md.
+[package]
+name = "nexus-web-gpui"
+description = "Nexus in the browser: the desktop app's GPUI views on GPUI's web platform."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Without `tree-sitter-languages`: tree-sitter's grammars are C, and gpui-component's highlighter does not build for
+# wasm yet (README.md, "What is left").
+# Without `web-threads` (on by default): GPUI's browser platform then builds without `wasm_thread`, which needs nightly
+# Rust, and the page needs no cross-origin isolation headers.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# Gateway's paths, answers, errors and chat stream, shared with Desktop; this crate adds the `fetch` transport.
+nexus-client-core = { workspace = true }
+# Desktop's palette, tokens and widgets (`nexus-desktop-ui` builds for WebAssembly without its Code-session modules).
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
+nexus-desktop-values = { path = "../../crates/nexus-desktop-values" }
+# Desktop's sidebar: its view, rows and panel, which the browser draws as Desktop does (`shell.rs`). Without `native`:
+# there is no computer to read here, and the tests on Linux run the code the browser runs.
+nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = "=0.4.35"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+futures = { workspace = true }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "=0.3.107"
+web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "ReadableStream", "ReadableStreamDefaultReader", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage"] }
+# Randomness in the browser comes from `crypto.getRandomValues`. Each getrandom line the graph holds needs its flag.
+getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
+uuid = { version = "=1.28.0", features = ["js"] }
+
+[dev-dependencies]
+# The chat's tests draw it in GPUI's test window.
+gpui = { version = "=0.3.0", features = ["test-support"] }
+# fonts.rs checks each fallback font file against the content hash in its name.
+hex = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

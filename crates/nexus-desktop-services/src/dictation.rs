@@ -5,6 +5,7 @@
 //!
 //! The microphone runs on a thread of its own (cpal's stream is not `Send`); the socket on the Gateway's runtime.
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -109,7 +110,7 @@ pub fn start(
     let (stop_tx, stop_rx) = oneshot::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let flag = cancelled.clone();
-    runtime.spawn(async move {
+    runtime.spawn_boxed(async move {
         let emit = Arc::new(emit);
         let outcome = run(socket, stop_rx, flag.clone(), emit.clone()).await;
         match outcome {
@@ -281,6 +282,11 @@ pub fn capture(
     running: Arc<AtomicBool>,
     emit: Arc<dyn Fn(DictationEvent) + Send + Sync>,
 ) {
+    // macOS gives silence, not an error, to an app the person refused the microphone: ask and read the answer first.
+    if !crate::microphone_access::allowed() {
+        let _ = opened.send(Err(Problem::Denied));
+        return;
+    }
     let level = {
         let emit = emit.clone();
         move |rms| emit(DictationEvent::Level(rms))

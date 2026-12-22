@@ -1,0 +1,61 @@
+[
+  {"name": "text grows, is cut back, and its final event replaces it", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Running"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Running"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " the tests", "offset": 7}}}, "applied": "changed", "expect": {"partials": [["m_1", "Running the tests"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "a test", "offset": 8}}}, "applied": "changed", "expect": {"partials": [["m_1", "Running a test"]]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "text", "id": "m_1", "text": "Running a test.", "parent": null}}]}}, "applied": "changed", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " late", "offset": 14}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Late and whole"}}}, "applied": "unchanged", "expect": {"partials": []}}
+  ]},
+  {"name": "offset counts UTF-16 units", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "é😀"}}}, "applied": "changed"},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "!", "offset": 3}}}, "applied": "changed", "expect": {"partials": [["m_1", "é😀!"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "?", "offset": 1}}}, "applied": "changed", "expect": {"partials": [["m_1", "é?"]]}}
+  ]},
+  {"name": "Japanese text grows one unit per character", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "テスト"}}}, "applied": "changed", "expect": {"partials": [["m_1", "テスト"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "を実行", "offset": 3}}}, "applied": "changed", "expect": {"partials": [["m_1", "テストを実行"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "中です。", "offset": 6}}}, "applied": "changed", "expect": {"partials": [["m_1", "テストを実行中です。"]]}}
+  ]},
+  {"name": "an emoji counts as two units, and a whole resend starts the count again", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Done 😀"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " next", "offset": 7}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Done 😀 next 👍"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next 👍"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "!", "offset": 15}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next 👍!"]]}}
+  ]},
+  {"name": "a whole delta replaces the text, and an empty one removes it", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Two"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Two"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": ""}}}, "applied": "changed", "expect": {"partials": []}}
+  ]},
+  {"name": "an empty delta with an offset changes nothing", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "", "offset": 3}}}, "applied": "unchanged", "expect": {"partials": [["m_1", "One"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "", "offset": 1}}}, "applied": "unchanged", "expect": {"partials": [["m_1", "One"]]}}
+  ]},
+  {"name": "items stream side by side in the order they started", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "t_1", "text": "Think"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Say"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "t_1", "text": "ing", "offset": 5}}}, "applied": "changed", "expect": {"partials": [["t_1", "Thinking"], ["m_1", "Say"]]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "thinking", "id": "t_1", "text": "Thinking.", "parent": null}}]}}, "applied": "changed", "expect": {"partials": [["m_1", "Say"]]}}
+  ]},
+  {"name": "sessionLive carries the text so far, without items that ended", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "text", "id": "m_1", "text": "Done.", "parent": null}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [{"id": "m_1", "text": "Don"}, {"id": "m_2", "text": "Next"}], "prompts": [], "turn": null}}, "applied": "changed", "expect": {"partials": [["m_2", "Next"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_2", "text": " one", "offset": 4}}}, "applied": "changed", "expect": {"partials": [["m_2", "Next one"]]}}
+  ]},
+  {"name": "the end of a turn drops text whose final event was omitted, but not a sub-agent's", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [], "prompts": [], "turn": {"id": "tu_1", "state": "running", "startedAt": "2026-12-21T07:00:01Z"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Very long"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_2", "text": "Sub-agent", "parent": "tool_1"}}}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "omitted", "bytes": 9000000, "reason": "The event is too large to send."}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "turn": "tu_1", "event": {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": null, "durationMs": 1000, "error": null}}]}}, "applied": "changed", "expect": {"partials": [["m_2", "Sub-agent"]]}}
+  ]}
+]

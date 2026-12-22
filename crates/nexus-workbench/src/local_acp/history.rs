@@ -71,11 +71,40 @@ impl Run {
     pub fn id(&self) -> &str {
         &self.id
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn project_id(&self, store: &Store) -> Result<String> {
+        Ok(self.current_thread(store)?.project_id)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn current_thread(&self, store: &Store) -> Result<CustomThread> {
+        store.custom_thread_matching_run(&self.scope, self.id(), self.token)
+    }
 }
 
 impl Workbench {
     pub fn custom_acp_history(&self) -> History<'_> {
         History(self)
+    }
+
+    pub fn local_acp_history_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.custom_history_revision.subscribe()
+    }
+
+    fn local_acp_history_changed(&self) {
+        self.inner
+            .custom_history_revision
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    /// Check caller identity across accounts without exposing a session's history.
+    pub fn has_local_acp_thread(&self, id: &str) -> Result<bool> {
+        self.inner
+            .store
+            .lock()
+            .map_err(|_| "Could not read custom session IDs.")?
+            .has_custom_thread(id)
     }
 
     /// Recover interrupted moves before admitting the verified current Desktop account.
@@ -143,7 +172,7 @@ impl Workbench {
 }
 
 pub(super) enum AccessError {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     PeerInputClosed,
     Owner(String),
     Operation(String),
@@ -153,12 +182,12 @@ impl AccessError {
     fn message(self) -> String {
         match self {
             Self::Owner(message) | Self::Operation(message) => message,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::PeerInputClosed => "The local ACP agent closed its input.".into(),
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn process_result(error: Self) -> Result<()> {
         match error {
             Self::Owner(_) => Ok(()),
@@ -179,7 +208,7 @@ impl From<&str> for AccessError {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl From<std::io::Error> for AccessError {
     fn from(error: std::io::Error) -> Self {
         if error.kind() == std::io::ErrorKind::BrokenPipe {
@@ -252,7 +281,7 @@ impl History<'_> {
         result
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn with_dispatch_owner<T>(
         &self,
         run: &Run,
@@ -265,8 +294,8 @@ impl History<'_> {
         )
     }
 
-    #[cfg(target_os = "linux")]
-    pub(super) fn append_dispatched_approval(
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) async fn append_dispatched_approval(
         &self,
         run: &Run,
         dispatched: &super::DispatchedApproval,
@@ -274,16 +303,22 @@ impl History<'_> {
     ) -> Result<(i64, WbEvent)> {
         run.check_workbench(self.0)?;
         let event = dispatched.event();
-        // The complete reply is already in the pipe. Record it against that exact claim
-        // even if the owner withdrew.
-        let seq = self
-            .0
-            .store()
-            .append_custom(&run.scope, run.id(), run.token, crate::now_ms(), &event, status)?;
-        Ok((seq, event))
+        let wb = self.0.clone();
+        let (scope, id, token) = (run.scope.clone(), run.id.clone(), run.token);
+        // The reply reached the peer. Commit it against that claim even if the owner withdrew.
+        // SQLite can wait for another writer. Keep that wait off the actor's async worker.
+        nexus_task::spawn_blocking(move || {
+            let seq = wb
+                .store()
+                .append_custom(&scope, &id, token, crate::now_ms(), &event, status)?;
+            wb.local_acp_history_changed();
+            Ok((seq, event))
+        })
+        .await
+        .map_err(|error| format!("Could not record the local ACP approval: {error}"))?
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn publish_scoped(&self, run: &Run, publish: impl FnOnce()) {
         if self.0.config().scope != run.scope.workbench() {
             return;
@@ -333,6 +368,7 @@ impl History<'_> {
             }
             let token = Uuid::new_v4();
             let id = store.insert_custom(start, project_id, title, token)?;
+            self.0.local_acp_history_changed();
             Ok(Run::new(self.0, id, scope, token))
         })
     }
@@ -344,7 +380,9 @@ impl History<'_> {
 
     pub(super) fn bind_live(&self, run: &Run, native_id: &str) -> std::result::Result<(), AccessError> {
         self.with_run(run, |store, scope| {
-            store.bind_custom_native(scope, run.id(), run.token, native_id)
+            store.bind_custom_native(scope, run.id(), run.token, native_id)?;
+            self.0.local_acp_history_changed();
+            Ok(())
         })
     }
 
@@ -359,8 +397,23 @@ impl History<'_> {
         event: &WbEvent,
         status: ThreadStatus,
     ) -> std::result::Result<i64, AccessError> {
+        self.append_live_then(run, at, event, status, || {})
+    }
+
+    pub(super) fn append_live_then(
+        &self,
+        run: &Run,
+        at: i64,
+        event: &WbEvent,
+        status: ThreadStatus,
+        committed: impl FnOnce(),
+    ) -> std::result::Result<i64, AccessError> {
         self.with_run(run, |store, scope| {
-            store.append_custom(scope, run.id(), run.token, at, event, status)
+            let seq = store.append_custom(scope, run.id(), run.token, at, event, status)?;
+            // History readers share this store lock. Finish admission before they can read the row.
+            committed();
+            self.0.local_acp_history_changed();
+            Ok(seq)
         })
     }
 
@@ -380,12 +433,63 @@ impl History<'_> {
         self.with_owner(|store, _, scope| store.custom_threads(&scope))
     }
 
+    pub fn thread(&self, id: &str) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| store.custom_thread(&scope, id))
+    }
+
+    pub fn update_details(
+        &self,
+        id: &str,
+        archived: Option<bool>,
+        pinned: Option<bool>,
+        name: Option<Option<&str>>,
+        title: Option<&str>,
+    ) -> Result<CustomThread> {
+        self.with_owner(|store, _, scope| {
+            let thread = store.update_custom_details(&scope, id, archived, pinned, name, title)?;
+            self.0.local_acp_history_changed();
+            Ok(thread)
+        })
+    }
+
+    pub fn latest_events(&self, id: &str, limit: usize) -> Result<Vec<CustomEvent>> {
+        self.with_owner(|store, _, scope| store.latest_custom_events(&scope, id, limit))
+    }
+
     pub fn events(&self, id: &str) -> Result<Vec<CustomEvent>> {
         self.with_owner(|store, _, scope| store.custom_events(&scope, id))
     }
 
+    pub fn has_events_after(&self, id: &str, after: i64) -> Result<bool> {
+        self.with_owner(|store, _, scope| store.custom_has_events_after(&scope, id, after))
+    }
+
+    pub fn record_send(&self, id: &str, at: i64) -> Result<()> {
+        self.with_owner(|store, _, scope| {
+            store.custom_send_recorded(&scope, id, at)?;
+            self.0.local_acp_history_changed();
+            Ok(())
+        })
+    }
+
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        self.update_details(id, Some(archived), None, None, None).map(drop)
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<()> {
+        self.update_details(id, None, Some(pinned), None, None).map(drop)
+    }
+
+    pub fn set_name(&self, id: &str, name: Option<&str>) -> Result<()> {
+        self.update_details(id, None, None, Some(name), None).map(drop)
+    }
+
     pub fn delete(&self, id: &str) -> Result<()> {
-        self.with_owner(|store, _, scope| store.delete_custom(&scope, id))
+        self.with_owner(|store, _, scope| {
+            store.delete_custom(&scope, id)?;
+            self.0.local_acp_history_changed();
+            Ok(())
+        })
     }
 
     /// Claim a saved session after the protocol has negotiated load support.
@@ -425,15 +529,16 @@ impl History<'_> {
             }
             .resolve(scope.clone(), owner, profiles, Some(native_id))
         })?;
+        wb.local_acp_history_changed();
         Ok((start, Run::new(wb, id.into(), scope, token)))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn launch(
         &self,
         request: super::StartLocal<'_>,
         profiles: &mut Profiles,
-        start_process: impl FnOnce(&Start<'_>, Run) -> Result<super::LocalProcess>,
+        start_process: impl FnOnce(&Start<'_>, Run, &Store) -> Result<super::LocalProcess>,
     ) -> Result<super::LocalProcess> {
         let expected = match &request {
             super::StartLocal::Fresh { selection, .. } => Some(selection.scope.clone()),
@@ -452,12 +557,13 @@ impl History<'_> {
                         let start = selection.resolve(scope.clone(), owner, profiles, None)?;
                         let token = Uuid::new_v4();
                         let id = store.insert_custom(&start, project_id, title, token)?;
+                        self.0.local_acp_history_changed();
                         (start, Run::new(self.0, id, scope, token))
                     }
                     super::StartLocal::Resume { id } => Self::resume_claim(self.0, store, owner, scope, id, profiles)?,
                 };
                 let (id, scope, token) = (run.id.clone(), run.scope.clone(), run.token);
-                match start_process(&start, run) {
+                match start_process(&start, run, store) {
                     Ok(process) => Ok(process),
                     Err(error) => {
                         store.end_custom_run(&scope, &id, token, RunEnd::FailedStart)?;
@@ -478,7 +584,7 @@ impl History<'_> {
         self.end_run(run, RunEnd::ProcessExited)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn finish_with_events(
         &self,
         run: &Run,
@@ -509,12 +615,17 @@ impl History<'_> {
                 .or_default()
                 .push((run.id.clone(), run.token));
         }
+        if result.is_ok() {
+            self.0.local_acp_history_changed();
+        }
         result
     }
 
     fn end_run(&self, run: &Run, end: RunEnd) -> Result<()> {
         // An exit callback holds the original claim. It can only release that run's token.
         run.check_workbench(self.0)?;
-        self.0.store().end_custom_run(&run.scope, run.id(), run.token, end)
+        self.0.store().end_custom_run(&run.scope, run.id(), run.token, end)?;
+        self.0.local_acp_history_changed();
+        Ok(())
     }
 }

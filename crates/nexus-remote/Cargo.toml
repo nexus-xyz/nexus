@@ -12,6 +12,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 # The wire types (`api::{Request, Reply, HostInfo, PROTOCOL}`) and `process::async_command` (no console on Windows).
 nexus-workbench = { path = "../nexus-workbench" }
 # Pinned to the desktop app's versions.
@@ -37,6 +38,7 @@ nexus-desktop-updates = { path = "../nexus-desktop-updates" }
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints.rust]

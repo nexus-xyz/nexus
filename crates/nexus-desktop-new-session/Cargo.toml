@@ -14,7 +14,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 # Pull requests and their links (`review_pick.rs`), agents, models and project defaults (`form.rs`).
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # The model panel's rows (`code_picker`) and the agents' permission modes (`form.rs`).
@@ -24,6 +24,8 @@ nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 # The remembered picks per organization and the setup line (`paths`), model choices (`model`).
 nexus-desktop-services = { path = "../nexus-desktop-services" }
+# Sections and their picker rows, and the row text size (`section_chip.rs`).
+nexus-desktop-sidebar = { path = "../nexus-desktop-sidebar" }
 # The digit badge's colours (`form.rs`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # Where this organization's settings live (`form.rs`).
@@ -34,4 +36,4 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]
 # GPUI's test platform for the usage donut's drawing test (`chips.rs`).
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }

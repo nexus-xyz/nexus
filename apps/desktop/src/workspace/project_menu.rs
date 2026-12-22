@@ -518,6 +518,11 @@ impl Workspace {
             return;
         };
         let cloud = row.opens == Opens::Cloud;
+        // With a server picked in Runs on, a project with nowhere to open is set up on that server.
+        let server = match super::run_place::place(self, cx) {
+            nexus_desktop_new_session::place::RunPlace::Server { id, .. } if row.opens == Opens::SetUp => Some(id),
+            _ => None,
+        };
         match row.opens {
             Opens::Copy { project, .. } => {
                 self.leave_plain();
@@ -526,7 +531,7 @@ impl Workspace {
             Opens::Cloud | Opens::SetUp => {
                 let project = self.gateway_view(cx).and_then(|view| view.in_project(None, Some(id)));
                 if let Some(project) = project {
-                    self.open_in_gateway_project(project, cloud, window, cx);
+                    self.open_in_gateway_project_on(project, cloud, server.as_deref(), window, cx);
                 }
             }
         }
@@ -625,8 +630,11 @@ impl Workspace {
         let name_field = self.render_new_project_field(true, palette);
         // Only the list scrolls: the search, New project and the hints stay put, and the list shrinks when the
         // menu has less room. The box itself (`menu_box`) does not scroll.
+        // Cloud was picked and the project can't run there: why, above the search (`cloud_check.rs`).
+        let reason = self.cloud_ui.menu_reason.clone().filter(|_| self.cloud_ui.on && !plain);
         self.launch_box("launch-project-menu", MENU_WIDTH, palette, cx)
             .overflow_hidden()
+            .children(reason.map(|reason| cloud_reason(reason, palette)))
             .child(self.render_project_search(palette, cx))
             .when(rows.searching && !self.is_local(), |menu| {
                 menu.child(self.render_scope_chips(&rows, palette, cx))
@@ -955,6 +963,32 @@ impl Workspace {
         let pick = row.pick.clone();
         element.on_click(cx.listener(move |this, _, window, cx| this.pick_project(pick.clone(), window, cx)))
     }
+}
+
+/// Why the menu opened when Cloud was picked: the project can't run there as it is. The alert, then the words, over a
+/// rule; as the greyed Cloud row's note reads in Runs on.
+fn cloud_reason(reason: SharedString, palette: Palette) -> impl IntoElement {
+    h_flex()
+        .debug_selector(|| "launch-project-cloud-reason".into())
+        .flex_none()
+        .items_start()
+        .gap(px(8.))
+        .px(px(10.))
+        .pt(px(6.))
+        .pb(px(10.))
+        .mb(px(4.))
+        .border_b_1()
+        .border_color(palette.border)
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(palette.muted)
+        .child(
+            div()
+                .flex_none()
+                .pt(px(1.5))
+                .child(Icon::new(Lucide::CircleAlert).size(px(14.)).text_color(palette.warning)),
+        )
+        .child(div().flex_1().min_w(px(0.)).child(reason))
 }
 
 /// A section's title, with its count on the right.

@@ -76,7 +76,9 @@
 //!   `$FAKE_CLAUDE_DIR` the sub-agent ends (a `stop_task` on it ends it as stopped); once `bgagent-turn` does, the agent
 //!   answers it in a turn of its own, as Claude Code 2.1.292 does (`nested-agents`). With `FAKE_CLAUDE_OWN_TURN_MS`,
 //!   that turn works that long before it ends, and an interrupt ends it then as interrupted.
-//! - `deaf`: with `slow`, the turn ignores an interrupt, as an agent that does not answer one in time.
+//! - `stubborn`: with `slow`, the turn ignores an interrupt, as an agent that does not answer one in time.
+//!   Not `deaf`, as it was: the ids Nexus writes into a message are hex, and one of them can spell that
+//!   (tests/stand_in_words.rs).
 //!   With `hold-after-eof`, it also keeps working after stdin closes.
 //! - `orchestrate`: as a lead given the app's `nexus_app` server (its `--mcp-config` and `NEXUS_APP_MCP_TOKEN`), calls
 //!   it over HTTP within the turn: `initialize`, `tools/list`, `start_session` (a `claude` child; `orchestrate codex 2`
@@ -633,6 +635,11 @@ fn main() {
                 if text == "removecommands" {
                     out(
                         json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":[],"claude_code_version":version}),
+                    );
+                }
+                if text == "mcpcommands" {
+                    out(
+                        json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":["compact","mcp__fixture__summarize"],"claude_code_version":version}),
                     );
                 }
                 if text == "reinitialize" {
@@ -1275,7 +1282,7 @@ fn main() {
                         match rx.recv_timeout(Duration::from_millis(50)) {
                             Ok(answer)
                                 if answer.pointer("/request/subtype").and_then(Value::as_str) == Some("interrupt")
-                                    && !text.contains("deaf") =>
+                                    && !text.contains("stubborn") =>
                             {
                                 let id = answer.get("request_id").cloned().unwrap_or(Value::Null);
                                 out(

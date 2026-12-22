@@ -6,6 +6,9 @@
 //!   ([`Target::Local`]): install the built `nexus-host` (the `NEXUS_HOST_BINARY` path), start it detached, read the
 //!   token, reach it through `nexus-host proxy`, reconnect, and "Update now" (stop, database copied aside, start).
 
+// The relay runs over a Unix socket, and the bootstrap scripts run under `sh`.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -33,6 +36,8 @@ enum Heard {
 struct Channel(mpsc::UnboundedSender<Heard>);
 
 impl Sink for Channel {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, push: &Pushed) {
         let _ = self.0.send(Heard::Push(push.clone()));
     }
@@ -698,7 +703,9 @@ async fn the_bootstrap_installs_starts_reaches_and_updates_the_host() {
 }
 
 /// An app whose own version is not published (Nexus GPUI from main): the host already running on the machine serves,
-/// not the newest installed one, and it is never silently replaced, so the connection is made once.
+/// not the newest installed one, and it is never silently replaced, so the connection is made once. Linux only: the
+/// install step refuses any other system ("the Nexus host runs on Linux for now").
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unpublished_version_connects_to_the_running_host_and_keeps_it() {
     use nexus_remote::install::Fetch;
@@ -818,7 +825,7 @@ async fn a_host_of_another_protocol_needs_an_update() {
     let socket = root.join("old.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap_or_else(|e| panic!("{e}"));
     let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    tokio::spawn({
+    nexus_task::spawn({
         let accepted = accepted.clone();
         async move {
             while let Ok((stream, _)) = listener.accept().await {

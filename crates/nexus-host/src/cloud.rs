@@ -8,6 +8,12 @@
 //! `nextRunAt` is when the machine's next scheduled run is due: Gateway wakes a sleeping machine for it, and the host's
 //! once-a-minute tick starts the run (nexus-workbench `schedules`). An older Gateway ignores the field.
 //!
+//! The body also has `heldUntil` (a keep-awake hold's end) and `running`: at most 50 items of what keeps the machine
+//! awake, each `{ "kind", "label", "counted", "why" }` (nexus-workbench `machine_awake::running`). Gateway answers
+//! the machine's view, with the person's keep-awake settings as `keepAwake` (nexus-workbench `machine_awake::cloud`).
+//! The host saves them and applies them from the next heartbeat. An older Gateway's answer has none: every kind of
+//! work counts, with no limit, and the machine's own answer wait applies.
+//!
 //! On a person's own server there is no `cloud.json`, and the host sends nothing.
 //!
 //! The machine's own setup. When Gateway made the machine for a session on a GitHub repository, for a
@@ -289,6 +295,7 @@ fn rfc3339(ms: Option<i64>) -> Value {
 
 /// The heartbeat's body.
 pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
+    let running = nexus_workbench::machine_awake::running::reported(&beat.running);
     json!({
         "busy": beat.busy,
         "agentIdleSince": rfc3339(beat.agent_idle_since),
@@ -296,7 +303,20 @@ pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
         "oomKills": oom_kills,
         "nextRunAt": rfc3339(beat.next_run_at),
         "heldUntil": rfc3339(beat.held_until),
+        "running": running,
     })
+}
+
+/// Whether Gateway refused a heartbeat for its `running`: a 400 whose code or message names it (`invalid_running`).
+fn refuses_running(error: &nexus_client::Error) -> bool {
+    match error {
+        nexus_client::Error::Core(error) => {
+            error.status == 400
+                && (error.code.as_deref().is_some_and(|code| code.contains("running"))
+                    || error.message.contains("running"))
+        }
+        nexus_client::Error::Transport(_) => false,
+    }
 }
 
 /// Where the heartbeat reads from.
@@ -334,13 +354,29 @@ pub async fn beat(server: &Server, sources: &Sources) {
         &gateway,
         Some(credentials.token.clone()),
     ));
-    let body = body(&beat, oom_kills(&sources.memory_events, &sources.vmstat));
+    let mut body = body(&beat, oom_kills(&sources.memory_events, &sources.vmstat));
     // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/activity`).
-    if let Err(error) = client
-        .post(&format!("/v1/cloud/machines/{}/activity", file.machine_id), body)
-        .await
+    let mut answer = client
+        .post(
+            &format!("/v1/cloud/machines/{}/activity", file.machine_id),
+            body.clone(),
+        )
+        .await;
+    // Gateway refuses the whole heartbeat for a `running` it cannot read: the machine would then count as silent and
+    // sleep. The same heartbeat goes again at once without it.
+    if answer.as_ref().err().is_some_and(refuses_running)
+        && let Some(fields) = body.as_object_mut()
     {
-        eprintln!("nexus-host: heartbeat: {error}");
+        eprintln!("nexus-host: heartbeat: Gateway refused `running`; sent again without it");
+        fields.remove("running");
+        answer = client
+            .post(&format!("/v1/cloud/machines/{}/activity", file.machine_id), body)
+            .await;
+    }
+    match answer {
+        // The answer carries the person's keep-awake settings; an older Gateway's has none.
+        Ok(answer) => server.apply_heartbeat_answer(&answer),
+        Err(error) => eprintln!("nexus-host: heartbeat: {error}"),
     }
 }
 
@@ -410,7 +446,7 @@ pub async fn begin_setup(
     if file.check.is_some()
         && let Some(secrets) = report_secrets
     {
-        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
+        nexus_task::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 
@@ -620,6 +656,7 @@ mod tests {
             interacted_at: None,
             next_run_at: None,
             held_until: None,
+            running: Vec::new(),
         };
         assert_eq!(
             body(&beat, 2),
@@ -630,6 +667,7 @@ mod tests {
                 "oomKills": 2,
                 "nextRunAt": null,
                 "heldUntil": null,
+                "running": [],
             })
         );
         let scheduled = Heartbeat {
@@ -639,6 +677,60 @@ mod tests {
         };
         assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
         assert_eq!(body(&scheduled, 0)["heldUntil"], "2023-11-14T23:13:20.000Z");
+    }
+
+    /// Only Gateway's 400 that names `running` sends the heartbeat again without it.
+    #[test]
+    fn only_a_refused_running_sends_the_heartbeat_again() {
+        let refused = |status: u16, code: Option<&str>, message: &str| {
+            nexus_client::Error::from(nexus_client::CoreError {
+                status,
+                message: message.into(),
+                code: code.map(str::to_owned),
+                interval: None,
+                details: None,
+            })
+        };
+        assert!(refuses_running(&refused(400, Some("invalid_running"), "Bad request")));
+        assert!(refuses_running(&refused(400, None, "running[3].kind is not a kind")));
+        assert!(!refuses_running(&refused(
+            400,
+            Some("invalid_body"),
+            "busy must be a boolean"
+        )));
+        assert!(!refuses_running(&refused(500, Some("invalid_running"), "running")));
+        assert!(!refuses_running(&nexus_client::Error::from(
+            nexus_client::Transport::Timeout
+        )));
+    }
+
+    #[test]
+    fn running_reports_kind_label_and_why_only() {
+        use nexus_workbench::machine_awake::running::{Kind, Running, Why};
+        let item = |label: &str, counted: bool| Running {
+            kind: Kind::Command,
+            label: label.into(),
+            counted,
+            why: (!counted).then_some(Why::Off),
+            since: Some(1),
+            session: "s1".into(),
+            turn: false,
+        };
+        let beat = Heartbeat {
+            busy: true,
+            agent_idle_since: None,
+            interacted_at: None,
+            next_run_at: None,
+            held_until: None,
+            running: vec![item("npm run dev", false), item("pnpm e2e", true)],
+        };
+        assert_eq!(
+            body(&beat, 0)["running"],
+            json!([
+                { "kind": "command", "label": "pnpm e2e", "counted": true, "why": null },
+                { "kind": "command", "label": "npm run dev", "counted": false, "why": "off" },
+            ])
+        );
     }
 
     #[test]

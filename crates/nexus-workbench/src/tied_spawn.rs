@@ -7,7 +7,7 @@
 //! ends with this process ([`crate::run_job`]). On macOS [`spawn_tied`] is [`crate::process::spawn`]: the launch sweep
 //! ([`crate::run_mark::end_orphaned_runs`]) ends what a killed host left.
 //!
-//! Plan probes are not tied: they must outlive an app that quits ([`crate::process::retire`]).
+//! Plan probes can outlive an app that quits while they save a renewed sign-in.
 
 use tokio::process::Child;
 
@@ -16,23 +16,36 @@ use crate::process::Spawn;
 /// [`crate::process::spawn`] for an agent that ends with this process.
 pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
-    return linux::on_spawner(spec);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let child = crate::process::spawn(spec)?;
-        // Windows: the agent joins a job that ends its tree with a stop, or with this process ([`crate::run_job`]).
-        if let Some(pid) = child.id() {
-            crate::run_job::hold(pid);
-        }
-        Ok(child)
-    }
+    return linux::spawn_tied(spec);
+    #[cfg(windows)]
+    return crate::process::start_in_job(spec, crate::process::prepare(spec)?);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    crate::process::spawn(spec)
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn spawn_protected(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
-    linux::fork_tied(spec, command)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "agent spawner unavailable"))?
+pub(crate) fn spawn_protected<T: Send + 'static>(
+    spec: &Spawn,
+    command: std::process::Command,
+    start: impl FnOnce(&Spawn, std::process::Command) -> T + Send + 'static,
+) -> Option<T> {
+    linux::fork_tied(spec, command, start)
 }
+
+/// Start the prepared command directly. macOS has no parent-death signal.
+/// The run mark lets the startup sweep end orphaned peers.
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_protected<T>(
+    spec: &Spawn,
+    command: std::process::Command,
+    start: impl FnOnce(&Spawn, std::process::Command) -> T,
+) -> Option<T> {
+    Some(start(spec, command))
+}
+
+/// Bubblewrap's parent is the thread that launches it. Use the same permanent spawner for its PTY.
+#[cfg(target_os = "linux")]
+pub(crate) use linux::on_spawner as on_agent_spawner;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -46,18 +59,28 @@ mod linux {
     type Job = Box<dyn FnOnce() + Send>;
 
     /// Forks `spec` on the spawner thread, inside the caller's tokio runtime, which reaps the child.
-    pub(super) fn on_spawner(spec: &Spawn) -> std::io::Result<Child> {
-        fork_tied(spec, prepare(spec)?).unwrap_or_else(|| crate::process::spawn(spec))
+    pub(super) fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
+        fork_tied(spec, prepare(spec)?, start).unwrap_or_else(|| crate::process::spawn(spec))
     }
 
-    pub(super) fn fork_tied(spec: &Spawn, mut command: std::process::Command) -> Option<std::io::Result<Child>> {
+    pub(super) fn fork_tied<T: Send + 'static>(
+        spec: &Spawn,
+        mut command: std::process::Command,
+        start: impl FnOnce(&Spawn, std::process::Command) -> T + Send + 'static,
+    ) -> Option<T> {
         nexus_process_tree::term_on_parent_death(&mut command);
         let runtime = tokio::runtime::Handle::try_current().ok();
         let owned = spec.clone();
+        on_spawner(move || {
+            let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
+            start(&owned, command)
+        })
+    }
+
+    pub(crate) fn on_spawner<T: Send + 'static>(start: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let (answer, answered) = channel();
         let job: Job = Box::new(move || {
-            let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
-            let _ = answer.send(start(&owned, command));
+            let _ = answer.send(start());
         });
         let sent = spawner().lock().ok().is_some_and(|jobs| jobs.send(job).is_ok());
         sent.then(|| answered.recv().ok()).flatten()

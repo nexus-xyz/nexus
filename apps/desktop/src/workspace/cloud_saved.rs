@@ -6,6 +6,7 @@
 //! and the messages as the composer's drafts are kept (`drafts/storage.rs`), attachments included. The scope is the
 //! drafts' own: one Gateway, organization and sign-in. Nothing is kept while local caching is off.
 
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -295,7 +296,7 @@ impl SavedStarts {
     /// Writes what changed, off the window's thread. A start that is over leaves the disk before this returns.
     pub fn sync(workspace: &mut Workspace) {
         for save in SavedStarts::changes(workspace, false) {
-            crate::code_run::runtime().spawn_blocking(move || save.write());
+            crate::code_run::runtime().spawn_blocking_boxed(move || save.write());
         }
     }
 
@@ -369,7 +370,7 @@ impl SavedStarts {
     }
 
     /// The folder of start `request`: its start removes it once the session is made, with or without this window.
-    pub fn folder(&self, request: &str) -> Option<Arc<Folder>> {
+    pub(super) fn folder(&self, request: &str) -> Option<Arc<Folder>> {
         self.kept.get(request).map(|kept| kept.folder.clone())
     }
 
@@ -380,7 +381,7 @@ impl SavedStarts {
     }
 
     /// The account leaves: its starts stay on disk as they are now, and stop here until it comes back.
-    pub fn leave(&mut self, starts: &CloudStarts) {
+    pub(super) fn leave(&mut self, starts: &CloudStarts) {
         for kept in self.kept.values() {
             if let Some(task) = &kept.task {
                 task.abort();

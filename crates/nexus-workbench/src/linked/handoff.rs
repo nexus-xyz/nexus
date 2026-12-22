@@ -53,7 +53,9 @@ impl Workbench {
     /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
     /// unknown or ambiguous model (`unknown_model`).
     pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
-        if hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+        if hand_off.agent == SessionAgent::Nexus
+            || hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty())
+        {
             self.check_handoff(caller_id, &hand_off, &self.trees())?;
         }
         if let Some(model) = self
@@ -95,7 +97,7 @@ impl Workbench {
         let old = caller_id.to_string();
         let native_id = record.native_id;
         let prompt = hand_off.prompt.trim().to_string();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let _account_lock = account_lock;
             let start = async {
                 this.finish_archived_run(&old).await?;
@@ -148,6 +150,7 @@ impl Workbench {
         if c.archived {
             return refuse(OrchCode::BadInput, "This session is already archived.");
         }
+        self.allow_nexus(&caller, hand_off.agent)?;
         self.subsession_agent_allowed(hand_off.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
@@ -238,7 +241,6 @@ impl Workbench {
                 listed_at: Some(now),
                 archived: false,
                 pinned: c.pinned,
-                pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -264,7 +266,8 @@ impl Workbench {
                     title: c.title.clone(),
                     agent: c.agent,
                 }),
-                // Its place: the same project, parent, depth and orchestration, the name and the worktree.
+                // Its place: the same project, parent, depth and orchestration, the name and the worktree. Its pull
+                // requests and the ones it created come too, so it owns them; the archived session keeps its copy.
                 ..c.clone()
             },
             native_id: uuid::Uuid::new_v4().to_string(),
@@ -339,6 +342,7 @@ impl Workbench {
                         "That session is not in the organization Nexus is signed in to.",
                     );
                 }
+                self.allow_nexus(&caller, child.summary.agent)?;
                 child.summary.id
             }
         };
@@ -355,7 +359,7 @@ impl Workbench {
         )?;
         if id == caller_id && running {
             let this = self.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.finish_archived_run(&id).await {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }

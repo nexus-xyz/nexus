@@ -58,24 +58,20 @@ fn a_message_to_a_starting_machine_waits_in_the_queue(cx: &mut TestAppContext) {
     let (workspace, cx) = starting_machine(cx);
     workspace.update(cx, |workspace, cx| {
         // Before, only a sleeping machine was marked: a starting one showed the message nowhere.
-        workspace.sending_to_cloud("cs_1", cx);
+        let text = "Pick this up after the restart".to_string();
+        workspace.sending("cs_1", "m_1".into(), text, None, Place::Queue, cx);
         assert!(
             workspace.cloud_delivering("cs_1"),
             "the session shows its message on its way"
         );
-        workspace.cloud_ui.outgoing.sent(
-            "cs_1",
-            "m_1".into(),
-            "Pick this up after the restart".into(),
-            None,
-            Place::Queue,
-        );
-        cx.notify();
     });
     assert!(drawn(cx, "on-queue-outgoing-0"), "the message waits in the queue");
-    workspace.update(cx, |workspace, cx| {
-        workspace.cloud_ui.outgoing.answered("cs_1", "m_1");
-        cx.notify();
+    let taken = crate::code_run::CodeEvent::Sent {
+        thread_id: "cs_1".into(),
+        message_id: "m_1".into(),
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_code_events(vec![taken], window, cx)
     });
     assert!(
         !drawn(cx, "on-queue-outgoing-0"),
@@ -90,30 +86,24 @@ fn the_message_that_starts_the_turn_shows_in_the_transcript_with_one_check(cx: &
     let (workspace, cx) = starting_machine(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     workspace.update(cx, |workspace, cx| {
-        workspace.sending_to_cloud("cs_1", cx);
-        let place = workspace.cloud_ui.outgoing.place_for("cs_1", workspace.code_running());
+        let place = workspace
+            .cloud_ui
+            .sessions
+            .outgoing()
+            .place_for("cs_1", workspace.code_running());
         assert_eq!(place, Place::Transcript, "nothing runs and nothing is ahead of it");
-        workspace.cloud_ui.outgoing.sent(
-            "cs_1",
-            "m_1".into(),
-            "Find why the login test fails".into(),
-            Some(-1),
-            place,
-        );
-        cx.notify();
+        let text = "Find why the login test fails".to_string();
+        workspace.sending("cs_1", "m_1".into(), text, Some(-1), place, cx);
     });
     assert!(drawn(cx, "outgoing-message-0"), "in the transcript");
     assert!(drawn(cx, "waiting-receipt"), "with its one check");
     assert!(!drawn(cx, "on-queue-outgoing-0"), "not in the queue");
 
     workspace.update(cx, |workspace, cx| {
-        let place = workspace.cloud_ui.outgoing.place_for("cs_1", false);
+        let place = workspace.cloud_ui.sessions.outgoing().place_for("cs_1", false);
         assert_eq!(place, Place::Queue, "the first is still on its way");
-        workspace
-            .cloud_ui
-            .outgoing
-            .sent("cs_1", "m_2".into(), "Then add a test for it".into(), Some(-1), place);
-        cx.notify();
+        let text = "Then add a test for it".to_string();
+        workspace.sending("cs_1", "m_2".into(), text, Some(-1), place, cx);
     });
     assert!(drawn(cx, "outgoing-message-0"));
     assert!(drawn(cx, "on-queue-outgoing-0"), "the second waits on the composer");
@@ -252,7 +242,7 @@ fn messages_behind_one_on_its_way_wait_here_and_can_be_rewritten(cx: &mut TestAp
         "only the first left this computer"
     );
     let ids: Vec<u64> = workspace.read_with(cx, |workspace, _| {
-        let held = workspace.cloud_ui.outgoing.held(SESSION).expect("the others wait here");
+        let held = workspace.cloud_ui.held.held(SESSION).expect("the others wait here");
         held.texts().into_iter().map(|(id, _)| id).collect()
     });
     let held_row: &'static str = Box::leak(format!("on-queue-held-{}", ids[0]).into_boxed_str());
@@ -306,7 +296,7 @@ fn leaving_the_session_while_a_held_message_is_rewritten_lets_the_queue_go(cx: &
     type_and_send(&workspace, "And update the docs", cx);
     wait_sent(&calls, 1, cx);
     let id = workspace.read_with(cx, |workspace, _| {
-        let held = workspace.cloud_ui.outgoing.held(SESSION).expect("the others wait here");
+        let held = workspace.cloud_ui.held.held(SESSION).expect("the others wait here");
         held.texts()[0].0
     });
     workspace.update_in(cx, |workspace, window, cx| {
@@ -332,6 +322,78 @@ fn leaving_the_session_while_a_held_message_is_rewritten_lets_the_queue_go(cx: &
         sent_texts(&calls).last().map(String::as_str),
         Some("And update the docs")
     );
+}
+
+/// The design's "Not sent" board: a message the machine refuses stays in the transcript with why, instead of jumping
+/// back into the composer. Try again sends it again; Edit puts it back in the composer.
+#[gpui_kit::test]
+fn a_refused_message_stays_in_the_transcript_with_try_again_and_edit(cx: &mut TestAppContext) {
+    const SESSION: &str = "cs_refused";
+    let (workspace, cx) = starting_machine_for(cx, SESSION);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let (calls, unanswered) = record_calls(&workspace, SESSION, cx);
+    type_and_send(&workspace, "Find why the login test fails", cx);
+    wait_sent(&calls, 1, cx);
+    // The machine refuses each send waiting for its answer, by the id it carries.
+    let refuse = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let answers: Vec<(String, Answer)> = unanswered.lock().unwrap().drain(..).collect();
+        assert!(!answers.is_empty(), "a send waits for its answer");
+        for (message_id, answer) in answers {
+            let _ = answer.send(Err(format!("No session {SESSION}.")));
+            listed(workspace, SESSION, cx);
+            workspace.update_in(cx, |workspace, window, cx| {
+                let event = crate::code_run::CodeEvent::Unsent {
+                    thread_id: SESSION.into(),
+                    message_id: Some(message_id),
+                    text: "Find why the login test fails".into(),
+                    attachments: Default::default(),
+                    error: format!("No session {SESSION}."),
+                };
+                workspace.on_code_events(vec![event], window, cx)
+            });
+        }
+        cx.run_until_parked();
+        listed(workspace, SESSION, cx);
+    };
+    refuse(&workspace, cx);
+    assert!(drawn(cx, "refused-message-0"), "it stays in the transcript");
+    assert!(drawn(cx, "refused-line-0"), "with Not sent and why");
+    assert!(!drawn(cx, "outgoing-message-0"), "no longer on its way");
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.composer.text.read(cx).value().as_ref(),
+            "",
+            "not in the composer"
+        );
+    });
+
+    workspace.update(cx, |workspace, cx| workspace.retry_refused(0, cx));
+    wait_sent(&calls, 2, cx);
+    assert!(!drawn(cx, "refused-message-0"));
+    assert!(drawn(cx, "outgoing-message-0"), "on its way again");
+    let ids: Vec<String> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(command, _)| command == "wb_send")
+        .filter_map(|(_, args)| args["messageId"].as_str().map(String::from))
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1], "a new send, with a new id");
+    assert_eq!(
+        sent_texts(&calls),
+        ["Find why the login test fails", "Find why the login test fails"]
+    );
+
+    refuse(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.edit_refused(0, window, cx));
+    assert!(!drawn(cx, "refused-message-0"));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.composer.text.read(cx).value().as_ref(),
+            "Find why the login test fails"
+        );
+    });
 }
 
 #[gpui_kit::test]

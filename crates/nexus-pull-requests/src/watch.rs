@@ -51,7 +51,7 @@ use nexus_desktop_core::notify::Notifier;
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::Workbench;
 use nexus_workbench::event::{ThreadSummary, Worktree};
-use nexus_workbench::source_host::Host;
+use nexus_workbench::source_host::{Host, HostOfRepo};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -1205,7 +1205,9 @@ async fn tell(
     } else {
         message(status)
     };
-    let woke = match text.filter(|_| wakes(&auto, news)) {
+    // An archived or settled session hears no news: only the person, or an agent that brings it back first, starts it
+    // (`nexus_workbench::snooze`). The person is still told.
+    let woke = match text.filter(|_| wakes(&auto, news) && !session.dormant()) {
         Some(text) => match shell.queue(&session.id, &text).await {
             Ok(()) => true,
             Err(error) => {
@@ -1759,6 +1761,7 @@ mod tests {
             removed: false,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
@@ -1865,6 +1868,7 @@ mod tests {
             removed: false,
             pull_request: Some(pull(43, "OPEN", vec![]).url),
             pull_requests: vec![pull(41, "OPEN", vec![]).url, pull(43, "OPEN", vec![]).url],
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
@@ -1961,6 +1965,7 @@ mod tests {
             removed: false,
             pull_request: None,
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };
@@ -1987,6 +1992,7 @@ mod tests {
             removed: false,
             pull_request: Some("https://github.com/example/repo/pull/9".into()),
             pull_requests: Vec::new(),
+            created_pull_requests: Vec::new(),
             review: None,
             changes: None,
         };

@@ -109,7 +109,7 @@ impl Machine {
         let state = Arc::new(Mutex::new(State::default()));
         let mut events = devtools.events();
         let followed = state.clone();
-        let watcher = tokio::spawn(async move {
+        let watcher = nexus_task::spawn(async move {
             loop {
                 match events.recv().await {
                     Ok(event) => follow(&mut lock(&followed), &event),
@@ -150,6 +150,13 @@ impl Machine {
         {
             let _ = process.kill().await;
         }
+    }
+
+    /// The active tab's address, or the first tab's when none is active. None with no tab.
+    pub(crate) fn active_url(&self) -> Option<String> {
+        let state = lock(&self.state);
+        let active = state.active.as_deref().and_then(|id| state.find(id));
+        active.or(state.tabs.first()).map(|tab| tab.url.clone())
     }
 
     /// The tabs, for `browser_tabs`, in the app's shape.

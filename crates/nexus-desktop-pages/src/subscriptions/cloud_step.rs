@@ -99,8 +99,8 @@ impl Ops {
         Ops {
             available: Rc::new(move || cloud().is_some()),
             start: Rc::new(|account| {
-                let program =
-                    super::find(SessionAgent::Claude).ok_or("Claude Code is not installed on this computer.")?;
+                let program = super::find(SessionAgent::Claude)
+                    .ok_or_else(|| crate::setup::agent::not_installed(SessionAgent::Claude))?;
                 let mut env = super::plan_env(SessionAgent::Claude);
                 if let Some(dir) = account_dir(account.as_deref())? {
                     env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
@@ -272,6 +272,10 @@ impl StartApproval {
         cx.notify();
         match event {
             Event::Link(link) => self.approving.link = Some(link),
+            Event::OpenBrowser(link) => {
+                crate::external_link::open_in_browser(&link, cx).detach();
+                self.approving.link = Some(link);
+            }
             Event::Ended(end) => {
                 self.approving.handle = None;
                 self.approving.step = Step::Failed(failure(&end));
@@ -388,6 +392,10 @@ impl Plans {
         };
         match event {
             Event::Link(link) => approving.link = Some(link),
+            Event::OpenBrowser(link) => {
+                crate::external_link::open_in_browser(&link, cx).detach();
+                approving.link = Some(link);
+            }
             Event::Ended(end) => {
                 approving.handle = None;
                 if end != End::Cancelled {

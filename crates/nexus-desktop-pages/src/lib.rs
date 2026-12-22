@@ -68,6 +68,7 @@ pub mod bots;
 /// A Code session's pull request page: not a page of Nexus UI, so it has no [`PageId`].
 pub mod pull_request;
 pub mod schedule_editor;
+mod trigger_sheet;
 
 mod agents;
 pub use agents::{CLAUDE_ROUTING, CODEX_ROUTING};
@@ -96,6 +97,8 @@ mod import_setup_install_view;
 mod import_setup_view;
 pub(crate) mod instructions;
 mod keep_awake;
+mod keep_awake_cloud;
+mod keep_awake_cloud_now;
 pub mod local_providers;
 mod local_sessions;
 mod mcp;
@@ -103,12 +106,14 @@ mod members;
 pub mod members_presence;
 mod outside_access;
 mod overview;
+pub mod plan_rows;
 mod policy;
 mod privacy;
 mod project_editor;
 pub use nexus_desktop_sessions::project_host;
 /// Settings › Providers, whose rows a setup line opens (`anchor`, `key_added`).
 pub mod providers;
+mod referral_program;
 mod referrals;
 mod repositories;
 mod row;
@@ -131,8 +136,7 @@ pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCH
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
-#[cfg_attr(test, allow(unused_imports))] // The workspace's new-device card calls them outside tests.
-pub use devices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
+pub use keep_awake::show_cloud_tab;
 
 /// A page of Nexus UI that the app can show (`nexus-desktop-models`).
 pub use crate::models::page_id::PageId;
@@ -188,6 +192,9 @@ pub struct DeviceCtx {
     pub code: Rc<dyn Fn(&App) -> CodeAccess>,
     /// The Overview first step opens Code with the current sign-in.
     pub new_code_session: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Runs a setup line's fix in this window with no account, so Install works signed out (`agents/computer_setup.rs`).
+    /// A signed-in page uses [`Ctx::fixer`].
+    pub device_fixer: Option<crate::setup::Fixer>,
 }
 
 /// A page that uses the signed-in account.
@@ -462,7 +469,7 @@ impl PageExt for PageId {
                 |_, _, cx| Some(cloud::build_locked(cx)),
             ),
             Self::DesktopApp => Device(|_, ctx, window, cx| desktop_app::build(ctx, window, cx)),
-            Self::KeepAwake => Device(|_, ctx, window, cx| keep_awake::build(ctx, window, cx)),
+            Self::KeepAwake => Mixed(|_, device, account, window, cx| keep_awake::build(device, account, window, cx)),
             Self::LocalSessions => Device(|_, ctx, window, cx| local_sessions::build(ctx, window, cx)),
             Self::SharedMemory => Device(|_, ctx, _, cx| shared_memory::build(ctx, cx)),
             Self::Privacy => Mixed(|_, ctx, account, window, cx| privacy::build(ctx, account, window, cx)),

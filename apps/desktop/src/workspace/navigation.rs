@@ -172,6 +172,10 @@ impl Workspace {
     /// between two pages or two Settings sections keeps what the caller just built. The kept Assistant page learns
     /// whether the person looks at it (`assistant.rs`).
     pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
+        let left = match &self.view {
+            View::Code(view) => Some((view.id.clone(), view.last_seq)),
+            _ => None,
+        };
         // A rewrite of a message held behind one on its way ends with its view, and its hold lets the queue go. The
         // machine may have answered meanwhile, so no event is coming: the next held message goes now
         // (`outgoing.rs`).
@@ -189,13 +193,18 @@ impl Workspace {
             }
             _ => None,
         };
+        // Menus and popovers retain Board. Only actual navigation leaves the conversation.
+        self.org_scope.board_active = false;
         self.view = next;
+        crate::windows::acp_review::route_changed(cx);
         if let Some(session) = held {
             self.flush_held_outgoing(&session, cx);
         }
-        // A voice call ends with its view: New session's, or its session's (`session_voice.rs`).
+        // A session's voice call goes on in another view; New session's and the chat's end with theirs
+        // (`session_voice.rs`).
         let open = super::session_voice::place_of(&self.view);
-        self.code_state.voice.end_unless(open.as_ref(), cx);
+        let left = left.as_ref().map(|(id, seq)| (id.as_str(), *seq));
+        self.code_state.voice.view_changed(open.as_ref(), left, cx);
         // Leaving New session forgets the section its "+" named: a session started later goes to its project.
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;
@@ -530,7 +539,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open `place` as a visit would: back and forward, and the launch's last place.
+    /// Open `place` as a visit would: back and forward.
     pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
             return;

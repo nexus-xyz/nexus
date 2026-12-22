@@ -39,7 +39,6 @@ use crate::palette::Palette;
 mod approver;
 mod gateway_trust;
 mod gateway_view;
-mod notices;
 mod org_key;
 mod remote_computers;
 mod remote_consent;
@@ -48,7 +47,6 @@ mod sign_in;
 mod trust_pin;
 mod view;
 use gateway_trust::{DeviceTrust, Parts, read_device_trust};
-pub use notices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
 pub use sign_in::register_this_computer;
 pub(super) use view::build_locked;
 
@@ -1068,8 +1066,28 @@ impl DevicesPage {
             self.load_control(cx);
             return;
         };
+        self.save_control(commands.set_code_control(enabled), cx);
+    }
+
+    /// Turns on or off whether phones on this network reach the computer straight (`wb_same_network_set`).
+    fn set_same_network(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.control_busy {
+            return;
+        }
+        let Some(commands) = (self.ctx.code)(cx).projects else {
+            self.load_control(cx);
+            return;
+        };
+        self.save_control(commands.set_same_network(on), cx);
+    }
+
+    /// Saves a change to Phone control, and shows the settings it answers with.
+    fn save_control(
+        &mut self,
+        request: nexus_desktop_sessions::code_run::Answer<nexus_workbench::session_sync::control::Settings>,
+        cx: &mut Context<Self>,
+    ) {
         self.control_busy = true;
-        let request = commands.set_code_control(enabled);
         cx.spawn(async move |this, cx| {
             let answer = request
                 .await

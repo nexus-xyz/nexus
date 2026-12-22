@@ -70,6 +70,17 @@ Every trusted device and recovery key gets a copy of every epoch, so a device pa
 A recovery key (a passkey or a recovery code) has no signing key: it receives copies and approves nothing.
 Bind encryption to the UUIDv7 thread identifier, key epoch, and zero-based event number, as ADR I1 specifies.
 
+## Organizations that are not end-to-end
+
+In an organization that is not end-to-end, the session server holds the person's sessions.
+Gateway says so in `GET /v1/computers/consent` (`endToEnd: false`), and by opening the `serve` socket.
+The engine then seals only a team session: team sharing is on here, and Gateway does not keep the thread private.
+Every other thread uploads usage only (`NeverLeaves`), so Gateway still counts it against budgets.
+Gateway refuses sealed content and key copies for such a thread (409 `sealed_sync_off`).
+Sealed rows staged before the change are staged again as usage only.
+No key moves: no backfill, no key wave, no forwarding, and an approval carries no key.
+An organization that Gateway has not named yet keeps sealed sync, as an end-to-end one does.
+
 ## Keys at approval
 
 A device that approves another one sends keys in the approval itself (`POST /v1/devices/{id}/approve`'s `keys`), as the
@@ -158,7 +169,11 @@ Headless hosts can call `run_session_sync_until_shutdown` with the same adapter.
 
 ## Phone control
 
-The phone sends signed, encrypted commands (Send, Stop, Approve) to this computer's inbox through Gateway.
+The phone sends signed, encrypted commands (Send, Stop, Approve) over the device link (`LINK.md`).
+When no link opens, it queues a command that waits in this computer's inbox through Gateway.
+The link host drains that inbox at start, on wake and on each host connection, never on a timer.
+The drain publishes the thread leases that are due first: Gateway lists a command, and lets this computer claim it,
+only while the lease is on.
 `control_loop.rs` claims each command, reserves it, runs it or rejects it, and finishes it.
 The runner judges expiry by Gateway's clock: `gateway/control.rs` keeps the offset from `serverTime` in the control answers.
 Lease expiry, presence expiry and command expiry use it, so a computer whose clock is off still looks online.
@@ -204,8 +219,8 @@ code, whether it can control this computer now, and when it was last used here (
 
 Who controls this computer is local. When a verified command passes its checks, just before it runs, the runner keeps
 its sender and the time: the device's last use (`code_control_devices`, the 64 most recent per account) and the
-thread's last sender (`code_control_thread_senders`, one row per thread, dropped after 30 days). A request to the
-computer (`computer/worker.rs`) that passes its checks counts as the device's use too, and a session it starts names
+thread's last sender (`code_control_thread_senders`, one row per thread, dropped after 30 days). A link request to the
+computer (`computer/link_request.rs`) that passes its checks counts as the device's use too, and a session it starts names
 its sender. A rejected or refused command counts for nothing, and no content is kept. `controlled_from(thread)`
 (`wb_control_recent`) gives the thread's sender for 10 minutes, with its name from the last verified directory read
 (`Backend::device_name`): the desktop's session bar says "Controlled from iPhone · 2 min ago". Each store keeps its own
@@ -237,20 +252,19 @@ Session sync and Phone control need a person's sign-in: an API key's sign-in can
 Phone control of a CLI run follows the trust the CLI follows (`cli_control_in`).
 Under approvals and under Gateway's trust alike, it is off until the person runs `nexus devices control on`.
 The CLI keeps that switch in its own store, as the desktop keeps its own.
-Each run takes only its own thread's commands from the device inbox, through `control_loop.rs`.
-The desktop's runner uses the same run-once loop for every thread.
-A run leases its thread only while its agent can apply a command, and ends the lease when it exits.
-While its lease is on, a run follows Gateway's live command stream (`GET /v1/computers/stream`), as the desktop does.
-A command queued for this computer wakes the run at once.
-The stream wakes every run on the computer, and each run still reads only its own thread's commands.
-The run's 2 s pass stays as the fallback when the stream is down or Gateway has none.
-Events a run logs wake the upload loop at once.
-Its last lease is disabled, and it lapses about a second later by Gateway's clock, which the lease answers tell.
+A run takes its commands over the device link (`run_thread_link`).
+Its drain takes only its own thread's commands from the thread's inbox, through `control_loop.rs`.
+The drain publishes the thread's lease first.
+When the run stops, it ends that lease. A run stops when its agent exits, also after Ctrl+C or SIGTERM.
+The last lease is disabled and lapses about a second later by Gateway's clock (`end_control`).
 So the phone reads the ended session as offline at once, not as Remote control turned off.
-A disabled lease that lasted would read as off, though the session ended.
-Gateway keeps one lease for each computer, so the end also reads offline on another run on the same computer until that run renews its lease.
-That takes at most 15 seconds.
-`nexus claude` ends its lease as soon as Claude Code exits; `nexus codex` ends it when the run finishes.
+A run that crashes sends no end: its lease lapses on its own 45 seconds after the drain published it.
+Gateway keeps one lease for each computer, so only the computer's last live run ends it.
+A run that stops while another run lives leaves the lease on, and that run's session still reads online.
+Each live run locks its own file in the CLI's link folder (`leasing/`), and the system unlocks it if the run dies.
+A run that published a lease leaves `leasing/leased`, so the last run ends the lease even if it published none itself.
+The desktop's drain uses the same run-once loop for every thread.
+Events a run logs wake the upload loop at once.
 `nexus codex` runs Codex's TUI as a client of a CLI-owned `codex app-server` on a private Unix socket.
 The CLI's own client of that server starts, steers and interrupts turns, and answers approvals.
 Codex sends each approval to both clients, and the first answer wins.
@@ -288,6 +302,9 @@ Under Gateway's trust any of the person's trusted devices may control the servic
 When the desktop app's own computer is awake with Remote control on, the service's host says `Host::serves_computer`
 false: it publishes one presence that says phone control is off, then none, and takes no request.
 `nexus devices serve --install` writes a per-user launchd agent on macOS or a systemd `--user` unit on Linux.
+On a computer with no desktop app store, the person's yes to Remote control writes and starts the same unit, with a
+marker in the service's folder (`devices_serve/opt_in.rs`). A no, `nexus devices control off` and `nexus auth logout`
+stop and remove a unit that has the marker. `--install` drops the marker, so the unit stays the person's.
 
 ## One archive on every device
 

@@ -12,6 +12,7 @@ pub mod grant;
 pub mod handed_subsessions;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
+pub mod bot_memory;
 pub mod bots;
 mod inbox_tools;
 pub mod keep_awake;
@@ -140,10 +141,11 @@ pub enum AppToolAccess {
     /// stay, under the agent's own permission check.
     NoTerminal,
     ReportOnly,
+    MemoryOnly,
 }
 
 impl AppToolAccess {
-    fn restrict(self, tools: Toolsets) -> Toolsets {
+    pub(crate) fn restrict(self, tools: Toolsets) -> Toolsets {
         match self {
             Self::Full => tools,
             Self::NoTerminal => Toolsets {
@@ -152,6 +154,10 @@ impl AppToolAccess {
             },
             Self::ReportOnly => Toolsets {
                 report: tools.report,
+                ..Toolsets::default()
+            },
+            Self::MemoryOnly => Toolsets {
+                memory: tools.memory,
                 ..Toolsets::default()
             },
         }
@@ -201,8 +207,14 @@ pub(crate) fn definitions(
     if toolsets.bots {
         listed.extend(bots::definitions());
     }
+    if toolsets.bot_memory {
+        listed.extend(bot_memory::definitions());
+    }
     if toolsets.awake {
         listed.push(keep_awake::definition());
+    }
+    if toolsets.memory {
+        listed.extend(nexus_agent_memory::tools::definitions());
     }
     listed
 }
@@ -215,7 +227,7 @@ pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) 
 }
 
 fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: &Grant, port: u16) -> Option<Value> {
-    let url = format!("http://127.0.0.1:{port}/mcp/{}", grant.agent_id);
+    let url = server_url(port, &grant.agent_id);
     let timeout = TOOL_TIMEOUT.as_secs();
     let entry = match tools {
         AppTools::ClaudeOptions {
@@ -252,6 +264,10 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             }
             if grant.toolsets.bots {
                 allowed.extend(allowed_bot_tools());
+            }
+            // Pre-allowed: Gateway holds each call to the run's own bot, and a read-only run to reads.
+            if grant.toolsets.bot_memory {
+                allowed.extend(bot_memory::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
             // Pre-allowed: a hold is bounded, the person sees it, and they end it.
             if grant.toolsets.awake {
@@ -295,12 +311,7 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             None
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
-        AppTools::AcpHttp(_) => Some(json!({
-            "type": "http",
-            "name": SERVER,
-            "url": url,
-            "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
-        })),
+        AppTools::AcpHttp(_) => Some(acp_http_server(grant, port)),
         AppTools::NotOffered => return None,
     };
     if entry.is_none() {
@@ -317,6 +328,19 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
         spawn.env.insert(name.into(), with_loopback(value.as_deref()));
     }
     entry
+}
+
+fn server_url(port: u16, agent_id: &str) -> String {
+    format!("http://127.0.0.1:{port}/mcp/{agent_id}")
+}
+
+pub(crate) fn acp_http_server(grant: &Grant, port: u16) -> Value {
+    json!({
+        "type": "http",
+        "name": SERVER,
+        "url": server_url(port, &grant.agent_id),
+        "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
+    })
 }
 
 /// `MCP_TOOL_TIMEOUT` for a Claude run: the inherited value when it is longer than [`TOOL_TIMEOUT`], else that.
@@ -430,11 +454,14 @@ impl Workbench {
             FEATURE.to_string(),
             crate::commands::FEATURE.to_string(),
             crate::connection::FEATURE.to_string(),
+            crate::code_skills::FEATURE.to_string(),
+            crate::code_skills::MCP_FEATURE.to_string(),
             CONTROLS_FEATURE.to_string(),
             crate::session_choice::FEATURE.to_string(),
             crate::session_choice::PLACE_FEATURE.to_string(),
             crate::clone::FEATURE.to_string(),
             crate::dirs::FEATURE.to_string(),
+            crate::folder_setup::FEATURE.to_string(),
             crate::diff_source::FEATURE.to_string(),
             crate::project_files::FEATURE.to_string(),
             crate::output_files::FEATURE.to_string(),
@@ -498,7 +525,11 @@ impl Workbench {
         let toolsets = access.restrict(Toolsets {
             crew: self.crew_enabled(summary),
             report: summary.parent_thread_id.is_some(),
-            terminal: self.config().terminal,
+            terminal: self.config().terminal
+                && crate::agent_sandbox::shared_terminal_available(
+                    std::env::consts::OS,
+                    self.sandbox_policy(&summary.id, summary.agent),
+                ),
             app: if !summary.orchestration || !grants_app_actions(&tools) {
                 AppActions::None
             } else if summary.parent_thread_id.is_none() {
@@ -512,9 +543,17 @@ impl Workbench {
             bots: grants_app_actions(&tools) && self.bots_on().await,
             // Every agent on a cloud machine: the machine is the session's own.
             awake: self.machine_awake().is_some(),
+            // Every agent on a cloud machine, when Gateway serves bot memory: Gateway admits only a bot's run.
+            bot_memory: bot_memory::offered(self.machine_awake().is_some(), self.inner.host.bots_gateway()).await,
             ..Toolsets::default()
         });
-        if !toolsets.crew && !toolsets.report && !toolsets.terminal && !toolsets.app_actions() && !toolsets.bots {
+        if !toolsets.crew
+            && !toolsets.report
+            && !toolsets.terminal
+            && !toolsets.app_actions()
+            && !toolsets.bots
+            && !toolsets.bot_memory
+        {
             return;
         }
         let notice = |text: String| {
@@ -531,7 +570,7 @@ impl Workbench {
         ) {
             // The walk up the folders reads files, which may be slow (a network mount): off the async workers.
             let cwd = spawn.cwd.clone();
-            let named = tokio::task::spawn_blocking(move || folder_names_server(&cwd))
+            let named = nexus_task::spawn_blocking(move || folder_names_server(&cwd))
                 .await
                 .unwrap_or(true);
             if named {
@@ -540,7 +579,8 @@ impl Workbench {
             }
         }
         if let AppTools::AcpHttp(profile) = tools {
-            let probe = match (profile.prepare)(self.inner.host.as_ref(), spawn).await {
+            let Some(prepare) = profile.prepare else { return };
+            let probe = match prepare(self.inner.host.as_ref(), spawn).await {
                 Ok(probe) => probe,
                 Err(text) => {
                     notice(text);
@@ -710,6 +750,69 @@ mod tests {
         assert_eq!(names, bots::NAMES);
         let off = definitions(Toolsets::default(), false, crate::linked::SubsessionAgents::all());
         assert!(off.is_empty());
+    }
+
+    /// From the launch's choice to what the agent sees: a cloud machine with bot memory served lists the five tools,
+    /// pre-allows them for Claude Code and dispatches them; one without, or a local machine, gets none of it.
+    #[tokio::test]
+    async fn bot_memory_reaches_an_agent_only_on_a_cloud_machine_that_gateway_serves() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (cloud, features, wanted) in [
+            (true, json!({"bots": true, "botMemory": true}), true),
+            (true, json!({"bots": true}), false),
+            (false, json!({"bots": true, "botMemory": true}), false),
+        ] {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let url = format!("http://{}", listener.local_addr().expect("addr"));
+            let (count, me) = (
+                asked.clone(),
+                json!({"tenant": {"id": "ten_1"}, "features": features}).to_string(),
+            );
+            let server = nexus_task::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{me}",
+                        me.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            });
+            let gateway = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+            let on = bot_memory::offered(cloud, Some(gateway)).await;
+            assert_eq!(on, wanted, "cloud {cloud}, {features}");
+            if !cloud {
+                assert_eq!(asked.load(Ordering::SeqCst), 0, "a local machine never asks Gateway");
+            }
+            let mut grant = grant();
+            grant.toolsets = Toolsets {
+                bot_memory: on,
+                ..Toolsets::default()
+            };
+            let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+            let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
+            assert_eq!(names, if on { bot_memory::NAMES.to_vec() } else { Vec::new() });
+            let mut claude = spawn(&["-p"], &[]);
+            inject(&mut claude, SessionAgent::Claude, &grant, 1);
+            let allowed = claude
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--allowedTools="))
+                .unwrap_or_default();
+            for name in bot_memory::NAMES {
+                assert_eq!(
+                    allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}")),
+                    on,
+                    "{name}"
+                );
+            }
+            server.abort();
+        }
+        assert!(!bot_memory::offered(true, None).await, "signed out: none");
     }
 
     #[test]
@@ -991,6 +1094,10 @@ pub fn switch_shown(offered: bool, at_depth_limit: bool) -> bool {
 }
 
 #[cfg(test)]
+#[path = "bot_memory_dispatch_tests.rs"]
+mod bot_memory_dispatch_tests;
+
+#[cfg(test)]
 mod switch_tests {
     #[test]
     fn the_switch_requires_host_support_and_room_in_the_tree() {
@@ -1006,11 +1113,33 @@ mod terminal_routing_tests {
     use super::*;
     use std::{collections::HashMap, path::PathBuf};
     #[test]
+    fn a_windows_sandbox_launch_omits_shared_terminal_instructions() {
+        let terminal =
+            crate::agent_sandbox::shared_terminal_available("windows", crate::agent_sandbox::Policy::Desktop);
+        let channel = crate::harness::Instructions::All { file: true };
+        let prompt = crate::startup_memory::inline_prompt(channel, None, None, terminal)
+            .expect("explicit instructions even without extra project text");
+        assert!(!prompt.contains(crate::driver::TERMINAL_GUIDANCE));
+        assert!(prompt.contains(crate::driver::SESSIONS_GUIDANCE));
+    }
+
+    #[test]
     fn native_command_tools_are_removed_only_when_the_shared_tools_are_attached() {
-        for terminal in [false, true] {
+        use crate::agent_sandbox::{Policy, shared_terminal_available};
+        for (platform, policy, terminal) in [
+            ("windows", Policy::Desktop, false),
+            ("windows", Policy::Exempt, true),
+            ("linux", Policy::Desktop, true),
+            ("macos", Policy::Desktop, true),
+        ] {
+            assert_eq!(shared_terminal_available(platform, policy), terminal);
             let mut grant = Grant::new();
             grant.toolsets.crew = true;
-            grant.toolsets.terminal = terminal;
+            grant.toolsets.terminal = shared_terminal_available(platform, policy);
+            let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+            assert_eq!(listed.iter().any(|tool| tool["name"] == "terminal_run"), terminal);
+            let prompt = crate::driver::instructions_with_terminal(terminal);
+            assert_eq!(prompt.contains(crate::driver::TERMINAL_GUIDANCE), terminal);
             let mut claude = Spawn {
                 program: "claude".into(),
                 args: vec!["-p".into()],

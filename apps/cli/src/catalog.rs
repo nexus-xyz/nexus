@@ -916,7 +916,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
             ),
             (
                 "analytics [--by team]",
-                "Usage by team, person, model, provider, key, product or day (--depth, --under, --from, --to)",
+                "Usage by team, person, model, provider, key, product or day (--depth, --under, --from, --to); also coding-agents, cloud, artifacts, adoption",
             ),
             (
                 "budget set|show org|team/<slug> …",
@@ -1338,6 +1338,11 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "devices reset --name",
         "This computer's name when it claims the reset (default: nexus CLI on <hostname>)",
     ),
+    ("devices recover --code", "The one-time device reset code"),
+    (
+        "devices recover --name",
+        "This computer's name (default: nexus CLI on <hostname>)",
+    ),
     (
         "devices serve --install",
         "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
@@ -1507,11 +1512,18 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "billing after-the-fact --dry-run",
         "Say what would change, and change nothing",
     ),
-    ("analytics --from", "From this day (YYYY-MM-DD)"),
+    (
+        "analytics --from",
+        "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web",
+    ),
     ("analytics --team", "Only this team's usage"),
     (
+        "analytics --depth",
+        "With --by team: roll teams up to this level (default 1, the top teams, as on the web); all for each team's own spend",
+    ),
+    (
         "analytics --person",
-        "With --csv or --jsonl: only this person's usage (a user id)",
+        "me for only your own usage; with --csv or --jsonl, any person (a user id)",
     ),
     (
         "analytics --model",
@@ -1540,6 +1552,22 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     (
         "analytics --cursor",
         "With --csv or --jsonl: continue a file the row limit stopped, from its manifest's nextCursor",
+    ),
+    (
+        "analytics cloud --csv",
+        "Write the Cloud file as CSV. Find its manifest in the audit log",
+    ),
+    (
+        "analytics cloud --jsonl",
+        "Write the Cloud file as JSON Lines. Its last line is the manifest",
+    ),
+    (
+        "analytics artifacts --csv",
+        "Write the authors file as CSV. Find its manifest in the audit log",
+    ),
+    (
+        "analytics artifacts --jsonl",
+        "Write the authors file as JSON Lines. Its last line is the manifest",
     ),
     (
         "spend --from",
@@ -1905,6 +1933,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions --archived", "Archived sessions too"),
     ("sessions --limit", "At most this many sessions (1 to 200, default 50)"),
+    (
+        "sessions --pr",
+        "Only the sessions that hold this pull request (its link or owner/repo#N), its owner first",
+    ),
     ("sessions --turns", "How many of the latest turns (1 to 20, default 3)"),
     ("sessions --timeout", "Wait up to this many seconds (default 1800)"),
     ("sessions --model", "The model; default: the project's"),
@@ -1930,6 +1962,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "The session's unique name, which Claude Code's ListAgents and SendMessage reach it by",
     ),
     ("sessions name --clear", "Remove the session's name"),
+    (
+        "sessions send --key",
+        "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text",
+    ),
     (
         "sessions start --cloud",
         "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop",
@@ -2493,17 +2529,55 @@ pub fn command_catalog(version: &str) -> Value {
                 ],
             )
         }),
-        command(lit(
-            "analytics",
-            "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N] [--under T] [--person P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
-            "Usage by team, person, model, provider, key, product or day, with a daily series",
-            &[
-                "nexus analytics --by team --days 7",
-                "nexus analytics --by model --json",
-                "nexus analytics --csv --days 30 > usage.csv",
-                "nexus analytics --jsonl --team web --out usage.jsonl",
-            ],
-        )),
+        command(Literal {
+            after: vec![(
+                "subcommands",
+                subcommands(merge_rows(
+                    "analytics",
+                    &[
+                        (
+                            "coding-agents [--days N] [--from D] [--to D]",
+                            "Coding agent sessions, outcomes, pull requests and own-plan usage",
+                        ),
+                        (
+                            "cloud [--days N] [--from D] [--to D]",
+                            "Show cloud spend, sessions started and machine hours. The file has one row per day and user ID",
+                        ),
+                        (
+                            "cloud (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+                            "Export cloud sessions and machine and plan time by day and user ID",
+                        ),
+                        (
+                            "artifacts [--days N] [--from D] [--to D]",
+                            "Show artifact shares and their reach outside the organization. The file lists every author by user ID",
+                        ),
+                        (
+                            "artifacts (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+                            "Export every author by user ID, with their rank and share count",
+                        ),
+                        (
+                            "adoption [--days N] [--from D] [--to D]",
+                            "Active engineers per day, by product",
+                        ),
+                    ],
+                )),
+            )],
+            ..lit(
+                "analytics",
+                "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
+                "Show daily usage by team, person, model, provider, key, product or day. Use a subcommand to read another Usage tab.",
+                &[
+                    "nexus analytics --by team --days 7",
+                    "nexus analytics coding-agents --days 30",
+                    "nexus analytics adoption --from 2026-12-01 --json",
+                    "nexus analytics --by model --json",
+                    "nexus analytics --csv --days 30 > usage.csv",
+                    "nexus analytics --jsonl --team web --out usage.jsonl",
+                    "nexus analytics cloud --jsonl --out cloud.jsonl",
+                    "nexus analytics artifacts --csv --out authors.csv",
+                ],
+            )
+        }),
         command(lit(
             "budget",
             "nexus budget set org|team/<slug> <amount>/<day|week|month> [--mode hard_stop] [--warn-at 80] [--dry-run]",

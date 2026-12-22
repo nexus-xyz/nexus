@@ -93,6 +93,7 @@ export const SETTINGS: SettingsPart[] = [
       { label: "API keys", icon: "keys", href: "/keys", words: ["keys", "tokens"] },
       hub("connections", "Connections", "connector", "Computers and integrations", [
         { label: "Computers", icon: "agents", href: "/computers", about: "Connect a computer to follow and control its coding sessions.", words: ["pair", "qr", "scan", "desktop", "devices", "phone control"] },
+        { label: "Recover device access", icon: "keys", href: "/recover-device", about: "Use a one-time reset code on this device.", words: ["lost device", "reset"] },
         { label: "Integrations", icon: "connector", href: "/integrations", about: "Your connected accounts, tools and MCP servers.", words: ["connectors", "mcp", "accounts"] },
       ]),
       {
@@ -132,6 +133,8 @@ export const SETTINGS: SettingsPart[] = [
       ]),
       { label: "Billing", icon: "billing", href: "/billing", words: ["plan", "payment", "card", "invoice", "credits"], needs: ["org.billing"] },
       { label: "Repositories", icon: "repositories", href: "/repositories", words: ["github", "code"] },
+      // Project memory, behind its build switch: `settings.tsx` hides the row when it is off.
+      { label: "Projects", icon: "data", href: "/projects", words: ["memory", "notes", "project memory"] },
       { label: "Skills", icon: "skill", href: "/skills" },
       { label: "Audit log", icon: "audit", href: "/audit", words: ["log", "events", "changes"] },
     ],

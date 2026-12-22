@@ -36,6 +36,7 @@
 //! `idle` means the machine has no setup of its own: no `cloud.json` setup (the feature is off, or the person's GitHub
 //! access was not proven), an older host, or Gateway withdrew the grant. The apps then clone as before.
 
+use nexus_task::SpawnBoxed;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -506,7 +507,7 @@ impl Setup {
             return;
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(source.clone_done());
+            runtime.spawn_boxed(source.clone_done());
         }
     }
 
@@ -976,6 +977,11 @@ fn run_with(
             }
         }
     };
+    // The clones' history arrives once the setup gave them back to the host's user, when this goes.
+    let _history = clone::HistoryAfterSetup::new(
+        std::iter::once(dest.clone()).chain(setup.sibling_folders()).collect(),
+        path,
+    );
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
     let (script, name) = script_to_run(setup.script());
@@ -1379,6 +1385,54 @@ mod tests {
             Some(Start::Clone)
         );
         assert!(!copy.exists(), "the copy cut off in its refresh is removed");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clones_history_waits_until_run_with_has_run_the_setup() {
+        let home = dir("history-after-setup");
+        let copy = home.join("web");
+        std::fs::create_dir_all(copy.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        let setup = Setup::default();
+        setup
+            .claim(
+                "acme/web",
+                home.join(".nexus/host/setup.json"),
+                Arc::new(NoToken),
+                &home,
+            )
+            .unwrap_or_else(|| panic!("nothing to run"));
+        let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
+        let path = std::env::var("PATH").unwrap_or_default();
+        let taken = copy.clone();
+        // As the clone does: its history waits.
+        let warm = |_: &clone::Source, chosen: &dyn Fn(&Path), _: &dyn Fn(Progress)| {
+            chosen(&taken);
+            clone::deepen_in_background(taken.clone(), path.clone(), false, Some(auth.clone()));
+            Some(taken.clone())
+        };
+        let agents = |dest: &Path, _: &[PathBuf], _: &str| {
+            assert!(clone::history_waits(dest), "no fetch while the setup runs");
+            Ok(())
+        };
+        run_with(
+            &setup,
+            "acme/web",
+            &[],
+            Start::Clone,
+            &home,
+            &path,
+            Some(&auth),
+            &|_| false,
+            &Steps {
+                warm: &warm,
+                fetch: &clone::clone_with,
+                agents: &agents,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!clone::history_waits(&copy), "the fetch is released once the setup ran");
         let _ = std::fs::remove_dir_all(&home);
     }
 

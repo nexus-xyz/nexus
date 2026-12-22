@@ -94,8 +94,8 @@ impl Workspace {
         self.load_diff_comments(cx);
         match &self.runner {
             Some(runner) => {
-                runner.set_scope(scope.as_str());
-                self.set_mcp_setup_target(runner, scope.as_str(), cx);
+                crate::windows::acp_review::set_runner_scope(runner, scope.as_str(), cx);
+                self.set_session_setup_target(runner, scope.as_str(), cx);
             }
 
             None => self.try_run_code(window, cx),
@@ -159,7 +159,7 @@ impl Workspace {
             self.read_agents_here(cx);
             return;
         };
-        self.set_mcp_setup_target(&runner, &scope, cx);
+        self.set_session_setup_target(&runner, &scope, cx);
         self.runner = Some(runner);
         self._take_over = None;
         // This computer's sessions can be asked who controlled them now (`controlled_from.rs`), and a tool request
@@ -173,15 +173,29 @@ impl Workspace {
         read_only::took_over(window, cx);
     }
 
-    pub(super) fn set_mcp_setup_target(&self, runner: &CodeRunner, scope: &str, cx: &App) {
+    pub(super) fn set_session_setup_target(&self, runner: &Rc<CodeRunner>, scope: &str, cx: &mut App) {
         let target = self
             .account_gateway()
             .zip(self.org_scope.account(cx))
-            .and_then(|(gateway, account)| {
-                let matches_scope = scope == format!("{}|{}", gateway.url(), account.org);
-                (matches_scope && !account.org_name.is_empty()).then(|| (gateway, account.org_name.clone()))
-            });
-        runner.set_mcp_setup_target(scope, target);
+            .filter(|(gateway, account)| scope == format!("{}|{}", gateway.url(), account.org));
+        let Some((gateway, account)) = target else {
+            runner.set_mcp_setup_target(scope, None);
+            return;
+        };
+        let accepted = self.gateway_account_authority.as_ref().and_then(|execution| {
+            crate::windows::acp_review::canonical_account(gateway.url(), execution, cx)
+                .map(|canonical| (execution, canonical))
+        });
+        // The composer and ACP review share the same app backend.
+        let mcp_account = accepted.as_ref().map_or(&gateway, |(_, canonical)| canonical);
+        let mcp_target = (!account.org_name.is_empty()).then(|| (mcp_account.clone(), account.org_name.clone()));
+        runner.set_mcp_setup_target(scope, mcp_target);
+        if !self.panel
+            && let Some((execution, canonical)) = accepted
+        {
+            let account = account.clone();
+            crate::windows::acp_review::account_read(runner, scope, &account, execution, canonical, cx);
+        }
     }
 
     /// Another window started the runner (`windows.rs`): this one runs the sessions too, no longer read-only.
@@ -190,7 +204,7 @@ impl Workspace {
             return;
         }
         if let Some(scope) = &self.code_scope {
-            runner.set_scope(scope);
+            crate::windows::acp_review::set_runner_scope(&runner, scope, cx);
         }
         self.owner = self.owner.tried(Ok(()), std::time::Instant::now());
         self.runner = Some(runner);
@@ -209,6 +223,8 @@ impl Workspace {
         // The new session form asked for this before the runner was here (`open_new_code_form`).
         self.refresh_auto_route(cx);
         self.update_code_blocker();
+        // Links found while read-only, such as Import's, reach the store now.
+        self.link_project_folders(cx);
         cx.notify();
     }
 
@@ -337,11 +353,49 @@ impl Workspace {
         self.held_send_check(cx);
         self.refresh_code_overview(cx);
         self.read_code_transcript(cx);
+        // The open side chat reads its own store too, rather than waiting for its two-second read.
+        if let Some(chat) = self.open_side_chat() {
+            chat.read(cx).store_changed();
+        }
         super::session_result_body::discard_revoked(self, cx);
+        // A session's voice call away from its view reads its session itself (`session_voice_away.rs`).
+        super::session_voice::away::refresh(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
         }
         self.sync_working();
+    }
+
+    /// A message to `session` on a server or cloud machine: on a cloud machine, behind a message on its way, it stays
+    /// here, where it can still be rewritten, and goes once nothing is ahead of it (`outgoing.rs`). Files in pieces go
+    /// at once, as does any message to a server, which answers at once. Returns the message when it goes now.
+    pub(super) fn hold_behind(
+        &mut self,
+        session: &str,
+        text: String,
+        attachments: crate::attachments::Draft,
+        queued: bool,
+    ) -> Option<(String, crate::attachments::Draft)> {
+        if self.cloud_session_machine(session).is_none()
+            || attachments.sends_in_pieces()
+            || !self.cloud_ui.holds_back(session)
+        {
+            return Some((text, attachments));
+        }
+        let message = crate::cloud::waiting::Message {
+            id: 0,
+            text,
+            attachments,
+            queued,
+            ..Default::default()
+        };
+        match self.cloud_ui.held.hold_back(session, message) {
+            crate::cloud::waiting::Push::Queued => None,
+            // A full queue: this one goes now, behind the others on their way.
+            crate::cloud::waiting::Push::Full(message) | crate::cloud::waiting::Push::Late(message) => {
+                Some((message.text, message.attachments))
+            }
+        }
     }
 
     /// Once nothing is on its way to `session`'s machine, the next message held here behind it goes, on the queue as it
@@ -350,22 +404,22 @@ impl Workspace {
         let Some((runs, route)) = self.routed(session) else {
             return;
         };
-        let Some(message) = self.cloud_ui.outgoing.next_held(session) else {
+        let on_its_way = self.cloud_ui.sessions.outgoing().waiting(session).next().is_some();
+        let Some(message) = self.cloud_ui.held.next(session, on_its_way) else {
             return;
         };
         let after = match &self.view {
             View::Code(view) if view.id == session => crate::outgoing::last_logged(view.loaded, &view.blocks),
             _ => None,
         };
-        self.sending_to_cloud(session, cx);
         // It keeps the id it was given while it waited here, so the answer that names it ends it (`outgoing.rs`).
         let message_id = match message.send_id.as_str() {
             "" => nexus_desktop_sessions::send_once::new_id(),
             id => id.to_string(),
         };
         let place = super::cloud_outgoing::Place::Queue;
-        let outgoing = &mut self.cloud_ui.outgoing;
-        outgoing.sent(session, message_id.clone(), message.text.clone(), after, place);
+        let text = message.text.clone();
+        self.sending(session, message_id.clone(), text, after, place, cx);
         runs.send(&route, message_id, message.text, message.attachments, message.queued);
         cx.notify();
     }
@@ -378,17 +432,42 @@ impl Workspace {
             self.sync_stream(cx);
             return;
         }
+        if events.iter().all(|event| {
+            matches!(
+                event,
+                CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged
+            )
+        }) {
+            self.poll_custom_sidebar(
+                events
+                    .iter()
+                    .any(|event| matches!(event, CodeEvent::LocalAcpHistoryChanged)),
+                cx,
+            );
+            return;
+        }
         for event in events {
             match event {
                 // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
                 CodeEvent::Changed => self.queue_actions_answered(),
-                CodeEvent::Streamed => {}
+                CodeEvent::Streamed | CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {
-                    self.cloud_ui.outgoing.answered(&thread_id, &message_id);
-                    self.cloud_event(crate::session_model::Event::Taken(thread_id.clone()), cx);
+                    let session = thread_id.clone();
+                    self.cloud_event(
+                        crate::session_model::Event::Taken {
+                            session,
+                            id: message_id,
+                        },
+                        cx,
+                    );
                     self.flush_held_outgoing(&thread_id, cx);
+                }
+                // The now line names what the message waits on (`pending_sends.rs`).
+                CodeEvent::SendStep(step) => {
+                    let (session, step) = (step.thread_id, step.step);
+                    self.cloud_event(crate::session_model::Event::Step { session, step }, cx);
                 }
                 CodeEvent::TurnEnded(id) => self.update_followed_share(&id, cx),
                 CodeEvent::AppAction(notice) => self.show_app_action(notice, cx),
@@ -398,6 +477,10 @@ impl Workspace {
                         self.record_first_local_turn();
                     }
                     self.release_pending_first_provider(&draft, cx);
+                    if self.code_form.fast_start.as_ref() == Some(&draft) {
+                        self.code_form.fast_start = None;
+                        self.start_fast(&id);
+                    }
                     if self.code_form.starting.as_ref() == Some(&draft) {
                         self.code_form.starting = None;
                         self.clear_first_provider(cx);
@@ -451,6 +534,7 @@ impl Workspace {
                 CodeEvent::Cloned(cloned) => self.cloned(cloned, window, cx),
                 CodeEvent::Agents(agents) => {
                     self.code_agents = agents;
+                    self.default_to_installed_agent();
                     self.refresh_auto_route(cx);
                 }
                 // Read with the sign-in it names: another organization's answer, landing after a switch, is dropped.
@@ -470,12 +554,20 @@ impl Workspace {
                     attachments,
                     error,
                 } => {
-                    if let Some(message_id) = &message_id {
-                        self.cloud_ui.outgoing.answered(&thread_id, message_id);
+                    // A refusal of a message in the outbox stays in the transcript (`cloud_outgoing.rs`).
+                    let outbox = message_id
+                        .as_deref()
+                        .is_some_and(|id| self.cloud_ui.sessions.outgoing().waits(id));
+                    if let Some(id) = message_id {
+                        let session = thread_id.clone();
+                        self.cloud_event(crate::session_model::Event::Refused { session, id }, cx);
                     }
                     self.code_state.voice.unsent(&thread_id, cx);
-                    self.cloud_event(crate::session_model::Event::Refused(thread_id.clone()), cx);
-                    self.unsent(&thread_id, text, attachments, error, window, cx);
+                    if outbox {
+                        self.cloud_unsent(&thread_id, text, attachments, error, window, cx);
+                    } else {
+                        self.unsent(&thread_id, text, attachments, error, window, cx);
+                    }
                     // Those held behind it go on, as they would have had they gone with it.
                     self.flush_held_outgoing(&thread_id, cx);
                 }

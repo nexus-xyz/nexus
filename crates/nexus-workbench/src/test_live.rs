@@ -30,6 +30,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
         tx,
         exited,
         state: Mutex::new(LiveState {
+            sandbox: None,
             pid: None,
             pending: HashMap::new(),
             terminal_review_due: HashMap::new(),
@@ -54,6 +55,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             unwritten: None,
             usage_written: None,
             streamed: HashMap::new(),
+            raw_streamed: HashMap::new(),
             replies: crate::reply_stream::ReplyFilter::default(),
             reply_timer: false,
             stderr: String::new(),
@@ -104,6 +106,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             transcript: None,
             paused: false,
             wake: None,
+            mcp_calls: crate::mcp_calls::Calls::default(),
         }),
     });
     (live, input)

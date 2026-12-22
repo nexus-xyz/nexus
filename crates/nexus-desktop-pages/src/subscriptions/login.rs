@@ -1,7 +1,7 @@
 //! Nexus runs the agent's own sign-in, so the person does not type a command: `claude auth login --claudeai` and
 //! `codex login` (or `codex login --device-auth`), with the account's folder in the environment. The login opens the
-//! browser itself. Nexus reads what it prints, line by line: the sign-in link, Codex's one-time code, and the last
-//! message it said, for an error. A message that opens a `{` or `[` runs on to the line that closes it. Unknown output is never fatal: the page waits for the login to end, or for the account
+//! browser itself. Nexus reads the sign-in link, Codex's one-time code and the last diagnostic from either pipe.
+//! A JSON error can span lines. Unknown output is never fatal: the page waits for the login to end, or for the account
 //! to read as signed in.
 //!
 //! Checked on 2026-11-17 against Claude Code 2.1.323 and codex-cli 0.169.0, with temporary folders, no terminal and
@@ -11,7 +11,7 @@
 //! A link is offered or opened only when it is https on a vendor's sign-in host ([`vetted`]). A pasted code goes to
 //! the login's stdin once, and Nexus keeps no copy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -23,10 +23,11 @@ use nexus_workbench::plans::PlanUsage;
 use nexus_workbench::process::{self, Spawn};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+mod diagnostic;
+pub(crate) use diagnostic::sentence;
+
 /// How long a sign-in may wait for the person.
 pub const DEADLINE: Duration = Duration::from_secs(15 * 60);
-/// A Codex browser login that fails this soon could not serve its callback: Nexus tries the device code instead.
-const EARLY: Duration = Duration::from_secs(20);
 /// How long to read what a login printed after it ended.
 const DRAIN: Duration = Duration::from_millis(500);
 /// What Codex's device code lasts when its line does not say.
@@ -47,7 +48,7 @@ pub enum Event {
     Link(String),
     /// Codex's one-time code, and when it expires.
     Code { code: String, expires_at: Instant },
-    /// A line that is not the login's usual chatter: the last one explains a failure.
+    /// A short diagnostic from the login.
     Line(String),
     /// The login ended.
     Exited(Exit),
@@ -222,7 +223,7 @@ fn expiry_minutes(lower: &str) -> Option<u64> {
 
 /// The login's usual chatter: none of it explains a failure.
 fn chatter(lower: &str) -> bool {
-    const SAID: [&str; 12] = [
+    const SAID: &[&str] = &[
         "opening browser",
         "if the browser didn't open",
         "paste code here",
@@ -235,6 +236,12 @@ fn chatter(lower: &str) -> bool {
         "warning:",
         "follow these steps",
         "never share this code",
+        "continue only if you started this login",
+        "openai's command-line coding agent",
+        "successfully logged in",
+        "login successful",
+        "reading api key from stdin",
+        "api key saved.",
     ];
     SAID.iter().any(|said| {
         lower
@@ -252,31 +259,32 @@ pub fn port_error(line: &str) -> bool {
         || (lower.contains("port") && (lower.contains("in use") || lower.contains("bind")))
 }
 
-/// How many more `{` and `[` than `}` and `]` the line has.
-fn depth(line: &str) -> i32 {
-    line.chars()
-        .map(|c| match c {
-            '{' | '[' => 1,
-            '}' | ']' => -1,
-            _ => 0,
-        })
-        .sum()
-}
-
 /// The longest a message that spans lines grows, in bytes.
 const MESSAGE_BYTES: usize = 600;
 
 /// Reads a login's output a line at a time. Pure: the time comes in, so a test feeds the transcripts it recorded.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Parser {
     /// After "Enter this one-time code (expires in N minutes)": the code is the next line, and lasts N minutes.
     code_for: Option<u64>,
-    /// A message whose `{` or `[` is still open, and how deep. Codex's "Error logging in: token endpoint returned
-    /// status 400: {" prints the server's JSON over the next lines, so its last line alone is `}`.
-    open: Option<(String, i32)>,
+    /// Codex may print a status followed by a JSON response over several lines.
+    open: Option<String>,
 }
 
 impl Parser {
+    /// Only incomplete JSON keeps the buffer open. Brackets inside a string do not affect it.
+    /// On a syntax error, let the caller read the current line as ordinary login output.
+    fn json(&mut self, message: String) -> Option<Vec<Event>> {
+        match serde_json::from_str(&message) {
+            Ok(value) => Some(diagnostic::reason(&value).map(Event::Line).into_iter().collect()),
+            Err(error) if error.is_eof() && message.len() < MESSAGE_BYTES => {
+                self.open = Some(message);
+                Some(vec![])
+            }
+            Err(_) => None,
+        }
+    }
+
     pub fn feed(&mut self, raw: &str, now: Instant) -> Vec<Event> {
         let clean = strip_ansi(raw);
         // Claude's prompt has no line break, so its next line starts after it.
@@ -288,16 +296,20 @@ impl Parser {
         if line.is_empty() {
             return vec![];
         }
-        // The line belongs to a message still inside its brackets, whatever it says: the message so far goes out at
-        // each line, so a login that stops before the close still leaves it whole.
-        if let Some((mut message, open)) = self.open.take() {
-            message.push(' ');
+        if let Some(mut message) = self.open.take()
+            && message.len() + 1 + line.len() <= MESSAGE_BYTES
+        {
+            // A literal newline invalidates an unterminated string before it can absorb the next line.
+            message.push('\n');
             message.push_str(line);
-            let open = open + depth(line);
-            if open > 0 && message.len() < MESSAGE_BYTES {
-                self.open = Some((message.clone(), open));
+            if let Some(events) = self.json(message) {
+                return events;
             }
-            return vec![Event::Line(message)];
+        }
+        if let Some(start) = line.find(['{', '['])
+            && let Some(events) = self.json(line[start..].into())
+        {
+            return events;
         }
         if let Some(minutes) = self.code_for
             && code_like(line)
@@ -305,27 +317,35 @@ impl Parser {
             self.code_for = None;
             return vec![Event::Code {
                 code: line.into(),
-                expires_at: now + Duration::from_secs(minutes * 60),
+                expires_at: now + Duration::from_secs(minutes.min(CODE_MINUTES) * 60),
             }];
         }
         let lower = line.to_lowercase();
-        if lower.contains("one-time code") {
+        if lower.contains("one-time code") && (lower.contains("enter") || lower.contains("expires in")) {
             self.code_for = Some(expiry_minutes(&lower).unwrap_or(CODE_MINUTES));
             return vec![];
         }
         if let Some(url) = find_url(line) {
+            // An endpoint in a network error is not a page to visit.
+            let prefix = line.split_once(url).map_or("", |(prefix, _)| prefix);
+            let context = prefix.to_ascii_lowercase();
+            if !context.contains("browser")
+                && ["error", "failed", "timed out"]
+                    .iter()
+                    .any(|word| context.contains(word))
+            {
+                return sentence(prefix.trim_end_matches([' ', '(', ':', '"']))
+                    .map(Event::Line)
+                    .into_iter()
+                    .collect();
+            }
             // A link that is not a sign-in host's is dropped, never offered.
             return vetted(url).map(Event::Link).into_iter().collect();
         }
-        // A line with no letter or digit (a lone `}`) explains nothing.
-        if chatter(&lower) || !line.chars().any(char::is_alphanumeric) {
+        if chatter(&lower) {
             return vec![];
         }
-        let open = depth(line);
-        if open > 0 {
-            self.open = Some((line.into(), open));
-        }
-        vec![Event::Line(line.into())]
+        sentence(line).map(Event::Line).into_iter().collect()
     }
 }
 
@@ -340,6 +360,8 @@ pub enum Finish {
     Duplicate(String),
     /// Signed in with no plan to pay with (a Codex API key or a free account): this name.
     NoPlan(String),
+    /// The login ended, but the check that reads it failed (this error): nothing says the account has no plan.
+    Unread(String),
     /// Not signed in yet: keep waiting.
     NotYet,
 }
@@ -374,7 +396,12 @@ pub fn finish(read: &PlanUsage, others: &[PlanUsage], new: bool, ended: bool) ->
         }
         return Finish::Done;
     }
-    if ended { Finish::NoPlan(name()) } else { Finish::NotYet }
+    match (ended, &read.error) {
+        (false, _) => Finish::NotYet,
+        // A check that timed out or got no answer reads as signed out; it is not proof of no plan.
+        (true, Some(error)) => Finish::Unread(error.clone()),
+        (true, None) => Finish::NoPlan(name()),
+    }
 }
 
 // ---------------------------------------------------------------- running it
@@ -465,14 +492,15 @@ enum Attempt {
 }
 
 async fn run(options: Options, mut commands: UnboundedReceiver<Command>, events: UnboundedSender<Event>) {
-    let deadline = tokio::time::Instant::now() + options.deadline;
     let mut mode = if nexus_desktop_agents::ui(options.agent).device_code() {
         options.mode
     } else {
         Mode::Browser
     };
+    let mut queued = VecDeque::new();
     loop {
-        match attempt(&options, mode, deadline, &mut commands, &events).await {
+        let deadline = tokio::time::Instant::now() + options.deadline;
+        match attempt(&options, mode, deadline, &mut commands, &mut queued, &events).await {
             Attempt::Restart => mode = Mode::DeviceCode,
             Attempt::Done(exit) => {
                 let _ = events.unbounded_send(Event::Exited(exit));
@@ -483,10 +511,8 @@ async fn run(options: Options, mut commands: UnboundedReceiver<Command>, events:
 }
 
 /// Kills the login's process group, then reaps it.
-async fn stop(child: &mut tokio::process::Child) {
-    process::kill(child.id());
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+async fn stop(child: &mut nexus_workbench::agent_sandbox::ProbeChild) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.kill()).await;
 }
 
 /// Sends what `line` says. True when Codex's browser login cannot serve its callback.
@@ -507,10 +533,31 @@ async fn drain<R: tokio::io::AsyncBufRead + Unpin>(
     lines: Option<&mut tokio::io::Lines<R>>,
     parser: &mut Parser,
     events: &UnboundedSender<Event>,
-) {
-    let Some(lines) = lines else { return };
-    while let Ok(Ok(Some(line))) = tokio::time::timeout(DRAIN, lines.next_line()).await {
-        read_line(parser, &line, false, events);
+) -> bool {
+    let Some(lines) = lines else { return false };
+    let mut port = false;
+    let deadline = tokio::time::Instant::now() + DRAIN;
+    while let Ok(Ok(Some(line))) = tokio::time::timeout_at(deadline, lines.next_line()).await {
+        port |= read_line(parser, &line, true, events);
+    }
+    port
+}
+
+async fn prepare_while_listening<T>(
+    prepare: impl Future<Output = T>,
+    commands: &mut UnboundedReceiver<Command>,
+    queued: &mut VecDeque<Command>,
+) -> Option<T> {
+    tokio::pin!(prepare);
+    loop {
+        tokio::select! {
+            biased;
+            command = commands.next() => match command {
+                Some(Command::Cancel) | None => return None,
+                Some(other) => queued.push_back(other),
+            },
+            prepared = &mut prepare => return Some(prepared),
+        }
     }
 }
 
@@ -519,40 +566,59 @@ async fn attempt(
     mode: Mode,
     deadline: tokio::time::Instant,
     commands: &mut UnboundedReceiver<Command>,
+    queued: &mut VecDeque<Command>,
     events: &UnboundedSender<Event>,
 ) -> Attempt {
     let spawn = match command(options, mode) {
         Ok(spawn) => spawn,
         Err(error) => return Attempt::Done(Exit::NotStarted(error)),
     };
-    let mut child = match process::spawn(&spawn) {
+    use nexus_workbench::agent_sandbox::{ProbeEnd, prepare_probe, spawn_prepared_probe};
+    let prepared = prepare_probe(
+        &spawn,
+        options.agent,
+        deadline.into_std(),
+        nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+    );
+    let prepared = match prepare_while_listening(prepared, commands, queued).await {
+        Some(Ok(prepared)) => prepared,
+        Some(Err(error)) => return Attempt::Done(Exit::NotStarted(error.to_string())),
+        None => return Attempt::Done(Exit::Cancelled),
+    };
+    let mut child = match spawn_prepared_probe(&prepared, deadline.into_std(), ProbeEnd::Immediate) {
         Ok(child) => child,
         Err(error) => return Attempt::Done(Exit::NotStarted(error.to_string())),
     };
     let _ = events.unbounded_send(Event::Started(mode));
-    let started = Instant::now();
     let fallback = nexus_desktop_agents::ui(options.agent).device_code() && mode == Mode::Browser;
-    let mut stdin = child.stdin.take();
-    let mut out = child.stdout.take().map(|out| BufReader::new(out).lines());
-    let mut err = child.stderr.take().map(|err| BufReader::new(err).lines());
-    let mut parser = Parser::default();
+    let mut stdin = child.take_stdin();
+    let mut out = child.take_stdout().map(|out| BufReader::new(out).lines());
+    let mut err = child.take_stderr().map(|err| BufReader::new(err).lines());
+    // A JSON response on one pipe can overlap a warning on the other.
+    let mut stdout = Parser::default();
+    let mut stderr = Parser::default();
     loop {
         tokio::select! {
             line = async { out.as_mut().expect("guarded").next_line().await }, if out.is_some() => match line {
-                Ok(Some(line)) => if read_line(&mut parser, &line, fallback, events) {
+                Ok(Some(line)) => if read_line(&mut stdout, &line, fallback, events) {
                     stop(&mut child).await;
                     return Attempt::Restart;
                 },
                 _ => out = None,
             },
             line = async { err.as_mut().expect("guarded").next_line().await }, if err.is_some() => match line {
-                Ok(Some(line)) => if read_line(&mut parser, &line, fallback, events) {
+                Ok(Some(line)) => if read_line(&mut stderr, &line, fallback, events) {
                     stop(&mut child).await;
                     return Attempt::Restart;
                 },
                 _ => err = None,
             },
-            command = commands.next() => match command {
+            command = async {
+                match queued.pop_front() {
+                    Some(command) => Some(command),
+                    None => commands.next().await,
+                }
+            } => match command {
                 Some(Command::Code(code)) => {
                     let mut bytes = code.into_bytes();
                     bytes.push(b'\n');
@@ -574,10 +640,11 @@ async fn attempt(
             },
             status = child.wait() => {
                 // What it printed last may still be in the pipes.
-                drain(out.as_mut(), &mut parser, events).await;
-                drain(err.as_mut(), &mut parser, events).await;
+                let out_port = drain(out.as_mut(), &mut stdout, events).await;
+                let err_port = drain(err.as_mut(), &mut stderr, events).await;
                 let code = status.ok().and_then(|status| status.code());
-                if fallback && code != Some(0) && started.elapsed() < EARLY {
+                // A fast OAuth denial or cancellation is not a failed callback bind.
+                if fallback && code != Some(0) && (out_port || err_port) {
                     return Attempt::Restart;
                 }
                 return Attempt::Done(Exit::Status(code));
@@ -592,3 +659,21 @@ async fn attempt(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_preparation_keeps_queued_commands_and_drops_the_pending_start() {
+        let (sender, mut commands) = unbounded();
+        let (release, preparation) = tokio::sync::oneshot::channel::<()>();
+        sender.unbounded_send(Command::DeviceCode).expect("queue device code");
+        sender.unbounded_send(Command::Cancel).expect("cancel sign-in");
+        let mut queued = VecDeque::new();
+        let prepared = prepare_while_listening(preparation, &mut commands, &mut queued).await;
+        assert!(prepared.is_none());
+        assert!(release.send(()).is_err(), "the cancelled preparation was dropped");
+        assert!(matches!(queued.pop_front(), Some(Command::DeviceCode)));
+    }
+}

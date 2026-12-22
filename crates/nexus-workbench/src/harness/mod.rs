@@ -15,14 +15,15 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
-mod acp_http;
+pub(crate) mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod grok;
-mod local_acp;
+pub(crate) mod local_acp;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+#[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
 
@@ -226,9 +227,17 @@ pub struct SessionFeatures {
     pub compact_instructions_refusal: Option<&'static str>,
     pub live_rename: bool,
     pub reads_account: bool,
-    pub discovers_skills: bool,
+    pub skill_probe: Option<SkillProbe>,
+    /// Whether Desktop runs its built-in install and sign-in checks before launch.
+    pub uses_desktop_launch_setup: bool,
+    /// Whether the composer offers a worktree or pull request checkout.
+    pub offers_workspace_choice: bool,
+    /// Whether this harness takes only allow-once or deny without a message.
+    pub uses_simple_approvals: bool,
     /// Whether the composer offers reasoning effort.
     pub effort_selection: bool,
+    /// Whether this agent accepts Persistent when the selected model advertises it.
+    pub persistent_effort: bool,
     /// A cursor can mark an agent-started turn.
     pub cursor_starts_turn: bool,
     /// Its sessions never run on a remote server: only on this computer, in the app or its background service.
@@ -239,6 +248,20 @@ pub struct SessionFeatures {
     /// The driver can take a message mid-turn. Only these agents get `terminal_run`'s `watch` option,
     /// since its exit notice must reach the turn under way.
     pub steers_mid_turn: bool,
+}
+
+impl SessionFeatures {
+    /// Whether the harness accepts a level advertised by a model. An unlisted level is never implied.
+    pub fn accepts_advertised_effort(self, effort: Effort) -> bool {
+        effort != Effort::Persistent || self.persistent_effort
+    }
+}
+
+/// Metadata-only probes that work before the harness opens a conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SkillProbe {
+    Claude,
+    Codex,
 }
 
 /// How a process reports its native command inventory.
@@ -308,6 +331,10 @@ pub trait Harness: Sync {
     fn fault_component(&self) -> &'static str;
     /// A policy id (`openai/gpt-6.1-terra`) as the agent names the model (`gpt-6.1-terra`).
     fn native_model(&self, id: &str) -> String;
+    /// Whether the machine supplies installed model information for this harness.
+    fn reads_model_catalog(&self) -> bool;
+    /// Whether Gateway's model policy can handle choices for this harness.
+    fn uses_gateway_model_policy(&self) -> bool;
     /// Whether the workbench may answer this agent's permission asks, in a mode that runs tools unasked
     /// ([`crate::driver::answers_ask`]). A coding agent maps each mode to its own setting, so an ask that still comes
     /// is the person's.
@@ -367,6 +394,8 @@ pub trait Harness: Sync {
     fn instructions(&self) -> Instructions;
     /// Extra subscription accounts and how they rotate.
     fn accounts(&self) -> Option<AccountFolders>;
+    /// Whether account creation may make a directory, including an empty one for built-in agents without sharing.
+    fn creates_account_dirs(&self) -> bool;
     /// The plan payer name shown in the composer.
     fn plan_payer(&self) -> Option<&'static str>;
     /// The cursor this agent can use to rewind its native conversation.
@@ -380,6 +409,8 @@ pub trait Harness: Sync {
 /// never a higher one.
 pub(crate) fn effort_under(effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
     match (effort, ceiling) {
+        // Persistent requires an explicit choice on a capable model. Never turn it on for a child by default.
+        (None, Some(Effort::Persistent)) => None,
         (Some(effort), Some(ceiling)) => Some(effort.min(ceiling)),
         (None, ceiling) => ceiling,
         (Some(effort), None) => (effort <= Effort::Medium).then_some(effort),
@@ -433,7 +464,8 @@ mod tests {
         for agent in [SessionAgent::Antigravity, SessionAgent::Nexus] {
             let caps = harness(agent).live_capabilities(Some("1.0.0"), Some(&compact));
             assert!(!caps.compact);
-            assert_eq!(caps.commands, None);
+            let expected = (agent == SessionAgent::Antigravity).then(|| compact.clone());
+            assert_eq!(caps.commands, expected);
             assert_eq!(caps.version.as_deref(), Some("1.0.0"));
         }
     }
@@ -493,6 +525,20 @@ mod tests {
                 format!("agent_spawn.{}", agent.as_str()),
                 "{agent:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_codex_accepts_an_advertised_persistent_level() {
+        for agent in SessionAgent::ALL {
+            let features = harness(agent).session_features();
+            assert_eq!(
+                features.accepts_advertised_effort(Effort::Persistent),
+                agent == SessionAgent::Codex,
+                "{agent:?}"
+            );
+            assert!(features.accepts_advertised_effort(Effort::High), "{agent:?}");
+            assert!(!harness(agent).usual_efforts().contains(&Effort::Persistent));
         }
     }
 

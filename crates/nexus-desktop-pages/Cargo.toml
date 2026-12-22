@@ -16,6 +16,7 @@ grok = ["nexus-desktop-sessions/grok", "nexus-workbench/grok", "nexus-desktop-ag
 test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/test-support"]
 
 [dependencies]
+nexus-task = { path = "../nexus-task" }
 nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
 nexus-credentials.workspace = true
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
@@ -27,6 +28,7 @@ nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
+nexus-desktop-new-session = { path = "../nexus-desktop-new-session" }
 nexus-desktop-code-view = { path = "../nexus-desktop-code-view" }
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 nexus-desktop-voice = { path = "../nexus-desktop-voice" }
@@ -41,7 +43,7 @@ nexus-pull-requests = { path = "../nexus-pull-requests" }
 nexus-desktop-updates = { path = "../nexus-desktop-updates", features = ["net"] }
 nexus-remote = { path = "../nexus-remote" }
 nexus-cloud = { path = "../nexus-cloud" }
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
@@ -68,7 +70,7 @@ nexus-desktop-agents = { path = "../nexus-desktop-agents", features = ["test-sup
 nexus-desktop-setup = { path = "../nexus-desktop-setup", features = ["test-support"] }
 nexus-desktop-voice = { path = "../nexus-desktop-voice", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
 
 [target.'cfg(unix)'.dependencies]

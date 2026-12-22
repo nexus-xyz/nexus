@@ -134,6 +134,11 @@ pub(super) fn ended(before: Option<&State>, after: Result<&State, Absent>) -> Op
     }
 }
 
+/// Whether the direct listener runs: the computer takes phones now, and the person turned on the same-network path.
+pub(super) fn listens(state: Option<&State>, same_network: bool) -> bool {
+    same_network && state.is_some_and(|state| state.enabled)
+}
+
 pub(crate) struct Host {
     pub(super) computer: Arc<dyn Computer>,
     pub(super) hub: Arc<Hub>,
@@ -151,8 +156,8 @@ pub(crate) struct Host {
     /// The state last written for the panel, `nexus devices serve` and the runs' footer.
     shown: Mutex<Option<super::state::LinkState>>,
     dir: Mutex<Option<PathBuf>>,
-    /// Whether the computer takes phones now: the direct listener runs only while it does.
-    enabled: watch::Sender<bool>,
+    /// Whether the direct listener runs now ([`listens`]).
+    listening: watch::Sender<bool>,
 }
 
 /// How a host's run ended.
@@ -181,7 +186,7 @@ impl Host {
             relay: Mutex::new(Relay::Idle),
             shown: Mutex::new(None),
             dir: Mutex::new(None),
-            enabled: watch::channel(false).0,
+            listening: watch::channel(false).0,
         })
     }
 
@@ -190,7 +195,7 @@ impl Host {
     }
 
     /// Sets who the computer is, for a test of the link state.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn set_state(&self, state: Result<State, Absent>) {
         *self.state.lock().unwrap_or_else(|p| p.into_inner()) = state;
     }
@@ -305,12 +310,31 @@ impl Host {
         *self.dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir.clone());
         self.state_once().await;
         self.show();
+        // The desktop app's consent goes to its link folder at once when it changes, not at the next refresh: a phone
+        // must not reach `nexus devices serve` with a consent the person took back here a moment before quitting.
+        let consent_changed = Arc::new(Notify::new());
+        if self.computer.vouches() {
+            let wake = consent_changed.clone();
+            let watched = self
+                .computer
+                .workbench()
+                .store()
+                .watch_consent(Some(Box::new(move || wake.notify_one())));
+            if let Err(error) = watched {
+                eprintln!("nexus-workbench: device link: this computer's consent is not watched: {error}");
+            }
+        }
+        self.keep_consent(&dir);
         self.computer.started().await;
         let refresh = async {
             loop {
-                tokio::time::sleep(REFRESH).await;
+                tokio::select! {
+                    () = tokio::time::sleep(REFRESH) => {}
+                    () = consent_changed.notified() => {}
+                }
                 self.state_once().await;
                 self.show();
+                self.keep_consent(&dir);
             }
         };
         let sleeping = async {
@@ -348,9 +372,7 @@ impl Host {
             self.drain.notify_one();
             loop {
                 self.drain.notified().await;
-                if !self.computer.workbench().legacy_mailbox() {
-                    self.computer.drain().await;
-                }
+                self.computer.drain().await;
             }
         };
         let wakes = async {
@@ -378,6 +400,11 @@ impl Host {
             () = sleeping => Ended::Stopped,
             () = wanted => Ended::Yielded,
         };
+        if self.computer.vouches() {
+            let _ = self.computer.workbench().store().watch_consent(None);
+            // The consent as it is when this host stops: what `nexus devices serve` reads until the desktop app is back.
+            self.keep_consent(&dir);
+        }
         let linked = !self.peers.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
         // Stopping, or handing the link to a process that answers requests: the phones dial again and reach it.
         self.close_all(Bye::ShuttingDown);
@@ -389,29 +416,37 @@ impl Host {
         ended
     }
 
+    /// A computer that vouches (the desktop app's) writes its consent to its link folder `dir`, for `nexus devices
+    /// serve` to read while it hosts this computer (`consent_snapshot.rs`).
+    fn keep_consent(&self, dir: &std::path::Path) {
+        if let Some(state) = self.state().filter(|_| self.computer.vouches()) {
+            super::consent_snapshot::keep(self.computer.workbench(), dir, &state);
+        }
+    }
+
     async fn state_once(&self) {
         let next = self.read_state().await;
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let ended = ended(state.as_ref().ok(), next.as_ref().map_err(|absent| *absent));
-        let enabled = next.as_ref().is_ok_and(|state| state.enabled);
+        let listening = listens(next.as_ref().ok(), self.computer.workbench().same_network());
         *state = next;
         drop(state);
-        self.enabled
-            .send_if_modified(|now| std::mem::replace(now, enabled) != enabled);
+        self.listening
+            .send_if_modified(|now| std::mem::replace(now, listening) != listening);
         if let Some(reason) = ended {
             // Another account, Remote control turned off, or a policy that keeps content here: no phone stays linked.
             self.close_all(reason);
         }
     }
 
-    /// Runs the direct listener while the computer takes phones (Remote control on and allowed), and stops it when it
-    /// does not: a computer with Remote control off opens no port.
+    /// Runs the direct listener while [`listens`] says so, and stops it when it does not: a computer with Remote control
+    /// or the same-network path off opens no port, and phones reach it through the relay.
     async fn direct(self: Arc<Self>, stop: watch::Receiver<bool>) {
-        // Whether `enabled` came to `want`; false once the host is gone. No guard outlives it.
-        async fn until(enabled: &mut watch::Receiver<bool>, want: bool) -> bool {
-            enabled.wait_for(|on| *on == want).await.is_ok()
+        // Whether `listening` came to `want`; false once the host is gone. No guard outlives it.
+        async fn until(listening: &mut watch::Receiver<bool>, want: bool) -> bool {
+            listening.wait_for(|on| *on == want).await.is_ok()
         }
-        let mut enabled = self.enabled.subscribe();
+        let mut enabled = self.listening.subscribe();
         loop {
             tokio::select! {
                 on = until(&mut enabled, true) => if !on { return },
@@ -474,7 +509,7 @@ impl Host {
     /// be read or made: the listener then speaks plain WebSocket only, and `hello` names no `directTls`.
     async fn direct_tls(&self) -> Option<nexus_link::direct_tls::Tls> {
         let dir = self.dir.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
-        let made = tokio::task::spawn_blocking(move || nexus_link::direct_tls::Tls::load_or_create(&dir)).await;
+        let made = nexus_task::spawn_blocking(move || nexus_link::direct_tls::Tls::load_or_create(&dir)).await;
         match made {
             Ok(Ok(tls)) => Some(tls),
             Ok(Err(error)) => {
@@ -501,7 +536,7 @@ impl Host {
     }
 
     /// Sets what the direct listener would serve, for a test of the `hello`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn serving(&self, urls: Vec<String>, pin: Option<String>) {
         self.urls_sender.send_replace(urls);
         *self.tls_pin.lock().unwrap_or_else(|p| p.into_inner()) = pin;
@@ -557,8 +592,9 @@ async fn slept_through(every: Duration) -> bool {
     walled.saturating_sub(monotonic.elapsed()) >= SLEPT
 }
 
-/// Whether a phone may link: one of the person's verified holders that this computer lets control it. The source (an
-/// address, or a relay stream) limits how often an unknown device makes the directory be read.
+/// Whether a phone may finish the identity step: one of the person's verified holders. Whether it may control this
+/// computer is the link's next check ([`Host::admits`]), so a holder without a grant here hears `not_allowed` inside
+/// the link. The source (an address, or a relay stream) limits how often an unknown device makes the directory be read.
 struct PhoneCheck(Arc<Host>, String);
 
 impl Verifier for PhoneCheck {
@@ -568,19 +604,32 @@ impl Verifier for PhoneCheck {
 }
 
 impl Host {
-    /// The phone's signing key when it may control this computer now. `source` is where a new link came from; a linked
-    /// phone's recheck has none.
+    /// The phone's signing key when it is one of the person's verified holders now. `source` is where a new link came
+    /// from; a linked phone's recheck has none.
     pub(super) async fn phone_key(&self, device: &str, source: Option<&str>) -> Option<[u8; 32]> {
         let state = self.state().filter(|state| state.enabled)?;
-        let key = state.backend.link_phone(device, source).await?;
+        state.backend.link_phone(device, source).await
+    }
+
+    /// Why a verified holder may not control this computer now, or None when it may: no grant given here
+    /// ([`Bye::NotAllowed`], and the computer asks the person), or a browser while the organization keeps sessions out
+    /// of browsers ([`Bye::Policy`]). `client`: what the device said it is in its `auth`.
+    pub(super) async fn admits(&self, state: &State, device: &str, client: Option<&str>) -> Option<Bye> {
+        let wb = self.computer.workbench();
         let (identity, trust) = (state.backend.identity(), state.backend.device_trust());
-        let allowed = self
-            .computer
-            .workbench()
-            .store()
-            .control_allows_in(identity, trust, device)
-            .unwrap_or(false);
-        allowed.then_some(key)
+        if client.is_some() {
+            // Kept so a browser stays one here, even if it stops saying so.
+            let _ = wb.store().control_note_client(identity, device, client);
+        }
+        let granted = wb.store().control_allows_in(identity, trust, device).unwrap_or(false);
+        if !granted {
+            wb.control_asked(state.backend.as_ref(), device, client);
+            return Some(Bye::NotAllowed);
+        }
+        if !wb.controller_kind_allowed(state.backend.as_ref(), device, client).await {
+            return Some(Bye::Policy);
+        }
+        None
     }
 }
 
@@ -624,7 +673,7 @@ impl nexus_link::gateway::Host for GatewayLeg {
     fn stream(&self, socket: nexus_link::dial::Socket, device: Option<String>) {
         // Gateway names the device each relay stream is for: its own source.
         let source = format!("relay:{}", device.unwrap_or_default());
-        tokio::spawn(self.0.clone().accept(socket, source));
+        nexus_task::spawn(self.0.clone().accept(socket, source));
     }
 
     fn refused(&self) {
@@ -645,7 +694,7 @@ impl nexus_link::direct::Direct for DirectLeg {
     }
 
     fn linked(&self, accepted: Accepted, _from: std::net::SocketAddr) {
-        tokio::spawn(self.0.clone().serve_peer(accepted));
+        nexus_task::spawn(self.0.clone().serve_peer(accepted));
     }
 }
 

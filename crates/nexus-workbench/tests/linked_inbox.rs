@@ -456,6 +456,135 @@ async fn an_expired_message_bounces_and_gives_back_its_turn() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A retry with a key finds the first message while its time to live runs; the same key after it sends a new one.
+#[tokio::test]
+async fn a_key_reused_after_its_time_to_live_sends_again() {
+    let s = setup("inbox-key-ttl", Limits::default());
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    busy(&s, &b.id).await;
+    let send = || {
+        s.workbench
+            .send_to_session(&a.id, &b.id, "Check the build.", Some("k1"))
+    };
+    let first = send().await.expect("sent").message_id.expect("id");
+    assert_eq!(send().await.expect("the retry").message_id, Some(first));
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the store");
+    db.execute("update inbox set created_at = 0, expires_at = 0 where id = ?1", [first])
+        .expect("age the message");
+    drop(db);
+    let later = send().await.expect("sent again").message_id.expect("id");
+    assert_ne!(later, first, "a key past its time to live names a new message");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// One delivery carries one sender's messages: each carrying `User` row names the sender of every message in it.
+#[tokio::test]
+async fn a_delivery_names_the_sender_of_every_message_it_carries() {
+    let s = setup("inbox-one-sender", Limits::default());
+    slow(&s, "1500");
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let c = root(&s, new_root(&s.project, "Reviewer")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    busy(&s, &b.id).await;
+    let mut sender_of = std::collections::HashMap::new();
+    for (from, text) in [
+        (&a, "From the lead."),
+        (&c, "From the reviewer."),
+        (&a, "Again from the lead."),
+    ] {
+        let sent = s.workbench.message_session(&from.id, &b.id, text).await.expect("sent");
+        assert_eq!(sent.status, MessageStatus::Queued);
+        sender_of.insert(sent.message_id.expect("id"), from.id.clone());
+    }
+    let events = wait_for(&s.workbench, &b.id, |events| {
+        sender_of.keys().all(|id| carriers(events, *id).len() == 1)
+    })
+    .await;
+    for event in &events {
+        if let WbEvent::User { from, inbox_ids, .. } = &event.event
+            && !inbox_ids.is_empty()
+        {
+            let Some(Sender::Session { thread_id, .. }) = from else {
+                panic!("a carrier with no sender: {event:?}")
+            };
+            for id in inbox_ids {
+                assert_eq!(&sender_of[id], thread_id, "message {id} in row {}", event.seq);
+            }
+        }
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// How many rows of `table` name session `id` in `column`, read from the store's file.
+fn rows_of(s: &Setup, table: &str, column: &str, id: &str) -> i64 {
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the store");
+    db.query_row(
+        &format!("select count(*) from {table} where {column} = ?1"),
+        [id],
+        |row| row.get(0),
+    )
+    .expect("count")
+}
+
+/// Deleting the recipient bounces its waiting messages, and leaves no inbox row or event of it. A keyed child started
+/// again under the same id starts with an empty inbox.
+#[tokio::test]
+async fn a_deleted_recipient_bounces_its_inbox_and_leaves_nothing() {
+    let s = setup("inbox-delete", Limits::default());
+    let lead = root(&s, new_root(&s.project, "Lead")).await;
+    let keyed = |prompt: &str| nexus_workbench::StartChild {
+        key: Some("builder".into()),
+        ..child(nexus_workbench::event::SessionAgent::Claude, prompt)
+    };
+    // A peer's message waits in the inbox; the parent's would steer the busy child's turn.
+    let peer = root(&s, new_root(&s.project, "Reviewer")).await;
+    let worker = finished_child(&s, &lead.id, keyed("Build it")).await;
+    busy(&s, &worker.id).await;
+    let sent = s
+        .workbench
+        .message_session(&peer.id, &worker.id, "Check this.")
+        .await
+        .expect("sent");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let id = sent.message_id.expect("id");
+
+    // Confirmed, as the person's Delete is: the fake agent's commits are not pushed.
+    s.workbench
+        .delete_thread_with_options(&worker.id, true)
+        .await
+        .expect("deleted");
+    let bounce = format!(
+        "Your message i_{id} to \"{}\" expired: that session was deleted.",
+        worker.title
+    );
+    wait_for(&s.workbench, &peer.id, |events| {
+        events.iter().any(
+            |e| matches!(&e.event, WbEvent::InboxSent { relation: InboxRelation::Notice, text, .. } if *text == bounce),
+        )
+    })
+    .await;
+    // Nothing writes under the deleted id afterwards.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(rows_of(&s, "inbox", "thread_id", &worker.id), 0);
+    assert_eq!(rows_of(&s, "events", "thread_id", &worker.id), 0);
+
+    let again = finished_child(&s, &lead.id, keyed("Build it again")).await;
+    assert_eq!(again.id, worker.id);
+    let events = s.workbench.events(&again.id, 0).expect("events");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, WbEvent::InboxSent { .. } | WbEvent::InboxState { .. })),
+        "{events:#?}"
+    );
+    assert_eq!(rows_of(&s, "inbox", "thread_id", &again.id), 0);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Invariant 11: Backpressure: the 21st waiting message from one session to another is refused with `inbox_full`, and spends
 /// no turn.
 #[tokio::test]

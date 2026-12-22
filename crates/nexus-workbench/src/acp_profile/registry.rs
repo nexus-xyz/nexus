@@ -1,14 +1,20 @@
-use super::{Declaration, LocalProfile, LocalScope, ProfileId, policy};
+use super::{Declaration, IconPreview, LocalProfile, LocalScope, Profile, ProfileId, icon, policy};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
 mod new_profile;
 pub(super) use new_profile::NewReview;
 mod storage;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use storage::RunApproval;
 use storage::{Storage, fingerprint};
 
 const STALE_REVIEW: &str = "Review this profile again for the current user and installation.";
+
+pub(super) mod conflict;
+pub use conflict::ProfileConflict;
 
 /// A single decision for the displayed declaration. Approval consumes the handle.
 pub struct Review {
@@ -17,11 +23,16 @@ pub struct Review {
     id: ProfileId,
     revision: Uuid,
     declaration: Declaration,
+    icon: IconPreview,
 }
 
 impl Review {
     pub fn declaration(&self) -> &Declaration {
         &self.declaration
+    }
+
+    pub fn icon(&self) -> &IconPreview {
+        &self.icon
     }
 
     pub(super) fn owner(&self) -> LocalScope {
@@ -38,7 +49,7 @@ impl Review {
         if self.revision != entry.revision || self.declaration != *current {
             return Err(STALE_REVIEW);
         }
-        Ok(fingerprint(&entry.local, current))
+        Ok(fingerprint(&entry.local, current, entry.icon_digest.as_ref()))
     }
 }
 
@@ -49,6 +60,8 @@ struct Entry {
     approval: Option<Declaration>,
     fingerprint: Option<[u8; 32]>,
     pending_invalidation: bool,
+    icon_bytes: Option<Arc<[u8]>>,
+    icon_digest: Option<[u8; 32]>,
 }
 
 impl Entry {
@@ -60,7 +73,21 @@ impl Entry {
             approval: None,
             fingerprint: None,
             pending_invalidation: false,
+            icon_bytes: None,
+            icon_digest: None,
         }
+    }
+
+    fn with_icon(&mut self, bytes: Option<Arc<[u8]>>) {
+        self.icon_digest = bytes.as_ref().map(|bytes| Sha256::digest(bytes).into());
+        self.icon_bytes = bytes;
+    }
+
+    fn declaration_changed(&self, current: &Declaration) -> bool {
+        self.target.as_ref().is_some_and(|target| *target != current.resolved)
+            || self
+                .fingerprint
+                .is_some_and(|old| old != fingerprint(&self.local, current, self.icon_digest.as_ref()))
     }
 }
 
@@ -70,7 +97,7 @@ pub struct ApprovedProfile<'a> {
     pub(super) revision: Uuid,
     pub(super) profile: &'a super::Profile,
     pub(super) declaration: &'a Declaration,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     storage: Option<&'a Storage>,
 }
 
@@ -134,6 +161,20 @@ impl Profiles {
         }
     }
 
+    /// Profiles with an approval on record. Launch still rechecks the declaration.
+    pub fn approved_profiles(&self, scope: LocalScope) -> impl Iterator<Item = (ProfileId, &Profile)> {
+        self.entries.iter().filter_map(move |(&id, entry)| {
+            (self.owner == scope && entry.fingerprint.is_some()).then_some((id, entry.local.profile()))
+        })
+    }
+
+    /// Decode only the frozen bytes. A corrupt icon does not affect the launch declaration.
+    pub fn icon(&self, id: ProfileId, scope: LocalScope) -> Option<image::RgbaImage> {
+        self.check_scope(scope).ok()?;
+        let entry = self.entries.get(&id)?;
+        icon::decode(entry.local.profile().icon_path()?, entry.icon_bytes.as_deref()?)
+    }
+
     pub fn get(&self, id: ProfileId, scope: LocalScope) -> Option<&LocalProfile> {
         self.check_scope(scope).ok()?;
         self.entries.get(&id).map(|entry| &entry.local)
@@ -182,6 +223,7 @@ impl Profiles {
             id,
             revision: entry.revision,
             declaration,
+            icon: IconPreview::load(entry.local.profile().icon_path()),
         })
     }
 
@@ -190,8 +232,20 @@ impl Profiles {
         self.check_scope(scope)?;
         let entry = self.entries.get_mut(&id).ok_or("Unknown profile.")?;
         let current = Self::check_current(self.storage.as_ref(), id, entry)?;
-        let value = review.checked_fingerprint(entry, &current)?;
-        Self::save_approval(self.storage.as_ref(), id, entry, Some(value))?;
+        review.checked_fingerprint(entry, &current)?;
+        let bytes = review
+            .icon
+            .freeze(entry.local.profile().icon_path())
+            .map_err(|_| STALE_REVIEW)?;
+        let old_bytes = entry.icon_bytes.clone();
+        let old_digest = entry.icon_digest;
+        entry.with_icon(bytes);
+        let value = fingerprint(&entry.local, &current, entry.icon_digest.as_ref());
+        if let Err(error) = Self::save_approval(self.storage.as_ref(), id, entry, Some(value)) {
+            entry.icon_bytes = old_bytes;
+            entry.icon_digest = old_digest;
+            return Err(error);
+        }
         entry.approval = Some(review.declaration);
         Ok(())
     }
@@ -202,6 +256,23 @@ impl Profiles {
     /// Approval compares declarations. It cannot detect new bytes at the same path.
     pub fn authorized(&mut self, id: ProfileId, scope: LocalScope) -> Option<&Declaration> {
         self.resolve(id, scope).map(|profile| profile.declaration())
+    }
+
+    /// Check the saved approval without changing its revision or revoking it.
+    pub fn check_approval(&self, id: ProfileId, scope: LocalScope) -> Result<(), &'static str> {
+        self.check_scope(scope)?;
+        let entry = self.entries.get(&id).ok_or(STALE_REVIEW)?;
+        if entry.fingerprint.is_none()
+            || entry.pending_invalidation
+            || self.storage.as_ref().is_some_and(|store| !store.current(id, entry))
+        {
+            return Err(STALE_REVIEW);
+        }
+        let current = entry.local.declaration()?;
+        if entry.declaration_changed(&current) {
+            return Err(STALE_REVIEW);
+        }
+        policy::executable(&current.resolved)
     }
 
     pub fn resolve(&mut self, id: ProfileId, scope: LocalScope) -> Option<ApprovedProfile<'_>> {
@@ -218,7 +289,7 @@ impl Profiles {
             revision: entry.revision,
             profile: entry.local.profile(),
             declaration: entry.approval.as_ref()?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             storage: self.storage.as_ref(),
         })
     }
@@ -254,10 +325,7 @@ impl Profiles {
             Self::save_approval(storage, id, entry, None)?;
         }
         let current = entry.local.declaration()?;
-        let changed = entry.target.as_ref().is_some_and(|target| *target != current.resolved)
-            || entry
-                .fingerprint
-                .is_some_and(|old| old != fingerprint(&entry.local, &current));
+        let changed = entry.declaration_changed(&current);
         entry.target = Some(current.resolved.clone());
         if changed {
             Self::save_approval(storage, id, entry, None)?;

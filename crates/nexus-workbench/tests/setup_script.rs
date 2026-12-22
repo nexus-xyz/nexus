@@ -251,7 +251,9 @@ async fn a_gateway_project_s_own_copy_sets_up_its_folder_not_its_worktrees() {
                 local_project_id: b.project.clone(),
                 manual: true,
                 linked_at: 1,
+                rev: 0,
             }],
+            &[],
         )
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(b.workbench.local_setup(&b.project).ok(), Some(LocalSetup::Default));

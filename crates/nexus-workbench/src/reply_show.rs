@@ -5,6 +5,7 @@ use crate::draft_boundary::{DraftBoundary, DraftTarget, Publication, ReplyStop};
 use crate::event::{Delta, WbEvent};
 use crate::reply_stream::{Key, ReplyStreaming};
 use crate::{Emit, Live, LiveState, Sent, Workbench, delta_due, delta_suffix};
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -27,6 +28,9 @@ impl Workbench {
                 return None;
             }
             let visible = self.emits_scope(&producer.scope);
+            if visible {
+                self.show_raw(thread_id, &mut state.raw_streamed, &key, text);
+            }
             if let Some(text) = state.replies.delta(mode, &key, text, now)
                 && (mode != ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now))
                 && visible
@@ -74,6 +78,25 @@ impl Workbench {
         }));
     }
 
+    /// Sends `text` before the filter, to the clients that asked for it.
+    fn show_raw(&self, thread_id: &str, streamed: &mut HashMap<Key, Sent>, (id, parent): &Key, text: &str) {
+        if !self.inner.host.wants_raw_deltas() {
+            return;
+        }
+        let (text, offset) = delta_suffix(streamed, id, parent, text.to_owned());
+        // Empty with an offset says nothing; empty without one would withdraw the draft.
+        if text.is_empty() {
+            return;
+        }
+        self.inner.host.emit_raw_delta(Delta {
+            thread_id: thread_id.into(),
+            id: id.clone(),
+            text,
+            parent: parent.clone(),
+            offset,
+        });
+    }
+
     /// Starts the task that shows held text when it is due; the caller set `reply_timer`. It ends when nothing waits
     /// on the clock, or when the session's run is no longer `live`.
     fn arm_reply_flush(&self, thread_id: &str, live: Arc<Live>) {
@@ -83,7 +106,7 @@ impl Workbench {
         };
         let this = self.clone();
         let thread_id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             loop {
                 let next = {
                     let state = &mut *live.state();
@@ -140,6 +163,7 @@ impl Workbench {
             }
         }
         target.remove_from(&mut state.streamed);
+        target.remove_from(&mut state.raw_streamed);
     }
 
     pub(super) fn stop_reply_input(&self, thread_id: &str, live: &Live, state: &mut LiveState, stop: ReplyStop) {
@@ -183,6 +207,7 @@ impl Workbench {
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).withdraw(target);
         state.replies.discard(target);
         target.remove_from(&mut state.streamed);
+        target.remove_from(&mut state.raw_streamed);
         // A snapshot read can have shown the draft even if the timer has not published it.
         if self.emits_scope(&live.scope) {
             self.inner
@@ -203,18 +228,32 @@ impl Workbench {
             Publication::Discard => {
                 state.replies.discard(boundary.target);
                 boundary.target.remove_from(&mut state.streamed);
+                boundary.target.remove_from(&mut state.raw_streamed);
             }
             Publication::Flush => self.finish_replies_locked(thread_id, live, state, boundary.target),
         }
     }
 
-    /// A screen read the session's log again and dropped its drafts: they go out again soon.
-    pub(crate) fn replies_reloaded(&self, thread_id: &str, live: &Arc<Live>) {
-        let arm = self.with_reply_producer(thread_id, live, |state, _| {
-            if state.done {
+    /// Schedules a full replay of the visible session's current drafts from its live producer.
+    pub fn request_reply_replay(&self, thread_id: &str) {
+        let Some(live) = self.live(thread_id) else {
+            return;
+        };
+        let arm = self.with_reply_producer(thread_id, &live, |state, producer| {
+            if state.done || !self.emits_scope(&producer.scope) {
                 return false;
             }
             state.streamed.clear();
+            state.raw_streamed.clear();
+            let drafts = producer.partial.lock().unwrap_or_else(|p| p.into_inner()).messages();
+            for draft in drafts {
+                self.show_raw(
+                    thread_id,
+                    &mut state.raw_streamed,
+                    &(draft.id, draft.parent),
+                    &draft.text,
+                );
+            }
             state.replies.screen_reloaded(Instant::now());
             let arm = state.replies.next_due().is_some() && !state.reply_timer;
             if arm {
@@ -223,7 +262,7 @@ impl Workbench {
             arm
         });
         if arm == Some(true) {
-            self.arm_reply_flush(thread_id, live.clone());
+            self.arm_reply_flush(thread_id, live);
         }
     }
 }
