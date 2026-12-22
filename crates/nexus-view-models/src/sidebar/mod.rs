@@ -112,7 +112,12 @@ impl Sidebar {
     /// A view that keeps a sidebar works it out again then.
     pub fn next_wake(input: &Input<'_>) -> Option<i64> {
         let ends = |row: &SessionRow| input.arrangement.put_aside(row).snoozed_until;
-        input.sessions.iter().filter_map(ends).filter(|until| *until > input.now).min()
+        input
+            .sessions
+            .iter()
+            .filter_map(ends)
+            .filter(|until| *until > input.now)
+            .min()
     }
 }
 
