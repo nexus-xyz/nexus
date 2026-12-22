@@ -41,6 +41,7 @@ pub mod glass;
 #[cfg(test)]
 mod gpui_view_reuse_tests;
 pub mod i18n;
+pub mod kit_theme;
 pub mod logo;
 #[cfg(not(target_family = "wasm"))]
 pub mod machine_view;
