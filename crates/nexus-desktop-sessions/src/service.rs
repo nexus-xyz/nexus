@@ -28,6 +28,7 @@
 //!   own socket (`code_run.rs`'s `ServiceSink`). With session sync on, this build hands the service this computer's
 //!   device key in each sign-in, and the service syncs the sessions (nexus-host's `local_sync`).
 //! - Started with no app connected, the service signs in with what this build saved (`service/own_account.rs`).
+//!   It then watches this computer's pull requests, and gives its agents a headless browser (nexus-host's `alone`).
 //! - Settings › App shows what the switch does now ([`note`]) and offers Restart now. Signing out stops the service
 //!   with its agents (`CodeRunner::signed_out`).
 //!
@@ -129,6 +130,21 @@ pub fn serve() -> Option<i32> {
     }
 }
 
+/// This build's settings, for the pull request watch the service runs with no app connected.
+#[cfg(unix)]
+struct WatchSettings;
+
+#[cfg(unix)]
+impl nexus_host::pull_watch::WatchSettings for WatchSettings {
+    fn load(&self) -> Settings {
+        crate::desktop_settings::load()
+    }
+
+    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
+        crate::desktop_settings::update_as_service(change)
+    }
+}
+
 #[cfg(unix)]
 fn serve_desktop(args: &[String]) -> i32 {
     use nexus_workbench::app_actions::acp_setup::set_desktop_service_blocker;
@@ -155,6 +171,7 @@ fn serve_desktop(args: &[String]) -> i32 {
         crate::code_run::app_hooks::read_plans().unwrap_or_default()
     }));
     nexus_host::local::set_own_account(std::sync::Arc::new(own_account::SavedByApp));
+    nexus_host::local::set_watch_settings(std::sync::Arc::new(WatchSettings));
     nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
     nexus_host::local::main(args)
 }

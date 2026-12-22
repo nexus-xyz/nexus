@@ -285,6 +285,19 @@ pub(crate) fn own_account() -> Option<Arc<dyn crate::own_account::Source>> {
     OWN_ACCOUNT.get().cloned()
 }
 
+/// The app's settings for the pull request watch: the app's binary sets them before [`main`]. Without them the service
+/// watches none.
+static WATCH_SETTINGS: std::sync::OnceLock<Arc<dyn crate::pull_watch::WatchSettings>> = std::sync::OnceLock::new();
+
+/// Sets how the service reads and changes the pull request watch's settings, once, before [`main`].
+pub fn set_watch_settings(settings: Arc<dyn crate::pull_watch::WatchSettings>) {
+    let _ = WATCH_SETTINGS.set(settings);
+}
+
+pub(crate) fn watch_settings() -> Option<Arc<dyn crate::pull_watch::WatchSettings>> {
+    WATCH_SETTINGS.get().cloned()
+}
+
 /// Settings › Agents › Antigravity's Sandbox switch, as the app's binary reads it before [`main`] (its settings.json).
 /// The service asks each time agy starts, as the app does. A server's host sets no reader.
 static ANTIGRAVITY_SANDBOX: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>> = std::sync::OnceLock::new();

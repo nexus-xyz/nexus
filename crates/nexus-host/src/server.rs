@@ -96,6 +96,17 @@ pub struct Hub {
     pub(crate) v2: crate::v2::ui::Clients,
     /// What changed, for the watches of those clients ([`Hub::moves`]).
     moves: broadcast::Sender<Moved>,
+    /// How many apps are connected ([`Hub::app_joined`]).
+    apps: watch::Sender<usize>,
+}
+
+/// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
+pub(crate) struct AppHere(watch::Sender<usize>);
+
+impl Drop for AppHere {
+    fn drop(&mut self) {
+        self.0.send_modify(|apps| *apps -= 1);
+    }
 }
 
 /// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
@@ -288,6 +299,7 @@ impl Hub {
             beat: Arc::new(tokio::sync::Notify::new()),
             v2: crate::v2::ui::Clients::default(),
             moves: broadcast::channel(PUSH_QUEUE).0,
+            apps: watch::Sender::new(0),
         }
     }
 
@@ -298,6 +310,23 @@ impl Hub {
 
     pub(crate) fn moves(&self) -> broadcast::Receiver<Moved> {
         self.moves.subscribe()
+    }
+
+    /// An app connected to its own service: a client whose hello says how the person is signed in. The `nexus` CLI
+    /// says nothing of it and is not one. An app watches pull requests and shows the browser itself, so the service
+    /// does neither meanwhile ([`crate::alone`]).
+    pub(crate) fn app_joined(&self) -> AppHere {
+        self.apps.send_modify(|apps| *apps += 1);
+        AppHere(self.apps.clone())
+    }
+
+    /// How many apps are connected, now and as they come and go.
+    pub(crate) fn apps(&self) -> watch::Receiver<usize> {
+        self.apps.subscribe()
+    }
+
+    pub(crate) fn app_here(&self) -> bool {
+        *self.apps.borrow() > 0
     }
 
     /// Until a turn starts while the last heartbeat said idle. Gateway sleeps an idle machine by the last report, so
@@ -1190,6 +1219,8 @@ struct Subscription {
     pushes: broadcast::Receiver<Arc<str>>,
     active: bool,
     authority: Option<(String, String)>,
+    /// Set for an app on its own service, until it leaves.
+    app: Option<AppHere>,
 }
 
 fn owner(body: &SignInBody) -> (String, String) {
@@ -1228,6 +1259,7 @@ where
                 .iter()
                 .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
         });
+    let is_app = peer == Peer::Local && server.local.is_some() && hello.hello.sign_in.is_some();
     let mut authority = None;
     match hello.hello.sign_in.map(|desktop| desktop.session) {
         Some(HelloSession::SignedIn(sign_in)) => {
@@ -1282,6 +1314,7 @@ where
         },
         active,
         authority,
+        app: is_app.then(|| server.hub.app_joined()),
     })
 }
 
@@ -1396,6 +1429,7 @@ pub async fn serve_socket<S>(
         mut pushes,
         active,
         mut authority,
+        app: _app,
     } = match hello {
         Ok(pushes) => pushes,
         Err(error) => {
@@ -1641,6 +1675,33 @@ pub(crate) mod tests {
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
         hello(&mut input, server, peer).await.map(drop)
+    }
+
+    /// Only a client that says how the person is signed in is an app: the `nexus` CLI is not.
+    #[tokio::test]
+    async fn an_app_counts_as_connected_until_it_leaves() {
+        let server = local_service(true);
+        let greet = async |sign_in: Option<Value>| {
+            let mut body = json!({"token": server.token, "protocol": PROTOCOL});
+            if let Some(sign_in) = sign_in {
+                body["signIn"] = sign_in;
+            }
+            let packet = json!({ "hello": body }).to_string();
+            let mut input = futures::stream::iter([Ok(Message::text(packet))]);
+            hello(&mut input, &server, Peer::Local).await.expect("hello")
+        };
+        let cli = greet(None).await;
+        assert!(!server.hub.app_here());
+        // An older app's hello, with none of the later fields.
+        let older = greet(Some(
+            json!({"gateway": "https://gw.test", "token": "nxc_a", "scope": "https://gw.test|acme"}),
+        ));
+        let older = older.await;
+        assert!(server.hub.app_here());
+        drop(cli);
+        assert!(server.hub.app_here());
+        drop(older);
+        assert!(!server.hub.app_here());
     }
 
     #[tokio::test]

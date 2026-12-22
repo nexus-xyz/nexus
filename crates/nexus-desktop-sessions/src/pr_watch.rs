@@ -11,6 +11,9 @@
 //! ([`start_over_service`]): it reads the sessions from the store, as the windows do, and settles, wakes and tells a
 //! session through the service's commands.
 //!
+//! With no app connected, the service runs the watch itself (nexus-host's `pull_watch`). It stops as soon as this build
+//! connects, so the two never tell the same news.
+//!
 //! It watches the sessions of the person's own servers and cloud machines too (`machines/pull_sessions.rs`): this
 //! computer's `gh` reads their pull requests by the repository's name, and the machine's host takes the watch's
 //! changes to them.
@@ -20,7 +23,7 @@
 //! `wb_pull_watch*` commands: [`read`], [`send`], [`set_auto`] and [`agent_off`].
 
 use nexus_task::SpawnBoxed;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -56,8 +59,6 @@ struct Held {
     watches: Watches,
     /// Each session's watch as the windows last got it, and the windows to tell when one changes.
     known: Mutex<HashMap<String, Known>>,
-    /// The saved links ([`saw_links`]) the watch was asked to read, as `session\nurl`: each once a run.
-    asked: Mutex<HashSet<String>>,
     listeners: Mutex<Vec<UnboundedSender<()>>>,
     workbench: RwLock<Option<Workbench>>,
     service: RwLock<Option<Service>>,
@@ -69,7 +70,6 @@ fn held() -> &'static Held {
     HELD.get_or_init(|| Held {
         watches: Watches::default(),
         known: Mutex::default(),
-        asked: Mutex::default(),
         listeners: Mutex::default(),
         workbench: RwLock::new(None),
         service: RwLock::new(None),
@@ -319,32 +319,11 @@ pub fn turn_ended(thread_id: &str) {
     }
 }
 
-/// A session's summary changed: when it saved a pull request the watch has not read yet (its agent's `gh pr create`
-/// printed one, nexus-workbench's `created_pulls`), the watch reads it now, not at the turn's end. Each link is asked
-/// for once a run, so a read that keeps failing does not run `gh` at every change of the session.
+/// A session's summary changed: the watch reads a pull request its agent just opened
+/// (`nexus_pull_requests::watch::saw_links`).
 pub fn saw_links(thread: &ThreadSummary) {
-    let pulls = thread.pulls();
-    if pulls.is_empty() || !GpuiShell::running() {
-        return;
-    }
-    let read: Vec<String> = known(&thread.id)
-        .map(|watch| watch.pulls.into_iter().map(|status| status.url).collect())
-        .unwrap_or_default();
-    let fresh: Vec<String> = pulls
-        .into_iter()
-        .filter(|url| !read.iter().any(|known| known == url))
-        .map(|url| format!("{}\n{url}", thread.id))
-        .collect();
-    if fresh.is_empty() {
-        return;
-    }
-    let asked = held().asked.lock().is_ok_and(|mut asked| {
-        let before = asked.len();
-        asked.extend(fresh);
-        asked.len() > before
-    });
-    if asked {
-        nexus_pull_requests::watch::linked(&GpuiShell, &thread.id);
+    if GpuiShell::running() {
+        nexus_pull_requests::watch::saw_links(&GpuiShell, thread);
     }
 }
 
