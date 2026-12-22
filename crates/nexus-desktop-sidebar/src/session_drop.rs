@@ -13,7 +13,7 @@
 
 use std::rc::Rc;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "native")]
 use nexus_workbench::api::UpdateArgs;
 
 use nexus_session_types::code_sessions::Aside;
@@ -225,7 +225,7 @@ pub fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
 /// The session's fields that `plan` changes, coming `from` there; None when it changes none, or when it archives
 /// (archiving goes through `archive.rs` for its Undo). `snooze_at` is when a snooze ends (ms) when the plan names no
 /// time.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "native")]
 pub fn changes(id: &str, from: &Place, plan: &Plan, snooze_at: Option<i64>) -> Option<UpdateArgs> {
     let snoozed = *from == Place::Aside(Aside::Snoozed);
     let settled = *from == Place::Aside(Aside::Settled);
