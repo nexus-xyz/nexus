@@ -24,7 +24,7 @@ use gpui_kit::*;
 use super::artifact_chip_menu::ArtifactActions;
 use super::{PLACEHOLDER, View, Workspace};
 use crate::attachments::{self, Target};
-use crate::code::{self, Status};
+use crate::code::Status;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -772,7 +772,7 @@ impl Workspace {
         }
         match &self.view {
             View::Code(view) => activity_of(
-                code::pending_approval(&view.blocks).is_some(),
+                view.dock.permissions.waiting(&view.blocks).is_some(),
                 self.code_session().map(|session| session.status),
                 Start::of(view.pending.as_ref()),
                 false,
@@ -903,6 +903,9 @@ impl Workspace {
                     tr("Enter queues for after this turn · {now} sends now")
                         .replace("{now}", super::send_now::force_keys())
                         .into()
+                } else if self.open_session_asleep() {
+                    // Only a sent message or Wake starts the machine (`cloud_asleep.rs`).
+                    tr("Reply to the agent. Sending wakes the machine.")
                 } else {
                     tr("Reply to the agent")
                 }
