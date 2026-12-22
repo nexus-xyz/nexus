@@ -475,6 +475,46 @@ fn a_toggle_during_a_call_never_makes_its_answer_disagree_with_what_it_did() {
     );
 }
 
+/// Judge #2274 r1 item 2: project memory turns off during a call while local notes are off too. The answer the
+/// operation's own transaction decides never promises local notes: not a recall's success, nor a save's refusal.
+#[test]
+fn a_toggle_during_a_call_with_local_notes_off_promises_no_local_notes() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let store = Store::new(tmp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let cache = project_cache(tmp.path(), Access::Write);
+    let project_off = "Project memory is off for this project (Atlas), so this session reads and saves no notes. \
+                       Its notes come back when the project turns memory on again.";
+    let steps = |first: Box<dyn FnOnce()>, second: Box<dyn FnOnce()>| {
+        crate::tools::BETWEEN_STEPS.with(|steps| steps.borrow_mut().extend([first, second]));
+    };
+
+    // This project's choice turned local notes off: the recall succeeds with no local notes.
+    let env = |name: &str| match name {
+        ROOT_ENV => Some(store.root().display().to_string()),
+        AGENT_ENV => Some("codex".into()),
+        SESSION_ENV => Some("s4".into()),
+        SHARING_ENV => Some("off".into()),
+        PROJECT_CACHE_ENV => Some(cache.display().to_string()),
+        PROJECT_NAME_ENV => Some("Atlas".into()),
+        _ => None,
+    };
+    let chose_off = Session::from_mcp_env(tmp.path(), &env).expect("tools");
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let listed = chose_off.call("recall", &json!({})).expect("recall");
+    let last = listed.as_array().and_then(|list| list.last()).expect("an entry");
+    assert_eq!(last["message"], project_off, "{listed}");
+
+    // The person's switch is off: a project save refused by off says so once, with no local notes promised.
+    let tools = session(&store, tmp.path(), Some(&cache)).expect("tools");
+    store.set_enabled(false).expect("off");
+    steps(toggle(&cache, true), toggle(&cache, false));
+    let refused = tools
+        .call("remember", &json!({"text": "A fact", "scope": "project"}))
+        .expect_err("refused while off");
+    assert_eq!(refused, project_off);
+}
+
 /// The Memory page waits for an edit in review before it deletes (`ProjectCache::delete_confirmed`); an agent's forget
 /// doesn't: it still answers, on the version it recalled.
 #[test]
