@@ -364,7 +364,7 @@ fn pill_base(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: P
 
 /// The boards' filled pill: the one primary action.
 pub fn primary_pill(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    pill_base(id, text, palette)
+    ui::focusable_filled(pill_base(id, text, palette), palette)
         .bg(palette.primary)
         .border_color(palette.primary)
         .text_color(palette.primary_foreground)
@@ -378,7 +378,7 @@ pub fn quiet_pill(id: impl Into<ElementId>, text: impl Into<SharedString>, palet
 
 /// The boards' red pill: an action that ends something, such as Revoke all.
 pub fn danger_pill(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    pill_base(id, text, palette)
+    ui::focusable_filled(pill_base(id, text, palette), palette)
         .bg(palette.destructive)
         .border_color(palette.destructive)
         .text_color(gpui_kit::white())
