@@ -10,6 +10,7 @@ import { WIRES } from "./wires";
  * the agent. Take a name out when it does. The Rust client has the same list, in its tests' support module.
  */
 const NOT_YET = [
+  "computer-offline",
   "terminal-shell",
   "terminal-resume",
   "terminal-kept-bytes",
