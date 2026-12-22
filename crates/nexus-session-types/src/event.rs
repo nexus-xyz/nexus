@@ -1698,7 +1698,10 @@ mod tests {
         use nexus_agents::Agent::{Copilot, Grok, Muse, Opencode, Vibe};
 
         assert_eq!(SessionAgent::parse("cursor"), None);
-        for coding in nexus_agents::Agent::ALL {
+        for coding in nexus_agents::Agent::ALL
+            .into_iter()
+            .chain([Opencode, Grok, Copilot, Vibe, Muse])
+        {
             let enabled = match coding {
                 Opencode => cfg!(feature = "opencode"),
                 Grok => cfg!(feature = "grok"),
