@@ -81,7 +81,7 @@ impl Channels {
                     .h(px(NAV_HEIGHT))
                     .pr(px(3.))
                     .child(
-                        crate::workspace::sidebar::rail::focusable(h_flex().id(section_name), p)
+                        crate::ui::buttons::focusable(h_flex().id(section_name), p)
                             .h(px(28.))
                             .flex_1()
                             .min_w_0()

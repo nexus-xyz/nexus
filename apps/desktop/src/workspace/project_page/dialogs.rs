@@ -316,7 +316,7 @@ pub(super) fn footer(
         .child(action)
         .map(|button| {
             if ready {
-                crate::pages::ui::focusable(button, palette)
+                crate::pages::ui::focusable_filled(button, palette)
                     .cursor_pointer()
                     .hover(|style| style.opacity(0.9))
                     .on_click(on_action)

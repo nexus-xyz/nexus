@@ -1,4 +1,4 @@
-//! Runs local coding agents and custom ACP agents in the read sandbox from `nexus_desktop_core::agent_sandbox`.
+//! Runs local coding agents and custom ACP agents in the sandbox from `nexus_desktop_core::agent_sandbox`.
 //! The policy (what is closed, the Seatbelt profile, bubblewrap's arguments) lives there; this module applies it on
 //! each system:
 //!
@@ -41,6 +41,10 @@ use crate::paths::home;
 mod local_acp_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod seatbelt_tests;
+#[cfg(windows)]
+mod windows_access;
+#[cfg(windows)]
+pub use windows_access::close_folders;
 
 /// The Windows launcher's first argument: close the folders and start [`INNER`] on a restricted token.
 pub const OUTER: &str = "--nexus-agent-sandbox";
@@ -117,6 +121,10 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
 /// This computer's plan, with `session` the launching session's secrets folder. An open folder whose link leads out
 /// of its closed folder is left out, and logged once.
 fn plan(home: &Path, session: Option<&Path>) -> Plan {
+    plan_with_install(home, session, protected_install(home).as_deref())
+}
+
+fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>) -> Plan {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     #[cfg(target_os = "linux")]
     // SAFETY: geteuid reads the process identity and does not use pointers.
@@ -132,6 +140,10 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
         session,
         linux_uid,
     );
+    if let Some(dir) = install.filter(|dir| *dir != home.join(".nexus")) {
+        plan.closed.push(dir.to_path_buf());
+        plan.read_only.extend(["bin", "lib"].map(|name| dir.join(name)));
+    }
     #[cfg(target_os = "linux")]
     if let Some(address) = env("DBUS_SESSION_BUS_ADDRESS")
         && add_session_bus_paths(&mut plan, &address)
@@ -159,7 +171,7 @@ fn plan(home: &Path, session: Option<&Path>) -> Plan {
         static ESCAPING: OnceLock<()> = OnceLock::new();
         log_once(&ESCAPING, || {
             format!(
-                "agent sandbox: these open folders lead out of their closed folder through a link, so they stay closed: {dropped:?}"
+                "agent sandbox: these folders lead out of their closed folder through a link, so they stay closed: {dropped:?}"
             )
         });
     }
@@ -202,7 +214,26 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 fn ensure_folders(home: &Path) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
-    check_reopened_nexus_folders(&nexus, true)
+    check_reopened_nexus_folders(&nexus, true)?;
+    if let Some(dir) = protected_install(home).filter(|dir| *dir != nexus) {
+        ensure_directory(&dir, true)?;
+        check_install_folders(&dir)?;
+    }
+    Ok(())
+}
+
+/// A direct child of home gives the sandbox a stable entry to close.
+/// Closing the install folder alone does not protect it from changes to an open parent.
+fn protected_install(home: &Path) -> Option<PathBuf> {
+    let configured = std::env::var_os("NEXUS_INSTALL_DIR").filter(|value| !value.is_empty());
+    let dir = configured.map(PathBuf::from).unwrap_or_else(|| home.join(".nexus"));
+    (dir.is_absolute() && dir.parent() == Some(home)).then_some(dir)
+}
+
+fn check_install_folders(dir: &Path) -> io::Result<()> {
+    ensure_directory(dir, false)?;
+    ensure_directory(&dir.join("bin"), false)?;
+    ensure_directory(&dir.join("lib"), false)
 }
 
 pub(crate) fn check_reopened_nexus_folders(nexus: &Path, create_pages: bool) -> io::Result<()> {
@@ -391,6 +422,7 @@ fn with_resolved_paths(plan: &Plan) -> Plan {
     Plan {
         closed: with_resolved_spellings(plan.closed.clone()),
         open: with_resolved_spellings(plan.open.clone()),
+        read_only: with_resolved_spellings(plan.read_only.clone()),
         files: with_resolved_spellings(plan.files.clone()),
         runtime_dirs: with_resolved_spellings(plan.runtime_dirs.clone()),
     }
@@ -578,7 +610,16 @@ fn tool() -> io::Result<SandboxTool> {
 
 #[cfg(windows)]
 fn sandboxed_with(spawn: Spawn, _plan: &Plan, launcher: PathBuf) -> Spawn {
-    let mut args = vec![OUTER.to_string(), spawn.program.to_string_lossy().into_owned()];
+    let home = home();
+    let install = home.as_deref().and_then(protected_install);
+    let mut args = vec![
+        OUTER.to_string(),
+        home.map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
+        install
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        spawn.program.to_string_lossy().into_owned(),
+    ];
     args.extend(spawn.args);
     Spawn {
         program: launcher,
@@ -595,55 +636,6 @@ fn tool() -> io::Result<SandboxTool> {
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn sandboxed_with(_spawn: Spawn, _plan: &Plan, never: std::convert::Infallible) -> Spawn {
     match never {}
-}
-
-/// Closes `plan`'s folders to restricted processes and opens the allowed folders again.
-#[cfg(windows)]
-pub fn close_folders(plan: &Plan) -> io::Result<()> {
-    let icacls = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .ok_or_else(|| sandbox_start_error("Restore the path to the Windows system folder."))?
-        .join("System32")
-        .join("icacls.exe");
-    let dirs = plan
-        .closed
-        .iter()
-        .map(|dir| (dir, false))
-        .chain(plan.open.iter().map(|dir| (dir, true)));
-    for (dir, open) in dirs {
-        let folder_error = || {
-            sandbox_start_error(&format!(
-                "Nexus could not set access to {}. Check its permissions.",
-                dir.display()
-            ))
-        };
-        match dir.metadata() {
-            Ok(metadata) if metadata.is_dir() => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            _ => return Err(folder_error()),
-        }
-        let listing = nexus_workbench::process::command(&icacls)
-            .arg(dir)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output();
-        if listing.is_ok_and(|listing| {
-            listing.status.success() && policy::icacls_has_entry(&String::from_utf8_lossy(&listing.stdout), open)
-        }) {
-            continue;
-        }
-        let done = nexus_workbench::process::command(&icacls)
-            .args(policy::icacls_args(dir, open))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if !done.is_ok_and(|status| status.success()) {
-            return Err(folder_error());
-        }
-    }
-    Ok(())
 }
 
 /// Set once [`serve`] ran in this process: it is a launcher Windows agents can start through.
@@ -689,6 +681,8 @@ pub fn serve() -> Option<i32> {
             }
         }
     }
+    let install = home().as_deref().and_then(protected_install);
+    nexus_workbench::nexus_runtime::restrict_to_install_dir(install.filter(|dir| check_install_folders(dir).is_ok()));
     nexus_workbench::agent_sandbox::install(wrap);
     harden();
     None
@@ -698,12 +692,25 @@ pub fn serve() -> Option<i32> {
 /// runs [`INNER`] on the restricted token.
 #[cfg(windows)]
 fn outer(command: Vec<String>) -> i32 {
-    let home = home();
-    let prepared = sandbox_home(home.as_deref()).and_then(|home| {
-        ensure_folders(home)?;
-        close_folders(&plan(home, None))
-    });
-    if let Err(error) = prepared {
+    let [home, install, command @ ..] = command.as_slice() else {
+        eprintln!("Nexus could not start the sandbox. Restart Nexus and try again.");
+        return 1;
+    };
+    let home = Path::new(home);
+    let install = (!install.is_empty()).then(|| Path::new(install));
+    if !home.is_absolute() || install.is_some_and(|dir| dir.parent() != Some(home)) {
+        eprintln!("Nexus could not locate the sandbox folders. Restart Nexus and try again.");
+        return 1;
+    }
+    let prepared = ensure_directory(&home.join(".nexus"), true)
+        .and_then(|()| check_reopened_nexus_folders(&home.join(".nexus"), true))
+        .and_then(|()| {
+            install.map_or(Ok(()), |dir| {
+                ensure_directory(dir, true)?;
+                check_install_folders(dir)
+            })
+        });
+    if let Err(error) = prepared.and_then(|()| close_folders(&plan_with_install(home, None, install))) {
         eprintln!("{error}");
         return 1;
     }
@@ -723,7 +730,7 @@ fn outer(command: Vec<String>) -> i32 {
         return 1;
     };
     let mut line = vec![this.to_string_lossy().into_owned(), INNER.to_string()];
-    line.extend(command);
+    line.extend_from_slice(command);
     match nexus_process_tree::restricted::run_restricted(policy::windows_command_line(&line).as_ref()) {
         Ok(code) => i32::from_ne_bytes(code.to_ne_bytes()),
         Err(error) => {
