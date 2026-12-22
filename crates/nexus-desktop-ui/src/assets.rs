@@ -383,7 +383,7 @@ pub mod web_icons {
         PanelLeftOpen, PanelLeft, PanelRightClose, PanelRightOpen, PanelRight, Pause, Play, Plus, Redo2, Redo,
         RefreshCw, Replace, ResizeCorner, RotateCw, Search, Settings2, Settings, SortAscending, SortDescending,
         SquareTerminal, Square, StarFill, StarOff, Star, Sun, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, Undo, User,
-        WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
+        WholeWord, WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
     ]);
 }
 
