@@ -186,13 +186,15 @@ async fn a_client_waits_for_the_first_try_and_no_longer() {
     account.first_try().await;
 }
 
-/// Offline, the service goes on trying, and a client gets to work.
+/// With Gateway down, the service goes on trying, and a client gets to work. Gateway answers an error here: Windows
+/// takes seconds to refuse a connection.
 #[tokio::test]
-async fn offline_a_client_waits_for_one_try() {
+async fn with_gateway_down_a_client_waits_for_one_try() {
+    let (url, _requests) = gateway_replies(1, |_, _| (500, json!({}))).await;
     let server = Arc::new(local_service(true));
     let account = server.local.as_ref().expect("service").own_account();
     account.begins();
-    let trying = nexus_task::spawn(sign_in(server.clone(), Store::at("http://127.0.0.1:1")));
+    let trying = nexus_task::spawn(sign_in(server.clone(), Store::at(&url)));
     tokio::time::timeout(Duration::from_secs(4), account.first_try())
         .await
         .expect("one try");
