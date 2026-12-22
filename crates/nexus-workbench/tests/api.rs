@@ -1252,6 +1252,7 @@ fn every_agent_tree_field_is_in_the_contract() {
             description: None,
             suggestions: vec![],
             parent: parent.clone(),
+            feature: Some("secret-vault".into()),
         },
         WbEvent::Usage {
             model: "m".into(),

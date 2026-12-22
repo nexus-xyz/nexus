@@ -393,6 +393,7 @@ fn prove_saved_server_model_updates(wb: &Workbench, source: &str) {
             owner: None,
             tool_use_id: None,
             at: 0,
+            ui: None,
         },
     );
     wb.inner

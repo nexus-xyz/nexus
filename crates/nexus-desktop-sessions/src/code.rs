@@ -2092,6 +2092,7 @@ mod tests {
             description: None,
             suggestions: Vec::new(),
             parent: None,
+            feature: None,
         };
         let moved = |message: Option<&str>| {
             let resolved = WbEvent::ApprovalResolved {

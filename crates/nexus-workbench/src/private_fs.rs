@@ -46,7 +46,20 @@ pub(crate) fn restrict_dir(dir: &Path) -> io::Result<()> {
 /// `-wal` and `-shm` files SQLite gives the same mode) is never readable by others, even for a moment. A link at `file`
 /// is refused, not followed (`O_NOFOLLOW`), as is anything but a plain file, so a link planted there can't get its
 /// target's mode changed.
+///
+/// A file that is 0600 already is never opened. On unix, closing any descriptor of a file drops every `fcntl` lock this
+/// process holds on it, SQLite's included: a second `Store::open` would unlock the first one's database, and a program
+/// with an older SQLite would then delete the `-wal` and `-shm` files still in use here ("disk I/O error").
 pub(crate) fn restrict_file(file: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::symlink_metadata(file)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o7777 == 0o600)
+        {
+            return Ok(());
+        }
+    }
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -124,6 +137,43 @@ mod tests {
         restrict_file(&file).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(mode(&file), 0o600);
         assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), "x");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_a_database_again_keeps_its_locks() {
+        use std::os::unix::fs::MetadataExt;
+        let root = scratch("locks");
+        let file = root.join("store.sqlite3");
+        let open = || {
+            restrict_file(&file).unwrap_or_else(|e| panic!("{e}"));
+            let db = rusqlite::Connection::open(&file).unwrap_or_else(|e| panic!("{e}"));
+            db.pragma_update(None, "journal_mode", "wal")
+                .unwrap_or_else(|e| panic!("{e}"));
+            db
+        };
+        // This process's locks on the database, as the kernel lists them: `... <pid> <major>:<minor>:<inode> ...`.
+        let locks = || {
+            let inode = format!(":{}", std::fs::metadata(&file).unwrap_or_else(|e| panic!("{e}")).ino());
+            let pid = std::process::id().to_string();
+            std::fs::read_to_string("/proc/locks")
+                .unwrap_or_else(|e| panic!("{e}"))
+                .lines()
+                .filter(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    words.contains(&pid.as_str()) && words.iter().any(|word| word.ends_with(&inode))
+                })
+                .count()
+        };
+        let first = open();
+        first
+            .execute_batch("create table t (a)")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(locks(), 1, "an open database in WAL mode holds a shared lock");
+        drop(open());
+        assert_eq!(locks(), 1, "a second open keeps it");
+        drop(first);
         let _ = std::fs::remove_dir_all(&root);
     }
 

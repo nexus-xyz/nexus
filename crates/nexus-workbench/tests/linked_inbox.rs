@@ -348,8 +348,8 @@ async fn a_halted_session_takes_its_inbox_only_after_the_person_resumes_it() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// Invariant 9: Archiving the recipient, or passing the time to live, expires a waiting message: its sender gets one notice,
-/// and the automatic turn comes back.
+/// Invariant 9: Archiving the recipient or reaching the time limit expires a waiting message and refunds its turn.
+/// The sender gets one notice unless its archive_session result listed the message.
 #[tokio::test]
 async fn an_expired_message_bounces_and_gives_back_its_turn() {
     let s = setup(
