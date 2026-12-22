@@ -47,7 +47,7 @@ pub fn not_answered(error: &str) -> String {
     )
 }
 /// What `recall` answers in a cloud session that has no copy.
-pub const NO_COPY: &str = "No shared notes reached this cloud session. Personal notes never reach a cloud session. Shared memory may be off on the person's computer, or their Nexus app has not reached this machine since the session started.";
+pub const NO_COPY: &str = "No shared notes reached this cloud session. Personal notes never reach a cloud session. Shared memory may be off on the person's computer, their Nexus app may not have reached this machine since the session started, or the project has no shared notes yet.";
 
 pub const NAMES: [&str; 4] = ["remember", "recall", "edit", "forget"];
 
