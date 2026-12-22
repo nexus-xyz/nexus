@@ -655,17 +655,17 @@ fn machine_up(machines: &Machines, id: &str) -> bool {
 /// The app could not reach a machine that runs (`up`), with `failure`: that alone is no failed start. Gateway starts
 /// the session's first turn on the machine's own host once its wait for the app ends, so the start waits for that
 /// thread ([`thread_of`]) and answers it, rather than say "could not start" while the session runs (#2170). It fails
-/// with `failure` when the machine is not up, or when Gateway answered and had not started the session in time; with
-/// Gateway's own reason when it ended the session. When Gateway's last read failed, nothing says whether the session
-/// runs: the start says so ([`UNCONFIRMED`]) instead of a failure. While it waits, the start reads as reaching its
-/// machine ([`ProjectRun::reaching`]), not as failed.
+/// with `failure` when the machine is not up, and with Gateway's own reason when Gateway ended the session. Any other
+/// end of the wait (Gateway still says Starting, or its reads failed) says nothing sure about the session: the start
+/// says so ([`UNCONFIRMED`]) instead of a failure. While it waits, the start reads as reaching its machine
+/// ([`ProjectRun::reaching`]), not as failed.
 pub(super) async fn gateway_runs_it<F, Fut>(
     start: &CloudStart,
     run: &ProjectRun,
     failure: String,
     up: bool,
     patience: Patience,
-    mut read: F,
+    read: F,
 ) -> Result<String, String>
 where
     F: FnMut() -> Fut,
@@ -677,29 +677,17 @@ where
     log::warn!(
         "cloud start: the app could not reach its machine ({failure}); waiting for Gateway to start the session"
     );
-    // An atomic, not a `Cell`: the start's future moves between threads.
-    let answered = std::sync::atomic::AtomicBool::new(true);
-    let read = || {
-        let reading = read();
-        let answered = &answered;
-        async move {
-            let session = reading.await;
-            answered.store(session.is_ok(), std::sync::atomic::Ordering::Relaxed);
-            session
-        }
-    };
     run.with(|state| state.gateway_runs = true);
     let waited = thread_of(start, run, patience, read).await;
     run.with(|state| state.gateway_runs = false);
     match waited {
         Ok(thread) => Ok(thread),
         Err(error) if error == ENDED || error.starts_with(ENDED_BEFORE) => Err(error),
-        Err(_) if !answered.load(std::sync::atomic::Ordering::Relaxed) => Err(UNCONFIRMED.into()),
-        Err(_) => Err(failure),
+        Err(_) => Err(UNCONFIRMED.into()),
     }
 }
 
-/// Why a start whose session Gateway may run says nothing surer: Gateway did not answer at the end of its wait.
+/// Why a start whose session Gateway may run says nothing surer: Gateway named no thread and did not end the session.
 pub const UNCONFIRMED: &str =
     "Nexus could not confirm the start. Check your sessions before you send the message again.";
 

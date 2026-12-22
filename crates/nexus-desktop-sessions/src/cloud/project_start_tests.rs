@@ -213,8 +213,8 @@ const QUICK: Patience = Patience {
 };
 
 /// A machine that does not run for Gateway (gone, failed, still booting) can't run the session: the app's own failure
-/// stands, and Gateway is not asked. A session Gateway ended says Gateway's reason; one it never starts says the
-/// app's failure, not the wait's.
+/// stands, and Gateway is not asked. A session Gateway ended says Gateway's reason. One Gateway still says Starting at
+/// the end of the wait may yet run: the start is unconfirmed, not failed.
 #[tokio::test]
 async fn only_a_running_machine_waits_for_gateway_to_start_the_session() {
     let start = start(Via::Nexus);
@@ -232,8 +232,8 @@ async fn only_a_running_machine_waits_for_gateway_to_start_the_session() {
     assert_eq!(asked.get(), 0, "a machine that is not up: Gateway is not asked");
     assert_eq!(
         gateway_runs_it(&start, &run, failure(), true, QUICK, never).await,
-        Err(failure()),
-        "Gateway never started it"
+        Err(UNCONFIRMED.to_string()),
+        "Gateway still says Starting"
     );
     assert!(asked.get() > 0);
 

@@ -855,8 +855,9 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     // it with Try again.
     host.up.store(false, Ordering::SeqCst);
     gateway.hold_threads(true);
+    // Gateway still holds the session for the app: it may yet run it, so the start is unconfirmed, not failed.
     let failed = project_start::start(&machines, &cloud, &settings, &start(SESSION_4)).await;
-    assert_eq!(failed, Err("Could not install nexus-host: the download failed.".into()));
+    assert_eq!(failed, Err(project_start::UNCONFIRMED.into()));
     let machine = only(&machines);
     let progress = machine.progress.clone().expect("the failed step");
     assert_eq!((progress.step, progress.error.is_some()), (CloudStep::Install, true));
