@@ -305,6 +305,7 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
         }
+        self.allow_nexus(&parent, child.agent)?;
         let ceiling = self.cloud_parent_checks(&parent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {

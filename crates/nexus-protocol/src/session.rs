@@ -9,6 +9,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 
+use crate::envelope::Push;
 use crate::error::ErrorObject;
 use crate::rows::{Org, Project, SessionRow};
 use crate::turns::{OpenPrompt, Turn};
@@ -137,12 +138,15 @@ pub struct Delta {
 /// `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Lagged {
-    /// The session, for a `watchSession` subscription.
+    /// The session, for a subscription to one session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// The last `seq` that reached the app on this `watchSession` subscription. A list watches again from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Seq>,
+    /// The terminal, for a `watchTerminal` subscription. Watch it again from the app's own cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 /// `subscriptionEnded`: the server ended one subscription and keeps the connection open. Drop its state, and do
@@ -151,6 +155,31 @@ pub struct Lagged {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionEnded {
     pub error: ErrorObject,
+}
+
+/// Everything a `watchSession` subscription pushes, read into its type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionPush {
+    Events(SessionEvents),
+    Live(SessionLive),
+    Delta(SessionDelta),
+    Lagged(Lagged),
+    Ended(SubscriptionEnded),
+}
+
+impl SessionPush {
+    /// Reads a push. `None`: a push this version does not know, which an app ignores.
+    pub fn read(push: Push) -> Result<Option<Self>, serde_json::Error> {
+        let payload = push.payload;
+        Ok(Some(match push.event.as_str() {
+            "sessionEvents" => SessionPush::Events(serde_json::from_value(payload)?),
+            "sessionLive" => SessionPush::Live(serde_json::from_value(payload)?),
+            "sessionDelta" => SessionPush::Delta(serde_json::from_value(payload)?),
+            "lagged" => SessionPush::Lagged(serde_json::from_value(payload)?),
+            "subscriptionEnded" => SessionPush::Ended(serde_json::from_value(payload)?),
+            _ => return Ok(None),
+        }))
+    }
 }
 
 /// `sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.
@@ -185,11 +214,15 @@ pub struct AccountChanged {
     pub removed_projects: Vec<String>,
 }
 
-/// `uiRequest`: work that needs a screen and a person. One app that listed the feature gets it, and answers with
-/// `answerUiRequest`.
+/// `uiRequest`: work that needs a screen and a person. One of the owner's Nexus apps that listed the feature gets it,
+/// and answers with `answerUiRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UiRequest {
+    /// The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`.
     pub id: String,
+    /// The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub feature: crate::hello::Feature,
     pub command: String,
     #[serde(default)]

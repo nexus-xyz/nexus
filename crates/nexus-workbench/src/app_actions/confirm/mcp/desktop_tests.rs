@@ -493,6 +493,13 @@ async fn finish_turn(wb: &Workbench, caller: &str) {
         },
     )
     .expect("fake agent completed one turn");
+    message_given(wb, caller).await;
+}
+
+/// Waits until the agent has the message of the turn in front. The turn has its setup rights only from then on, and a
+/// send can return before: the message waits for the last turn's checkpoint.
+async fn message_given(wb: &Workbench, caller: &str) {
+    let live = wb.live(caller).expect("same fake process");
     tokio::time::timeout(Duration::from_secs(5), async {
         while live
             .state()
@@ -504,7 +511,7 @@ async fn finish_turn(wb: &Workbench, caller: &str) {
         }
     })
     .await
-    .expect("queued input released after its checkpoint");
+    .expect("input released after the last turn's checkpoint");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -564,6 +571,7 @@ async fn authority_follows_original_input_on_the_reused_process_and_queue() {
     )
     .await
     .expect("trusted composer on the same process");
+    message_given(&wb, &direct.id).await;
     assert_eq!(find().await["actions"][0]["id"], ADD);
     wb.stop(&direct.id).expect("stop");
 
@@ -695,6 +703,7 @@ async fn status_requires_a_trusted_turn_and_the_original_run() {
     with_desktop_input(authority.clone(), wb.send(id, "status from Desktop"))
         .await
         .expect("second Desktop turn");
+    message_given(&wb, id).await;
     let card = wb.app_action_requests(id).remove(0);
     let consent = wb.displayed_mcp_consent(id, &card).expect("displayed");
     wb.answer_mcp_setup(consent, false).expect("declined");

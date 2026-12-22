@@ -62,6 +62,7 @@ pub struct TestHost {
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
+    pub nexus_state_home: Mutex<Option<PathBuf>>,
     #[cfg(feature = "opencode")]
     pub opencode_program: Mutex<Option<PathBuf>>,
     pub antigravity_program: Mutex<Option<PathBuf>>,
@@ -104,6 +105,18 @@ pub fn fake_acp_install(root: &Path) -> PathBuf {
 }
 
 impl Host for TestHost {
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let home = self.nexus_state_home.lock().expect("fixture home").clone();
+        Box::pin(async move {
+            let Some(home) = home else { return Ok(None) };
+            let data = home.join("desktop-data");
+            nexus_workbench::agent_cli_config::desktop::prepare_launch(spawn, home, data, false).await
+        })
+    }
+
     fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
         nexus_workbench::opencode_config::Roots {
             system: Some(self.memory.join("system-opencode")),

@@ -60,14 +60,29 @@
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
 //! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
+//! With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, Desktop keeps its Nexus agent config and model
+//! context under `~/.nexus/desktop-agent-state`. The sandbox closes this folder and its parent.
+//! The first launch keeps legacy model context only when the sandbox is off.
+//! The legacy files stay in place.
+//! With that setting off, a custom `NEXUS_CONFIG` outside the closed folders remains accessible.
+//! The agent's saved sessions beside that config also remain accessible.
+//! On Windows, the sandbox does not yet protect the parent folder of the agent state.
 //!
 //! Desktop leaves the sandbox off by default.
 //! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.
 //! Nexus refuses CLI installations outside a direct child of the home folder while the sandbox is on.
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
-//! Version, login, and plan probes run the agent program outside the sandbox.
+//! Agent checks, sign-in, sign-out and updates follow the same platform and agent exceptions as sessions.
+//! On Linux and macOS, every session's secrets folder stays closed during probes.
 //!
-//! The app's shared terminal tools and Nexus's own agent run outside this sandbox.
+//! On Linux and macOS, agent-written commands and agent-opened shells use the session's Desktop sandbox.
+//! On Windows, sandboxed agents run commands with their own tools inside the sandbox.
+//! Commands the person writes or edits and shells they open run outside it.
+//! Agents in the Desktop sandbox cannot send input to those processes.
+//! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
+//! On Linux and macOS, Desktop outside access uses a separate socket from the background service.
+//! `nexus sessions send` needs a separate client grant and the session's own send token.
+//! Use `inbox_send` to send messages from inside the session.
 //! On Linux, the display server remains accessible.
 //! On Linux, some local sockets remain reachable.
 //! Bubblewrap masks paths that exist at launch.
@@ -78,6 +93,9 @@
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
 //! On macOS, Claude Code keeps its own sandbox when enabled ([`claude_sandbox_on`]).
 //! In that case, Claude Code's settings enforce the path restrictions for its file tools and shell commands.
+//! Shared terminals and orchestration for those two macOS exceptions run without the Desktop sandbox.
+//! On macOS, sandboxed sessions can reach exempt agents, which can reach Nexus.
+//! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -120,6 +138,7 @@ impl Os {
 
 /// Filesystem access for a sandboxed agent.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub struct Plan {
     /// Folders closed, with everything in them.
     pub closed: Vec<PathBuf>,
