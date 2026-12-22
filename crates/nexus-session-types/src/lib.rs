@@ -16,8 +16,10 @@
 //! values ([`picker_values`]) and a custom agent's artwork ([`profile_image`]).
 
 pub mod app_actions;
+pub mod attention;
 pub mod branch_changes;
 pub mod event;
+pub mod limit_stop;
 pub mod mode_words;
 pub mod model_label;
 pub mod placement;
@@ -31,11 +33,9 @@ pub mod source_host;
 pub mod turn_files;
 
 // What the sidebar reads.
-pub mod attention;
 pub mod code_sessions;
 pub mod crew;
 pub mod crew_chips;
-pub mod limit_stop;
 pub mod picker_values;
 pub mod plain_project;
 pub mod profile_image;

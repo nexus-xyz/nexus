@@ -471,6 +471,19 @@ fn outside_access(
         changed,
     });
     // `AllowLocalCache` off: nothing on disk, so the grants last until the runner goes.
+    #[cfg(unix)]
+    let grants = loops
+        .local_cache
+        .then(|| {
+            nexus_desktop_services::service_credentials::outside_grants(
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .map_err(|error| log::warn!("{error} Outside access grants will last until Desktop exits."))
+            .ok()
+        })
+        .flatten();
+    #[cfg(not(unix))]
     let grants = loops.local_cache.then(|| data.join("outside-access.json"));
     Arc::new(OutsideAccess::new(
         grants,
@@ -878,6 +891,8 @@ impl CodeRunner {
             }),
             // A turn that quitting, a crash or an update cut goes on at the next start, as the service does.
             resume_cut_turns: true,
+            // A phone may ask to turn Remote control on while it is off: this window asks the person.
+            remote_control_asks: true,
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.
@@ -2039,20 +2054,21 @@ impl CodeRunner {
     }
 
     /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
-    /// Write the window's links for `gateway`. The answer says whether the store took them: a window keeps them to send
-    /// again until it does. `still` is read through any wait for the background service and as the write goes: once the
+    /// Write the window's links and drops for `gateway`. The answer says whether the store took them: a window keeps them
+    /// to send again until it does. `still` is read through any wait for the background service and as the write goes: once the
     /// window writes for another account, or none, the write is dropped.
     pub fn set_project_links(
         &self,
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         let (done, answer) = futures::channel::oneshot::channel();
         let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
             let written = api
-                .project_links_set(gateway, links, still)
+                .project_links_set(gateway, links, drops, still)
                 .await
                 .map_err(|error| error.to_string());
             let _ = done.send(written.clone());

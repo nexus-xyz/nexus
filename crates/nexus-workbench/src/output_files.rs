@@ -12,6 +12,8 @@ pub const PIECES_FEATURE: &str = "file-preview-pieces";
 /// A host's hello names this when it saves a file the Files tool edited (`wb_file_write`).
 pub const WRITE_FEATURE: &str = "file-write";
 pub const MAX_MEDIA: u64 = 16 * 1024 * 1024;
+/// PDFs draw a page at a time, so a whole book opens: up to this size (a 541-page textbook is 21 MB).
+pub const MAX_PDF: u64 = 64 * 1024 * 1024;
 pub const MAX_TEXT: u64 = 1024 * 1024;
 /// What a save over the connection refuses: text over [`MAX_TEXT`], which no read gives whole.
 pub const WRITE_TOO_LARGE: &str = "This file is over the 1 MB editing limit. Open it on its machine to save it.";
@@ -21,7 +23,7 @@ pub const WRITE_TOO_LARGE: &str = "This file is over the 1 MB editing limit. Ope
 #[serde(rename_all = "camelCase")]
 pub enum Status {
     Ready,
-    /// An image or PDF over [`MAX_MEDIA`].
+    /// An image over [`MAX_MEDIA`], or a PDF over [`MAX_PDF`].
     TooLarge,
     /// Neither text nor an image or PDF.
     Unsupported,
@@ -271,7 +273,13 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<P
         media_type(&full)
     };
     let binary_media = office || media.starts_with("image/") || media == "application/pdf";
-    let limit = if binary_media { MAX_MEDIA } else { MAX_TEXT };
+    let limit = if media == "application/pdf" {
+        MAX_PDF
+    } else if binary_media {
+        MAX_MEDIA
+    } else {
+        MAX_TEXT
+    };
     let mut preview = Preview {
         path: full.to_string_lossy().into_owned(),
         media_type: media.into(),
@@ -517,11 +525,28 @@ mod tests {
         let big = f.root().join("large.pdf");
         std::fs::File::create(&big)
             .expect("create the oversized media file")
-            .set_len(MAX_MEDIA + 1)
+            .set_len(MAX_PDF + 1)
             .expect("set the oversized media length");
         let result = read(&f.root(), "large.pdf").expect("report the oversized media file");
         assert_eq!(result.status, Status::TooLarge);
         assert!(result.data.is_none());
+        // A book-sized PDF opens; an image that size does not.
+        std::fs::File::create(f.root().join("book.pdf"))
+            .expect("create a book-sized PDF")
+            .set_len(MAX_MEDIA + 1)
+            .expect("set its length");
+        assert_eq!(
+            read(&f.root(), "book.pdf").expect("read the book").status,
+            Status::Ready
+        );
+        std::fs::File::create(f.root().join("large.png"))
+            .expect("create an oversized image")
+            .set_len(MAX_MEDIA + 1)
+            .expect("set its length");
+        assert_eq!(
+            read(&f.root(), "large.png").expect("report the image").status,
+            Status::TooLarge
+        );
         std::fs::write(f.root().join("long.txt"), vec![b'a'; MAX_TEXT as usize + 100])
             .expect("write text beyond the preview limit");
         let result = read(&f.root(), "long.txt").expect("preview text up to the limit");

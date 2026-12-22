@@ -1437,3 +1437,48 @@ fn bubblewrap_keeps_nexus_agent_state_closed_with_its_parent() {
     assert_eq!(std::fs::read_to_string(config).expect("config"), "{}\n");
     assert_eq!(std::fs::read_to_string(session).expect("session"), "earlier context");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_sandboxed_process_cannot_connect_to_the_protected_desktop_service() {
+    use nexus_workbench::desktop_service::ProtectedPaths;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    const SOCKET: &str = "NEXUS_TEST_PROTECTED_SOCKET";
+    const NAME: &str = "agent_sandbox::tests::a_sandboxed_process_cannot_connect_to_the_protected_desktop_service";
+    if let Some(path) = std::env::var_os(SOCKET) {
+        assert!(UnixStream::connect(path).is_err());
+        return;
+    }
+    if !can_sandbox() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("sandbox home");
+    let home = temp.path();
+    let paths = ProtectedPaths::new(home, &home.join("data")).expect("protected service paths");
+    let service = paths.prepare().expect("protected service");
+    let _listener = UnixListener::bind(&service.socket).expect("test listener");
+    UnixStream::connect(&service.socket).expect("socket listens outside the sandbox");
+
+    let plan = Plan {
+        closed: vec![home.join(".nexus")],
+        ..Plan::default()
+    };
+    let spawn = Spawn {
+        program: std::env::current_exe().expect("test binary"),
+        args: ["--exact", NAME, "--nocapture"].map(String::from).to_vec(),
+        env: Default::default(),
+        cwd: home.to_path_buf(),
+    };
+    let wrapped = sandboxed(spawn, &plan);
+    let output = command(&wrapped)
+        .env(SOCKET, &service.socket)
+        .output()
+        .expect("sandboxed socket test");
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}

@@ -174,6 +174,8 @@ enum Choice {
     PrFooter,
     /// "Vim mode" (`side::files::vim`): the IDE editor's keys. Off by default, and listed only with the IDE beta.
     VimMode,
+    /// "Spoken progress notes" (`voice/notes.rs`, builds with voice). Off by default.
+    VoiceProgressNotes,
 }
 
 impl Choice {
@@ -195,6 +197,7 @@ impl Choice {
             Choice::ChatBar => settings.opens_chat_bar(),
             Choice::PrFooter => false,
             Choice::VimMode => settings.vim_on(),
+            Choice::VoiceProgressNotes => settings.speaks_progress_notes(),
         }
     }
 
@@ -227,6 +230,7 @@ impl Choice {
             Choice::ChatBar => settings.chat_bar = Some(on),
             Choice::PrFooter => {}
             Choice::VimMode => settings.vim_mode = Some(on),
+            Choice::VoiceProgressNotes => settings.voice_progress_notes = Some(on),
         }
     }
 }
@@ -1169,6 +1173,15 @@ impl Render for DesktopAppPage {
                     )
                     .into_any_element(),
                 ),
+                crate::voice::speaker::BUILT.then(|| {
+                    ui::setting_row(
+                        "Spoken progress notes",
+                        "In a voice call on a session, Nexus says when the agent finishes a step. At most one note every 20 seconds.",
+                        self.choice_switch("app-voice-progress-notes", Choice::VoiceProgressNotes, palette, cx),
+                        palette,
+                    )
+                    .into_any_element()
+                }),
                 Some(
                     fields
                         .card_field(
@@ -1432,6 +1445,22 @@ mod tests {
         assert!(!choice.listed(false), "hidden while the IDE beta is off");
         assert!(choice.listed(true));
         assert!(Choice::FollowEdits.listed(false));
+    }
+
+    #[test]
+    fn spoken_progress_notes_are_off_until_turned_on_and_saved() {
+        let file = crate::desktop_settings::TempFile::new("voice-progress-notes");
+        let choice = Choice::VoiceProgressNotes;
+        assert!(!choice.of(&Settings::default()), "off by default");
+        let (saved, ()) = file
+            .update(|settings| {
+                choice.set(settings, !choice.of(settings));
+                Ok(())
+            })
+            .expect("saved");
+        assert!(choice.of(&saved));
+        let shared = nexus_desktop_core::settings::load(file.path());
+        assert!(shared.speaks_progress_notes());
     }
 
     #[test]
