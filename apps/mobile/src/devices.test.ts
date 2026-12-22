@@ -28,8 +28,8 @@ describe("the sign-in methods each phone offers", () => {
     expect(signInMethods("ios")).toEqual(["apple", "google", "email"]);
   });
 
-  it("offers no Apple on Android, so an account made with Apple has no button there", () => {
-    expect(signInMethods("android")).toEqual(["google", "email"]);
+  it("offers Apple on Android, after Google", () => {
+    expect(signInMethods("android")).toEqual(["google", "apple", "email"]);
   });
 });
 
@@ -48,17 +48,18 @@ describe("Settings' Sign-in methods row", () => {
 });
 
 // Every device must give the person a way in to their account: when a phone lacks the method the account was made with,
-// it must offer another way to the same account. On the phone, either Android offers Apple, or the iPhone's Sign-in
-// methods row reaches the account page signed in, where the person adds Google or the email code.
-//
-// Expected to fail: open bug "an account made with Apple on the iPhone opens on no other device". Android has no Apple
-// button, and the row opens the bare page in Safari, which has no Nexus session. When a fix lands, this test passes,
-// `it.fails` reports it, and the fix PR changes `it.fails` to `it`.
-it.fails("an account made with Apple on the iPhone has a way in on Android", async () => {
-  const androidOffersApple = signInMethods("android").includes("apple");
+// it must offer another way to the same account. Every phone now offers Apple, so an account made with Apple on the
+// iPhone has the same button on Android.
+it("an account made with Apple on the iPhone has a way in on every phone", () => {
+  for (const os of ["ios", "android"]) expect(signInMethods(os)).toContain("apple");
+});
+
+// Expected to fail: the iPhone's Sign-in methods row opens the account page in Safari with no Nexus session, so the
+// person signs in again before they can add Google or the email code. When the row opens the page signed in, this
+// test passes, `it.fails` reports it, and that PR changes `it.fails` to `it`.
+it.fails("the iPhone's Sign-in methods row opens the account page signed in", async () => {
   native.platform.OS = "ios";
   await openSignInMethods(UI);
   const opened = native.openURL.mock.calls[0]?.[0] ?? native.openBrowserAsync.mock.calls[0]?.[0];
-  const iphoneOpensSignedIn = opened !== undefined && !Object.values(BARE_PAGE).includes(opened);
-  expect(androidOffersApple || iphoneOpensSignedIn).toBe(true);
+  expect(opened !== undefined && !Object.values(BARE_PAGE).includes(opened)).toBe(true);
 });

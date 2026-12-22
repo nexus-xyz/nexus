@@ -5,7 +5,8 @@ appId: ${APP_ID}
 - runFlow: ../common/sign-in-with-key.yaml
 
 # action: chat.send-first-message
-- tapOn: "Build anything.*|Message"
+- tapOn:
+    id: "chat-composer-input"
 - inputText: "hello from maestro"
 - tapOn: "Send"
 
@@ -22,7 +23,8 @@ appId: ${APP_ID}
     timeout: 60000
 
 # action: chat.answer-fails
-- tapOn: "Build anything.*|Message"
+- tapOn:
+    id: "chat-composer-input"
 - inputText: "please fail once"
 - tapOn: "Send"
 # With the keyboard up, the chat moves while the answer settles, and a tap on Retry can land on the composer's +.
