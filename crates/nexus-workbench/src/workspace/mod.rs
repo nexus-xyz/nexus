@@ -127,7 +127,8 @@ impl Workbench {
         most: u32,
     ) -> Found<SearchSessionFilesAnswer> {
         let size = page_size(args.limit, most);
-        self.in_folder(&args.session, move |root| files::search(root, &args, size))
+        let session = args.session.clone();
+        self.in_folder(&session, move |root| files::search(root, &args, size))
             .await
     }
 
@@ -142,7 +143,8 @@ impl Workbench {
 
     /// Writes a whole file of at most `most` bytes, while it is still the one the app read.
     pub async fn write_session_file(&self, args: WriteSessionFileArgs, most: u32) -> Found<WriteSessionFileAnswer> {
-        self.in_folder(&args.session, move |root| files::write(root, &args, most))
+        let session = args.session.clone();
+        self.in_folder(&session, move |root| files::write(root, &args, most))
             .await
     }
 
