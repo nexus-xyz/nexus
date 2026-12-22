@@ -1588,6 +1588,8 @@ struct Inner {
     control_streams: std::sync::atomic::AtomicUsize,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// The person turned Remote control on or off here: the presence goes out again now, not at the next heartbeat.
+    presence_wake: tokio::sync::Notify,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
@@ -2505,6 +2507,7 @@ impl Workbench {
                 control_policy: Mutex::new(None),
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
+                presence_wake: tokio::sync::Notify::new(),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 control_read_failed: Mutex::new(None),

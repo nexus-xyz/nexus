@@ -626,6 +626,8 @@ impl Workbench {
             return Err(UNAVAILABLE.to_string());
         }
         self.store().set_control_enabled(backend.identity(), enabled)?;
+        // The phone reads the switch from this computer's presence: it goes out now.
+        self.inner.presence_wake.notify_one();
         if !enabled {
             // Turning Remote control off takes back a yes to the session server, here and in Gateway.
             self.withdraw_remote_control(&backend)?;

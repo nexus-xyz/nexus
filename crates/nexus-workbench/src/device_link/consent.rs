@@ -77,6 +77,7 @@ impl Workbench {
         self.store().set_remote_control_consent(identity, accept, now)?;
         if accept {
             self.store().set_control_enabled(identity, true)?;
+            self.inner.presence_wake.notify_one();
         }
         tell_gateway(&backend, accept);
         self.code_control()

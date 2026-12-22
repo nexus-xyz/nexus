@@ -431,8 +431,11 @@ The service reads the file again for each request to the desktop's computer. It 
 
 - the file is missing, cannot be read, or has another `version`;
 - `scope`, `owner` or `computerId` is not the service's account or the desktop's computer;
-- the request's `generation` is not the file's `generation`;
-- `enabled` is false, or the organization's policy does not allow remote control.
+- the request's `generation` is not the file's `generation`.
+
+It refuses the request with `remote_control_off` when `enabled` is false, and with `policy` when the organization's
+policy does not allow remote control. Every computer refuses a request with these two codes for these two reasons.
+The phone then shows the computer off, or names the policy. It does not say that it could not reach the computer.
 
 The service refuses a phone that the desktop revoked, or that it did not grant while `scoped` is true, with
 `device_not_connected`.
