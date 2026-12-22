@@ -642,6 +642,11 @@ impl WebWindowInner {
         let this = Rc::clone(self);
         self.listen_non_passive("wheel", move |event: JsValue| {
             let event: web_sys::WheelEvent = event.unchecked_into();
+            // Nexus: Ctrl + wheel, and a trackpad pinch (which browsers send as one), zoom the page. Leave them to
+            // the browser: the page's zoom changes devicePixelRatio, and the window redraws at the new scale.
+            if event.ctrl_key() {
+                return;
+            }
             event.prevent_default();
 
             let mouse_event: &web_sys::MouseEvent = event.as_ref();

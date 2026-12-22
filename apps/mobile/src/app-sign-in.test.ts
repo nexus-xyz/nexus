@@ -10,8 +10,17 @@ import {
   NO_ANSWER,
   readCallback,
   SIGN_IN_STEP_MS,
+  signInMethods,
   withDeadline,
 } from "./app-sign-in";
+
+// An account made with Apple on the iPhone has no other way in on Android.
+describe("signInMethods", () => {
+  it("offers Apple on every phone: first on the iPhone, after Google on Android", () => {
+    expect(signInMethods("ios")).toEqual(["apple", "google", "email"]);
+    expect(signInMethods("android")).toEqual(["google", "apple", "email"]);
+  });
+});
 
 describe("PKCE encoding", () => {
   it("makes RFC 7636's verifier and challenge (appendix B)", () => {
