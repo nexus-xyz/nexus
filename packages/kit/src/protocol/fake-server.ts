@@ -680,6 +680,8 @@ export class FakeServer implements Target {
         }
         if (typeof args.title === "string" && args.title.trim() !== "") session.row.title = args.title.trim();
         if (typeof args.archived === "boolean") session.row.archived = args.archived;
+        // Any other change here leaves the time alone.
+        if (args.title !== undefined || args.archived !== undefined) session.row.updatedAt = this.now();
         // A row with no name in it stands for an older server's, which ignores this.
         if (typeof args.name === "string" && session.row.name !== undefined) session.row.name = args.name;
         if (typeof args.continueAtReset === "boolean" && limited) {

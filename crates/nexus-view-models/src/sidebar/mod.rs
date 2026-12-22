@@ -277,8 +277,11 @@ impl<'a> Reading<'a> {
             let pinned = |row: &&SessionRow| arrangement.pinned(row);
             lists::arrange(&mut rows, order, pinned, |row| &row.id);
         }
-        // An answer moves a chat, as in Desktop.
-        chats.sort_by_cached_key(|row| latest_first(&row.updated_at, row));
+        // A question moves a chat, and so does its answer. A new name or model does not: only `updated_at` tells of those.
+        chats.sort_by_cached_key(|row| {
+            let used = row.acted_at.iter().chain(&row.attention_at).max_by_key(|at| millis(at));
+            latest_first(used.unwrap_or(&row.updated_at), row)
+        });
         let tree = self.tree(&rows);
         let folded = !self.searching && arrangement.folded.contains(&key);
         let mark = folded
