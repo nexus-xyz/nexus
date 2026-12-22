@@ -384,7 +384,7 @@
     },
     {
       "name": "configureSession",
-      "summary": "Changes the agent, the model, the effort or the mode.",
+      "summary": "Changes the agent, the model, the effort, the mode or fast mode.",
       "level": "beta",
       "scope": "sessions.steer",
       "servers": [
@@ -498,7 +498,7 @@
     },
     {
       "name": "updateSession",
-      "summary": "Renames, archives or unarchives a session.",
+      "summary": "Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset.",
       "level": "stable",
       "scope": "sessions.steer",
       "servers": [
