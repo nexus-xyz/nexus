@@ -18,6 +18,8 @@ mod notice;
 #[cfg(target_family = "wasm")]
 mod platform;
 mod preview;
+#[cfg(test)]
+mod reading_order_tests;
 pub mod route;
 pub mod saved;
 mod shell;

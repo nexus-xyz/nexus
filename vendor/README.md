@@ -176,6 +176,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   record each painted box and text line with its bounds, style and source line; `window.rs` brackets each frame, and
   `view.rs` keeps what a cached view recorded and records it again on a frame that reuses the view's paint, so the
   view cache works while it records, as it does for a person. Off, each hook is one atomic load.
+- `gpui/src/text_system/reading_order.rs` (new) and `line_layout.rs`: a line with right-to-left text wraps in the order
+  of its text. Upstream cuts rows from left to right, so the last words came first. A right-to-left paragraph from
+  cosmic-text did not wrap at all and ran out of its column. `apps/web/src/reading_order_tests.rs` tests it.
 - Backdrop blur, ported from zui (Zeron's GPUI, <https://github.com/zeronsh/zui>, Apache-2.0, as GPUI is). The
   ported code keeps a comment that names zui.
   - `gpui/src/scene.rs` and `bounds_tree.rs`: `BackdropBlur` and the scene's `backdrop_blurs`. Batches split at
