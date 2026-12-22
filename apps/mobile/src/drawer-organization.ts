@@ -1,4 +1,5 @@
-import { sessionKey, type UnifiedSession } from "@nexus/kit/session-history";
+import { sessionKey } from "@nexus/kit/session-history";
+import type { UnifiedSession } from "./session-history";
 
 export type DrawerOrganization = {
   pinned: string[];

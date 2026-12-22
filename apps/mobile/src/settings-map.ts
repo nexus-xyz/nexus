@@ -6,7 +6,6 @@
  * its row. Search finds a page here by its words, with where it lives ("Acme › People"). No React Native, so vitest
  * runs it.
  */
-import { COMPUTER_SESSION_PAGES, COMPUTER_SESSIONS_ON_PHONE } from "./phone-sessions";
 
 /** The `Icon` names the map uses, so a row can pass its page's straight to `Row`. */
 export type SettingsIcon =
@@ -92,16 +91,12 @@ export const SETTINGS: SettingsPart[] = [
       { label: "Nexus", icon: "comment", href: "/assistant-settings", words: ["assistant", "approvals", "always allow", "memory", "what nexus knows", "learning", "sounds", "mute"] },
       { label: "Agents and plans", icon: "agents", href: "/agents", words: ["coding agents", "claude", "codex", "subscriptions", "who pays"] },
       { label: "API keys", icon: "keys", href: "/keys", words: ["keys", "tokens"] },
-      hub("connections", "Connections", "connector", "Computers and integrations", [
-        { label: "Computers", icon: "agents", href: "/computers", about: "Connect a computer to follow and control its coding sessions.", words: ["pair", "qr", "scan", "desktop", "devices", "phone control"] },
-        { label: "Recover device access", icon: "keys", href: "/recover-device", about: "Use a one-time reset code on this device.", words: ["lost device", "reset"] },
-        { label: "Integrations", icon: "connector", href: "/integrations", about: "Your connected accounts, tools and MCP servers.", words: ["connectors", "mcp", "accounts"] },
-      ]),
+      { label: "Connections", icon: "connector", href: "/integrations", about: "Your connected accounts, tools and MCP servers.", words: ["connectors", "mcp", "accounts", "integrations"] },
       {
         label: "Privacy",
         icon: "shield",
         href: "/privacy",
-        words: ["ai providers", "consent", "crash", "error reports", "remote control"],
+        words: ["ai providers", "consent", "crash", "error reports"],
         inside: [
           { label: "Hidden people and content", icon: "shield", href: "/hidden-content", words: ["hide", "hidden", "unhide", "block", "blocked", "authors", "report"] },
         ],
@@ -161,13 +156,12 @@ export function partTitle(key: PartKey, account: string, personal: boolean): str
 /**
  * The parts as this account shows them. Personal has no one else, so pages that manage people are left out; so is a
  * page that needs a permission you do not have (`permissions`, from `GET /v1/tenants/me`; none while it is not known),
- * a page in `hidden`, a page that serves only a computer's sessions while the phone shows none (`phone-sessions.ts`), a
- * row whose pages are all left out, and a part with no rows. A row left with one page links straight to it.
+ * a page in `hidden`, a row whose pages are all left out, and a part with no rows. A row left with one page links
+ * straight to it.
  */
 export function settingsFor({ personal, hidden = [], permissions = [] }: { personal: boolean; hidden?: string[]; permissions?: readonly string[] }): SettingsPart[] {
   const allowed = (page: SettingsPage) => (page.needs ?? []).every((need) => permissions.includes(need));
-  const computerOnly = (page: SettingsPage) => !COMPUTER_SESSIONS_ON_PHONE && COMPUTER_SESSION_PAGES.includes(page.href);
-  const shown = (page: SettingsPage) => !(personal && page.company) && !hidden.includes(page.href) && !computerOnly(page) && allowed(page);
+  const shown = (page: SettingsPage) => !(personal && page.company) && !hidden.includes(page.href) && allowed(page);
   return SETTINGS.map((part) => ({
     ...part,
     rows: part.rows.flatMap((row): SettingsRow[] => {

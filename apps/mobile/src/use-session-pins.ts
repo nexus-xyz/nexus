@@ -1,9 +1,9 @@
-import { CoreError, type CoreClient, type SessionPinList, type SessionPinSource } from "@nexus/kit";
+import { CoreError, type CoreClient, type SessionPinList } from "@nexus/kit";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import { useStored } from "./auth";
 import { useCloudPins } from "./cloud-pins";
-import { acceptPin, migrateLocalPins, pinKey, queuePin, visiblePinKeys, type PinSnapshot } from "./session-pin-state";
+import { acceptPin, chatPins, chatSnapshot, migrateLocalPins, pinKey, queuePin, visiblePinKeys, type PinSnapshot } from "./session-pin-state";
 import { sessionKey } from "@nexus/kit/session-history";
 import type { UnifiedSession } from "./session-history";
 import { useToast } from "./toast";
@@ -24,17 +24,14 @@ function pinOwner(core: CoreClient, userId: string, load: () => PinSnapshot | un
   const existing = accounts.get(userId);
   if (existing) return existing;
   const owner = emptyOwner();
-  owner.view.snapshot = load();
+  const stored = load();
+  owner.view.snapshot = stored && chatSnapshot(stored);
   accounts.set(userId, owner);
   return owner;
 }
 
-function pinnedRows({ chats, threads }: SessionPinList): UnifiedSession[] {
-  return [
-    ...chats.map((chat): UnifiedSession => ({ source: "chat", id: chat.id, updatedAt: chat.updatedAt, chat, origin: { kind: "chat" } })),
-    ...threads.map((thread): UnifiedSession => ({ source: "synced", id: thread.threadId, updatedAt: thread.updatedAt, thread, origin: { kind: "unknown" } })),
-  ];
-}
+const pinnedRows = ({ chats }: SessionPinList): UnifiedSession[] =>
+  chats.map((chat) => ({ source: "chat", id: chat.id, updatedAt: chat.updatedAt, chat, origin: { kind: "chat" } }));
 
 export function useSessionPins(core: CoreClient, opened: boolean, local: readonly string[]) {
   const [account, setAccount] = useState<{ core: CoreClient; userId: string }>();
@@ -71,7 +68,7 @@ export function useSessionPins(core: CoreClient, opened: boolean, local: readonl
     owner.request = controller;
     try {
       const listing = await core.sessionPins(controller.signal);
-      const { pins } = listing;
+      const pins = chatPins(listing.pins);
       if (current.current !== owner || controller.signal.aborted) return;
       persist(owner.view.snapshot ? { ...owner.view.snapshot, pins } : migrateLocalPins(pins, localPins.current), pinnedRows(listing));
       while (current.current === owner && !controller.signal.aborted) {
@@ -91,7 +88,7 @@ export function useSessionPins(core: CoreClient, opened: boolean, local: readonl
           persist({ pins, pending });
           const fresh = await core.sessionPins(controller.signal);
           if (current.current !== owner || controller.signal.aborted || !owner.view.snapshot) return;
-          persist({ ...owner.view.snapshot, pins: fresh.pins }, pinnedRows(fresh));
+          persist({ ...owner.view.snapshot, pins: chatPins(fresh.pins) }, pinnedRows(fresh));
           toast({ text: error.code === "session_pin_changed" ? "The pin changed on another device." : "This session is no longer available.", haptic: "error" });
         }
       }
@@ -115,7 +112,7 @@ export function useSessionPins(core: CoreClient, opened: boolean, local: readonl
     };
   }, [opened, owner, sync, userId]);
 
-  const set = (source: SessionPinSource | "cloud", id: string, pinned: boolean): boolean => {
+  const set = (source: "chat" | "cloud", id: string, pinned: boolean): boolean => {
     if (source === "cloud") {
       cloud.set(sessionKey({ source, id }), pinned);
       return true;

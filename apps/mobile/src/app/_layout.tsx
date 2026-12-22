@@ -14,9 +14,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 // Included in Expo Go for SDK 58 and linked automatically in development builds.
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { revealApp } from "@/app-reveal";
-import { connectionIntent } from "@/connection-intent";
 import { AuthProvider, useAuth } from "@/auth";
-import { installDeviceTrust } from "@/device-trust";
 import { GUEST_ENABLED } from "@/guest";
 import { DiagramRenderer } from "@/markdown";
 import { ErrorBoundary as ReportingErrorBoundary, installReporting, useReporting } from "@/reporting";
@@ -35,8 +33,6 @@ LogBox.ignoreLogs(["[Reanimated] Dependencies should only be used on the web"]);
 LogBox.ignoreLogs(["Unable to find the 'DomWebView' view"]);
 restoreAppearance();
 installReporting();
-// The phone's trust checks remember revocations and verified devices across launches.
-installDeviceTrust();
 
 // A render error shows Expo Router's error screen, with Retry, instead of taking the app down, and is reported.
 export function ErrorBoundary(props: ErrorBoundaryProps) {
@@ -75,9 +71,8 @@ function Screens() {
       <Stack.Screen name="index" />
       <Stack.Protected guard={!!core} redirectTo="/sign-in">
         <Stack.Screen name="(app)" options={{ animation: "none" }} />
-        <Stack.Screen name="connect" />
       </Stack.Protected>
-      <Stack.Protected guard={!core} redirectTo={connectionIntent() ? "/connect" : "/session/new"}>
+      <Stack.Protected guard={!core} redirectTo="/session/new">
         <Stack.Screen name="sign-in" options={signInOptions(Platform.OS, dark)} />
       </Stack.Protected>
       {/* Signed out, with guest mode built in: the guest Home, before sign-in. */}
@@ -88,7 +83,6 @@ function Screens() {
           left out by scripts/route-blocklist.js). */}
       {__DEV__ && (
         <Stack.Protected guard={__DEV__}>
-          <Stack.Screen name="dev/code-control" />
           <Stack.Screen name="dev/connect" />
           <Stack.Screen name="dev/key-sign-in" />
         </Stack.Protected>

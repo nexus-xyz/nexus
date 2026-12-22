@@ -1,6 +1,6 @@
 import type { ChatSessionSummary } from "@nexus/kit";
 import * as Clipboard from "expo-clipboard";
-import { Stack, router, useFocusEffect, useIsFocused, useLocalSearchParams, type Href } from "expo-router";
+import { Stack, router, useFocusEffect, useIsFocused, type Href } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,20 +8,17 @@ import { spokenAgo } from "@/ago";
 import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
-import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
-import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, lockedSession, stateWord, type DrawerEntry } from "@/drawer-groups";
-import { COMPUTER_SESSIONS_ON_PHONE } from "@/phone-sessions";
-import { CONFIRM_FIRST } from "@/recovery-unlock";
-import { useCloudList } from "@/use-cloud-list";
+import { useCloud } from "@/cloud-store";
+import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, stateWord, type DrawerEntry } from "@/drawer-groups";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
 import { NavIcon, NavRow, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { PressScale } from "@/press-scale";
 import { ProviderMark } from "@/provider-mark";
-import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
+import { sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { SearchPanel } from "@/search-panel";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
@@ -50,7 +47,7 @@ const when = (word: string | null, at: string) => {
 /**
  * Recents, from the drawer's View all: every session, newest first, under Needs you, Running, Done today, Yesterday and
  * Earlier. A row is what the session is (code or a chat), its title, its state and age under it, and its mark on the
- * right while it works or needs you. The ••• menu shows All or Mine, filters by agent and opens Archived; the drawer
+ * right while it works or needs you. The ••• menu filters by agent and opens Archived; the drawer
  * stays a short list. Search and New session float at the foot.
  */
 export default function Sessions() {
@@ -63,27 +60,20 @@ export default function Sessions() {
   const { height } = useWindowDimensions();
   const layout = useStored<DrawerOrganization>("choice", "session-organization");
   const pins = useSessionPins(core, focused, layout.load()?.pinned ?? []);
-  const [scope, setScope] = useState<"all" | "mine">("all");
   const [agent, setAgent] = useState<string | null>(null);
-  // From the drawer's "N locked sessions" row: only the sessions this phone cannot open. None while the phone shows no
-  // computer sessions (`phone-sessions.ts`), whatever an old link says.
-  const locked = useLocalSearchParams<{ locked?: string }>().locked === "1" && COMPUTER_SESSIONS_ON_PHONE;
   const [options, setOptions] = useState(false);
-  const history = useSessionHistory(core, 50, scope === "all");
+  const history = useSessionHistory(core, 50);
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
-  // Cloud sessions the session server does not serve; the ones it serves are in `history`.
-  const cloud = useCloudList(core, focused);
+  const cloud = useCloud(core, focused);
   const cloudActions = useCloudRowActions(pins);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
   const agents = drawerAgents(history.sessions, cloud.rows);
   const sections = useMemo(() => {
     const sessions = filterDrawerSessions(history.sessions, agent ?? "");
-    if (locked) return entrySections(allEntries(sessions.filter((session) => lockedSession(session, history.titles)), history.titles));
-    // Cloud sessions belong to the signed-in person, so they appear in both Mine and All.
     const cloudSessions = filterCloudSessions(cloud.rows, agent ?? "");
-    return entrySections(allEntries(sessions, history.titles, cloudSessions));
-  }, [history.sessions, history.titles, cloud.rows, agent, locked]);
+    return entrySections(allEntries(sessions, cloudSessions));
+  }, [history.sessions, cloud.rows, agent]);
   const open = (href: Href) => {
     haptic("tap");
     router.dismissTo(href);
@@ -118,10 +108,9 @@ export default function Sessions() {
       { key: "delete", label: "Delete", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => openStep(chat, "delete") },
     ];
   };
-  const filtered = scope === "mine" || agent !== null || locked;
   const choose = (next: () => void) => { haptic("selection"); next(); setOptions(false); };
 
-  if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows} onClose={() => setSearching(false)} onNavigate={open} />;
+  if (searching) return <SearchPanel recentSessions={history.sessions} recentError={history.error} cloudRows={cloud.rows} onClose={() => setSearching(false)} onNavigate={open} />;
 
   const row = (entry: DrawerEntry) => {
     if (entry.kind === "cloud") {
@@ -158,28 +147,26 @@ export default function Sessions() {
       return <>{cloudRow(entry.cloud, false)}{entry.children.map((child) => cloudRow(child, true))}</>;
     }
     const item = entry.session;
-    const title = sessionTitle(item, history.titles);
-    const second = when(stateWord(entry.state), item.updatedAt);
+    const title = sessionTitle(item);
+    const second = when(null, item.updatedAt);
     const pin = pinAction(item);
-    const chat = item.source === "chat" ? item.chat : null;
     const swipe: SwipeAction[] = [
       ...(pin ? [{ key: "pin", icon: "pin" as const, color: theme.swipeMore, ...pin }] : []),
-      ...(chat ? [{ key: "archive", label: "Archive", icon: "archive" as const, color: theme.swipeArchive, onPress: () => archive(chat) }] : []),
+      { key: "archive", label: "Archive", icon: "archive", color: theme.swipeArchive, onPress: () => archive(item.chat) },
     ];
-    // The drawer's menu, on a long press only: Pin, then a chat's Rename, Copy link, Archive and Delete.
+    // The drawer's menu, on a long press only: Pin, then Rename, Copy link, Archive and Delete.
     const actions: RowAction[] = [
       ...(pin ? [{ key: "pin", icon: { ios: "pin", android: "push_pin" }, ...pin } satisfies RowAction] : []),
-      ...(chat ? chatActions(chat) : []),
+      ...chatActions(item.chat),
     ];
     const draw = (onLongPress?: () => void) => (
       <NavRow
-        leading={<NavIcon name={chat ? "comment" : "agents"} />}
+        leading={<NavIcon name="comment" />}
         label={title}
         detail={second}
-        trailing={entry.state === "idle" ? undefined : <SessionMark state={entry.state} />}
         onPress={() => open(sessionHref(item))}
         onLongPress={onLongPress}
-        accessibilityLabel={[title, sessionDetail(item, history.titles), second].filter(Boolean).join(", ")}
+        accessibilityLabel={[title, "Chat", second].join(", ")}
         accessibilityActions={actions.map(({ key, label }) => ({ name: key, label }))}
         onAccessibilityAction={({ nativeEvent }) => actions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
       />
@@ -197,21 +184,20 @@ export default function Sessions() {
 
   return <>
     <Stack.Screen options={{
-      headerTitle: locked ? "Locked sessions" : "Recents",
+      headerTitle: "Recents",
       // A bare icon: iOS 26 sets a bar button in its own glass, and Android's top app bar keeps its actions bare. The dot
       // says a filter is on.
       headerRight: () => (
         <Pressable onPress={() => { haptic("tap"); setOptions(true); }} accessibilityRole="button"
-          accessibilityLabel={filtered ? "Filters, on" : "Filters"} accessibilityHint="All or mine, by agent, and archived sessions"
+          accessibilityLabel={agent !== null ? "Filters, on" : "Filters"} accessibilityHint="By agent, and archived sessions"
           android_ripple={Platform.OS === "android" ? { color: theme.ripple, borderless: true, radius: 22 } : undefined}
           style={({ pressed }) => [styles.round, pressed && Platform.OS === "ios" && styles.pressed]}>
           <Icon name="more" size={18} color={theme.foreground} />
-          {filtered ? <View pointerEvents="none" style={[styles.dot, { backgroundColor: theme.foreground, borderColor: theme.grouped }]} /> : null}
+          {agent !== null ? <View pointerEvents="none" style={[styles.dot, { backgroundColor: theme.foreground, borderColor: theme.grouped }]} /> : null}
         </Pressable>
       ),
     }} />
     <SectionList
-      key={scope}
       sections={sections}
       keyExtractor={(entry) => entry.key}
       contentInsetAdjustmentBehavior="automatic"
@@ -229,33 +215,15 @@ export default function Sessions() {
       ListHeaderComponent={
         <View>
           {/* What the list holds while a filter is on, with a tap that clears it. */}
-          {filtered ? (
-            <Pressable style={[styles.chip, { backgroundColor: theme.fill }]} onPress={() => { haptic("tap"); setScope("all"); setAgent(null); if (locked) router.setParams({ locked: "" }); }}
-              accessibilityRole="button" accessibilityLabel={`Showing ${[scope === "mine" ? "your sessions" : null, locked ? "locked sessions" : null, agent].filter(Boolean).join(", ")}. Clear filters`}>
-              <Text style={[styles.chipText, { color: theme.foreground }]} numberOfLines={1}>{[scope === "mine" ? "Mine" : null, locked ? "Locked" : null, agent].filter(Boolean).join(" · ")}</Text>
+          {agent !== null ? (
+            <Pressable style={[styles.chip, { backgroundColor: theme.fill }]} onPress={() => { haptic("tap"); setAgent(null); }}
+              accessibilityRole="button" accessibilityLabel={`Showing ${agent}. Clear filters`}>
+              <Text style={[styles.chipText, { color: theme.foreground }]} numberOfLines={1}>{agent}</Text>
               <Icon name="close" size={12} color={theme.muted} />
             </Pressable>
           ) : null}
           {history.error ? <Text style={[styles.note, { color: theme.danger }]}>{history.error}</Text> : null}
           {cloud.error ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite">{`${STALE} Pull down to try again.`}</Text> : null}
-          {/* Trusted on Gateway, approver not confirmed here: every computer session stays locked until it is. */}
-          {locked && history.approver ? (
-            <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button">
-              <Text style={[styles.noticeAction, { color: theme.primary }]}>{CONFIRM_FIRST}</Text>
-            </Pressable>
-          ) : locked && history.recoveryCode ? (
-            <NavRow leading={<NavIcon name="keys" />} label="Recover history" accessibilityHint="Unlocks your sessions with your recovery code"
-              onPress={() => { haptic("tap"); router.push("/recover-history"); }} />
-          ) : locked ? (
-            <NavRow leading={<NavIcon name="keys" />} label="Recover device access"
-              onPress={() => { haptic("tap"); router.push("/recover-device"); }} />
-          ) : history.approver ? (
-            <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
-              accessibilityLabel={`${UNCONFIRMED_TEXT} ${confirmLabel(history.approver.name)}`}>
-              <Text style={[styles.noticeText, { color: theme.muted }]}>{UNCONFIRMED_TEXT}</Text>
-              <Text style={[styles.noticeAction, { color: theme.primary }]}>{confirmLabel(history.approver.name)}</Text>
-            </Pressable>
-          ) : null}
         </View>
       }
       ListFooterComponent={history.more || cloud.hasMore ? (
@@ -267,9 +235,9 @@ export default function Sessions() {
           {history.loading || cloud.loadingMore ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
-      ListEmptyComponent={history.loading || history.opening ? <ActivityIndicator color={theme.muted} /> : (
+      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
+          {agent ? `No sessions by ${agent}.` : "Your chats and cloud sessions appear here."}
         </Text>
       )}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{section.title}</Text>}
@@ -294,9 +262,6 @@ export default function Sessions() {
 
     <Sheet visible={options} onClose={() => setOptions(false)}>
       <ScrollView style={{ maxHeight: height * 0.7 }}>
-        <SheetTitle>Show</SheetTitle>
-        <SheetRow label="All sessions" tone={scope === "all" ? "primary" : "normal"} onPress={() => choose(() => setScope("all"))} />
-        <SheetRow label="Mine" tone={scope === "mine" ? "primary" : "normal"} onPress={() => choose(() => setScope("mine"))} />
         {agents.length ? <>
           <SheetTitle>Agent</SheetTitle>
           <SheetRow label="Every agent" tone={agent === null ? "primary" : "normal"} onPress={() => choose(() => setAgent(null))} />
@@ -328,9 +293,6 @@ const styles = StyleSheet.create({
   more: { alignSelf: "center", padding: 24, minHeight: 44 },
   moreText: { ...text.body, fontFamily: font.medium },
   note: { ...text.body, fontFamily: font.regular, padding: 20 },
-  notice: { paddingHorizontal: 20, paddingVertical: 12, gap: 4, minHeight: 44 },
-  noticeText: { ...text.secondary, fontFamily: font.regular },
-  noticeAction: { ...text.secondary, fontFamily: font.medium },
   foot: { position: "absolute", left: 0, right: 0, bottom: 0, paddingHorizontal: 16, gap: 12 },
   newHost: { alignSelf: "flex-end" },
   // 44 pt, sized to its words; the plus side 4 pt tighter so it reads centred.

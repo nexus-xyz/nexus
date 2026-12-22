@@ -1,15 +1,13 @@
 import type { ChatSessionSummary } from "@nexus/kit";
 import { Fragment, useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from "react";
-import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Keyboard, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { spokenAgo } from "@/ago";
 import { useCore, useStored } from "@/auth";
 import { TextInput } from "@/controls";
-import { forgetTitle } from "@/code-reader";
-import { confirmLabel, UNCONFIRMED_TEXT, type TitleState } from "@/code-sessions";
 import { useCloudRowActions } from "@/cloud-row-menu";
 import { splitCloudPins } from "@/cloud-row-actions";
 import { STALE, type CloudListRow, type CloudTree } from "@/cloud-sessions";
-import { drawerEntries, loudest, projectComputer, rowState, stateWord, type DrawerEntry, type DrawerGrouping, type EntryGroup } from "@/drawer-groups";
+import { drawerEntries, loudest, stateWord, type DrawerEntry, type DrawerGrouping, type EntryGroup } from "@/drawer-groups";
 import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, type DrawerOrganization } from "@/drawer-organization";
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
 import { haptic } from "@/haptics";
@@ -17,13 +15,10 @@ import { Icon } from "@/icon";
 import { RowLead } from "@/drawer-row-lead";
 import { NavIcon, NavRow, NavSection, SessionMark, SUBSESSION_INDENT } from "@/nav-row";
 import { RowMenu, type RowAction } from "@/row-menu";
-import { phoneSessions } from "@/phone-sessions";
-import { sessionDetail, sessionKey, sessionTitle, useHistoryTitles, type UnifiedSession } from "@/session-history";
+import { sessionKey, sessionTitle, type UnifiedSession } from "@/session-history";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { SwipeActions, type SwipeAction } from "@/swipe-actions";
-import { visibleSessions } from "@/team-sessions";
 import { useToast } from "@/toast";
-import { useHiddenAuthors } from "@/use-hidden-authors";
 import { useSessionPins } from "@/use-session-pins";
 import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { font, mono, text, useTheme } from "@/theme";
@@ -35,10 +30,10 @@ const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 
 /**
  * The drawer's sessions, grouped as the desktop's sidebar groups them (`drawer-groups.ts`): Pinned, your sections,
- * Projects (each with its place icon, its count, a tap to fold it and + for a new session there), then Recents, then
+ * Projects (each with its place icon, its count and a tap to fold it), then Recents, then
  * View all, where the filters are (`chats.tsx`). A row is what the session is (code or a chat), its title, and its mark
  * on the right while it works or needs you; VoiceOver says the state, or the age. A folded project shows its loudest
- * mark. Folds last while the app runs; the names they hold are decrypted, so they never reach the disk.
+ * mark. Folds last while the app runs.
  * Cloud sessions sit in the same groups (`cloud`), and the sessions that need you come first in each.
  */
 export function DrawerSessions({
@@ -53,19 +48,13 @@ export function DrawerSessions({
   head,
   foot,
   onDragLock,
-  titles: recentTitles,
   error,
-  unconfirmed,
-  onConfirm,
   loading,
   more,
   onRefresh,
   current,
   onOpen,
   onSeeAll,
-  onLocked,
-  onSyncedDeleted,
-  onNewProject,
   chatActions,
 }: {
   sessions: readonly UnifiedSession[];
@@ -81,11 +70,7 @@ export function DrawerSessions({
   head: number;
   foot: number;
   onDragLock: (locked: boolean) => void;
-  titles: Record<string, TitleState>;
   error?: string;
-  /** This phone's approver is not confirmed here, so its sessions stay locked: the approver's name, or "" when unnamed. */
-  unconfirmed?: string;
-  onConfirm?: () => void;
   loading: boolean;
   onRefresh: () => void;
   /** The history holds more than it loaded. */
@@ -94,10 +79,6 @@ export function DrawerSessions({
   current: (session: UnifiedSession) => boolean;
   onOpen: (session: UnifiedSession) => void;
   onSeeAll: () => void;
-  /** Opens the list of locked sessions, from Recents' "N locked sessions" row. */
-  onLocked: () => void;
-  onSyncedDeleted: (id: string, title: string) => void;
-  onNewProject: (computerId: string, projectName: string) => void;
   chatActions: (chat: ChatSessionSummary) => RowAction[];
 }) {
   const theme = useTheme();
@@ -120,39 +101,7 @@ export function DrawerSessions({
   };
   const [sectionPicker, setSectionPicker] = useState<{ core: typeof core; storage: typeof storage; session: UnifiedSession } | null>(null);
   const [sectionName, setSectionName] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<{ storage: typeof storage; session: UnifiedSession } | null>(null);
-  const [deleteError, setDeleteError] = useState("");
-  const deletingRef = useRef(false);
-  const [deleting, setDeleting] = useState(false);
-  const deleteTarget = confirmation?.storage === storage ? confirmation.session : null;
   const moving = sectionPicker?.core === core && sectionPicker.storage === storage ? sectionPicker.session : null;
-  const deleteCopy = async () => {
-    if (!deleteTarget || deletingRef.current) return;
-    deletingRef.current = true;
-    setDeleting(true);
-    setDeleteError("");
-    try {
-      await core.deleteSyncedThread(deleteTarget.id);
-      if (currentCore.current !== core) return;
-      forgetTitle(core, deleteTarget.id);
-      const key = sessionKey(deleteTarget);
-      if (pins.keys.includes(key)) {
-        if (!pins.set("synced", deleteTarget.id, false)) {
-          save({ ...organization, pinned: organization.pinned.filter((id) => id !== key) });
-        }
-      }
-      onSyncedDeleted(deleteTarget.id, sessionTitle(deleteTarget, titles));
-      setConfirmation(null);
-    } catch (error) {
-      if (currentCore.current === core) {
-        haptic("error");
-        setDeleteError(error instanceof Error ? error.message : "The synced copy couldn’t be deleted.");
-      }
-    } finally {
-      deletingRef.current = false;
-      setDeleting(false);
-    }
-  };
   const closeSectionPicker = () => { setSectionPicker(null); setSectionName(null); };
   const move = (session: UnifiedSession, name: string | null) => {
     const key = sessionKey(session);
@@ -166,15 +115,10 @@ export function DrawerSessions({
     } });
   };
   const pins = useSessionPins(core, drawerOpen, organization.pinned);
-  // A pinned session of a person you hid leaves the drawer too (`team-sessions.ts`), and so does a computer's while the
-  // phone shows none (`phone-sessions.ts`).
-  const { hidden } = useHiddenAuthors();
   const olderPins = useMemo(() => {
     const recentKeys = new Set(sessions.map(sessionKey));
-    return phoneSessions(visibleSessions(pins.rows, hidden)).filter((row) => !recentKeys.has(sessionKey(row)));
-  }, [pins.rows, sessions, hidden]);
-  const pinTitles = useHistoryTitles(core, olderPins);
-  const titles = { ...pinTitles, ...recentTitles };
+    return pins.rows.filter((row) => !recentKeys.has(sessionKey(row)));
+  }, [pins.rows, sessions]);
   const pinnedKeys = new Set(pins.keys);
   const available = [...sessions, ...olderPins.filter((row) => pinnedKeys.has(sessionKey(row)))];
   const filtered = available;
@@ -187,7 +131,7 @@ export function DrawerSessions({
     scope: dragScope, enabled: drawerOpen && !moving,
     targetNames, scroll: drawerScroll, head, foot, onLock: onDragLock,
     onDrop: (key, name) => {
-      const session = filtered.find((candidate) => candidate.source === "chat" && sessionKey(candidate) === key);
+      const session = filtered.find((candidate) => sessionKey(candidate) === key);
       if (!session || pinnedRows.has(key) || !targetNames.has(name)) return;
       move(session, name);
     },
@@ -200,7 +144,7 @@ export function DrawerSessions({
   }, [draggedKey, filtered, pinnedRows, drag.cancel]);
   const cloudActions = useCloudRowActions(pins);
   const cloudPins = splitCloudPins(cloud, pins.keys);
-  const groups = drawerEntries(organized.remaining, titles, grouping, cloudPins.rest);
+  const groups = drawerEntries(organized.remaining, grouping, cloudPins.rest);
   const toggle = (set: ReadonlySet<string>, name: string) => {
     const next = new Set(set);
     if (!next.delete(name)) next.add(name);
@@ -227,42 +171,27 @@ export function DrawerSessions({
         setTimeout(() => setSectionPicker(selection), AFTER_ROW_MENU_MS);
       },
     };
-    const rowActions = [pin, moveTo];
-    if (session.source === "chat") return [...rowActions, ...chatActions(session.chat)];
-    if (!pins.userId || session.thread.personId !== pins.userId) return rowActions;
-    return [...rowActions, {
-      key: "delete-synced", label: "Delete synced copy", icon: { ios: "trash", android: "delete" }, destructive: true,
-      onPress: () => {
-        haptic("tap");
-        setDeleteError("");
-        const next = { storage, session };
-        setTimeout(() => setConfirmation(next), AFTER_ROW_MENU_MS);
-      },
-    }];
+    return [pin, moveTo, ...chatActions(session.chat)];
   };
 
   const row = (session: UnifiedSession) => {
-    const title = sessionTitle(session, titles);
+    const title = sessionTitle(session);
     const key = sessionKey(session);
     const section = organization.sections.find(({ sessions }) => sessions.includes(key))?.name;
     const hasTarget = sections.some(({ name }) => name !== section);
-    const canMove = session.source === "chat" && !pinnedRows.has(key) && !!organization.sections.length;
+    const canMove = !pinnedRows.has(key) && !!organization.sections.length;
     const rowActions = actions(session);
     const selected = current(session);
-    const state = rowState(session, titles);
-    const word = stateWord(state);
-    // The row is what the session is (code or a chat), its title, and its mark on the right while it works or needs
-    // you. VoiceOver says the state, or the age at rest. Its actions open on a long press only; VoiceOver lists them as
-    // the row's actions.
+    // The row is a chat's icon and title. VoiceOver says the age. Its actions open on a long press only; VoiceOver lists
+    // them as the row's actions.
     const draw = (onLongPress?: () => void) => (
       <NavRow
-        leading={session.source === "chat" ? <RowLead agent={null} chat /> : <RowLead agent={session.thread.agent} />}
+        leading={<RowLead agent={null} chat />}
         label={title}
-        trailing={state === "idle" ? undefined : <SessionMark state={state} current={selected} />}
         selected={selected}
         onPress={() => onOpen(session)}
         onLongPress={onLongPress}
-        accessibilityLabel={[title, sessionDetail(session, titles), word ?? spokenAgo(session.updatedAt)].join(", ")}
+        accessibilityLabel={[title, "Chat", spokenAgo(session.updatedAt)].join(", ")}
         accessibilityActions={rowActions.map(({ key, label }) => ({ name: key, label }))}
         onAccessibilityAction={({ nativeEvent }) => rowActions.find(({ key }) => key === nativeEvent.actionName)?.onPress()}
       />
@@ -340,14 +269,12 @@ export function DrawerSessions({
   const project = (group: EntryGroup) => {
     const key = group.key ?? group.name;
     const isFolded = folded.has(key);
-    const sessionsOf = group.entries.flatMap((item) => item.kind === "session" ? [item.session] : []);
-    const computer = grouping === "folder" ? projectComputer({ name: group.name, sessions: sessionsOf }, titles) : undefined;
     const shown = opened.has(key) ? group.entries : group.entries.slice(0, PROJECT_ROWS);
     const hidden = group.entries.length - shown.length;
     const mark = isFolded ? loudest(group.entries.map((item) => item.state)) : null;
-    // Where the project runs, as the desktop's place icon says it: a computer, the cloud, or a project in both or neither.
+    // Where the project runs, as the desktop's place icon says it: the cloud, or a project in several places.
     const inCloud = group.entries.length > 0 && group.entries.every((item) => item.kind === "cloud");
-    const icon = grouping === "folder" ? (computer ? "computer" : inCloud ? "globe" : "repositories") : grouping === "machine" ? "command" : "history";
+    const icon = grouping === "folder" ? (inCloud ? "globe" : "repositories") : grouping === "machine" ? "command" : "history";
     return (
       <View key={`project:${key}`}>
         <View style={styles.rowWithActions}>
@@ -371,11 +298,6 @@ export function DrawerSessions({
           accessibilityHint={isFolded ? "Shows its sessions." : "Hides its sessions."}
           accessibilityState={{ expanded: !isFolded }}
           /></View>
-          {computer ? <Pressable accessibilityRole="button" accessibilityLabel={`New session in ${group.name}`}
-            style={({ pressed }) => [styles.rowAction, pressed && { backgroundColor: theme.sidebarRow }]}
-            onPress={() => onNewProject(computer, group.name)}>
-            <Icon name="plus" size={18} color={theme.foreground} />
-          </Pressable> : null}
         </View>
         {isFolded ? null : shown.map(entry)}
         {!isFolded && hidden > 0 ? (
@@ -398,13 +320,7 @@ export function DrawerSessions({
       ))}
       {groups.projects.length && grouping === "folder" ? <NavSection>Projects</NavSection> : null}
       {groups.projects.map(project)}
-      {(groups.recent.length || groups.locked) && grouping === "folder" ? <NavSection>Recents</NavSection> : null}
-      {unconfirmed !== undefined && onConfirm ? (
-        <>
-          <Text style={[styles.note, { color: theme.muted }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{UNCONFIRMED_TEXT}</Text>
-          <NavRow leading={<NavIcon name="keys" />} label={confirmLabel(unconfirmed)} onPress={onConfirm} />
-        </>
-      ) : null}
+      {groups.recent.length && grouping === "folder" ? <NavSection>Recents</NavSection> : null}
       {error ? (
         <>
           <Text style={[styles.note, { color: theme.muted }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE} accessibilityLiveRegion="polite">{error}</Text>
@@ -422,10 +338,6 @@ export function DrawerSessions({
         </View>
       ) : null}
       {groups.recent.map(entry)}
-      {groups.locked ? (
-        <NavRow leading={<NavIcon name="lock" />} label={`${groups.locked} locked ${groups.locked === 1 ? "session" : "sessions"}`}
-          accessibilityHint="Shows your locked sessions" onPress={onLocked} />
-      ) : null}
       {cloudStale ? (
         <>
           <Text style={[styles.note, { color: theme.muted }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE} accessibilityLiveRegion="polite">{STALE}</Text>
@@ -434,11 +346,7 @@ export function DrawerSessions({
       ) : null}
       {!filtered.length && !cloud.length && !loading && !error ? <Text style={[styles.note, { color: theme.muted }]}>Your sessions show here.</Text> : null}
       {sessions.length || cloud.length ? <NavRow leading={null} label={<Text style={[styles.more, { color: theme.muted }]}>View all</Text>} accessibilityLabel="View all sessions" accessibilityHint="Filter and search every session" onPress={onSeeAll} /> : null}
-      <Sheet visible={moving !== null || deleteTarget !== null} onClose={() => {
-        if (deletingRef.current) return;
-        setConfirmation(null);
-        closeSectionPicker();
-      }}>
+      <Sheet visible={moving !== null} onClose={closeSectionPicker}>
         <ScrollView style={{ maxHeight: height * 0.6 }} keyboardShouldPersistTaps="handled">
         {moving ? sectionName === null ? <>
           <SheetTitle>Move to section</SheetTitle>
@@ -457,15 +365,6 @@ export function DrawerSessions({
             move(moving, existing?.name ?? name);
           }} />
         </> : null}
-          {deleteTarget ? <>
-            <SheetTitle>{`Delete the synced copy of ${sessionTitle(deleteTarget, titles)}?`}</SheetTitle>
-            <Text style={[styles.note, { color: theme.muted }]}>This permanently removes the encrypted history and keys stored in Gateway.</Text>
-            {deleteError ? <Text style={[styles.note, { color: theme.danger }]} accessibilityLiveRegion="polite">{deleteError}</Text> : null}
-            {deleting ? <SheetTitle>Deleting…</SheetTitle> : <>
-              <SheetRow label="Delete synced copy" tone="danger" onPress={() => void deleteCopy()} />
-              <SheetRow label="Cancel" onPress={() => setConfirmation(null)} />
-            </>}
-          </> : null}
         </ScrollView>
       </Sheet>
       {drag.dragging ? <DrawerSectionGhost title={drag.dragging.title} motion={drag.style} /> : null}
@@ -479,7 +378,6 @@ const styles = StyleSheet.create({
   child: { paddingLeft: SUBSESSION_INDENT },
   dragSource: { opacity: 0.35 },
   dropTarget: { ...StyleSheet.absoluteFill, borderWidth: 2, borderRadius: 12 },
-  rowAction: { width: 44, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 12 },
   field: { ...text.body, minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12 },
   project: { ...text.body, fontFamily: font.medium },
   trailing: { flexDirection: "row", alignItems: "center", gap: 8 },

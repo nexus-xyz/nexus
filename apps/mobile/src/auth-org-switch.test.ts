@@ -27,7 +27,6 @@ vi.mock("react-native", () => ({ Platform: native.platform }));
 vi.mock("./managed", () => ({ useManagedConfig: () => ({}) }));
 vi.mock("./store", () => ({ forgetAll: vi.fn(), forgetCaches: vi.fn(), load: vi.fn(), remove: vi.fn(), save: vi.fn() }));
 vi.mock("./chat-images", () => ({ forgetImages: vi.fn() }));
-vi.mock("./device-key", () => ({ forgetDeviceKey: vi.fn(async () => undefined) }));
 vi.mock("./share-inbox-native", () => ({ accountKey: async () => "account-key", shareInbox: native.inbox }));
 
 const { AuthProvider, useAuth } = await import("./auth");

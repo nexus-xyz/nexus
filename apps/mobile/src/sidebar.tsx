@@ -9,15 +9,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AssistantNavRow } from "@/assistant-nav-row";
 import { GlassButton } from "@/glass";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
-import { CONFIRM_HREF } from "@/code-sessions";
 import { sessionHref, useSessionHistory } from "@/session-history";
 import { cloudHref } from "@/cloud-sessions";
-import { useCloudList } from "@/use-cloud-list";
+import { useCloud } from "@/cloud-store";
 import { ChatMenu } from "@/chat-menu";
-import { keepProjectStart } from "@/connection-intent";
 import { assistantPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
 import { DrawerMenuRow } from "@/drawer-shell-menu";
-import { activeSession } from "@/drawer-groups";
 import { DrawerSessions } from "@/drawer-sessions";
 import { initials } from "@/greeting";
 import { haptic } from "@/haptics";
@@ -42,7 +39,7 @@ import { EdgeFade } from "@/top-bar";
 import { useHiddenMobilePlaces } from "@/use-hidden-mobile-places";
 import { useSwitchOrg } from "@/use-switch-org";
 
-/** The sessions the drawer loads, to group under Projects and Recent (`drawer-sessions.tsx`), and every running one past them. */
+/** The sessions the drawer loads, to group under Projects and Recent (`drawer-sessions.tsx`). */
 const DRAWER_SESSIONS = 30;
 const DRAWER_REFRESH_MS = 10_000;
 
@@ -101,9 +98,8 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     );
     return () => { active = false; };
   }, [opened, artifacts, unreadCache]);
-  const history = useSessionHistory(core, DRAWER_SESSIONS, false, activeSession);
-  // Cloud sessions the session server does not serve; the ones it serves are in `history`.
-  const cloud = useCloudList(core, opened);
+  const history = useSessionHistory(core, DRAWER_SESSIONS);
+  const cloud = useCloud(core, opened);
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   // The head and foot float over the list; it scrolls under them.
   const [head, setHead] = useState(0);
@@ -114,10 +110,10 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const refreshCloud = cloud.refresh;
   useEffect(() => {
     if (!opened) return;
-    const tick = (readAhead = false) => { if (AppState.currentState === "active") { refresh(readAhead); refreshCloud(); } };
-    tick(true);
-    const timer = setInterval(() => tick(), DRAWER_REFRESH_MS);
-    const foreground = AppState.addEventListener("change", () => tick());
+    const tick = () => { if (AppState.currentState === "active") { refresh(); refreshCloud(); } };
+    tick();
+    const timer = setInterval(tick, DRAWER_REFRESH_MS);
+    const foreground = AppState.addEventListener("change", tick);
     return () => { clearInterval(timer); foreground.remove(); };
   }, [opened, refresh, refreshCloud]);
 
@@ -257,27 +253,13 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           onDragLock={setDragLocked}
           head={head + HEAD_FADE}
           foot={foot}
-          titles={history.titles}
           error={history.error}
-          unconfirmed={history.approver ? history.approver.name : undefined}
-          onConfirm={() => go(CONFIRM_HREF)}
-          loading={history.loading || history.opening}
+          loading={history.loading}
           more={history.more}
           onRefresh={history.refresh}
           current={(session) => pathname === `/session/${session.id}`}
           onOpen={(session) => go(sessionHref(session), true)}
           onSeeAll={() => go("/chats")}
-          onLocked={() => go({ pathname: "/chats", params: { locked: "1" } })}
-          onSyncedDeleted={(id, title) => {
-            history.remove({ source: "synced", id });
-            if (pathname === `/session/${id}`) newSession();
-            history.refresh();
-            toast({ text: `Deleted synced copy of “${title}”`, haptic: "success" });
-          }}
-          onNewProject={(computer, name) => {
-            const projectStart = keepProjectStart(core, computer, name);
-            go({ pathname: "/session/[id]", params: { id: "new", computer, projectStart } }, true);
-          }}
           chatActions={actions}
         />
       </ScrollView>
@@ -342,7 +324,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           accessibilityViewIsModal
         >
           <SearchPanel
-            recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} cloudRows={cloud.rows}
+            recentSessions={history.sessions} recentError={history.error} cloudRows={cloud.rows}
             onClose={() => {
               Keyboard.dismiss();
               setPanel(null);
