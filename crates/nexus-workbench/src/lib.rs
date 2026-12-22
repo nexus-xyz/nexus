@@ -61,12 +61,15 @@ mod deleted_copies;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 pub mod code_skills;
+pub mod command_answers;
 mod commands;
 pub mod composer_drafts;
 pub mod computer;
 pub mod connection;
 pub mod connection_view;
 pub mod context_breakdown;
+#[cfg(feature = "core-test-support")]
+pub mod core_test;
 pub mod created_pulls;
 pub mod credential_env;
 pub use nexus_session_types::crew_chips;
@@ -179,9 +182,12 @@ pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
 pub use nexus_session_types::session_name;
+pub mod session_commands;
+pub mod session_feed;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
+pub mod session_rows;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
@@ -355,6 +361,10 @@ pub trait Host: Send + Sync + 'static {
     fn local_providers_opt_in(&self) -> &provider::LocalProvidersOptIn {
         &provider::LocalProvidersOptIn::Disabled
     }
+
+    /// Something changed that an app watching a session or the list has to hear ([`session_feed::Moved`]). Called with
+    /// the session's state locked, so it only passes the news on. [`Host::emit`] tells of events and rows.
+    fn moved(&self, _moved: session_feed::Moved) {}
 
     /// Desktop owners can present the account-free ledger alongside the current account.
     fn shows_account_free_sessions(&self) -> bool {
@@ -757,6 +767,10 @@ pub struct Config {
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
     pub desktop_link: Option<PathBuf>,
+    /// While Remote control is off, the link host keeps a path open on which one of the person's phones may only ask
+    /// to turn it on, and the desktop app asks the person ([`device_link::turn_on`]). The desktop app and its service
+    /// turn it on: a person sees their window. Off elsewhere, and by default.
+    pub remote_control_asks: bool,
 }
 
 impl Default for Config {
@@ -795,6 +809,7 @@ impl Default for Config {
             resume_cut_turns: false,
             machine_awake: None,
             desktop_link: None,
+            remote_control_asks: false,
         }
     }
 }
@@ -1603,6 +1618,8 @@ struct Inner {
     control_streams: std::sync::atomic::AtomicUsize,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// The person turned Remote control on or off here: the presence goes out again now, not at the next heartbeat.
+    presence_wake: tokio::sync::Notify,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
@@ -2308,8 +2325,7 @@ fn branch_for(prefix: &str, text: &str, id: &str) -> String {
     }
 }
 
-/// What "Continue" sends: after an interruption, and the plan limit stop's Continue now (`limit_stop.rs`).
-pub const CONTINUE: &str = "Continue where you left off.";
+pub use limit_stop::CONTINUE;
 
 /// A plan's limit counts as reset this long after the time its agent gave: the plan's clock and this computer's may
 /// differ.
@@ -2520,6 +2536,7 @@ impl Workbench {
                 control_policy: Mutex::new(None),
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
+                presence_wake: tokio::sync::Notify::new(),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 control_read_failed: Mutex::new(None),
@@ -2687,6 +2704,7 @@ impl Workbench {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .scope = scope.to_string();
+            self.inner.host.moved(session_feed::Moved::Every);
         }
         // A new sign-in: whose it is, and whose deletions may go now.
         self.inner.deleted_copies.notify_one();
@@ -4403,6 +4421,10 @@ impl Workbench {
     /// With confirmation (`discard_uncommitted`), remove the entire session worktree, whatever it holds or however git
     /// refuses ([`git::force_drop_worktree`]). Its local branch stays.
     pub async fn delete_thread_with_options(&self, thread_id: &str, discard_uncommitted: bool) -> Result<Vec<String>> {
+        // A cloud child whose machine is gone is only its row here: deleting it forgets that row.
+        if self.forget_cloud_child(thread_id)? {
+            return Ok(Vec::new());
+        }
         let record = self.record(thread_id)?;
         let project = self.store().project(&record.summary.project_id)?;
         let worktree = record.summary.worktree.clone();
@@ -4496,6 +4518,9 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
+        self.inner
+            .host
+            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
@@ -10149,7 +10174,7 @@ mod saved_provider_tests;
 #[cfg(test)]
 mod project_links_while_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "core-test-support"))]
 mod test_live;
 
 #[cfg(test)]
