@@ -949,7 +949,7 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        if self.deferred.is_some() {
+        if self.profile.mode_option.is_some() && self.deferred.is_some() {
             out.extend(self.send_deferred());
         } else if let Some((text, images)) = self.waiting.pop_front() {
             out.extend(self.prompt(text, images));
@@ -1089,9 +1089,7 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        if !self.closed
-            && let Some((text, images)) = self.waiting.pop_front()
-        {
+        if let Some((text, images)) = self.waiting.pop_front() {
             out.extend(self.prompt(text, images));
         }
         #[cfg(feature = "grok")]
@@ -2136,11 +2134,19 @@ impl Protocol for Driver {
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
                 let mut out = self.cancel();
+                let has_mode_option = self.profile.mode_option.is_some();
+                let stop_own_turn = self.own_turn
+                    && if has_mode_option {
+                        self.prompt_state == PromptState::Idle
+                    } else {
+                        !self.running
+                    };
                 // A turn the agent started itself has no answer to end it: Stop ends it here.
-                if self.own_turn && self.prompt_state == PromptState::Idle {
+                if stop_own_turn {
                     out.extend(self.end_own_turn(true));
-                } else if self.deferred.take().is_some() {
-                    // The interrupted turn never reached the agent. Release the next queued message.
+                }
+                // An own turn can move the next prompt into deferred while mode confirmation is pending.
+                if (!has_mode_option || !stop_own_turn) && self.deferred.take().is_some() {
                     self.echo = None;
                     self.running = false;
                     self.started = None;
