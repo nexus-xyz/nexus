@@ -126,7 +126,7 @@ impl Channels {
             cx.stop_propagation();
             this.edit_group(Some(i), None, w, cx);
         }));
-        let button = crate::ui::buttons::focusable(h_flex().id(id.clone()), p)
+        let button = crate::workspace::sidebar::rail::focusable(h_flex().id(id.clone()), p)
             .debug_selector(move || format!("board-group-fold-{i}"))
             .h(px(28.))
             .flex_1()

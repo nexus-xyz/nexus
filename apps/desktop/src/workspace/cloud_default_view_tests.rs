@@ -361,7 +361,7 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
     // The cloud picked where it is the default already: nothing kept.
     open_in(&workspace, "f-pay", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(true, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
         workspace.pick_cloud(window, cx);
     });
     workspace.read_with(cx, |workspace, _| {
@@ -374,7 +374,7 @@ fn a_pick_is_kept_only_when_it_changes_the_default(cx: &mut TestAppContext) {
     open_in(&workspace, "f-web", cx);
     assert!(on_cloud(&workspace, cx));
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(false, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Here, cx);
         workspace.run_on(None, window, cx);
     });
     assert!(!on_cloud(&workspace, cx));
@@ -409,7 +409,7 @@ fn a_repository_start_stays_as_it_was_with_projects_on(cx: &mut TestAppContext) 
     open_in(&workspace, "f-notes", cx);
     assert!(!on_cloud(&workspace, cx), "no project: this computer, as before");
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(true, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
         workspace.pick_cloud(window, cx);
     });
     assert!(on_cloud(&workspace, cx));
@@ -444,7 +444,7 @@ fn local_mode_makes_no_project_start_and_no_project_call(cx: &mut TestAppContext
     let from = backend.waiting().len();
     open_in(&workspace, "f-web", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(true, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Cloud, cx);
         workspace.pick_cloud(window, cx);
     });
     cx.run_until_parked();
@@ -572,7 +572,7 @@ fn this_computer_opens_the_project_folder_with_no_remote(cx: &mut TestAppContext
         "the cloud default, on the project's first repository"
     );
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(false, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Here, cx);
         workspace.run_on(None, window, cx);
     });
     cx.run_until_parked();
@@ -626,7 +626,7 @@ fn the_project_chip_names_the_project_a_session_starts_from(cx: &mut TestAppCont
     );
     open_in(&workspace, "f-web", cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_picked(false, cx);
+        workspace.run_picked(crate::project_groups::RunAt::Here, cx);
         workspace.run_on(None, window, cx);
     });
     assert_eq!(project_chip(&workspace, cx), "f-web", "this computer: the folder");
@@ -810,6 +810,20 @@ fn a_server_picked_for_a_gateway_project_opens_its_copy_there_or_its_set_up_ther
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.run_on(Some("gpu-box"), window, cx)
     });
+    // Board N2 first: the whole project, set up there.
+    let n2 = workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.groups.clone_here.is_none(), "nothing clones before a choice");
+        let view = workspace.cloud_ui.missing_view().expect("N2 opens").clone();
+        let set_up = view
+            .read(cx)
+            .set_up_on()
+            .cloned()
+            .expect("for the project, not one repository");
+        assert_eq!(set_up.project, "pay");
+        assert_eq!(view.read(cx).on(), Some("gpu-box"));
+        view
+    });
+    n2.update(cx, |_, cx| cx.emit(super::missing_view::MissingEvent::SetUp));
     workspace.read_with(cx, |workspace, cx| {
         let here = workspace.groups.clone_here.as_ref().expect("the set-up opens");
         let dialog = here.dialog.read(cx);
@@ -819,6 +833,38 @@ fn a_server_picked_for_a_gateway_project_opens_its_copy_there_or_its_set_up_ther
             here.from_new_session && dialog.session_waits,
             "the message waits for it"
         );
-        assert!(workspace.cloud_ui.missing.is_none(), "not the one-repository dialog");
+        assert!(workspace.cloud_ui.missing.is_none(), "N2 closes");
+    });
+}
+
+#[gpui_kit::test]
+fn new_sessions_set_to_run_on_a_server_open_in_its_copy_there(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, backend, cx) = window(cx);
+    gateway_ready(&workspace, &backend, "ok", "ok", cx);
+    let mut own = folder("p_lab", None);
+    own.machine = Some("devbox".into());
+    own.sessions = vec![super::session_keys::tests::session("th_srv")];
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.projects.push(own);
+        let groups = &mut workspace.groups.groups;
+        groups.replace_gateway_server_link("devbox", "p_lab", "pay");
+        groups.set_run_at("pay", crate::project_groups::RunAt::Server("devbox".into()));
+        workspace.open_new_code(window, cx);
+        let project = workspace
+            .gateway_view(cx)
+            .and_then(|view| view.in_project(None, Some("pay")));
+        workspace.enter_project(project, window, cx);
+    });
+    workspace.update(cx, |workspace, cx| {
+        assert_eq!(workspace.code_form.project.as_deref(), Some("p_lab"));
+        assert!(!workspace.cloud_ui.on);
+        assert_eq!(
+            workspace.menu_default(cx).0,
+            Some(DefaultPlace::Server("devbox".into())),
+            "Runs on tags the server"
+        );
+        let view = workspace.gateway_view(cx).expect("Gateway mode");
+        assert_eq!(view.session_machine("th_srv"), Some("devbox"), "its row says On devbox");
     });
 }

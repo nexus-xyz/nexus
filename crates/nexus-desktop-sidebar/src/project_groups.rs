@@ -125,6 +125,9 @@ pub struct Groups {
     /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     gateway_run_here: std::collections::BTreeSet<String>,
+    /// The server each project in `gateway_run_here` runs on, when it is one (`project_groups_run_at.rs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_run_on: BTreeMap<String, String>,
     /// A cloud machine Gateway started from a project here (`cloud/project_start.rs`), by the machine's id: its
     /// sessions show in that project's group. Gateway's lists do not name the project yet.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -418,11 +421,7 @@ impl Groups {
 
     /// Answers whether it changed.
     pub fn set_runs_here(&mut self, id: &str, here: bool) -> bool {
-        if here {
-            self.gateway_run_here.insert(id.to_string())
-        } else {
-            self.gateway_run_here.remove(id)
-        }
+        self.set_run_at(id, if here { RunAt::Here } else { RunAt::Cloud })
     }
 
     /// Whether Gateway project `id` is hidden on this computer.
@@ -706,6 +705,10 @@ pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String
 
 #[path = "project_groups_server_links.rs"]
 mod server_links;
+
+#[path = "project_groups_run_at.rs"]
+mod run_at;
+pub use run_at::RunAt;
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
