@@ -164,7 +164,7 @@ impl Channels {
 
     pub(in crate::workspace::channels) fn channel_title(&self) -> String {
         let Some(path) = self.destination.path.as_deref() else {
-            return "Board".into();
+            return if crate::paths::new_design() { "Chat" } else { "Board" }.into();
         };
         if self.directory.room(path).is_some() {
             self.path_label(path).trim_start_matches("@ ").to_string()

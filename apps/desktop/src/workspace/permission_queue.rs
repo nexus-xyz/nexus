@@ -139,6 +139,20 @@ impl Workspace {
         message: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.send_answer(id, decision, suggestion, message, None, cx);
+    }
+
+    /// Answer request `id` of the open session (a tool request, question or plan), once: the queue tracks the answer
+    /// until it lands, and drops the request when the agent no longer waits on it.
+    pub(super) fn send_answer(
+        &mut self,
+        id: String,
+        decision: Decision,
+        suggestion: Option<usize>,
+        message: Option<String>,
+        answers: Option<serde_json::Map<String, serde_json::Value>>,
+        cx: &mut Context<Self>,
+    ) {
         let View::Code(view) = &self.view else { return };
         let thread = view.id.clone();
         let Some(runs) = self.runs(&thread) else { return };
@@ -147,7 +161,7 @@ impl Workspace {
             return;
         }
         view.dock.menu = None;
-        let result = runs.approve_request(thread.clone(), id.clone(), decision, message, suggestion);
+        let result = runs.approve_request(thread.clone(), id.clone(), decision, message, suggestion, answers);
         cx.spawn(async move |this, cx| {
             let result = result
                 .await

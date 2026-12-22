@@ -104,11 +104,11 @@ pub fn image_count(count: usize, palette: Palette) -> Div {
 }
 
 /// Keyboard focus on a fold's row: Tab reaches it, and Enter or Space clicks it (GPUI synthesizes the click), with
-/// the focus ring outside its box.
+/// the focus ring inside its box.
 pub fn focusable(element: Stateful<Div>, palette: Palette) -> Stateful<Div> {
     element
         .tab_index(0)
-        .focus_visible(move |style| style.shadow(vec![palette.focus_ring()]))
+        .focus_visible(move |style| style.shadow(vec![palette.focus_ring_inside()]))
 }
 
 /// A fold's row: the hover fill fading under it, then its turning chevron. Its owner adds what it says. `open` is

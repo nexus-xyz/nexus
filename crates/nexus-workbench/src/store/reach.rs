@@ -1,7 +1,7 @@
 //! What decides whether another session may reach a session that is not running (`linked::messages`): the account of
 //! its last signed-in run, the person that account signs in, and the session that took over its work after a handoff.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Reader, Store, sql};
 use crate::Result;
@@ -15,6 +15,34 @@ create table if not exists sign_in_people (
   person text not null
 );
 ";
+
+/// The sign-ins an earlier version ran sessions under. That version named no person for them, and their tokens may be
+/// gone, so Gateway never will. It went by whom it had synced a session for, and for these sign-ins so does this one.
+const EARLIER: &str = "
+begin immediate;
+create table if not exists sign_ins_earlier (identity text primary key);
+insert or ignore into sign_ins_earlier select distinct owner_identity from threads where owner_identity is not null;
+commit;
+";
+
+/// Fills [`EARLIER`] once, at this version's first start on a store.
+pub(super) fn keep_earlier_sign_ins(db: &Connection) -> Result<()> {
+    let kept: bool = db
+        .query_row(
+            "select count(*) from sqlite_master where name = 'sign_ins_earlier'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(sql)?
+        > 0;
+    if kept {
+        return Ok(());
+    }
+    db.execute_batch(EARLIER).map_err(|error| {
+        let _ = db.execute_batch("rollback");
+        sql(error)
+    })
+}
 
 impl Store {
     /// The sign-in `identity` is `person`'s, by their id in Gateway. None: no person's.
@@ -50,6 +78,18 @@ impl Reader {
                 |row| row.get(0),
             )
             .optional()
+            .map_err(sql)
+        })
+    }
+
+    /// Whether an earlier version ran sessions under the sign-in `identity`, before anyone asked whose it is.
+    pub(crate) fn earlier_sign_in(&self, identity: &str) -> Result<bool> {
+        self.with(|db| {
+            db.query_row(
+                "select exists(select 1 from sign_ins_earlier where identity = ?1)",
+                [identity],
+                |row| row.get(0),
+            )
             .map_err(sql)
         })
     }

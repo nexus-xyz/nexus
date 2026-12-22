@@ -25,6 +25,8 @@ pub struct Session {
     pub running: Option<String>,
     /// The messages that wait, in order.
     pub(crate) queue: Vec<Message>,
+    /// A person sent a waiting message now: the queue goes on, however the turn ends.
+    pub(crate) now: bool,
     /// The last top-level text of each turn: its result.
     last_text: BTreeMap<String, String>,
     pub workspace: Workspace,
@@ -42,6 +44,7 @@ impl Session {
             turns: BTreeMap::new(),
             running: None,
             queue: Vec::new(),
+            now: false,
             last_text: BTreeMap::new(),
             workspace,
             terminals: Vec::new(),
@@ -85,6 +88,12 @@ impl Session {
                 .map(|(id, text)| json!({"id": id, "text": text}))
                 .collect(),
         )
+    }
+
+    /// The messages that wait, as `sessionLive` and `sessionQueue` say them.
+    pub fn queue(&self) -> Value {
+        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held});
+        Value::Array(self.queue.iter().map(said).collect())
     }
 
     /// The turn that runs now, or null.
