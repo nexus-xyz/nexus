@@ -1751,7 +1751,6 @@ impl Driver {
             .is_some_and(|session| field(params, "sessionId") == Some(session))
     }
 
-    /// The agent asks before a tool runs.
     fn context_update(&mut self, params: &Value, update: &Value) -> Vec<Out> {
         let (used, size) = (update["used"].as_u64(), update["size"].as_u64());
         if used.is_none() && size.is_none() {
@@ -1776,6 +1775,7 @@ impl Driver {
         Vec::new()
     }
 
+    /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
         let call = &params["toolCall"];
         let generic = self.profile.is_generic();
