@@ -13,7 +13,7 @@ use nexus_desktop_sidebar::session_tree::{self, HANDOFF_CAPTION_HEIGHT, Nested};
 use nexus_desktop_sidebar::view::Sidebar;
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
 use nexus_desktop_transcript::marks::maker_mark;
-use nexus_desktop_ui::buttons::{disclosure, focusable_inside, glyph};
+use nexus_desktop_ui::buttons::{disclosure, focusable, glyph};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::status_marks::status_mark;
 use nexus_session_types::code_sessions::Status;
@@ -51,7 +51,7 @@ impl NexusWeb {
     ) -> AnyElement {
         let (id, more) = (group.id.clone(), group.id.clone());
         let mark = group.mark.map(Status::from).and_then(row_mark);
-        let head = focusable_inside(project_head(&group.id, palette), palette)
+        let head = focusable(project_head(&group.id, palette), palette)
             .on_click(sb.on(move |sb, _, _, cx| {
                 let folded = sb.folded_projects.contains(&id);
                 sb.fold_project(&id, !folded, cx);
@@ -78,7 +78,7 @@ impl NexusWeb {
         });
         let rows = session_tree::nest(rows.collect(), palette);
         let show_more = (group.hidden > 0).then(|| {
-            focusable_inside(
+            focusable(
                 chat_rows::show_more_link(format!("project-show-more-{more}"), palette),
                 palette,
             )
@@ -93,9 +93,8 @@ impl NexusWeb {
 
     /// How many sessions the project holds, in sight or not.
     fn sessions_in(&self, project: &str, cx: &App) -> usize {
-        let mut all = Arrangement::default();
-        all.show_all.insert(project_key(project));
-        let groups = self.arranged(&all, cx).groups;
+        let sidebar = self.whole(cx);
+        let groups = &sidebar.groups;
         let group = groups.iter().find(|group| group.key == project_key(project));
         group.map_or(0, |group| group.rows.len())
     }

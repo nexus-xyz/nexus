@@ -109,6 +109,18 @@ impl Sidebar {
     pub fn of(input: Input<'_>) -> Sidebar {
         Reading::new(input).sidebar()
     }
+
+    /// When the sidebar changes with no change in its input but the time: the end of the first snooze. None: never.
+    /// A view that keeps a sidebar works it out again then.
+    pub fn next_wake(input: &Input<'_>) -> Option<i64> {
+        let ends = |row: &SessionRow| input.arrangement.put_aside(row).snoozed_until;
+        input
+            .sessions
+            .iter()
+            .filter_map(ends)
+            .filter(|until| *until > input.now)
+            .min()
+    }
 }
 
 /// A project's key.

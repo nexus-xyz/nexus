@@ -6342,6 +6342,7 @@ dependencies = [
  "nexus-remote",
  "nexus-resources",
  "nexus-task",
+ "nexus-theme-rules",
  "nexus-workbench",
  "notify 8.2.1",
  "objc2 0.6.5",
@@ -6600,6 +6601,7 @@ dependencies = [
  "nexus-resources",
  "nexus-task",
  "nexus-workbench",
+ "nix 0.31.3",
  "notify 8.2.1",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6949,6 +6951,7 @@ dependencies = [
  "percent-encoding",
  "reqwest 0.13.5",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -6999,6 +7002,7 @@ dependencies = [
 name = "nexus-local-agents"
 version = "0.1.0"
 dependencies = [
+ "log",
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-credentials",
@@ -7242,6 +7246,7 @@ dependencies = [
  "nexus-link",
  "nexus-local-agents",
  "nexus-process-tree",
+ "nexus-protocol",
  "nexus-providers",
  "nexus-resources",
  "nexus-session-types",

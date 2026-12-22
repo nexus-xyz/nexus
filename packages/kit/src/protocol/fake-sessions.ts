@@ -12,6 +12,8 @@ export interface QueuedMessage {
   text: string;
   /** It waits until a person lets it go. */
   held: boolean;
+  /** The end of the turn before it held it, not a person. */
+  byEnd?: boolean;
 }
 
 /** What a watch on the list needs: its filter, and each row it sent last, as JSON by id. */
@@ -68,9 +70,15 @@ export function changeQueue(
       return { queue: [...others.slice(0, position - 1), message, ...others.slice(position - 1)] };
     }
     case "hold":
-      return { queue: queue.map((queued) => (queued === message ? { ...message, held: change.held === true } : queued)) };
+      return { queue: queue.map((queued) => (queued === message ? { ...message, held: change.held === true, byEnd: false } : queued)) };
     case "sendNow":
-      return { queue: [{ ...message, held: false }, ...others] };
+      // What a stopped or failed answer held goes on after it.
+      return {
+        queue: [
+          { ...message, held: false, byEnd: false },
+          ...others.map((queued) => (queued.byEnd ? { ...queued, held: false, byEnd: false } : queued)),
+        ],
+      };
     case "cancel":
       return { queue: others, turn: "interrupted" };
     default:

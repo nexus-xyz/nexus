@@ -322,6 +322,9 @@ fn computer_line(entry: &AgentEntry, local: Option<&LocalAgent>) -> (String, Hea
     let Some(local) = local else {
         return ("Not checked yet.".into(), Health::Missing);
     };
+    if let Some(problem) = &local.problem {
+        return (problem.clone(), Health::NeedsYou);
+    }
     if !local.installed {
         return (format!("{} is not installed.", entry.name), Health::Missing);
     }
@@ -1492,6 +1495,7 @@ fi
             installation: None,
             login: Some(Login::ApiKey),
             plan: None,
+            problem: None,
         };
         assert_eq!(
             computer_line(&access.agents[0], Some(&local)),
@@ -1536,6 +1540,7 @@ fi
             installation: None,
             login: Some(Login::SignedOut),
             plan: None,
+            problem: None,
         }
     }
 
