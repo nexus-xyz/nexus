@@ -15,54 +15,70 @@ fn copilot_modes_cross_plan_only_at_start() {
     }
 }
 
-#[test]
-fn approval_cards_keep_the_names_of_unambiguous_mounted_servers() {
-    let mut driver = Driver::new(&start(), ACP_PROFILE);
+fn approval_driver(mode: PermissionMode, servers: &[&str]) -> Driver {
+    let mut driver = Driver::new(&Start { mode, ..start() }, ACP_PROFILE);
     driver.session_mcp(SessionMcp {
-        servers: vec![
-            json!({"name":"nexus_app"}),
-            json!({"name":"nexus"}),
-            json!({"name":"nexus_browser"}),
-            json!({"name":"team-tools_read"}),
-        ],
+        servers: servers.iter().map(|name| json!({"name":name})).collect(),
         ..SessionMcp::default()
     });
     let init = sent(&driver.open()).remove(0);
     let open = sent(&reply(&mut driver, &init, json!({"protocolVersion":1}))).remove(0);
-    let mode = "https://agentclientprotocol.com/protocol/session-modes#agent";
-    let config = json!({"configOptions":[{"id":"mode","currentValue":mode},{"id":"allow_all","currentValue":"off"}]});
+    let native = if mode == PermissionMode::Plan { "plan" } else { "agent" };
+    let mode_id = format!("https://agentclientprotocol.com/protocol/session-modes#{native}");
+    let allow_all = if mode == PermissionMode::BypassPermissions {
+        "on"
+    } else {
+        "off"
+    };
+    let config =
+        json!({"configOptions":[{"id":"mode","currentValue":mode_id},{"id":"allow_all","currentValue":allow_all}]});
     let mut opened = config.clone();
     opened["sessionId"] = json!(SESSION);
     let confirm = sent(&reply(&mut driver, &open, opened)).remove(0);
     assert_eq!(confirm["params"]["configId"], "allow_all");
+    assert_eq!(confirm["params"]["value"], allow_all);
     reply(&mut driver, &confirm, config);
+    driver
+}
 
+fn request_permission(driver: &mut Driver, id: &str, wire_name: &str, name: &str, args: &Value) -> Vec<Out> {
+    driver.read(
+        &json!({
+            "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{
+                "sessionUpdate":"tool_call","toolCallId":id,"title":wire_name,"kind":"other",
+                "status":"pending","rawInput":args,
+            }}
+        })
+        .to_string(),
+    );
+    driver.read(
+        &json!({
+            "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
+                "sessionId":SESSION,"toolCall":{"toolCallId":id,"title":name,"kind":"other","rawInput":args},
+                "options":[
+                    {"kind":"allow_once","optionId":"allow","name":"Allow"},
+                    {"kind":"reject_once","optionId":"reject","name":"Reject"},
+                ],
+            }
+        })
+        .to_string(),
+    )
+}
+
+#[test]
+fn approval_cards_keep_the_names_of_unambiguous_mounted_servers() {
+    let mut driver = approval_driver(
+        PermissionMode::Default,
+        &["nexus_app", "nexus", "nexus_browser", "team-tools_read"],
+    );
     for (id, server, name) in [
         ("app", "nexus_app", "terminal_run"),
         ("docs", "nexus", "search_nexus_docs"),
         ("browser", "nexus_browser", "browser_read"),
         ("external", "team-tools_read", "task-name_read"),
     ] {
-        let wire_name = format!("{server}-{name}");
         let args = json!({"mode":"fixture"});
-        driver.read(
-            &json!({
-                "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{
-                    "sessionUpdate":"tool_call","toolCallId":id,"title":wire_name,"kind":"other",
-                    "status":"pending","rawInput":args,
-                }}
-            })
-            .to_string(),
-        );
-        let result = driver.read(
-            &json!({
-                "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
-                    "sessionId":SESSION,"toolCall":{"toolCallId":id,"title":name,"kind":"other","rawInput":args},
-                    "options":[{"kind":"allow_once","optionId":"allow","name":"Allow"}],
-                }
-            })
-            .to_string(),
-        );
+        let result = request_permission(&mut driver, id, &format!("{server}-{name}"), name, &args);
         assert!(
             result
                 .iter()
@@ -70,6 +86,61 @@ fn approval_cards_keep_the_names_of_unambiguous_mounted_servers() {
             if tool == &format!("mcp__{server}__{name}") && input == &args))
         );
     }
+}
+
+#[test]
+fn default_asks_without_attributing_an_ambiguous_or_unknown_tool() {
+    let mut driver = approval_driver(
+        PermissionMode::Default,
+        &["nexus_app", "nexus", "nexus_browser", "team", "team-tools_read"],
+    );
+    for (id, title, name) in [
+        ("ambiguous", "team-tools_read-task", "tools_read-task"),
+        ("unknown", "personal-read", "read"),
+        ("app", "nexus_app-foreign", "foreign"),
+        ("docs", "nexus-foreign", "foreign"),
+        ("browser", "nexus_browser-foreign", "foreign"),
+    ] {
+        let result = request_permission(&mut driver, id, title, name, &json!({}));
+        assert!(
+            result
+                .iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::Approval { tool, .. }) if tool == name))
+        );
+        assert!(!result.iter().any(|out| matches!(out, Out::Reply(_))));
+    }
+}
+
+#[test]
+fn plan_waits_for_the_person_and_sends_their_rejection() {
+    let mut driver = approval_driver(PermissionMode::Plan, &["nexus_app"]);
+    let result = request_permission(&mut driver, "unknown", "personal-read", "read", &json!({}));
+    let request_id = result
+        .iter()
+        .find_map(|out| match out {
+            Out::Event(WbEvent::Approval { request_id, tool, .. }) if tool == "read" => Some(request_id.clone()),
+            _ => None,
+        })
+        .expect("Plan asks about the unknown tool");
+    assert!(!result.iter().any(|out| matches!(out, Out::Reply(_))));
+    let rejected = driver.say(Say::Deny {
+        request_id,
+        message: None,
+    });
+    let [Out::Reply(line)] = rejected.as_slice() else {
+        panic!("expected one permission reply");
+    };
+    let message: Value = serde_json::from_str(line).expect("JSON permission reply");
+    assert_eq!(message["id"], "unknown");
+    assert_eq!(
+        message["result"],
+        json!({"outcome":{"outcome":"selected","optionId":"reject"}})
+    );
+}
+
+#[test]
+fn full_access_confirms_allow_all_on() {
+    approval_driver(PermissionMode::BypassPermissions, &["nexus_app"]);
 }
 
 fn reply(driver: &mut Driver, request: &Value, result: Value) -> Vec<Out> {

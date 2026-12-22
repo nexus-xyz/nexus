@@ -1,10 +1,12 @@
 use std::path::Path;
 
+use serde_json::Value;
+
 use crate::driver;
 use crate::event::PermissionMode;
 use crate::harness::ToolNames;
 use crate::mcp_servers::{BROWSER, BUILTIN, SessionMcp, nexus_read_only_tools};
-use crate::orchestra::{self, Toolsets};
+use crate::orchestra;
 use crate::process::Spawn;
 
 #[cfg(test)]
@@ -12,7 +14,7 @@ const INSTRUCTION_DIRS: &str = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS";
 
 pub(crate) fn configure(spawn: &mut Spawn, mode: PermissionMode, mcp: &SessionMcp, dir: &Path) -> std::io::Result<()> {
     let tools = mcp.app_servers.session_tools;
-    configure_tools(&mut spawn.args, mode, tools);
+    configure_tools(&mut spawn.args, mode, mcp);
     let mut text = driver::session_tool_instructions_for(ToolNames::ServerQualified, tools);
     for server in [BUILTIN, BROWSER, orchestra::SERVER] {
         text = text.replace(&format!("{server}__"), &format!("{server}-"));
@@ -23,7 +25,8 @@ pub(crate) fn configure(spawn: &mut Spawn, mode: PermissionMode, mcp: &SessionMc
     Ok(())
 }
 
-fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, tools: Option<Toolsets>) {
+fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, mcp: &SessionMcp) {
+    let tools = mcp.app_servers.session_tools;
     let terminal = tools.is_some_and(|tools| tools.terminal);
     let plan = mode == PermissionMode::Plan;
     let mut excluded = Vec::new();
@@ -41,17 +44,29 @@ fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, tools: Option<T
     }
     if let Some(tools) = tools {
         let delivered = orchestra::definitions(tools, false, crate::linked::SubsessionAgents::all());
-        for (server, name) in nexus_read_only_tools(terminal) {
-            if server == orchestra::SERVER && delivered.iter().any(|tool| tool["name"] == name.as_str()) {
-                args.push(format!("--allow-tool={server}({name})"));
-            }
-        }
+        let servers = mcp.names();
+        args.extend(
+            nexus_read_only_tools(terminal)
+                .into_iter()
+                .filter(|(server, _)| *server == orchestra::SERVER)
+                .filter_map(|(_, name)| app_tool_grant(&name, &servers, &delivered)),
+        );
     }
+}
+
+fn app_tool_grant(name: &str, servers: &[String], delivered: &[Value]) -> Option<String> {
+    let server = orchestra::SERVER;
+    let qualified = format!("{server}-{name}");
+    (super::split_mcp_title(&qualified, servers) == Some((server, name))
+        && delivered.iter().any(|tool| tool["name"] == name))
+    .then(|| format!("--allow-tool={server}({name})"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orchestra::Toolsets;
+    use serde_json::json;
     use std::collections::HashMap;
 
     #[test]
@@ -76,6 +91,16 @@ mod tests {
                 }),
                 Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
             ),
+            (
+                PermissionMode::Auto,
+                Some(terminal),
+                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
+            ),
+            (
+                PermissionMode::BypassPermissions,
+                Some(terminal),
+                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
+            ),
             (PermissionMode::Plan, None, Some("run_dynamic_workflow,task")),
             (
                 PermissionMode::Plan,
@@ -84,7 +109,14 @@ mod tests {
             ),
         ] {
             let mut args = vec!["--acp".into()];
-            configure_tools(&mut args, mode, tools);
+            let mut mcp = SessionMcp::default();
+            mcp.app_servers.session_tools = tools;
+            if tools.is_some() {
+                mcp.servers.push(json!({"name":orchestra::SERVER}));
+            }
+            mcp.servers.push(json!({"name":"unknown"}));
+            configure_tools(&mut args, mode, &mcp);
+            assert!(!args.iter().any(|arg| arg.starts_with("--allow-tool=unknown(")));
             assert_eq!(
                 args.iter().find_map(|arg| arg.strip_prefix("--excluded-tools=")),
                 excluded
@@ -103,6 +135,23 @@ mod tests {
                 assert!(grants.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn grants_need_a_unique_mounted_server_and_a_delivered_tool() {
+        let delivered = [json!({"name":"read-note"}), json!({"name":"list_sessions"})];
+        let mut servers = vec!["nexus_app".into()];
+        assert_eq!(
+            app_tool_grant("read-note", &servers, &delivered).as_deref(),
+            Some("--allow-tool=nexus_app(read-note)")
+        );
+        servers.push("nexus_app-read".into());
+        assert_eq!(app_tool_grant("read-note", &servers, &delivered), None);
+        assert_eq!(app_tool_grant("unknown", &servers, &delivered), None);
+        assert_eq!(
+            app_tool_grant("list_sessions", &servers, &delivered).as_deref(),
+            Some("--allow-tool=nexus_app(list_sessions)")
+        );
     }
 
     #[test]
