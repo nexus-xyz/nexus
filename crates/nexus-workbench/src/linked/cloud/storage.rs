@@ -150,6 +150,15 @@ impl Store {
             .map_err(sql)
     }
 
+    /// Forgets cloud child `id`. False when no row has that id.
+    pub(crate) fn delete_cloud_child(&self, id: &str) -> Result<bool> {
+        let deleted = self
+            .db
+            .execute("delete from cloud_children where id = ?1", [id])
+            .map_err(sql)?;
+        Ok(deleted > 0)
+    }
+
     /// The parent read the child's result: its turn up to `seq`, and its end when `end`. Never moves back.
     pub(crate) fn set_cloud_delivered(&self, id: &str, seq: i64, end: bool) -> Result<()> {
         self.db

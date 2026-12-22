@@ -259,8 +259,8 @@ mod tests {
             assert!(recipe.agent.entry().billing.gateway.is_some(), "{}", recipe.id);
         }
         let mut unknown: serde_json::Value = serde_json::from_str(FILES[0]).expect("JSON");
-        unknown["agent"] = serde_json::json!("copilot");
+        unknown["agent"] = serde_json::json!("unknown-recipe-agent");
         let error = serde_json::from_value::<Recipe>(unknown).expect_err("an unknown agent");
-        assert!(error.to_string().contains("copilot"), "{error}");
+        assert!(error.to_string().contains("unknown-recipe-agent"), "{error}");
     }
 }
