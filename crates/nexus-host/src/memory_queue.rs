@@ -251,10 +251,7 @@ impl MemoryQueue {
         let session = tools::Session::on_copy(self.copy.clone(), &folder, agent, thread.to_string());
         let _held = self.hold();
         self.repair();
-        if let Some(Stale::Withdrawn { upto }) = self.stale()
-            && self.copy.copy_mark().is_some()
-            && self.withdrawn(upto)
-        {
+        if matches!(self.stale(), Some(Stale::Withdrawn { .. })) && self.copy.copy_mark().is_some() {
             return nexus_workbench::memory::recalled(message, Err(WITHDRAWING.to_string()));
         }
         nexus_workbench::memory::recalled(message, session.call("recall", &message["params"]["arguments"]))
@@ -373,18 +370,26 @@ impl MemoryQueue {
         // A withdrawal is marked before the copy changes: it is repaired from no notes at all, never from what the
         // machine showed before. It covers the copies up to `newest` only.
         let withdrawal = notes.notes.is_empty();
-        if withdrawal && let Err(error) = self.mark(&Stale::Withdrawn { upto: Some(newest) }) {
+        // A withdrawal of every copy (an older host's mark, or one that does not read) is first bound to the copies so
+        // far, so it never covers this one. If that fails, it still does: the copy hides, never shows, until the next.
+        let unbound = matches!(self.stale(), Some(Stale::Withdrawn { upto: None }));
+        if (withdrawal || unbound)
+            && let Err(error) = self.mark(&Stale::Withdrawn { upto: Some(newest) })
+        {
             eprintln!("nexus-host: the notes' copy has no stale mark: {error}");
         }
         match self.queue.changes() {
             Ok(changes) => {
-                self.copy.install_copy_as(&notes.with_queued(&changes), newest + 1)?;
+                self.copy
+                    .install_copy_as(&notes.with_queued(&changes), newest + 1, false)?;
                 self.clear_stale();
                 Ok(())
             }
             Err(error) => {
                 eprintln!("nexus-host: could not read the note changes that wait for the app: {error}");
-                self.copy.install_copy_as(&notes, newest + 1)?;
+                // The copy says it is the app's alone: a host that stops before the mark below repairs it all the
+                // same ([`Self::stale`]).
+                self.copy.install_copy_as(&notes, newest + 1, true)?;
                 // Marked only once the copy is the app's alone: a repair puts the waiting changes on top of it, never
                 // on top of a copy that already shows them (#2341).
                 if !withdrawal && let Err(error) = self.mark(&Stale::All) {
@@ -404,8 +409,6 @@ impl MemoryQueue {
         };
         let changes = self.queue.changes();
         let repaired = match (stale, changes) {
-            // A copy the app sent after the withdrawal: the mark is not about it.
-            (Stale::Withdrawn { upto }, _) if !self.withdrawn(upto) => Ok(()),
             (Stale::Withdrawn { .. }, Ok(changes)) => self.show(CloudNotes::default(), &changes),
             (Stale::Withdrawn { .. }, Err(error)) => self.copy.remove_copy().and(Err(error)),
             (Stale::All, Ok(changes)) => self.copy.copied_notes().and_then(|notes| self.show(notes, &changes)),
@@ -421,12 +424,20 @@ impl MemoryQueue {
         }
     }
 
-    /// The copy's stale mark, if any. One that does not read is taken as a withdrawal: the safe side.
+    /// Why the copy may miss waiting changes, if it may: its stale mark, or a copy that is the app's alone
+    /// ([`nexus_agent_memory::CopyMark::app_only`]), which then gets them all. A mark that does not read is taken as a
+    /// withdrawal: the safe side. A withdrawal is not about a copy the app sent after it (#2353).
     fn stale(&self) -> Option<Stale> {
-        match self.disk.read(&self.stale) {
+        let marked = match self.disk.read(&self.stale) {
             Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or(Stale::WITHDRAWN)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => Some(Stale::WITHDRAWN),
+        };
+        let app_only = || self.copy.copy_mark().is_some_and(|mark| mark.app_only);
+        match marked {
+            Some(Stale::Withdrawn { upto }) if !self.withdrawn(upto) => app_only().then_some(Stale::All),
+            None => app_only().then_some(Stale::All),
+            marked => marked,
         }
     }
 

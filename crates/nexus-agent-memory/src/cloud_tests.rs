@@ -325,7 +325,7 @@ fn the_copy_is_bounded_and_says_what_it_left_out() {
         machine.copy_mark(),
         Some(CopyMark {
             left_out: 22,
-            generation: 0
+            ..CopyMark::default()
         })
     );
     let cloud = cloud_session(machine.root(), &clone);

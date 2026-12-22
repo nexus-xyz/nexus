@@ -511,7 +511,7 @@ async fn a_cloud_machine_keeps_the_notes_copy_and_a_server_refuses_it() {
         store.copy_mark(),
         Some(nexus_agent_memory::CopyMark {
             left_out: 3,
-            generation: 0
+            ..Default::default()
         })
     );
 

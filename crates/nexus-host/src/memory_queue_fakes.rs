@@ -40,8 +40,21 @@ impl Changes for Flaky {
 pub(crate) struct StopAfterMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 /// The machine's own files, but once `armed`, the host stops (a panic, as a crash) right before it writes its stale
-/// mark: after whatever it did just before.
-pub(crate) struct StopBeforeMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+/// mark, or with `clear`, right before it clears it: after whatever it did just before.
+pub(crate) struct StopBeforeMark {
+    pub(crate) armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) clear: bool,
+}
+
+impl StopBeforeMark {
+    fn at_mark(&self, clear: bool) {
+        let armed = self.armed.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            !(armed && clear == self.clear),
+            "the host stopped before a change of its stale mark"
+        );
+    }
+}
 
 impl Disk for StopBeforeMark {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
@@ -50,11 +63,9 @@ impl Disk for StopBeforeMark {
 
     fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         // The mark `memory-queue.stale` is written as `memory-queue.partial` first.
-        let mark = path.file_name().is_some_and(|name| name == "memory-queue.partial");
-        assert!(
-            !(mark && self.0.load(std::sync::atomic::Ordering::SeqCst)),
-            "the host stopped before its stale mark"
-        );
+        if path.file_name().is_some_and(|name| name == "memory-queue.partial") {
+            self.at_mark(false);
+        }
         super::ports::Files.create(path, bytes)
     }
 
@@ -71,6 +82,9 @@ impl Disk for StopBeforeMark {
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
+        if path.file_name().is_some_and(|name| name == "memory-queue.stale") {
+            self.at_mark(true);
+        }
         super::ports::Files.remove(path)
     }
 }

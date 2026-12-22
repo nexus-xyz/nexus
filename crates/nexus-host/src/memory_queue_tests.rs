@@ -265,26 +265,59 @@ fn a_withdrawal_while_the_queue_does_not_read_never_brings_the_apps_notes_back()
     assert!(!restarted.contains("From the app"), "{restarted}");
 }
 
-/// Sharing turned off, then on again, while the queue does not read, and the host stops right after it installs the
-/// new copy: the earlier withdrawal does not hide that copy after the restart (#2353).
-#[test]
-fn a_copy_sent_after_a_withdrawal_stays_when_the_host_stops_right_after_installing_it() {
-    let tmp = tempfile::tempdir().expect("a folder");
-    let unreadable = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+/// A queue at `root` that a test makes unreadable, on a disk that stops the host once armed, before it writes its stale
+/// mark or, with `clear`, before it clears it ([`fakes::StopBeforeMark`]).
+fn stopping(root: &std::path::Path, clear: bool) -> (MemoryQueue, Switch, Switch) {
+    let unreadable = Switch::default();
+    let armed = Switch::default();
     let changes = Box::new(fakes::Flaky {
-        queue: ChangeQueue::new(tmp.path().join("memory-queue.json")),
+        queue: ChangeQueue::new(root.join("memory-queue.json")),
         unreadable: unreadable.clone(),
         crash_after_push: false,
     });
-    let kept = queue_on(tmp.path(), changes, Arc::new(fakes::StopBeforeMark(armed.clone())));
+    let disk = fakes::StopBeforeMark {
+        armed: armed.clone(),
+        clear,
+    };
+    (queue_on(root, changes, Arc::new(disk)), unreadable, armed)
+}
+
+type Switch = Arc<std::sync::atomic::AtomicBool>;
+
+/// Sharing turned off, then on again, while the queue does not read, and the host stops right after it installs the
+/// new copy: after the restart, the earlier withdrawal does not hide that copy (#2353), and the changes that wait show
+/// on top of it.
+#[test]
+fn a_copy_sent_after_a_withdrawal_stays_when_the_host_stops_right_after_installing_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let (kept, unreadable, armed) = stopping(tmp.path(), false);
     let (copy, _) = fresh(tmp.path());
     kept.install(copy.clone()).expect("installed");
+    kept.answer("t1", &message("remember", json!({"text": "Waits"})), false)
+        .expect("kept");
     set(&unreadable, true);
     kept.install(CloudNotes::default())
         .expect("the withdrawal takes effect");
     assert!(shown(&kept).is_empty());
 
+    set(&armed, true);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
+    assert!(stopped.is_err(), "the host stopped after the install");
+    let all = recalled(&queue(tmp.path()));
+    assert!(all.contains("From the app") && all.contains("Waits"), "{all}");
+}
+
+/// A withdrawal an older host marked covers every copy. A copy the app sends after it stays all the same when the
+/// host stops right after installing it (#2353).
+#[test]
+fn an_older_hosts_withdrawal_does_not_hide_a_copy_sent_after_it() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let (kept, _, armed) = stopping(tmp.path(), true);
+    let (copy, _) = fresh(tmp.path());
+    // The older host withdrew the copy and left its mark.
+    std::fs::write(tmp.path().join("memory-queue.stale"), br#""withdrawn""#).expect("the older mark");
+
+    // The host stops before it clears the mark.
     set(&armed, true);
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(copy)));
     assert!(stopped.is_err(), "the host stopped after the install");
