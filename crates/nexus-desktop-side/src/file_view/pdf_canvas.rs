@@ -2,13 +2,14 @@
 //! render thread (`pdf_engine.rs`). Zoom by pinch, by ⌘ or Ctrl with the wheel (both keep the point under the pointer
 //! still), or by ⌘+ / ⌘− / ⌘0; Fit width until the person zooms. While a sharper drawing is on its way the view shows
 //! the nearest one it has, scaled. Drawings past a byte budget are let go, least recently shown first, and their GPU
-//! textures freed. Text is selected and links followed on the page under the pointer, in its own points.
+//! textures freed. Text is selected and links followed on the page under the pointer, in its own points. Back returns
+//! from a link or a page gone to, to the line the view was on (`pdf_history.rs`).
 
 use std::collections::HashMap;
 
 use super::super::pdf::LinkTarget;
 use super::super::pdf_engine::{Done, Engine, Key, PageText, capped_bucket};
-use super::super::pdf_layout::{self as layout, GAP, Layout};
+use super::super::pdf_layout::{self as layout, Layout, Spot};
 use super::*;
 
 /// Drawn pages kept, in bytes: about fifty pages at 100% on a Retina screen.
@@ -27,11 +28,11 @@ pub(super) struct Canvas {
     /// Where the view and the document were painted, to place the pointer.
     view: Rc<Cell<Option<Bounds<Pixels>>>>,
     document: Rc<Cell<Option<Point<Pixels>>>>,
-    /// A page (from 1) to bring to the top of the view at the next frame.
-    jump: Option<usize>,
+    /// A spot to bring to the reading line at the next frame, and whether to bring its page across into view too.
+    jump: Option<(Spot, bool)>,
     drawings: HashMap<Key, (Arc<RenderImage>, u64)>,
     frame: u64,
-    texts: HashMap<usize, Arc<PageText>>,
+    pub(super) texts: HashMap<usize, Arc<PageText>>,
     /// The pages to paint this frame: index, box, and the drawing to show.
     pub(super) shown: Vec<(usize, [f32; 4], Option<Arc<RenderImage>>)>,
     /// The page the view shows most of, from 0.
@@ -50,12 +51,26 @@ impl Canvas {
     pub(super) fn relayout(&mut self, book: bool, page: usize) {
         self.book = book;
         self.layout = None;
-        self.jump = Some(page);
+        self.jump = Some((Spot::top(page), false));
     }
 
     /// Bring page `page` (from 1) to the top of the view.
     pub(super) fn jump(&mut self, page: usize) {
-        self.jump = Some(page);
+        self.jump = Some((Spot::top(page), false));
+    }
+
+    /// Bring `spot` back into view: its line to the reading line, its page across (Back and Forward).
+    pub(super) fn show(&mut self, spot: Spot) {
+        self.jump = Some((spot, true));
+    }
+
+    /// Where the view is: a jump not yet shown, else the spot at the reading line. None until laid out.
+    pub(super) fn spot(&self, fallback_width: f32) -> Option<Spot> {
+        if let Some((spot, _)) = self.jump {
+            return Some(spot);
+        }
+        let layout = self.layout.as_ref()?;
+        Some(layout.spot(self.scrolled(), self.view_size(fallback_width), self.current))
     }
 
     pub(super) fn selected_text(&self) -> Option<String> {
@@ -82,7 +97,7 @@ impl Canvas {
         (-f32::from(offset.x), -f32::from(offset.y))
     }
 
-    fn scroll_to(&self, (x, y): (f32, f32)) {
+    pub(super) fn scroll_to(&self, (x, y): (f32, f32)) {
         self.scroll.set_offset(point(px(-x), px(-y)));
     }
 
@@ -155,7 +170,7 @@ impl FileView {
                             scroll: ScrollHandle::new(),
                             view: Rc::default(),
                             document: Rc::default(),
-                            jump: Some(page),
+                            jump: Some((Spot::top(page), false)),
                             drawings: HashMap::new(),
                             frame: 0,
                             texts: HashMap::new(),
@@ -253,9 +268,9 @@ impl FileView {
         let Some(placed) = canvas.layout.as_ref() else {
             return;
         };
-        if let Some(page) = canvas.jump.take() {
-            let top = placed.pages[(page - 1).min(placed.pages.len() - 1)][1] - GAP;
-            canvas.scroll_to((canvas.scrolled().0, top.max(0.)));
+        if let Some((spot, across)) = canvas.jump.take() {
+            let (x, y) = placed.scroll_for(spot, canvas.scrolled(), view);
+            canvas.scroll_to((if across { x } else { canvas.scrolled().0 }, y));
         }
         let (_, top) = canvas.scrolled();
         let bottom = top + view.1;
@@ -334,7 +349,7 @@ impl FileView {
 
     /// Zoom to `scale` (None fits the width), keeping what is under `anchor` (window pixels; the view's middle when
     /// None) where it is.
-    fn zoom_canvas(&mut self, scale: Option<f32>, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    pub(super) fn zoom_canvas(&mut self, scale: Option<f32>, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let fallback = self.width;
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -438,10 +453,8 @@ impl FileView {
                 .pressed_link
                 .take()
                 .filter(|pressed| !dragged && link.as_ref() == Some(pressed));
-            match follow {
-                Some(LinkTarget::Page(page)) => return self.go_to(page, cx),
-                Some(LinkTarget::Web(address)) => crate::external_link::open(&address, cx),
-                None => {}
+            if let Some(target) = follow {
+                self.follow(target, cx);
             }
         }
         cx.notify();
@@ -606,7 +619,8 @@ pub(super) fn element(
                 builder.push_child(builder.synthetic_node_id("text"), node);
             }
         })
-        .key_context("PdfPage")
+        .key_context("PdfPage");
+    let page_document = with_travel_keys(page_document, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
@@ -669,7 +683,8 @@ pub(super) fn element(
                 this.select_on_canvas(event.position, false, true, window, cx)
             }),
         );
-    div()
+    let chip = back_chip(pdf, palette, cx);
+    let area = div()
         .relative()
         .flex_1()
         .min_h(px(0.))
@@ -692,5 +707,6 @@ pub(super) fn element(
                 .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
                 .child(page_document),
         )
-        .into_any_element()
+        .children(chip);
+    with_travel(area, cx).into_any_element()
 }

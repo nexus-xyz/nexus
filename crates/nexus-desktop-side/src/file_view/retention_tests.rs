@@ -463,6 +463,127 @@ fn the_pdf_page_field_follows_printed_labels_but_saves_file_positions(cx: &mut T
     }
 }
 
+#[gpui_kit::test]
+fn back_after_following_a_link_returns_to_the_same_line_at_another_zoom_and_a_new_jump_forgets_forward(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    // Forty pages, the first four numbered i to iv; on page i a link to page 30 (object 61), as a figure reference.
+    let catalog = "/PageLabels << /Nums [0 << /S /r >> 4 << /S /D >>] >>";
+    let link = "/Annots [<< /Type /Annot /Subtype /Link /Rect [72 600 300 620] /Dest [61 0 R /XYZ 0 792 null] >>]";
+    let bytes = super::super::pdf::tests::pdf_built(40, "", catalog, link);
+    std::fs::write(dir.path().join("book.pdf"), bytes).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = host.update_in(cx, |_, window, cx| {
+        cx.new(|cx| {
+            FileView::restore(
+                place(dir.path()),
+                FileViewState {
+                    path: "book.pdf".into(),
+                    ..Default::default()
+                },
+                Arc::new(|| true),
+                window,
+                cx,
+            )
+        })
+    });
+    fn with_pdf(view: &mut FileView) -> &mut super::PdfPages {
+        match &mut view.state {
+            State::Ready {
+                body: Body::Pdf(pdf), ..
+            } => pdf,
+            _ => panic!("expected a PDF"),
+        }
+    }
+    fn state(view: &mut FileView) -> (usize, Option<String>) {
+        let pdf = with_pdf(view);
+        (pdf.page, pdf.back_label())
+    }
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.width = 640.;
+            view.draw_pdf(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // The render thread is a real thread: give it turns until page i's text, with its link, comes back.
+    let mut target = None;
+    for _ in 0..400 {
+        draw(cx);
+        target = view.update(cx, |view, _| {
+            let canvas = with_pdf(view).canvas.as_ref()?;
+            Some(canvas.texts.get(&0)?.links.first()?.target.clone())
+        });
+        if target.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let target = target.expect("page i's link");
+    // Reading a little way down page i, the link is followed.
+    let before = view.update(cx, |view, cx| {
+        let pdf = with_pdf(view);
+        let canvas = pdf.canvas.as_mut().expect("the canvas opened");
+        canvas.scroll_to((0., 150.));
+        let before = canvas.spot(640.).expect("laid out");
+        assert_eq!(pdf.back_label(), None, "no jump yet");
+        view.follow(target, cx);
+        before
+    });
+    assert_eq!(before.page, 1);
+    assert!(before.down > 0.1, "{before:?}");
+    draw(cx);
+    let back_to_i = Some("Back to page i".to_string());
+    assert_eq!(view.update(cx, |view, _| state(view)), (30, back_to_i.clone()));
+    // Scrolling, turning a page and zooming are not jumps.
+    view.update(cx, |view, cx| {
+        let canvas = with_pdf(view).canvas.as_mut().unwrap();
+        let top = canvas.layout.as_ref().unwrap().pages[29][1];
+        canvas.scroll_to((0., top + 100.));
+        cx.notify();
+    });
+    draw(cx);
+    view.update(cx, |view, cx| view.turn(1, cx));
+    draw(cx);
+    view.update(cx, |view, cx| view.zoom_canvas(Some(2.), None, cx));
+    draw(cx);
+    let turned = view.update(cx, |view, _| state(view));
+    assert_eq!(turned.1, back_to_i, "still one way back: {turned:?}");
+    // Back lands on the same line of page i at twice the zoom, and the chip leaves.
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = with_pdf(view);
+        let after = pdf.canvas.as_ref().unwrap().spot(640.).unwrap();
+        assert_eq!(after.page, 1);
+        assert!((after.down - before.down).abs() < 1e-3, "{after:?} and {before:?}");
+        assert_eq!((pdf.page, pdf.back_label()), (1, None));
+    });
+    // Forward returns to where Back was pressed, and offers the way back again.
+    view.update(cx, |view, cx| assert!(view.travel(false, cx)));
+    draw(cx);
+    let forward = view.update(cx, |view, _| state(view));
+    assert_eq!(forward.1, back_to_i);
+    assert_eq!(forward.0, turned.0);
+    // A new jump after going back forgets the way forward.
+    view.update(cx, |view, cx| {
+        assert!(view.travel(true, cx));
+        view.go_to(10, cx);
+        assert!(!view.travel(false, cx), "nothing forward after a new jump");
+        assert_eq!(state(view).1, Some("Back to page i".to_string()));
+    });
+    // One page at a time keeps the same history, by page.
+    view.update(cx, |view, cx| {
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.go_to(5, cx);
+        assert_eq!(state(view), (5, Some("Back to page 6".to_string())));
+        assert!(view.travel(true, cx));
+        assert_eq!(state(view).0, 10);
+    });
+}
+
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
 fn one_page(view: &mut FileView) {
     if let State::Ready {
