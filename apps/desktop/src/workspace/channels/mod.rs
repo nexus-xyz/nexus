@@ -10,6 +10,7 @@ mod mentions;
 mod nexus;
 mod position;
 mod sessions;
+mod unread;
 mod view;
 
 #[cfg(test)]
@@ -38,6 +39,8 @@ enum Leave {
     Home,
     FromMessage(String),
     OpenSession(String),
+    /// The unread marks moved: the rail draws its own.
+    Marks,
 }
 impl EventEmitter<Leave> for Channels {}
 
@@ -69,6 +72,10 @@ impl ChannelsOpen {
         let title = cx.new(|cx| view::Region::new(&entity, true, cx));
         let nav = cx.new(|cx| view::Region::new(&entity, false, cx));
         let events = cx.subscribe_in(&entity, window, |this, source, destination: &Leave, window, cx| {
+            if matches!(destination, Leave::Marks) {
+                cx.notify();
+                return;
+            }
             if matches!(destination, Leave::Show) {
                 if this.org_scope.board.as_ref().is_some_and(|open| open.entity == *source)
                     && this.org_scope.active_board().is_none()
@@ -82,7 +89,7 @@ impl ChannelsOpen {
             }
             this.org_scope.board_active = false;
             match destination {
-                Leave::Home | Leave::Show => {}
+                Leave::Home | Leave::Show | Leave::Marks => {}
                 Leave::OpenSession(id) => this.open_code(id, window, cx),
                 Leave::FromMessage(quote) => {
                     this.start_new_session(window, cx);
@@ -135,6 +142,13 @@ impl ChannelsOpen {
     }
 
     pub(super) fn available(workspace: &Workspace, cx: &App) -> bool {
+        // A test's board has no session, and reads no server.
+        #[cfg(test)]
+        if let Some(board) = &workspace.org_scope.board
+            && board.entity.read(cx).session.is_none()
+        {
+            return true;
+        }
         Self::target(workspace, cx).is_some()
     }
 
@@ -153,6 +167,7 @@ impl ChannelsOpen {
         let members = members::Members::new(workspace.team_live(cx).members, user_id, &account.email);
         if let Some(open) = &workspace.org_scope.board {
             open.entity.update(cx, |view, cx| {
+                view.follow_unread(window, cx);
                 if let Some(session) = &mut view.session
                     && session.gateway.current()
                     && session.intro_key == intro_key
@@ -195,6 +210,7 @@ impl ChannelsOpen {
         workspace.close_overlay();
         workspace.org_scope.board_active = true;
         open.entity.update(cx, |this, cx| {
+            this.mark_read(&this.destination.clone(), cx);
             if this.nexus.open {
                 this.nexus.input.update(cx, |input, cx| input.focus(window, cx));
             } else if this.conversations.mode.is_none() && !this.link.expanded {
@@ -224,6 +240,11 @@ impl ChannelsOpen {
         self.nav.clone().into_any_element()
     }
 
+    /// Whether a direct message waits for the person (`unread.rs`).
+    pub(super) fn unread_direct(&self, cx: &App) -> bool {
+        self.entity.read(cx).unread_direct()
+    }
+
     pub(super) fn toggle_nexus(&self, window: &mut Window, cx: &mut Context<Workspace>) {
         self.entity.update(cx, |this, cx| this.toggle_nexus(window, cx));
     }
@@ -251,6 +272,7 @@ struct Channels {
     split: view::Split,
     sessions: sessions::Sessions,
     groups: groups::Groups,
+    unread: unread::Unread,
     folded: std::collections::HashSet<&'static str>,
     roots: Vec<ThreadSummary>,
     thread: Vec<Message>,
@@ -277,6 +299,7 @@ impl Channels {
             link: link::Settings::default(),
             conversations: conversations::Panel::new(window, cx),
             groups: groups::Groups::load(session.as_ref()),
+            unread: unread::Unread::load(session.as_ref().map(|s| s.intro_key.clone())),
             session,
             directory: Default::default(),
             destination: Default::default(),
@@ -309,6 +332,7 @@ impl Channels {
             this.metadata(board, cx);
             this.link_action(link::Action::Inspect, window, cx);
             this.reload_directory(window, cx);
+            this.follow_unread(window, cx);
         }
         this
     }
@@ -365,7 +389,11 @@ impl Channels {
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
         self.change_panel(None, window, cx);
-        if self.writing.is_some() || destination == self.destination {
+        if self.writing.is_some() {
+            return;
+        }
+        self.mark_read(&destination, cx);
+        if destination == self.destination {
             return;
         }
         self.select(destination, window, cx);
@@ -440,6 +468,7 @@ impl Channels {
             self.select(selected, window, cx);
             if self.destination.path.is_some() && self.visible(cx) && self.conversations.mode.is_none() {
                 self.focus_current(window, cx);
+                self.mark_read(&self.destination.clone(), cx);
             }
         }
         self.loading = self.destination.path.is_some();
