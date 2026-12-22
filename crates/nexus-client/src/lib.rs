@@ -62,6 +62,7 @@ pub mod bot_admin;
 pub mod bot_memory;
 pub mod bot_sessions;
 pub mod bot_triggers;
+pub mod bot_turn;
 pub mod bot_work;
 pub mod bots;
 pub mod client_notices;

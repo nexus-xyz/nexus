@@ -100,6 +100,7 @@ impl Workbench {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(thread_id.to_string());
+        self.forget_turn_tokens(thread_id);
         let queued = self.store().queued_receipts(thread_id)?;
         for receipt in queued {
             self.take_out(thread_id, &receipt, FENCED)?;

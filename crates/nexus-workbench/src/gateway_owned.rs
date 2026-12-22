@@ -99,6 +99,8 @@ pub(crate) struct Owned {
     threads: Mutex<HashSet<String>>,
     /// The fenced ones among them (`turn_control`): no send reaches them.
     pub(crate) fenced: Mutex<HashSet<String>>,
+    /// Their turns' tokens, in memory only (`turn_token`).
+    pub(crate) tokens: crate::turn_token::Tokens,
     first_inputs: Mutex<HashMap<String, String>>,
     /// Nexus's notices to a session since its last input, for the next one ([`Workbench::hold_notice`]).
     notices: Mutex<HashMap<String, Vec<String>>>,
@@ -164,6 +166,7 @@ impl Workbench {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(thread_id);
+        self.forget_turn_tokens(thread_id);
         self.take_first_input(thread_id);
         self.take_held_notices(thread_id);
     }

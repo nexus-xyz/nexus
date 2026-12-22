@@ -1780,7 +1780,20 @@ export interface Commands {
    * waits for the turn instead, editable and cancellable, and its own turn starts (`turnStart`) when the one before
    * ends. If the agent stops before reaching it, a `notice` says so and the message has to be sent again.
    */
-  wb_send: { args: { threadId: string; text: string; images: WbImage[]; files?: SentFile[]; queued?: boolean }; result: null };
+  wb_send: {
+    args: {
+      threadId: string;
+      text: string;
+      images: WbImage[];
+      files?: SentFile[];
+      queued?: boolean;
+      /** The sender's id for this message: sent twice, it runs once. */
+      messageId?: string;
+      /** With `messageId`, in a session Gateway owns: its turn's token (`wb_turn_token`). */
+      turnToken?: string;
+    };
+    result: null;
+  };
   /**
    * What happened to the input Gateway sent with this message id, in a session Gateway owns. `unknown`: the core never
    * logged it. With `cancelIfUnknown`, an unknown id is recorded as cancelled, so a later delivery of it is refused.
@@ -1894,6 +1907,12 @@ export interface Commands {
    * waiting inputs are cancelled, and its running turn stops. Fencing again changes nothing more.
    */
   wb_thread_fence: { args: { threadId: string }; result: null };
+  /**
+   * In a session Gateway owns: the token input `messageId`'s turn lends to its own tool calls' Gateway calls
+   * (`x-nexus-bot-turn`), in place of any it had: a renewal, the first input's after its create, or a resumed turn's.
+   * Kept in memory only. `wb_send`'s `turnToken` gives it with the input.
+   */
+  wb_turn_token: { args: { threadId: string; messageId: string; token: string }; result: null };
   /**
    * Stops one sub-agent or background command, when `ThreadSummary.capabilities.stop` lists its kind. Claude Code
    * also stops its foreground sub-agents and commands and lets its background sub-agents run on; Codex ends a child's

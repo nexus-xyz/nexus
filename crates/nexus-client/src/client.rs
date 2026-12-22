@@ -271,6 +271,19 @@ impl Client {
         }
     }
 
+    /// This client with header `name: value` on every call, in place of any it had: a bot tool call's turn token
+    /// ([`crate::bot_turn::HEADER`]). Its reads are its own, never shared with an unstamped client's.
+    pub fn with_header(&self, name: &str, value: &str) -> Client {
+        let mut options = self.options.clone();
+        options.headers.retain(|(header, _)| !header.eq_ignore_ascii_case(name));
+        options.headers.push((name.to_string(), value.to_string()));
+        Client {
+            shared: SharedReads::of(&self.base, options.api_key.as_deref(), &options.headers),
+            options,
+            ..self.clone()
+        }
+    }
+
     pub fn base(&self) -> &str {
         &self.base
     }
@@ -396,6 +409,8 @@ impl Client {
         };
         let mut attempt = 0;
         let mut limited = 0;
+        let (began, mut starting) = (Instant::now(), 0);
+        let stamped: Vec<(String, String)> = self.options.headers.iter().chain(extra).cloned().collect();
         loop {
             self.hold.wait().await;
             let result = async {
@@ -419,6 +434,15 @@ impl Client {
                     // Refused before Gateway did anything: sent again once the hold above has passed.
                     if exchange.status == 429 && self.options.retry && limited < LIMITED_RETRIES {
                         limited += 1;
+                        continue;
+                    }
+                    // A bot's tool call whose turn Gateway has not started yet: the same call again, token and key
+                    // unchanged, for a short while (`bot_turn`).
+                    if let Some(wait) =
+                        crate::bot_turn::retry(&stamped, exchange.status, &exchange.body, starting, began.elapsed())
+                    {
+                        tokio::time::sleep(wait).await;
+                        starting += 1;
                         continue;
                     }
                     if attempt + 1 < attempts

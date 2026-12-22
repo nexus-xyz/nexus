@@ -332,6 +332,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_queue_steer",
     "wb_interrupt",
     "wb_thread_fence",
+    "wb_turn_token",
     "wb_task_stop",
     "wb_task_background",
     "wb_task_output",
@@ -787,6 +788,10 @@ struct SendArgs {
     /// The sender's id for this message ([`Api::send_once`]). An older host ignores it.
     #[serde(default)]
     message_id: Option<String>,
+    /// With `messageId`, in a session Gateway owns: the token its turn's tool calls carry (`turn_token`). Kept in
+    /// memory only.
+    #[serde(default)]
+    turn_token: Option<String>,
 }
 
 /// `wb_session_reach`: whether `nexus sessions send` from session `from`'s agent, with its run's send token, would
@@ -1645,6 +1650,20 @@ impl Api {
             "wb_thread_fence" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.wb.fence_thread(&a.thread_id))
+            }
+            "wb_turn_token" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    message_id: String,
+                    token: String,
+                }
+                let a: Args = args_of(name, args)?;
+                json(
+                    self.wb
+                        .set_turn_token(&a.thread_id, a.message_id.trim(), a.token.trim()),
+                )
             }
             "wb_task_stop" => {
                 let a: TaskArgs = args_of(name, args)?;
@@ -3018,6 +3037,10 @@ impl Api {
         // logs the message checks again, for a repeat that comes while the first is under way. A cancelled input is
         // refused, not answered as sent (bot_turns.rs).
         self.wb.refuse_cancelled(&a.thread_id, id)?;
+        // Kept before the turn can start, so its first tool call finds it.
+        if let Some(token) = a.turn_token.as_deref().map(str::trim).filter(|token| !token.is_empty()) {
+            self.wb.set_turn_token(&a.thread_id, id, token)?;
+        }
         if self.wb.sent_before(&a.thread_id, id)? {
             return Ok(answer);
         }

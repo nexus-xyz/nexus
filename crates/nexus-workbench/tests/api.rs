@@ -1522,6 +1522,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_thread_fence", json!({ "threadId": t })),
         (
+            "wb_turn_token",
+            json!({ "threadId": t, "messageId": "m", "token": "x" }),
+        ),
+        (
             "wb_approve",
             json!({ "threadId": t, "requestId": "r", "decision": "allowSession", "message": null, "suggestion": 0,
                     "answers": { "Which?": "A" } }),

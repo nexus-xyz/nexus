@@ -557,10 +557,16 @@ async fn answer(checked: Checked) -> Response<Body> {
                 }
                 return json_response(&rpc_result(&id, result));
             }
-            if grant.toolsets.bot_memory
-                && let Some(result) =
-                    super::bot_memory::call_with(workbench.inner.host.bots_gateway(), name, arguments).await
-            {
+            if grant.toolsets.bot_memory && super::bot_memory::NAMES.contains(&name) {
+                let gateway = workbench.inner.host.bots_gateway();
+                let gateway =
+                    super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
+                let result = match gateway {
+                    Ok(gateway) => super::bot_memory::call_with(gateway, name, arguments)
+                        .await
+                        .unwrap_or_default(),
+                    Err(error) => tools::result(Err(error)),
+                };
                 if !still_granted(&workbench, &caller, &grant) {
                     return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }
