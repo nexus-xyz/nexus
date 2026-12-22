@@ -810,7 +810,7 @@ impl Server {
     /// are the ones shown, and the Nexus sessions a crash left open are ended with it.
     pub fn sign_in(&self, body: &SignInBody) -> Result<(), String> {
         let host = self.own_service()?;
-        host.own_account().from_app(|| self.apply_sign_in(host, body))
+        host.own_account().apply_from_app(|| self.apply_sign_in(host, body))
     }
 
     /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.

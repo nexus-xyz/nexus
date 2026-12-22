@@ -138,9 +138,9 @@ Local engine:
   The engine asks the person once, through an app that offers `consent`. The answer to the hello waits for the person.
   This guards against mistakes, not attacks.
 - Signing the engine in is the internal operation `signInEngine`.
+  An engine with no sign-in answers `engine_signed_out` to calls that need the account.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
-  An engine with no sign-in answers `engine_signed_out` to calls that need the account.
 - A change of organization applies to new sessions only.
 
 ## Operations

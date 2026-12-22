@@ -91,7 +91,7 @@ pub struct OwnAccount {
 
 impl OwnAccount {
     /// Applies an app's sign-in with `apply`.
-    pub(crate) fn from_app(&self, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    pub(crate) fn apply_from_app(&self, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
         apply()?;
         *holder = Holder::App;

@@ -238,7 +238,10 @@ async fn connect(local: &LocalService, sign_in: Option<&Value>) -> Connection {
     let token = std::fs::read_to_string(local.data.join("token")).expect("the service's token");
     let stream = tokio::net::UnixStream::connect(&local.socket).await.expect("socket");
     let opened = client::open(Box::new(stream), token.trim(), sign_in).await;
-    opened.unwrap_or_else(|error| panic!("{error:?}")).0
+    let (connection, _, mut pushes) = opened.unwrap_or_else(|error| panic!("{error:?}"));
+    // A connection ends at the first push nobody takes.
+    nexus_task::spawn(async move { while pushes.recv().await.is_some() {} });
+    connection
 }
 
 fn due_schedule(project: &str, now: i64) -> Schedule {
