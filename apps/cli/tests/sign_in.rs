@@ -344,6 +344,45 @@ fn the_removed_device_commands_say_so_in_one_line_and_ask_gateway_nothing() {
         assert_eq!(err, "", "{command}");
         let answer = home.json(&["devices", command, "--json"]);
         assert_eq!(answer["removed"], true, "{command}");
+        // Signed out as well: a login item that still starts `serve` must not fail and restart.
+        let (code, out, err) = Home::new().nexus(&["devices", command]);
+        assert_eq!(
+            (code, out.as_str()),
+            (0, nexus_workbench::session_sync::REMOVED),
+            "{command}: {err}"
+        );
     }
     assert!(fake.seen.lock().expect("seen").is_empty(), "Gateway was asked");
+}
+
+/// The login item outlives the command it starts, so it can still be removed. Here none is installed, so nothing stops.
+#[test]
+#[cfg(unix)]
+fn the_login_item_of_the_removed_serve_can_still_be_uninstalled() {
+    let home = Home::new();
+    let uninstall = |more: &[&str]| {
+        let captured = Rc::new(Captured::default());
+        let mut ctx = home.context(&captured);
+        ctx.env.insert("HOME".into(), home.0.display().to_string());
+        let argv: Vec<String> = ["devices", "serve", "--uninstall"]
+            .iter()
+            .chain(more)
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(run_cli(&argv, &ctx), 0);
+        captured.out.borrow().join("\n")
+    };
+    let out = uninstall(&[]);
+    assert!(out.contains("was not installed"), "{out}");
+    let answer: Value = serde_json::from_str(&uninstall(&["--json"])).expect("json");
+    assert_eq!(
+        (&answer["installed"], &answer["removed"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(
+        answer["path"]
+            .as_str()
+            .expect("path")
+            .starts_with(&home.0.display().to_string())
+    );
 }
