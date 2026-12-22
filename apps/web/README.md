@@ -111,7 +111,7 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
 - **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
   on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
   CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
-  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui-pre/Cargo.toml`).
+  decoders on the web are PNG, JPEG, GIF and WebP only (`vendor/gpui/Cargo.toml`).
 - **Fallback fonts.** Not part of the first load. `fonts/` holds Noto cut to a few Unicode blocks each (9 to 72 KB with
   brotli), named by content hash. `fonts/fonts.txt` lists what each covers. `scripts/subset-fonts.sh` makes both from
   a pinned Noto commit; `build.sh` copies them to `assets/fonts/`.
