@@ -3275,6 +3275,22 @@ impl Workbench {
         self.store().set_project_links(gateway, links)
     }
 
+    /// [`Workbench::set_project_links`] for a caller whose authority can end: `still` is asked once the store's lock is
+    /// held, just before the write, so a caller that lost its authority while the write waited for the store writes
+    /// nothing (#2061).
+    pub fn set_project_links_while(
+        &self,
+        gateway: &str,
+        links: &[project_links::ProjectLink],
+        still: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let store = self.store();
+        if !still() {
+            return Err("This command's original source authority expired.".into());
+        }
+        store.set_project_links(gateway, links)
+    }
+
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
     /// started here stops ([`linked::cross_project`]).
     pub fn remove_project(&self, project_id: &str) -> Result<()> {
@@ -10094,6 +10110,9 @@ mod local_run_tests;
 
 #[cfg(test)]
 mod saved_provider_tests;
+
+#[cfg(test)]
+mod project_links_while_tests;
 
 #[cfg(test)]
 mod test_live;

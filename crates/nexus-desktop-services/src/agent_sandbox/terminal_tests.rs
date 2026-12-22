@@ -78,7 +78,7 @@ fn fixture_wrap(launch: &Spawn, agent: SessionAgent, thread: Option<&str>, purpo
         ..Plan::default()
     };
     #[cfg(target_os = "linux")]
-    return sandboxed_terminal(launch.clone(), &plan, tool(None)?).map(Some);
+    return sandboxed_terminal(launch.clone(), &plan, tool(None)?, None, false).map(Some);
     #[cfg(not(target_os = "linux"))]
     Ok(Some(sandboxed_with(launch.clone(), &plan, tool(None)?)))
 }
