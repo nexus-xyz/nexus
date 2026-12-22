@@ -40,6 +40,8 @@ pub(super) struct Canvas {
     selection: Option<(usize, usize, usize)>,
     selecting: bool,
     pressed_link: Option<LinkTarget>,
+    /// How many drawings have come back: a page in view is drawn once at a zoom, not again on every paint.
+    pub(super) rendered: usize,
     _answers: Task<()>,
 }
 
@@ -161,6 +163,7 @@ impl FileView {
                             selection: None,
                             selecting: false,
                             pressed_link: None,
+                            rendered: 0,
                             _answers: task,
                         });
                         // The drawn pages' textures leave the GPU atlas with the view.
@@ -203,7 +206,11 @@ impl FileView {
         match done {
             Done::Page(key, image) => {
                 canvas.engine.settle(key);
-                canvas.drawings.insert(key, (image, canvas.frame));
+                canvas.rendered += 1;
+                // A drawing that comes back twice replaces the first: its texture leaves the GPU atlas.
+                if let Some((old, _)) = canvas.drawings.insert(key, (image, canvas.frame)) {
+                    cx.drop_image(old, None);
+                }
             }
             Done::Skipped(key) => canvas.engine.settle(key),
             Done::Text(page, text) => {
@@ -269,7 +276,14 @@ impl FileView {
                 bucket: capped_bucket(canvas.sizes[page], scale * ratio),
             })
             .collect();
-        canvas.engine.want(&keys);
+        // Only what is not drawn yet: an answered page is settled in the engine, so asking for it again would draw it
+        // again, and each drawing repaints.
+        let missing: Vec<Key> = keys
+            .iter()
+            .filter(|key| !canvas.drawings.contains_key(key))
+            .copied()
+            .collect();
+        canvas.engine.want(&missing);
         for page in placed.visible(top, bottom) {
             canvas.engine.text(page);
         }
@@ -443,7 +457,7 @@ pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<File
             .gap(px(2.))
             .child(
                 icon_button("pdf-zoom-out", Lucide::ZoomOut, palette)
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Zoom out").build(window, cx))
+                    .tip_icon("Zoom out")
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
             )
             .child(
@@ -457,19 +471,17 @@ pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<File
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.menu_hover))
                     .child(percent)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(if fitted {
-                            "Fitted to the width"
-                        } else {
-                            "Fit width"
-                        })
-                        .build(window, cx)
+                    // A text label shows no tooltip; its accessible name says what pressing it does.
+                    .aria_label(if fitted {
+                        "Zoom, fitted to the width"
+                    } else {
+                        "Fit width"
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_canvas(None, None, cx))),
             )
             .child(
                 icon_button("pdf-zoom-in", Lucide::ZoomIn, palette)
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Zoom in").build(window, cx))
+                    .tip_icon("Zoom in")
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
             ),
     )
@@ -480,7 +492,7 @@ pub(super) fn mode_tools(mode: ReadMode, palette: Palette, cx: &mut Context<File
     let choice = |id: &'static str, icon: Lucide, label: &'static str, this_mode: ReadMode| {
         icon_button(id, icon, palette)
             .when(mode == this_mode, |button| button.bg(palette.menu_hover))
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx))
+            .tip_icon(label)
             .on_click(cx.listener(move |this, _, _, cx| this.set_mode(this_mode, cx)))
     };
     h_flex()

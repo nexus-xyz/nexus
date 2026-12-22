@@ -2253,9 +2253,8 @@ impl Render for FileView {
                                 .cursor_pointer()
                                 .rounded(px(4.))
                                 .hover(|style| style.bg(palette.menu_hover))
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Go to page").build(window, cx)
-                                })
+                                // A text label shows no tooltip; its accessible name says what pressing it does.
+                                .aria_label("Go to page")
                                 .on_click(cx.listener(|this, _, window, cx| this.start_goto(window, cx)))
                         })
                         .into_any_element(),

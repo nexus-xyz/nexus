@@ -380,6 +380,19 @@ fn the_canvas_opens_the_pdf_lays_out_every_page_and_draws_the_ones_in_view(cx: &
         assert_eq!(canvas.layout.as_ref().map(|layout| layout.pages.len()), Some(3));
         assert_eq!(drawn(view), Some(3), "the three pages fit in an 800 px view and draw");
     });
+    // Once drawn, more paints at the same zoom draw nothing again (each drawing repaints, so a re-ask would loop).
+    let rendered = |view: &FileView| match &view.state {
+        State::Ready {
+            body: Body::Pdf(pdf), ..
+        } => pdf.canvas.as_ref().map_or(0, |canvas| canvas.rendered),
+        _ => 0,
+    };
+    let settled = view.read_with(cx, |view, _| rendered(view));
+    for _ in 0..10 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(view.read_with(cx, |view, _| rendered(view)), settled);
 }
 
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
