@@ -27,20 +27,11 @@ fn sandbox_launch_decision_preserves_the_explicit_exemptions() {
         (true, Os::Linux, SessionAgent::Nexus),
         (true, Os::Mac, SessionAgent::Codex),
     ] {
-        let decision = launch_decision(
-            sandbox_policy(enabled, os, agent, || false),
-            None,
-            || -> io::Result<()> { panic!("an exempt launch must not probe the tool") },
-        );
+        let decision = launch_decision(sandbox_policy(enabled, os, agent), None, || -> io::Result<()> {
+            panic!("an exempt launch must not probe the tool")
+        });
         assert!(decision.expect("the exemption allows launch").is_none());
     }
-    let home = std::env::temp_dir();
-    let decision = launch_decision(
-        sandbox_policy(true, Os::Mac, SessionAgent::Claude, || true),
-        Some(&home),
-        || -> io::Result<()> { panic!("Claude keeps its own sandbox") },
-    );
-    assert!(matches!(decision, Ok(Some((_, Sandbox::Claude)))));
 }
 
 /// A folder with a closed part, an open folder inside it, and a file outside.
@@ -415,7 +406,7 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
         SessionAgent::Antigravity,
         Some("own"),
         &tree.root,
-        Sandbox::Desktop(tool(None).expect("sandbox available")),
+        tool(None).expect("sandbox available"),
         true,
     )
     .expect("prepare sandbox");
@@ -824,11 +815,7 @@ fn sandbox_folder_error_names_the_path_it_could_not_protect() {
 fn coding_probes_only_bypass_the_wrapper_for_platform_exceptions() {
     let tree = Tree::new("probe-policy");
     for agent in SessionAgent::ALL.into_iter().filter(|agent| agent.coding().is_some()) {
-        let decision = launch_decision(
-            sandbox_policy(true, Os::this(), agent, || false),
-            Some(&tree.root),
-            || tool(None),
-        );
+        let decision = launch_decision(sandbox_policy(true, Os::this(), agent), Some(&tree.root), || tool(None));
         assert_eq!(
             matches!(decision, Ok(None)),
             policy::left_out(Os::this(), agent),
@@ -837,24 +824,13 @@ fn coding_probes_only_bypass_the_wrapper_for_platform_exceptions() {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn claude_probes_keep_its_own_sandbox_when_enabled() {
-    let tree = Tree::new("claude-own-probe");
-    let spawn = Spawn {
-        program: "claude".into(),
-        args: vec![
-            "--settings".into(),
-            r#"{"sandbox":{"enabled":true}}"#.into(),
-            "--version".into(),
-        ],
-        env: Default::default(),
-        cwd: tree.root.clone(),
-    };
-    let wrapped = wrap_with(&spawn, SessionAgent::Claude, None, &tree.root, Sandbox::Claude, true)
-        .expect("prepare Claude's folder rules");
-    assert_eq!(wrapped.program, spawn.program);
-    assert!(wrapped.args.iter().any(|arg| arg.contains("allowUnsandboxedCommands")));
+fn macos_claude_launch_requires_the_desktop_sandbox() {
+    let home = std::env::temp_dir();
+    let decision = launch_decision(sandbox_policy(true, Os::Mac, SessionAgent::Claude), Some(&home), || {
+        Ok(())
+    });
+    assert_eq!(decision.expect("sandbox available"), Some((home.as_path(), ())));
 }
 
 #[cfg(unix)]
@@ -884,7 +860,7 @@ fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
         SessionAgent::Claude,
         None,
         &tree.root,
-        Sandbox::Desktop(tool(None).expect("sandbox available")),
+        tool(None).expect("sandbox available"),
         true,
     )
     .expect("prepare sandbox");
@@ -921,7 +897,7 @@ fn a_sandboxed_probe_timeout_ends_its_descendant() {
         SessionAgent::Claude,
         None,
         &tree.root,
-        Sandbox::Desktop(tool(None).expect("sandbox available")),
+        tool(None).expect("sandbox available"),
         true,
     )
     .expect("prepare sandbox");

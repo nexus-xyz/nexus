@@ -1,11 +1,78 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
+use nexus_workbench::agent_sandbox::ProbeEnd;
 use nexus_workbench::process::{self, Spawn};
 
-use super::{SANDBOX_EXEC, SessionAgent, Use, classify, wrap};
+use super::{Policy, SANDBOX_EXEC, SessionAgent, Use, classify, wrap};
 
 const FIXTURE_HOME: &str = "NEXUS_TEST_SEATBELT_HOME";
 const TEST_NAME: &str = "agent_sandbox::seatbelt_tests::seatbelt_closes_the_acp_registry";
+
+#[test]
+fn seatbelt_disables_claudes_inner_sandbox_for_a_session() {
+    assert_claude_wrap(
+        "seatbelt_disables_claudes_inner_sandbox_for_a_session",
+        Some("claude-test"),
+    );
+}
+
+#[test]
+fn seatbelt_disables_claudes_inner_sandbox_for_a_probe() {
+    assert_claude_wrap("seatbelt_disables_claudes_inner_sandbox_for_a_probe", None);
+}
+
+fn assert_claude_wrap(test: &str, thread: Option<&str>) {
+    const CLAUDE_HOME: &str = "NEXUS_TEST_CLAUDE_SEATBELT_HOME";
+    let Some(home) = std::env::var_os(CLAUDE_HOME) else {
+        let home = tempfile::tempdir().expect("isolated home");
+        let output = process::command(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                &format!("agent_sandbox::seatbelt_tests::{test}"),
+                "--nocapture",
+            ])
+            .env(CLAUDE_HOME, home.path())
+            .env("HOME", home.path())
+            .output()
+            .expect("run the wrapper test");
+        assert!(
+            output.status.success() && home.path().join(".nexus/pages").is_dir(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    let spawn = Spawn {
+        program: "claude".into(),
+        args: vec!["--settings".into(), r#"{"sandbox":{"enabled":true}}"#.into()],
+        env: Default::default(),
+        cwd: home.into(),
+    };
+    let mut notice = None;
+    let purpose = if thread.is_some() {
+        Use::Agent(Policy::Desktop, &mut notice)
+    } else {
+        Use::Probe(
+            Policy::Desktop,
+            Instant::now() + Duration::from_secs(5),
+            ProbeEnd::Immediate,
+        )
+    };
+    let wrapped = wrap(&spawn, SessionAgent::Claude, thread, purpose)
+        .expect("prepare the shared sandbox")
+        .expect("Claude must be wrapped");
+    assert_eq!(wrapped.program, Path::new(SANDBOX_EXEC));
+    assert_eq!(wrapped.args[3], "--settings");
+    let settings: serde_json::Value = serde_json::from_str(&wrapped.args[4]).expect("inline launch settings");
+    assert_eq!(settings["sandbox"]["enabled"], false);
+    assert_eq!(notice.is_some(), thread.is_some());
+}
 
 #[test]
 fn seatbelt_closes_the_acp_registry() {
@@ -47,6 +114,10 @@ fn assert_registry_is_closed(home: &Path) {
         if /bin/cat "$registry/profiles.sqlite3"; then exit 1; fi
         if (printf 'changed\n' >> "$registry/profiles.sqlite3"); then exit 2; fi
         if (printf 'new\n' > "$registry/new"); then exit 3; fi
+        # Seatbelt matches paths, so a second name for a closed file must not work either.
+        if /bin/ln "$registry/profiles.sqlite3" linked; then exit 5; fi
+        if /bin/cp -c "$registry/profiles.sqlite3" cloned; then exit 6; fi
+        if /bin/mv "${registry%/*}" moved; then exit 7; fi
         /bin/cat input > result
     "#;
     let spawn = Spawn {
@@ -63,8 +134,8 @@ fn assert_registry_is_closed(home: &Path) {
         cwd: work.clone(),
     };
     for agent in [SessionAgent::Antigravity, SessionAgent::Acp] {
-        let policy = classify(agent, Some(&spawn));
-        let wrapped = wrap(&spawn, agent, Some("registry-test"), Use::Agent(policy))
+        let policy = classify(agent);
+        let wrapped = wrap(&spawn, agent, Some("registry-test"), Use::Agent(policy, &mut None))
             .expect("prepare the shared sandbox")
             .expect("sandbox must be available");
         assert_eq!(wrapped.program, Path::new(SANDBOX_EXEC));

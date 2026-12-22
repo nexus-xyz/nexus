@@ -2188,6 +2188,18 @@ impl Store {
             .map_err(sql)
     }
 
+    pub(crate) fn has_claude_sandbox_notice(&self, thread_id: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "select exists(select 1 from events where thread_id = ?1
+                 and body like '{\"kind\":\"notice\",%'
+                 and json_extract(body, '$.noticeKind.type') = 'claudeSandboxDisabled')",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
     pub fn events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
         events_after(&self.db, thread_id, after)
     }

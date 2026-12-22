@@ -16,7 +16,7 @@ test-support = ["nexus-desktop-ui/test-support"]
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
 # The Browser's auto preview (auto_preview.rs) probes a dev server through it.
@@ -83,7 +83,7 @@ nix = { workspace = true, features = ["fs"] }
 alsa = "0.9"
 
 [dev-dependencies]
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 rusqlite = "0.41.1"
 # tests/first_run_os: the agent lookup on each system, which crates.yml tests on Linux only.
@@ -92,4 +92,4 @@ nexus-local-agents = { path = "../nexus-local-agents" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 nexus-workbench = { path = "../nexus-workbench", features = ["local-acp-test-support"] }
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }
+gpui-apple = { package = "gpui_platform_apple", version = "=0.3.0", features = ["font-kit"] }

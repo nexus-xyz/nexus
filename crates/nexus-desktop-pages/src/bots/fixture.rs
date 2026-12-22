@@ -126,6 +126,8 @@ pub fn open_on(
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(crate::Theme(crate::palette::Palette::solid_for(false)));
+        // Stop and Send slide in on the real clock: with less motion a click lands where the button was measured.
+        cx.set_reduce_motion(true);
     });
     gateway.set("/v1/bots", json!({ "bots": [bot] }));
     gateway.set("/v1/bots/bot_a/runs", json!({ "runs": [] }));

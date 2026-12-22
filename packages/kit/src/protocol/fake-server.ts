@@ -89,6 +89,8 @@ const REQUIRED: Record<string, string[]> = {
   getTurn: ["session", "turn"],
   sendSessionMessage: ["session", "text"],
   answerSessionPrompt: ["session", "requestId", "decision"],
+  configureSession: ["session"],
+  updateSession: ["session"],
   deleteSession: ["session"],
   listSessionTools: ["session"],
   uploadAttachment: ["upload", "name", "mediaType", "data", "done"],
@@ -112,6 +114,15 @@ const REQUIRED: Record<string, string[]> = {
   closeTerminal: ["session", "terminal"],
   changeTerminal: ["session", "terminal", "change"],
 };
+
+/** A time as the wire writes one: RFC 3339 in UTC. */
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d*)?Z$/;
+
+/** A session's name: the rule of `crates/nexus-session-types/src/session_name.rs`. */
+const NAME = /^(?!t_)[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+
+/** What a session set to continue gets when its plan's usage limit resets. */
+const CONTINUE = "Continue where you left off.";
 
 interface Turn {
   id: string;
@@ -175,6 +186,16 @@ interface Watch {
   follows: { kind: "events" } | { kind: "changes"; sent: string } | { kind: "terminal"; terminal: string };
   /** The last seq the app has read on this subscription. */
   read: number;
+}
+
+/**
+ * Changes where people put a session. A session whose first row has no `listing` stands for an older server's, which
+ * ignores this. Undefined takes a field out.
+ */
+function relist(session: Session, change: { pinned?: boolean; settled?: boolean; snoozedUntil?: string | undefined }): void {
+  if (!session.row.listing) return;
+  const listing = { ...(session.row.listing as JsonObject), ...change };
+  session.row.listing = Object.fromEntries(Object.entries(listing).filter(([, value]) => value !== undefined)) as JsonObject;
 }
 
 /** The fake server. One connection at a time. */
@@ -296,6 +317,7 @@ export class FakeServer implements Target {
   advance(ms: number): void {
     this.clock += ms;
     this.endUiWaits();
+    this.continueAtResets();
     if (this.closing !== undefined) return;
     this.answerWaits((wait) => wait.deadline <= this.clock);
     if (!this.helloed && this.clock - this.openedAt >= HELLO_WITHIN_MS) this.closing = 1008;
@@ -498,6 +520,9 @@ export class FakeServer implements Target {
     switch (name) {
       case "sendSessionMessage": {
         const id = `tu_${this.turnCounter++}`;
+        session.row.actedAt = this.now();
+        delete session.row.limited;
+        relist(session, { settled: false });
         if (session.running) {
           session.turns.set(id, { id, state: "queued" });
           session.queue.push(id);
@@ -525,6 +550,44 @@ export class FakeServer implements Target {
         const event = { kind: "approvalResolved", requestId, decision: String(args.decision), message: args.message ?? null };
         after.push(() => this.emit({ session: sessionId, event }));
         return {};
+      }
+      case "configureSession":
+        if (typeof args.fast === "boolean") {
+          if (session.row.fast !== undefined) session.row.fast = args.fast;
+          else if (args.fast) throw new Refusal("invalid_request", "This session cannot have fast mode.", "fast");
+        }
+        for (const field of ["agent", "model", "effort", "mode"]) {
+          if (typeof args[field] === "string") session.row[field] = args[field];
+        }
+        if (session.row.model === "") session.row.model = null;
+        if (session.row.effort === "") delete session.row.effort;
+        return { row: this.row(session) };
+      case "updateSession": {
+        const until = args.snoozedUntil;
+        const limited = session.row.limited as JsonObject | undefined;
+        if (typeof args.name === "string" && args.name !== "") this.checkName(args.name, sessionId);
+        if (args.continueAtReset === true && limited?.resetsAt === undefined) {
+          const message = "This session is not waiting for a plan's usage limit to reset.";
+          throw new Refusal("invalid_request", message, "continueAtReset");
+        }
+        if (typeof until === "string" && !TIME.test(until)) {
+          throw new Refusal("invalid_request", "snoozedUntil is a time, as RFC 3339 writes it.", "snoozedUntil");
+        }
+        if (typeof args.title === "string" && args.title.trim() !== "") session.row.title = args.title.trim();
+        if (typeof args.archived === "boolean") session.row.archived = args.archived;
+        // A row with no name in it stands for an older server's, which ignores this.
+        if (typeof args.name === "string" && session.row.name !== undefined) session.row.name = args.name;
+        if (typeof args.continueAtReset === "boolean" && limited) {
+          session.row.limited = { ...limited, scheduled: args.continueAtReset };
+        }
+        // It rests now, so it does not go on by itself when the limit resets.
+        if (args.archived === true || args.settled === true) delete session.row.limited;
+        if (typeof args.pinned === "boolean") relist(session, { pinned: args.pinned });
+        if (typeof args.settled === "boolean") relist(session, { settled: args.settled });
+        if (typeof until === "string") {
+          relist(session, { snoozedUntil: Date.parse(until) > START_MS + this.clock ? until : undefined });
+        }
+        return { row: this.row(session) };
       }
       case "deleteSession":
         after.push(() => {
@@ -645,6 +708,30 @@ export class FakeServer implements Target {
     const ended = this.uiWaits.filter((wait) => wait.deadline <= this.clock);
     this.uiWaits = this.uiWaits.filter((wait) => wait.deadline > this.clock);
     for (const wait of ended) this.closeRequest(wait, "deny", "ui_unavailable");
+  }
+
+  /** Refuses a name that is none, or that a session other than `own` has. */
+  private checkName(name: string, own: string): void {
+    if (!NAME.test(name)) throw new Refusal("invalid_request", `${name} is not a session name.`, "name");
+    for (const [id, { row }] of this.sessions) {
+      if (id === own || String(row.name ?? "").toLowerCase() !== name.toLowerCase()) continue;
+      throw new Refusal("name_taken", `${name} is another session's name.`, "name");
+    }
+  }
+
+  /**
+   * Continues each session whose plan's usage limit has reset, when it is set to: with the message a person would send.
+   * No person did, so `actedAt` stays.
+   */
+  private continueAtResets(): void {
+    for (const [id, session] of this.sessions) {
+      const limited = session.row.limited as JsonObject | undefined;
+      if (limited?.scheduled !== true || Date.parse(String(limited.resetsAt)) > START_MS + this.clock) continue;
+      delete session.row.limited;
+      const turn = `tu_${this.turnCounter++}`;
+      this.emit({ session: id, event: { kind: "user", text: CONTINUE } });
+      this.emit({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
+    }
   }
 
   private watch(args: JsonObject, after: (() => void)[]): JsonObject {
@@ -952,12 +1039,15 @@ export class FakeServer implements Target {
     const stored: JsonObject = { seq, at, event };
     if (turnId) stored.turn = turnId;
     session.events.push(stored);
+    if (event.kind === "turnEnd" || event.kind === "approval") session.row.attentionAt = at;
     switch (event.kind) {
       case "turnStart": {
         const id = String(event.turnId);
         session.turns.set(id, { id, state: "running", startedAt: at });
         session.running = id;
         session.queue = session.queue.filter((queued) => queued !== id);
+        delete session.row.background;
+        relist(session, { settled: false });
         break;
       }
       case "turnEnd": {
@@ -990,6 +1080,10 @@ export class FakeServer implements Target {
             ? { kind: "ui", feature: event.feature, options: [{ decision: "deny", label: "Deny" }] }
             : {}),
         });
+        relist(session, { snoozedUntil: undefined });
+        break;
+      case "modeChanged":
+        session.row.mode = String(event.mode);
         break;
       case "approvalResolved":
         session.prompts.delete(String(event.requestId));

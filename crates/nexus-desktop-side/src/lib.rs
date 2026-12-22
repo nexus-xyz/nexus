@@ -310,8 +310,11 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         let field_focused =
             |window: &Window, cx: &App| probe.read(cx).field.read(cx).focus_handle(cx).is_focused(window);
+        // Settle the activation first: GPUI Kit 1.0 ends a selection when the window's active state changes, and the
+        // test platform reports it on the next tick, which would land mid-drag.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         cx.update(|window, cx| {
-            window.activate_window();
             window.draw(cx).clear(cx);
             assert!(field_focused(window, cx), "the field starts with the focus");
         });

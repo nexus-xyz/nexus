@@ -1,0 +1,16 @@
+{
+  "now": 1797836400000,
+  "cases": [
+    {"name": "no limit, no bar", "row": {}, "expect": null},
+    {"name": "it goes on by itself, and the person can turn that off", "row": {"limited": {"resetsAt": "2026-12-21T15:40:00Z", "scheduled": true}}, "when": "today at 3:40 PM", "expect": {"text": "Your plan's usage limit stopped this turn. It continues by itself today at 3:40 PM.", "atReset": {"label": "Turn off", "sends": false}}},
+    {"name": "it waits for the person, who can have it go on", "row": {"limited": {"resetsAt": "2026-12-22T09:00:00Z", "scheduled": false}}, "when": "tomorrow at 9:00 AM", "expect": {"text": "Your plan's usage limit stopped this turn. It resets tomorrow at 9:00 AM.", "atReset": {"label": "Continue at reset", "sends": true}}},
+    {"name": "with no reset time there is only Continue now", "row": {"limited": {"scheduled": false}}, "expect": {"text": "Your plan's usage limit stopped this turn.", "atReset": null}},
+    {"name": "a reset time that does not read is none", "row": {"limited": {"resetsAt": "soon", "scheduled": false}}, "expect": {"text": "Your plan's usage limit stopped this turn.", "atReset": null}},
+    {"name": "a turn runs", "row": {"busy": true, "limited": {"scheduled": false}}, "expect": null},
+    {"name": "the agent asks something", "row": {"busy": true, "openPrompts": 1, "limited": {"scheduled": false}}, "expect": null},
+    {"name": "the session starts", "row": {"state": "starting", "limited": {"scheduled": false}}, "expect": null},
+    {"name": "an archived session rests", "row": {"archived": true, "limited": {"scheduled": false}}, "expect": null},
+    {"name": "a session that ended takes no message", "row": {"state": "stopped", "limited": {"scheduled": false}}, "expect": null},
+    {"name": "a session that failed takes no message", "row": {"state": "failed", "limited": {"scheduled": false}}, "expect": null}
+  ]
+}

@@ -67,7 +67,12 @@ fn workbench(folder: &Path) -> Workbench {
     .expect("fixture workbench")
 }
 
-fn fixture_wrap(launch: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
+fn fixture_wrap(
+    launch: &Spawn,
+    agent: SessionAgent,
+    thread: Option<&str>,
+    purpose: Use<'_>,
+) -> io::Result<Option<Spawn>> {
     assert_eq!(agent, SessionAgent::Claude);
     assert!(matches!(purpose, Use::Terminal));
     let thread = thread.expect("terminal has a session id");
@@ -147,7 +152,7 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
         return;
     }
     tool(None).expect("real sandbox launcher");
-    nexus_workbench::agent_sandbox::install(fixture_wrap, |_, _| Policy::Desktop);
+    nexus_workbench::agent_sandbox::install(fixture_wrap, |_| Policy::Desktop);
 
     let folder = tempfile::tempdir().expect("fixture folder");
     std::fs::create_dir_all(folder.path().join("private").join(WORKER)).expect("session folder");
@@ -284,7 +289,7 @@ async fn shared_terminal_preserves_sandbox_origin_through_review() {
             spawn.env.insert("SANDBOX_FIXTURE".into(), "1".into());
             Ok(Some(spawn))
         },
-        |_, _| Policy::Desktop,
+        |_| Policy::Desktop,
     );
     let folder = tempfile::tempdir().expect("fixture folder");
     let wb = workbench(folder.path());

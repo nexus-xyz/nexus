@@ -14,7 +14,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # The session rows over the core protocol (`client_host.rs`).
 nexus-desktop-protocol = { path = "../nexus-desktop-protocol" }
@@ -28,6 +28,8 @@ nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-agents = { path = "../nexus-desktop-agents" }
 # Where unlinked sessions are kept (`paths::detached_sessions`).
 nexus-desktop-services = { path = "../nexus-desktop-services" }
+# The order, family, section and search rules every app shares.
+nexus-view-models = { path = "../nexus-view-models" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # The person's projects and sections file (`project_groups.rs`), written whole or not at all.
 nexus-desktop-core = { path = "../nexus-desktop-core" }
@@ -46,6 +48,6 @@ nexus-protocol-client.workspace = true
 # Stand-in folders for the session tree's tests (`paths.rs`).
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 # GPUI's test platform for the session tree's drawing test.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 # A stand-in folder for the projects file's tests.
 tempfile = "=3.27.0"

@@ -1047,6 +1047,11 @@
       "meaning": "The caller may not use this value for a new session. `param` names the field."
     },
     {
+      "code": "name_taken",
+      "type": "invalid_request_error",
+      "meaning": "Another session has this name."
+    },
+    {
       "code": "engine_signed_out",
       "type": "authentication_error",
       "meaning": "The local engine has no sign-in."
@@ -1409,6 +1414,89 @@
       ],
       "description": "Who the connection acts for, and when its token ends."
     },
+    "Background": {
+      "type": "object",
+      "properties": {
+        "waits": {
+          "type": "boolean",
+          "description": "The agent waits on some of it, so the session goes on by itself. False: only commands such as a dev server run."
+        },
+        "waiting": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many things the agent waits on, `sessions` included. 0 while `waits`: the agent did not say what."
+        },
+        "running": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many commands only run."
+        },
+        "work": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BackgroundWork"
+          },
+          "description": "The first 20: what the agent waits on, then the rest, each oldest first."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions the agent waits on."
+        }
+      },
+      "required": [
+        "waits",
+        "waiting",
+        "running",
+        "work",
+        "sessions"
+      ],
+      "description": "What a session's agent left running past its turn."
+    },
+    "BackgroundKind": {
+      "type": "string",
+      "enum": [
+        "agent",
+        "shell"
+      ],
+      "x-nexus-open": true
+    },
+    "BackgroundWork": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/BackgroundKind"
+        },
+        "title": {
+          "type": "string",
+          "description": "The sub-agent's task, or the command. Empty: the agent did not say."
+        },
+        "startedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waits": {
+          "type": "boolean",
+          "description": "Its end wakes the agent."
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "waits"
+      ],
+      "description": "One sub-agent or command that runs past its turn."
+    },
     "BaseHash": {
       "type": [
         "string",
@@ -1694,19 +1782,28 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Empty: back to the agent's default."
         },
         "effort": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Empty: back to the model's default."
         },
         "mode": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "fast": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Send this only when the row has `fast`: elsewhere `true` is refused."
         },
         "idempotencyKey": {
           "type": "string"
@@ -2317,6 +2414,26 @@
       ],
       "description": "What git should do."
     },
+    "HandoffFrom": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "agent"
+      ],
+      "description": "The session that handed its work to another one, as it was then."
+    },
     "Hunk": {
       "type": "object",
       "properties": {
@@ -2387,6 +2504,30 @@
         }
       },
       "description": "`lagged`: the server ended this subscription because the app fell behind. Watch again from `after`."
+    },
+    "Limited": {
+      "type": "object",
+      "properties": {
+        "resetsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the limit resets. Absent: the agent did not say."
+        },
+        "scheduled": {
+          "type": "boolean",
+          "description": "The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`."
+        }
+      },
+      "required": [
+        "scheduled"
+      ],
+      "description": "A turn that the person's plan stopped at its usage limit."
     },
     "Limits": {
       "type": "object",
@@ -2846,6 +2987,35 @@
       "required": [
         "terminals"
       ]
+    },
+    "Listing": {
+      "type": "object",
+      "properties": {
+        "pinned": {
+          "type": "boolean",
+          "description": "Held at the top of its project."
+        },
+        "settled": {
+          "type": "boolean",
+          "description": "Done with: out of the active list, and at rest. A person's message or a new turn brings it back."
+        },
+        "snoozedUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Out of the active list until this time. A time in the past is awake."
+        }
+      },
+      "required": [
+        "pinned",
+        "settled"
+      ],
+      "description": "Where people put a session in their lists. It belongs to the session, so every person and device sees the same."
     },
     "Model": {
       "type": "object",
@@ -4035,6 +4205,111 @@
         },
         "updatedAt": {
           "$ref": "#/$defs/Time"
+        },
+        "actedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a person last acted on it: made it, or sent it a message or a command. What an agent does never changes it.\nAbsent: use `createdAt`."
+        },
+        "attentionAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a person last had a reason to look: a turn ended, or the agent asked something. Absent: use `updatedAt`."
+        },
+        "listing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Listing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where people put it in their lists. A server that keeps this sends it on every row, also when all is off.\nAbsent: `updateSession` does not take `pinned`, `settled` or `snoozedUntil` here."
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How hard the agent thinks, such as `high`. Absent: the model's default when `mode` is there, else not known."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the agent may do on its own, such as `plan` or `acceptEdits`. A server that knows it always sends it."
+        },
+        "fast": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Fast mode: faster answers at a higher price. `configureSession` changes it.\nAbsent: this session cannot have it, because of its agent, its model or who pays, or the server does not say."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A short name that no other session has, for people and agents to call it by. Empty: it has none.\nA server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here."
+        },
+        "limited": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Limited"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person's plan refused the last turn at its usage limit. Absent once they send a message."
+        },
+        "background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Background"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What still runs after the turn ended. Absent while a turn runs, and when nothing does."
+        },
+        "wake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wake"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A wake-up the agent set for itself."
+        },
+        "handoffFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that handed its work to this one, as it was then."
         }
       },
       "required": [
@@ -4942,6 +5217,45 @@
             "null"
           ]
         },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Send this, `settled` and `snoozedUntil` only when the row has `listing`: an older server ignores them."
+        },
+        "settled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "`false` brings the session back, and the merge of a pull request does not settle it again."
+        },
+        "snoozedUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session."
+        },
+        "continueAtReset": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Go on by itself when the plan's usage limit resets, or not. `true` needs a row whose `limited` has `resetsAt`."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Empty: no name. Send this only when the row has `name`: an older server ignores it."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -5039,6 +5353,27 @@
         "cacheWriteTokens"
       ],
       "description": "The tokens a turn used."
+    },
+    "Wake": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "setAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why, in the agent's words. Empty: it gave no reason."
+        }
+      },
+      "required": [
+        "at",
+        "setAt",
+        "reason"
+      ],
+      "description": "A wake-up that a session's agent set for itself."
     },
     "WatchAnswer": {
       "type": "object",

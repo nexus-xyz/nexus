@@ -345,6 +345,9 @@ pub struct Account {
     pub permissions: Vec<String>,
     /// Gateway serves bots to this sign-in (`features.bots`, [`nexus_client::bots::served`]).
     pub bots_served: bool,
+    /// Gateway runs custom bots as one conversation for this sign-in (`features.botConversation`,
+    /// [`nexus_client::bot_conversation::served`]).
+    pub bot_conversation: bool,
 }
 
 impl Account {
@@ -389,6 +392,7 @@ impl Account {
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
             bots_served: nexus_client::bots::served(me),
+            bot_conversation: nexus_client::bot_conversation::served(me),
             org_id: field(Some(tenant), "id"),
             org,
         })
