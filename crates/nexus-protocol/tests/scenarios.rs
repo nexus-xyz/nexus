@@ -1,4 +1,4 @@
-//! The conformance scenarios: they parse, they send real envelopes, and together they cover the subjects the spec needs.
+//! The conformance scenarios: they parse, they send real envelopes, and together they cover the subjects Wave 0 needs.
 //! The fake servers play them: `crates/nexus-protocol-fake` and `packages/kit/src/protocol/fake-server.ts`.
 
 use std::collections::BTreeSet;
@@ -10,7 +10,7 @@ use nexus_protocol::conformance::{Step, load_dir};
 #[test]
 fn scenarios_send_real_frames_and_cover_the_subjects() {
     let scenarios = load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance")).expect("scenarios");
-    assert!(scenarios.len() >= 44, "only {} scenarios", scenarios.len());
+    assert!(scenarios.len() >= 17, "only {} scenarios", scenarios.len());
     let mut covered = BTreeSet::new();
     for scenario in &scenarios {
         covered.extend(scenario.covers.iter().map(String::as_str));
@@ -34,16 +34,6 @@ fn scenarios_send_real_frames_and_cover_the_subjects() {
         "subscriptionEnded",
         "turns",
         "order",
-        "workspace",
-        "terminals",
-        "paths",
-        "paging",
-        "sizes",
-        "fileChanged",
-        "access",
-        "start",
-        "tools",
-        "ui",
     ] {
         assert!(covered.contains(subject), "no scenario covers {subject}");
     }

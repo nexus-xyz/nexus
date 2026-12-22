@@ -46,13 +46,12 @@ NEXUS_PROTOCOL_BASE=/tmp/protocol-base.json cargo test --locked -p nexus-protoco
 
 [`conformance/`](conformance) holds the scenarios that every server and every client library must pass.
 A scenario is a JSON file: a setup, then steps that send frames, expect frames, move the clock or make the engine act.
-The workspace and terminal scenarios are in their own folders.
 `src/conformance.rs` describes the format and its wildcards, and runs a scenario against a `Target`.
 A real server skips the scenarios whose `needs` it cannot meet, such as a fake clock.
 
 Two fake servers play every scenario: `crates/nexus-protocol-fake` in Rust, and
 `packages/kit/src/protocol/fake-server.ts` in TypeScript.
-When you add a scenario, add its name to `BUNDLED` in `src/conformance.rs`, and make both pass it.
+When you add a scenario, make both pass it.
 
 ## Wire rules
 

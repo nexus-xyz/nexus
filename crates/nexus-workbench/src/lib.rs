@@ -291,6 +291,15 @@ pub(crate) enum ByNexus {
 /// features: the app hides those actions on an older host.
 pub const PROJECT_PIN_ARCHIVE: &str = "project-pin-archive";
 
+/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
+/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
+pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
+
+/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
+pub fn request_gone(error: &str) -> bool {
+    error.contains(REQUEST_GONE)
+}
+
 /// How long a request about one task (`Workbench::task_stop` and the others) waits for the agent's answer.
 const TASK_ASK_WAIT: Duration = Duration::from_secs(5);
 /// The most of a command's output `Workbench::task_output` returns: its latest bytes.
@@ -8828,7 +8837,7 @@ impl Workbench {
         let Some(live) = self.live(thread_id) else {
             return Ok(());
         };
-        let no_request = "That request was already answered, or the agent withdrew it.";
+        let no_request = REQUEST_GONE;
         let (input, terminal) = {
             let state = live.state();
             if !state.can_send_input() {

@@ -104,26 +104,6 @@ impl JsonSchema for Seq {
     }
 }
 
-/// A number of bytes: a file's size, a place in a file, or a terminal's cursor.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Bytes(pub u64);
-
-impl JsonSchema for Bytes {
-    fn schema_name() -> Cow<'static, str> {
-        "Bytes".into()
-    }
-
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({
-            "type": "integer",
-            "minimum": 0,
-            "maximum": MAX_SAFE_INTEGER,
-            "description": "A number of bytes: a size, or a place in a file or in a terminal's output."
-        })
-    }
-}
-
 /// Declares a string enum that keeps unknown values: each known variant names its wire value, and anything else reads
 /// as `Other(text)` and writes back unchanged. Its schema lists the known values and marks the set as open
 /// (`"x-nexus-open": true`), so a reader treats a new value as "other" instead of failing.

@@ -293,27 +293,11 @@ impl Workspace {
         if self.org_scope.active_board().is_some() {
             return;
         }
-        let Some((thread, request, ..)) = self.pending_request() else {
+        let Some((_, request, ..)) = self.pending_request() else {
             return;
         };
-        if let View::Code(view) = &self.view
-            && view
-                .blocks
-                .iter()
-                .any(|block| super::permission_queue::tool_request(block) == Some(request.as_str()))
-        {
-            self.answer_tool_request_with_message(request, decision, suggestion, message, cx);
-            return;
-        }
-        let Some(runs) = self.runs(&thread) else {
-            return;
-        };
-        runs.approve(thread, request, decision, message, suggestion, answers);
         self.composer.edit(cx, |composer, _| composer.note = None);
-        if let Some(dock) = self.dock_mut() {
-            dock.menu = None;
-        }
-        cx.notify();
+        self.send_answer(request, decision, suggestion, message, answers, cx);
     }
 
     /// Deny, with the reason typed, if any; the field empties.
@@ -1718,11 +1702,20 @@ impl Workspace {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
         }
-        match &self.composer.state(cx).note {
+        // Why the answer to this card failed comes first: it is about the card.
+        let failed = match (&self.view, self.pending_request()) {
+            (View::Code(view), Some((_, request, ..))) => view
+                .dock
+                .permissions
+                .error(&request)
+                .map(|error| SharedString::from(error.clone())),
+            _ => None,
+        };
+        match failed.or_else(|| self.composer.state(cx).note.clone()) {
             Some(note) => div()
                 .text_size(px(13.))
                 .text_color(palette.destructive)
-                .child(super::message_text::MessageText::new("card-problem", note.clone()))
+                .child(super::message_text::MessageText::new("card-problem", note))
                 .into_any_element(),
             None => div().into_any_element(),
         }

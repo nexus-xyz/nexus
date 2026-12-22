@@ -5951,6 +5951,7 @@ dependencies = [
  "nexus-remote",
  "nexus-resources",
  "nexus-task",
+ "nexus-theme-rules",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -6505,6 +6506,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6594,11 +6596,9 @@ dependencies = [
 name = "nexus-protocol-fake"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "nexus-protocol",
  "serde",
  "serde_json",
- "sha2 0.11.1",
 ]
 
 [[package]]

@@ -138,15 +138,12 @@ pub struct Delta {
 /// `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Lagged {
-    /// The session, for a subscription to one session.
+    /// The session, for a `watchSession` subscription.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// The last `seq` that reached the app on this `watchSession` subscription. A list watches again from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Seq>,
-    /// The terminal, for a `watchTerminal` subscription. Watch it again from the app's own cursor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal: Option<String>,
 }
 
 /// `subscriptionEnded`: the server ended one subscription and keeps the connection open. Drop its state, and do
@@ -214,15 +211,11 @@ pub struct AccountChanged {
     pub removed_projects: Vec<String>,
 }
 
-/// `uiRequest`: work that needs a screen and a person. One of the owner's Nexus apps that listed the feature gets it,
-/// and answers with `answerUiRequest`.
+/// `uiRequest`: work that needs a screen and a person. One app that listed the feature gets it, and answers with
+/// `answerUiRequest`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UiRequest {
-    /// The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`.
     pub id: String,
-    /// The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
     pub feature: crate::hello::Feature,
     pub command: String,
     #[serde(default)]
