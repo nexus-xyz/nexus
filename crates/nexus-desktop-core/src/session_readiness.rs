@@ -182,6 +182,7 @@ mod tests {
             installation: None,
             login: Some(Login::SignedOut),
             plan: None,
+            problem: None,
         };
         assert!(plan_login_blocks(true, true, false, false, None));
         assert!(plan_login_blocks(true, false, false, false, Some(&local)));

@@ -88,7 +88,7 @@ impl Review for ReviewQueue {
         Ok(RevokeTarget::lookup(profiles, authority.local_scope, id)?)
     }
 
-    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<()> {
+    fn revoke_profile(&self, _wb: &Workbench, authority: &Authority, target: &RevokeTarget) -> Result<()> {
         let current = self.authority.lock().expect("authority");
         if !current.as_ref().is_some_and(|current| authority.same_epoch(current)) {
             return Err("The account changed.".into());

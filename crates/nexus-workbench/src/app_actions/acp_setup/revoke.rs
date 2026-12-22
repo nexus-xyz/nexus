@@ -24,6 +24,10 @@ pub struct RevokeTarget {
 }
 
 impl RevokeTarget {
+    pub fn id(&self) -> ProfileId {
+        self.id
+    }
+
     pub fn lookup(profiles: &Profiles, owner: LocalScope, id: ProfileId) -> Result<Option<Self>, &'static str> {
         if let Some((_, profile)) = profiles.approved_profiles(owner).find(|(approved, _)| *approved == id) {
             return Ok(Some(Self {
@@ -68,7 +72,7 @@ impl Revocation {
         (
             format!("Revoke “{}”?", self.target.name),
             format!(
-                "{}\nRevocation blocks launches and removes Nexus tool access from running sessions. Past sessions stay readable.",
+                "{}\nRevocation blocks launches and stops running sessions of this agent. Past sessions stay readable.",
                 self.target.command
             ),
         )
@@ -81,7 +85,7 @@ impl Revocation {
         }
         let review = wb.inner.host.acp_setup().map_err(|_| unavailable())?;
         review
-            .revoke_profile(&self.authority, &self.target)
+            .revoke_profile(wb, &self.authority, &self.target)
             .map_err(OrchError::from)?;
         Ok(super::super::Outcome {
             result: json!({"profile_id": self.target.id.to_string(), "name": self.target.name}),

@@ -1,9 +1,12 @@
 [
   {"name": "an approval opens a prompt and its answer closes it", "steps": [
     {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
-    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "applied": "changed", "expect": {"prompts": ["rq_1"], "options": ["allow", "allowSession", "deny"]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "applied": "changed", "expect": {"prompts": ["rq_1"], "options": ["allow", "deny"]}},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "approval", "requestId": "rq_2", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "applied": "changed", "expect": {"prompts": ["rq_1", "rq_2"]}},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 3, "at": "2026-12-21T07:00:03Z", "event": {"kind": "approvalResolved", "requestId": "rq_1", "decision": "allow", "message": null}}]}}, "applied": "changed", "expect": {"prompts": ["rq_2"]}}
+  ]},
+  {"name": "a prompt offers the session only when the agent has a rule for it", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Edit", "input": {}, "description": "Edit a.rs", "suggestions": [{"type": "acceptForSession", "label": "Allow all edits", "raw": "acceptForSession"}]}}]}}, "applied": "changed", "expect": {"prompts": ["rq_1"], "options": ["allow", "allowSession", "deny"]}}
   ]},
   {"name": "sessionLive's list is the server's word on what is open", "steps": [
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "approval", "requestId": "rq_2", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "expect": {"prompts": ["rq_1", "rq_2"]}},
@@ -13,5 +16,9 @@
     {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [], "prompts": [{"requestId": "rq_1", "kind": "approval", "summary": "Run npm test", "options": [{"decision": "allow", "label": "Allow"}, {"decision": "deny", "label": "Deny"}]}], "turn": null}}},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "applied": "changed", "expect": {"prompts": ["rq_1"], "options": ["allow", "deny"]}},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "approvalResolved", "requestId": "rq_1", "decision": "expired", "message": null}}]}}, "applied": "changed", "expect": {"prompts": []}}
+  ]},
+  {"name": "an answer with a decision this app does not know closes its prompt", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "expect": {"prompts": ["rq_1"]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "approvalResolved", "requestId": "rq_1", "decision": "allowAlways", "message": null}}]}}, "applied": "changed", "expect": {"prompts": []}}
   ]}
 ]
