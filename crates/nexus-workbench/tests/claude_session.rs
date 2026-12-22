@@ -4085,7 +4085,7 @@ async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
 #[tokio::test]
 async fn interrupt_escalation_leaves_queued_messages_unread() {
     let s = setup_with_interrupt_grace("queue-escalation", Duration::ZERO);
-    let (id, seqs) = start_with_queue(&s, "slow deaf", &["first recall", "second recall"]).await;
+    let (id, seqs) = start_with_queue(&s, "slow stubborn", &["first recall", "second recall"]).await;
     // The stand-in ignores Interrupt and returns a result when escalation closes stdin.
     s.workbench.interrupt(&id).expect("interrupt the running turn");
     until_stopped(&s.workbench, &id).await;

@@ -626,7 +626,7 @@ async fn restart_and_the_interrupt_escalation_do_not_cascade() {
 
     // A turn that ignores the interrupt: 200 ms on, its process is stopped.
     s.workbench
-        .send(&lead.id, "slow deaf Plan again")
+        .send(&lead.id, "slow stubborn Plan again")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &lead.id, |e| turn_starts(e) == 2).await;
@@ -916,7 +916,7 @@ async fn check_stopped_child(
 
 #[tokio::test]
 async fn interrupt_escalation_labels_success_on_stdin_close_as_interrupted() {
-    check_stopped_child("slow deaf", "escalation-eof", Some(0.01), |wb, _, id| {
+    check_stopped_child("slow stubborn", "escalation-eof", Some(0.01), |wb, _, id| {
         wb.interrupt(id).expect("interrupt child");
     })
     .await;
@@ -925,23 +925,23 @@ async fn interrupt_escalation_labels_success_on_stdin_close_as_interrupted() {
 #[cfg(unix)]
 #[tokio::test]
 async fn interrupt_escalation_labels_process_termination_as_interrupted() {
-    check_stopped_child("slow deaf hold-after-eof", "escalation-term", None, |wb, _, id| {
+    check_stopped_child("slow stubborn hold-after-eof", "escalation-term", None, |wb, _, id| {
         wb.interrupt(id).expect("interrupt child");
     })
     .await;
 }
 
 #[tokio::test]
-async fn stop_on_a_deaf_agent_labels_success_on_stdin_close_as_interrupted() {
-    check_stopped_child("slow deaf", "stop-eof", Some(0.01), |wb, _, id| {
+async fn stop_on_a_stubborn_agent_labels_success_on_stdin_close_as_interrupted() {
+    check_stopped_child("slow stubborn", "stop-eof", Some(0.01), |wb, _, id| {
         wb.stop(id).expect("stop child");
     })
     .await;
 }
 
 #[tokio::test]
-async fn stop_on_a_deaf_agent_during_interrupt_grace_labels_success_as_interrupted() {
-    check_stopped_child("slow deaf", "stop-during-grace", Some(0.01), |wb, _, id| {
+async fn stop_on_a_stubborn_agent_during_interrupt_grace_labels_success_as_interrupted() {
+    check_stopped_child("slow stubborn", "stop-during-grace", Some(0.01), |wb, _, id| {
         wb.interrupt(id).expect("interrupt child");
         wb.stop(id).expect("stop child");
     })
@@ -949,8 +949,8 @@ async fn stop_on_a_deaf_agent_during_interrupt_grace_labels_success_as_interrupt
 }
 
 #[tokio::test]
-async fn stop_on_a_deaf_agent_by_its_parent_returns_stopped() {
-    check_stopped_child("slow deaf", "parent-stop", Some(0.01), |wb, parent, id| {
+async fn stop_on_a_stubborn_agent_by_its_parent_returns_stopped() {
+    check_stopped_child("slow stubborn", "parent-stop", Some(0.01), |wb, parent, id| {
         assert!(wb.stop_child(parent, id).expect("parent stops child"));
     })
     .await;
@@ -970,7 +970,7 @@ async fn completion_before_interrupt_escalation_spares_the_next_turn() {
         .lock()
         .expect("fake switches")
         .insert("FAKE_CLAUDE_SLOW_MS".into(), "1000".into());
-    let prompt = "slow deaf Finish the first task";
+    let prompt = "slow stubborn Finish the first task";
     let lead = root_at_work(&s, new_root(&s.project, prompt)).await;
     wait_for_prompt_read(&s, &lead.id, prompt).await;
     s.workbench.interrupt(&lead.id).expect("interrupt first turn");
