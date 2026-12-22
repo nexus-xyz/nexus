@@ -1,6 +1,6 @@
 //! The Code session's Terminal tab: the person's own shell in a pseudo-terminal, in the session's folder.
-//! Alacritty's terminal core reads the output into a grid, which `ui::terminal_grid` paints cell by cell. The shell ends when
-//! its final owner goes. A primary-window close can move that owner to a window-free snapshot. A drag selects
+//! Alacritty's terminal core reads the output into a grid, which `ui::terminal_grid` paints cell by cell. The shell ends
+//! when its final owner goes. A primary-window close can move that owner to a window-free snapshot. A drag selects
 //! (a double click a word, a triple click a line); Ctrl+Shift+C (Cmd+C on macOS) or the right-click menu copies. The menu's Clear (no key) empties the scrollback.
 //! A server session's shell runs on its server instead ([`server_shell`]), on the same screen.
 
@@ -22,7 +22,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::test::TermSize;
@@ -1215,14 +1215,11 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
 
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::Line as GridLine;
     use core::prelude::v1::test;
 
     use super::*;
-
-    fn stroke(text: &'static str) -> Keystroke {
-        Keystroke::parse(text).unwrap_or_else(|_| panic!("{text} is a keystroke"))
-    }
 
     #[gpui_kit::test]
     fn an_attached_pty_draws_exact_bytes_and_only_its_owner_can_write(cx: &mut TestAppContext) {
