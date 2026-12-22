@@ -613,22 +613,25 @@ pub async fn serve_as(
             if signed_in {
                 workbench.end_lost_sessions().await;
             }
-            loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                workbench.reap_idle();
-                // Shells an app left open and stopped reading.
-                if let Some(shells) = shells.clone() {
-                    let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
-                    if let Err(error) = reaped {
-                        eprintln!("nexus-host: reaping shells: {error}");
+            let ticks = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    workbench.reap_idle();
+                    // Shells an app left open and stopped reading.
+                    if let Some(shells) = shells.clone() {
+                        let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
+                        if let Err(error) = reaped {
+                            eprintln!("nexus-host: reaping shells: {error}");
+                        }
                     }
+                    // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
+                    // schedules' runs. The app's service also binds its webhooks' listener here.
+                    let now = nexus_workbench::now_ms();
+                    workbench.continue_at_resets(now).await;
+                    workbench.run_schedules(now).await;
                 }
-                // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
-                // schedules' runs. The app's service also binds its webhooks' listener here.
-                let now = nexus_workbench::now_ms();
-                workbench.continue_at_resets(now).await;
-                workbench.run_schedules(now).await;
-            }
+            };
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
         }
     });
 

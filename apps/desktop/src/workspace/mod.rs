@@ -43,6 +43,7 @@ mod clone_form;
 mod clones;
 mod cloud_accounts;
 mod cloud_asleep;
+mod cloud_awake_menu;
 mod cloud_check;
 mod cloud_codex;
 mod cloud_default;

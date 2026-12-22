@@ -71,6 +71,8 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/deleted_copies.rs"]
+pub(crate) mod deleted_copies;
 #[path = "store/mcp_commands.rs"]
 mod mcp_commands;
 #[path = "store/pushed_branches.rs"]
