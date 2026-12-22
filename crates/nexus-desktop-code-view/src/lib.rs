@@ -30,7 +30,7 @@ pub mod prompt_stops;
 pub mod queued_edit;
 pub mod result_bodies;
 pub mod result_source;
-pub mod rows;
+pub use nexus_desktop_transcript::rows;
 pub mod scrollback;
 pub mod secret_card;
 pub mod sent_images;

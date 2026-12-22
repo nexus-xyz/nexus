@@ -16,7 +16,8 @@ use nexus_desktop_ui::fold_rows::{self, INDENT};
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 
-use super::{TranscriptHost, message, tools, turn};
+use super::list::shown;
+use super::{TranscriptHost, message, session, tools, turn};
 use crate::status_marks::agent_mark;
 use crate::transcript_block::render_block;
 
@@ -36,6 +37,9 @@ pub fn item<H: TranscriptHost>(
         return div().into_any_element();
     }
     if matches!(block.inner(), Block::Queued { .. }) {
+        return div().into_any_element();
+    }
+    if !shown(host, ix) {
         return div().into_any_element();
     }
     let ids = H::IDS;
@@ -151,6 +155,11 @@ fn open_link() -> LinkHandler {
 }
 
 fn draw<H: TranscriptHost>(host: &H, ix: usize, block: &Block, palette: Palette, cx: &mut Context<H>) -> AnyElement {
+    if H::SESSION
+        && let Some(row) = session::draw(host, ix, block, palette, cx)
+    {
+        return row;
+    }
     match block {
         Block::Text(_) => render_block(
             ix,

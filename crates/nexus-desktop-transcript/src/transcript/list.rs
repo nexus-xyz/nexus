@@ -7,6 +7,7 @@ use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
 
 use super::TranscriptHost;
+use super::session::{inbox_key, message_key, setup_key};
 use crate::message_versions;
 
 pub struct TranscriptList {
@@ -26,6 +27,10 @@ pub struct TranscriptList {
 struct Row {
     place: Place,
     open: (bool, bool),
+    /// Whether every sub-agent above it is open, on the session page.
+    shown: bool,
+    /// The folded diffs open in it.
+    diffs: usize,
     text: bool,
     /// What the host draws in it beyond the block ([`TranscriptHost::extra`]).
     extra: u64,
@@ -119,6 +124,8 @@ pub fn sync<H: TranscriptHost>(host: &mut H, palette: Palette, tail: u64, cx: &A
         .map(|(ix, place)| Row {
             place,
             open: open(host, ix),
+            shown: shown(host, ix),
+            diffs: diffs(host, ix),
             text: host.text(ix).is_some(),
             extra: host.extra(ix, cx),
             version: host.state().versions.row(ix),
@@ -135,6 +142,30 @@ fn open<H: TranscriptHost>(host: &H, ix: usize) -> (bool, bool) {
     match host.blocks()[ix].inner() {
         Block::Thinking(..) => (state.open.contains(&format!("thought-{ix}")), false),
         Block::Tool { call, .. } => (state.open.contains(&call.id), state.all_output.contains(&call.id)),
+        Block::Agent(row) => (state.agents.contains(&row.call_id), false),
+        Block::Setup(row) => (state.open.contains(&setup_key(&row.id)), false),
+        Block::User { seq, .. } => (state.open.contains(&message_key(*seq)), false),
+        Block::Inbox(message) => (state.open.contains(&inbox_key(message.inbox_id)), false),
         _ => (false, false),
     }
+}
+
+/// Whether row `ix` shows: a closed sub-agent hides what it did. The smaller transcripts show every step.
+pub(super) fn shown<H: TranscriptHost>(host: &H, ix: usize) -> bool {
+    !H::SESSION
+        || host.blocks()[ix]
+            .path()
+            .iter()
+            .all(|call| host.state().agents.contains(call))
+}
+
+fn diffs<H: TranscriptHost>(host: &H, ix: usize) -> usize {
+    let Block::Tool { call, .. } = host.blocks()[ix].inner() else {
+        return 0;
+    };
+    let shown = &host.state().shown_diffs;
+    shown
+        .iter()
+        .filter(|key| key.starts_with(&format!("{}#", call.id)))
+        .count()
 }

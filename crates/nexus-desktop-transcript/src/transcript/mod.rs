@@ -7,6 +7,7 @@
 mod list;
 mod message;
 mod rows;
+mod session;
 mod tools;
 mod turn;
 
@@ -88,6 +89,12 @@ pub struct RowState {
     pub open: HashSet<String>,
     /// The tool calls whose whole output shows.
     pub all_output: HashSet<String>,
+    /// The sub-agents whose rows are open: what they did shows under them.
+    pub agents: HashSet<String>,
+    /// The folded diffs the person opened (`diff_fold.rs`).
+    pub shown_diffs: HashSet<String>,
+    /// The call under the pointer: its chevron shows.
+    hovered_tool: Option<String>,
     /// The turn under the pointer (the row it is over, and its end's seq) and the message: their actions show. The
     /// row tells a row's leave apart from the next row's enter in the same turn.
     hovered_turn: Option<(usize, i64)>,
@@ -142,6 +149,9 @@ pub trait TranscriptHost: Sized + 'static {
     /// The chips that open a file an answer names.
     type Files: MarkdownPlugin;
     const IDS: RowIds;
+    /// Whether calls, sub-agents, turns and linked messages draw as the session page draws them. The side chat and
+    /// bots draw them smaller.
+    const SESSION: bool = false;
 
     fn blocks(&self) -> &[Block];
     fn state(&self) -> &RowState;
@@ -170,6 +180,15 @@ pub trait TranscriptHost: Sized + 'static {
     fn sent(&self, text: &str, palette: Palette) -> AnyElement {
         user_message::sent_message(text, palette).into_any_element()
     }
+    /// Whether another session of this list can open: its message then has Open session.
+    fn opens(&self, _session: &str) -> bool {
+        false
+    }
+    fn open_session(&mut self, _session: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// Whether a turn's cost shows. On the person's own plan the figure is only an estimate.
+    fn shows_cost(&self) -> bool {
+        true
+    }
     /// An action after Copy on the turn that ends at `ix`. The turn's footer stays while it has one.
     fn turn_action(&self, _ix: usize, _palette: Palette, _cx: &mut Context<Self>) -> Option<AnyElement> {
         None
@@ -196,3 +215,6 @@ fn copy<H: TranscriptHost>(host: &mut H, key: i64, text: String, cx: &mut Contex
     })
     .detach();
 }
+
+#[cfg(test)]
+mod session_tests;

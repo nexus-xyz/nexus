@@ -79,7 +79,6 @@ mod agent_project_create;
 #[cfg(test)]
 mod agent_project_create_tests;
 mod controlled_from;
-mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_pick;
@@ -195,7 +194,6 @@ mod file_open;
 mod file_picker;
 pub(crate) mod find_bar;
 pub(crate) mod find_query;
-mod find_reveal;
 mod floating_dock;
 use crate::ui::folder_motion;
 mod foot_fade;
