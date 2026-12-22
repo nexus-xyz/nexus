@@ -821,6 +821,17 @@ fn cursor_restore_listeners(
 }
 
 fn show_graphics_unavailable_message(browser_window: &web_sys::Window, error: &anyhow::Error) {
+    // Nexus: the page says it first. A page that cancels the `gpui-graphics-unavailable` event (its `detail` is the
+    // error) shows its own message; otherwise the plain paragraph below.
+    let init = web_sys::CustomEventInit::new();
+    init.set_cancelable(true);
+    init.set_detail(&format!("{error:#}").into());
+    if let Ok(event) =
+        web_sys::CustomEvent::new_with_event_init_dict("gpui-graphics-unavailable", &init)
+        && !browser_window.dispatch_event(&event).unwrap_or(true)
+    {
+        return;
+    }
     let Some(document) = browser_window.document() else {
         return;
     };
