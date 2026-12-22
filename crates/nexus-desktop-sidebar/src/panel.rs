@@ -159,6 +159,9 @@ pub fn org_plain(mark: AnyElement, label: AnyElement) -> AnyElement {
 pub fn org_switcher(mark: AnyElement, label: AnyElement, open: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id("org")
+        .role(gpui_kit::accesskit::Role::Button)
+        .aria_label("Switch account")
+        .aria_expanded(open)
         .flex_1()
         .min_w(px(0.))
         .h(px(36.))
