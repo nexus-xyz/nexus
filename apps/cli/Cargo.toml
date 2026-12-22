@@ -28,6 +28,9 @@ staff = []
 plans = []
 # Grok on the person's subscription (`nexus grok`, `--agent grok`).
 grok = ["nexus-workbench/grok"]
+copilot = ["nexus-workbench/copilot"]
+vibe = ["nexus-workbench/vibe"]
+muse = ["nexus-workbench/muse"]
 # `nexus pages publish`/`update` print the page's short link, `<Nexus UI>/a/<page id>`, not `/app/<org>/pages/<id>`.
 # Off until the production Gateway serves `GET /v1/pages/{id}/link`. To ship it, add "page-short-links" to `default`.
 page-short-links = []

@@ -26,6 +26,12 @@ fn vendor(agent: SessionAgent) -> Option<&'static str> {
         SessionAgent::Antigravity => "google",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "xai",
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => "github",
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => "mistral",
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => "meta",
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => "opencode",
     })
@@ -536,6 +542,12 @@ esac
         assert!(offered.contains(&SessionAgent::Antigravity), "{offered:?}");
         #[cfg(feature = "grok")]
         assert!(offered.contains(&SessionAgent::Grok), "{offered:?}");
+        #[cfg(feature = "copilot")]
+        assert!(offered.contains(&SessionAgent::Copilot), "{offered:?}");
+        #[cfg(feature = "vibe")]
+        assert!(offered.contains(&SessionAgent::Vibe), "{offered:?}");
+        #[cfg(feature = "muse")]
+        assert!(offered.contains(&SessionAgent::Muse), "{offered:?}");
         #[cfg(feature = "opencode")]
         assert!(offered.contains(&SessionAgent::Opencode), "{offered:?}");
         let infos = offered
@@ -555,6 +567,42 @@ esac
             .expect("choices");
         let listed: Vec<_> = choices.agents.iter().map(|choice| choice.agent).collect();
         assert_eq!(listed, offered);
+    }
+
+    #[test]
+    fn phone_handoff_accepts_known_agents_and_refuses_disabled_ids() {
+        for (agent, enabled) in [
+            (nexus_agents::Agent::Claude, true),
+            (nexus_agents::Agent::Copilot, cfg!(feature = "copilot")),
+            (nexus_agents::Agent::Vibe, cfg!(feature = "vibe")),
+            (nexus_agents::Agent::Muse, cfg!(feature = "muse")),
+        ] {
+            let id = agent.as_str();
+            let request = serde_json::json!({
+                "kind": "startSession", "projectId": "project", "revision": "revision", "text": "Continue",
+                "handoff": {"sourceThreadId": "thread", "agent": id}
+            });
+            let parsed = SessionAgent::parse(id);
+            let result = serde_json::from_value::<crate::computer::Operation>(request);
+            if enabled {
+                let Ok(crate::computer::Operation::StartSession {
+                    handoff: Some(handoff), ..
+                }) = result
+                else {
+                    panic!("expected a handoff for {id}");
+                };
+                assert_eq!(Some(handoff.agent), parsed);
+            } else {
+                assert_eq!(parsed, None, "{id}");
+                assert!(
+                    result
+                        .err()
+                        .expect("handoff refused")
+                        .to_string()
+                        .contains("unknown variant")
+                );
+            }
+        }
     }
 
     #[test]
