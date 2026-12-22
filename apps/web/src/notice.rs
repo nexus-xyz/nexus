@@ -61,7 +61,8 @@ fn readable(message: &str) -> Option<String> {
     let message = message.trim();
     let raw = message.is_empty()
         || message.len() > LONGEST
-        || message.starts_with(['{', '['])
+        || message.starts_with('[')
+        || message.contains('{')
         || message.contains("</")
         || message.contains("<!")
         || message.contains('\n');

@@ -4,8 +4,10 @@
 use gpui_kit::SharedString;
 use nexus_protocol::session::StoredEvent;
 use nexus_protocol::wire::Seq;
-use nexus_session_types::event::WbEvent;
+use nexus_session_types::event::{TurnStatus, WbEvent};
 use nexus_view_models::session::Row;
+
+use crate::notice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -13,6 +15,8 @@ pub enum Kind {
     Answer,
     /// A step this version cannot show, said in its place.
     Note,
+    /// Something broke, in plain words.
+    Error,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +78,16 @@ impl Lines {
                 let before = u64::try_from(*before).unwrap_or_default();
                 return self.lines.retain(|(seq, _)| seq.0 < before);
             }
+            // A machine writes these as it met them, so they pass the same filter as any other server text.
+            Row::Event(WbEvent::Error { text, .. }) => Line::new(Kind::Error, notice::failed_answer(Some(text))),
+            // A turn that ends in an error says why at the transcript's foot. Once is enough.
+            Row::Event(WbEvent::TurnEnd {
+                status: TurnStatus::Error,
+                ..
+            }) => {
+                self.lines.pop_if(|(_, line)| line.kind == Kind::Error);
+                return;
+            }
             Row::Event(_) => return,
             Row::Note(note) => Line::new(Kind::Note, note),
         };
@@ -120,6 +134,25 @@ mod tests {
                 (Kind::Note, "This version of Nexus cannot show this step.".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn an_error_shows_in_plain_words_and_only_once() {
+        let page = "API Error: 502 {\"type\":\"error\",\"message\":\"upstream\"}";
+        let mut lines = Lines::default();
+        let all = events(&[
+            json!({"kind": "error", "text": "Claude Code stopped unexpectedly", "detail": "exit 1"}),
+            json!({"kind": "user", "text": "Again"}),
+            json!({"kind": "error", "text": page, "detail": null}),
+            json!({"kind": "turnEnd", "turnId": "tu_1", "status": "error", "costUsd": null, "durationMs": 1, "error": page}),
+        ]);
+        let stopped = (Kind::Error, "Claude Code stopped unexpectedly.".to_owned());
+        let again = (Kind::Question, "Again".to_owned());
+        lines.read(&all[..3]);
+        let plain = (Kind::Error, "Nexus couldn't finish this answer.".to_owned());
+        assert_eq!(shown(&lines), [stopped.clone(), again.clone(), plain]);
+        lines.read(&all);
+        assert_eq!(shown(&lines), [stopped, again]);
     }
 
     #[test]
