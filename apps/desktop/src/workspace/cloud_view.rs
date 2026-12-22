@@ -1280,8 +1280,13 @@ impl Workspace {
             self.edit_pending(window, cx);
         } else if let Some(start) = &start {
             if !matches!(self.view, View::NewCode) {
-                self.composer
-                    .set_note(Some(format!("{line} Your messages are in New session.").into()), cx);
+                let note: SharedString = format!("{line} Your messages are in New session.").into();
+                // Marked as the refusal, so another failure in the same moment gives a notice and keeps this note.
+                self.cloud_ui.refusal_note = Some(RefusalNote {
+                    text: note.clone(),
+                    github: false,
+                });
+                self.composer.set_note(Some(note), cx);
             }
             self.keep_failed_start(start, Some(line), window, cx);
             return;
@@ -1289,7 +1294,10 @@ impl Workspace {
         self.show_start_refusal(line, window, cx);
     }
 
+    /// The note says the message runs here only when a folder here took it. With no copy here, the missing-folder
+    /// dialog asks where it goes, and nothing runs yet: the note gives the reason alone.
     fn show_start_refusal(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut here = false;
         // The message follows the session here: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
@@ -1300,6 +1308,7 @@ impl Workspace {
                 let missing = this
                     .cloud_ui
                     .run_here_after_refusal(&mut this.code_form, &this.projects, own);
+                here = missing.is_none();
                 if missing.is_some() {
                     this.set_missing(missing, None, window, cx);
                 }
@@ -1307,7 +1316,11 @@ impl Workspace {
             window,
             cx,
         );
-        let note: SharedString = format!("{line} It runs here now.").into();
+        let note: SharedString = if here {
+            format!("{line} It runs here now.").into()
+        } else {
+            line.clone().into()
+        };
         self.cloud_ui.refusal_note = Some(RefusalNote {
             text: note.clone(),
             github: github_setup_refusal(&line),
