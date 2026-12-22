@@ -43,14 +43,15 @@ mod pdf_canvas;
 use editor::{Draft, LocalDocument, Resolve};
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
-// Copy the text selected on a PDF page (⌘C / Ctrl+C), turn its pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and
-// forward over its jumps (⌘[ and ⌘]), while the page has focus.
+// Copy the text selected on a PDF page (⌘C / Ctrl+C), or copy it with its citation (⇧⌘C / Ctrl+Shift+C), turn its
+// pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and forward over its jumps (⌘[ and ⌘]), while the page has focus.
 actions!(
     file_view,
     [
         SaveFile,
         FormatDocument,
         CopyPdfText,
+        CopyPdfCitation,
         PdfPreviousPage,
         PdfNextPage,
         PdfZoomIn,
@@ -139,13 +140,26 @@ struct Flip {
     id: usize,
 }
 
+/// A passage of a PDF to copy: its text, its first and last page (from 1), and whether its citation goes with it.
+struct Passage {
+    text: String,
+    pages: (usize, usize),
+    cite: bool,
+}
+
 /// A PDF's pages, one drawn at a time (`PdfPreview`).
 struct PdfPages {
     bytes: Arc<Vec<u8>>,
+    /// The file's path, whose name a citation falls back to.
+    path: String,
     /// The page shown, from 1, and the count once the document has read.
     page: usize,
     pages: Option<usize>,
     labels: super::pdf_labels::PageLabels,
+    /// The author and title, for a citation (PDF reader).
+    info: super::pdf_citation::Info,
+    /// The right-click menu over a selection, at this window position.
+    menu: Option<Point<Pixels>>,
     /// The pages drawn (one, or a spread), and their size together.
     drawn: Option<(Vec<super::pdf::Sheet>, (f32, f32))>,
     /// The shown page's text, for a screen reader.
@@ -188,9 +202,12 @@ impl PdfPages {
     fn new(bytes: Arc<Vec<u8>>) -> Self {
         Self {
             bytes,
+            path: String::new(),
             page: 1,
             pages: None,
             labels: Default::default(),
+            info: Default::default(),
+            menu: None,
             drawn: None,
             text: SharedString::default(),
             error: None,
@@ -314,13 +331,42 @@ impl PdfPages {
     }
 
     /// The selected text, when a selection of two glyphs or more is made and the button is up (on the canvas, once
-    /// every page it spans has its text).
+    /// every page it needs has its text).
     fn selected_text(&self) -> Option<String> {
         if self.mode != ReadMode::OnePage {
-            return self.canvas.as_ref()?.selected_text()?.ok();
+            return self.canvas.as_ref()?.selected_text()?.ok().map(|(text, _)| text);
         }
         let (a, b) = self.selection.filter(|_| !self.selecting)?;
         (a != b).then(|| super::reader::text_between(&self.glyphs, a, b))
+    }
+
+    /// Whether a selection of two glyphs or more is made and the button is up.
+    fn has_selection(&self) -> bool {
+        if self.mode != ReadMode::OnePage {
+            return self.canvas.as_ref().is_some_and(pdf_canvas::Canvas::has_selection);
+        }
+        !self.selecting && self.selection.is_some_and(|(a, b)| a != b)
+    }
+
+    /// Where a passage from pages `first` to `last` (from 1) is from: authors, short title, printed pages
+    /// (`pdf_citation.rs`).
+    fn citation(&self, (first, last): (usize, usize)) -> String {
+        super::pdf_citation::citation(
+            &self.info,
+            &self.path,
+            (first, self.labels.printed(first)),
+            (last, self.labels.printed(last)),
+        )
+    }
+
+    /// Put `passage` on the clipboard, with its citation on the line after it when it asks for one.
+    fn write(&self, passage: Passage, cx: &mut App) {
+        let text = if passage.cite {
+            super::pdf_citation::cited(&passage.text, &self.citation(passage.pages))
+        } else {
+            passage.text
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 }
 
@@ -1239,6 +1285,7 @@ fn body_of(preview: &mut Preview, window: &mut Window, cx: &mut Context<FileView
         preview.data = None;
         return Body::Pdf(Box::new(PdfPages {
             focus: Some(cx.focus_handle()),
+            path: preview.path.clone(),
             ..PdfPages::new(Arc::new(bytes))
         }));
     }
@@ -1913,21 +1960,122 @@ impl FileView {
         cx.notify();
     }
 
-    /// Copy the selected text of the PDF (⌘C / Ctrl+C). On the canvas a selection over pages whose text has not come
-    /// yet copies once it has.
+    /// Copy the selected text of the PDF (⌘C / Ctrl+C).
     fn copy_selection(&mut self, _: &CopyPdfText, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_pdf(false, cx);
+    }
+
+    /// Copy the selected text of the PDF with its citation on the line after it (⇧⌘C / Ctrl+Shift+C).
+    fn copy_with_citation(&mut self, _: &CopyPdfCitation, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_pdf(true, cx);
+    }
+
+    /// Copy the selection, with its citation when `cite`, and close the right-click menu. On the canvas a selection
+    /// over pages whose text has not come yet copies once it has.
+    fn copy_pdf(&mut self, cite: bool, cx: &mut Context<Self>) {
         let State::Ready {
             body: Body::Pdf(pdf), ..
         } = &mut self.state
         else {
             return;
         };
-        if let Some(canvas) = pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
-            canvas.copy(cx);
-        } else if let Some(text) = pdf.selected_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        pdf.menu = None;
+        let passage = if let Some(canvas) = pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
+            canvas.copy(cite)
+        } else {
+            pdf.selected_text().map(|text| Passage {
+                text,
+                pages: (pdf.page, pdf.page),
+                cite,
+            })
+        };
+        if let Some(passage) = passage {
+            pdf.write(passage, cx);
+        }
+        cx.notify();
+    }
+
+    /// A right click on the PDF opens its menu at `position`, over a selection only: a menu of nothing to copy offers
+    /// nothing.
+    fn open_pdf_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if !pdf.has_selection() {
+            return;
+        }
+        if let Some(focus) = &pdf.focus {
+            window.focus(focus, cx);
+        }
+        pdf.menu = Some(position);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn close_pdf_menu(&mut self, cx: &mut Context<Self>) {
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+            && pdf.menu.take().is_some()
+        {
+            cx.notify();
         }
     }
+}
+
+/// The right-click menu over a PDF selection: Copy, and Copy with citation, each with its keys.
+fn pdf_menu(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Option<AnyElement> {
+    use crate::shortcut_label::label;
+    use crate::ui::menu::menu_item_hover;
+    let at = pdf.menu?;
+    let (copy_keys, cite_keys) = if cfg!(target_os = "macos") {
+        ("cmd-c", "cmd-shift-c")
+    } else {
+        ("ctrl-c", "ctrl-shift-c")
+    };
+    let row = |id: &'static str, text: &'static str, keys: &str| {
+        h_flex()
+            .id(id)
+            .debug_selector(move || id.into())
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(12.))
+            .rounded(px(6.))
+            .text_size(px(13.))
+            .text_color(palette.foreground)
+            .cursor_pointer()
+            .hover(|style| menu_item_hover(style, palette))
+            .child(div().flex_1().child(text))
+            .child(div().text_size(px(12.)).text_color(palette.faint).child(label(keys)))
+    };
+    Some(
+        deferred(
+            anchored().position(at).snap_to_window_with_margin(px(8.)).child(
+                v_flex()
+                    .id("pdf-menu")
+                    .w(px(220.))
+                    .p(px(4.))
+                    .rounded(px(10.))
+                    .floating_ground(10.0, palette.menu, false, &palette)
+                    .shadow(palette.pop_shadow(palette.pop_ring()))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pdf_menu(cx)))
+                    .child(
+                        row("pdf-menu-copy", "Copy", copy_keys)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_pdf(false, cx))),
+                    )
+                    .child(
+                        row("pdf-menu-cite", "Copy with citation", cite_keys)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_pdf(true, cx))),
+                    ),
+            ),
+        )
+        .with_priority(2)
+        .into_any_element(),
+    )
 }
 
 /// The drawn pages, each where it sits, and the pages left behind turning over onto them (`Flip`): the
@@ -2091,7 +2239,7 @@ fn back_chip(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Op
 }
 
 /// Drawn PDF pages whose text can be selected (PDF reader): a drag from glyph to glyph tints one box per line,
-/// and ⌘C / Ctrl+C copies it. Their links show the pointing hand, and a click follows one. ← and → turn the pages; ⌘[
+/// ⌘C / Ctrl+C copies it, and ⇧⌘C or the right-click menu copies it with its citation. Their links show the pointing hand, and a click follows one. ← and → turn the pages; ⌘[
 /// and ⌘] go back and forward over the jumps.
 fn selectable_page(
     pdf: &PdfPages,
@@ -2129,9 +2277,17 @@ fn selectable_page(
         .id("file-pdf-text")
         .debug_selector(|| "file-pdf-text".into())
         .key_context("PdfPage");
+    let palette = cx.global::<crate::pages::Theme>().0;
+    let menu = pdf_menu(pdf, palette, cx);
     with_travel_keys(page, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
+        .on_action(cx.listener(FileView::copy_with_citation))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| this.open_pdf_menu(event.position, window, cx)),
+        )
+        .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
         .relative()

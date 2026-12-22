@@ -5,7 +5,8 @@
 //! the nearest one it has, scaled. Drawings past a byte budget are let go, least recently shown first, and their GPU
 //! textures freed. Text is selected and links followed on the page under the pointer, in its own points; a selection
 //! dragged on into the next pages takes them in too, scrolling while the drag holds at the view's top or bottom edge,
-//! and copies once every page of it has its text. Back returns from a link or a page gone to, to the line the view
+//! and copies once every page of it (and the pages around, for their running headers and footers) has its text, with
+//! its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
 //! was on (`pdf_history.rs`).
 
 use std::collections::HashMap;
@@ -52,8 +53,8 @@ pub(super) struct Canvas {
     drag_at: Option<Point<Pixels>>,
     scrolling: bool,
     _scrolling: Option<Task<()>>,
-    /// The selection a copy waits on while its pages' text comes.
-    copying: Option<(Mark, Mark)>,
+    /// The selection a copy waits on while its pages' text comes, and whether it copies with its citation.
+    copying: Option<((Mark, Mark), bool)>,
     pressed_link: Option<LinkTarget>,
     /// How many drawings have come back: a page in view is drawn once at a zoom, not again on every paint.
     pub(super) rendered: usize,
@@ -108,36 +109,52 @@ impl Canvas {
         self.held = Some((spot, self.scrolled()));
     }
 
-    /// The selected passage in reading order, once the button is up and it spans two glyphs or more; or the pages of
-    /// it whose text has not come yet.
-    pub(super) fn selected_text(&self) -> Option<Result<String, Vec<usize>>> {
-        let (a, b) = self.selection.filter(|(a, b)| !self.selecting && a != b)?;
-        let missing: Vec<usize> = (a.page.min(b.page)..=a.page.max(b.page))
+    /// Whether a selection of two glyphs or more is made and the button is up.
+    pub(super) fn has_selection(&self) -> bool {
+        !self.selecting && self.selection.is_some_and(|(a, b)| a != b)
+    }
+
+    /// The selected passage in reading order and its first and last page (from 1), once the button is up and it spans
+    /// two glyphs or more; or the pages it needs whose text has not come yet. Over pages it needs the pages around
+    /// too, whose running headers and footers tell its own apart (`reader::running_lines`).
+    pub(super) fn selected_text(&self) -> Option<Result<(String, (usize, usize)), Vec<usize>>> {
+        let (a, b) = self.selection.filter(|_| self.has_selection())?;
+        let (first, last) = (a.page.min(b.page), a.page.max(b.page));
+        let around = if first == last { 0 } else { reader::AROUND };
+        let end = (last + around).min(self.sizes.len().saturating_sub(1));
+        let missing: Vec<usize> = (first.saturating_sub(around)..=end)
             .filter(|page| !self.texts.contains_key(page))
             .collect();
         if !missing.is_empty() {
             return Some(Err(missing));
         }
-        Some(Ok(reader::text_across(a, b, |page| {
-            self.texts.get(&page).map_or(&[], |text| text.glyphs.as_slice())
-        })))
+        let text = reader::text_across(a, b, |page| reader::Page {
+            glyphs: self.texts.get(&page).map_or(&[], |text| text.glyphs.as_slice()),
+            height: self.sizes.get(page).map_or(0., |size| size.1),
+        });
+        Some(Ok((text, (first + 1, last + 1))))
     }
 
-    /// Copy the selected passage. While a page of it has no text yet, ask the render thread for it and copy when it
-    /// comes, so the copy is never short.
-    pub(super) fn copy(&mut self, cx: &mut App) {
+    /// The selected passage to copy, with its citation when `cite`. While a page it needs has no text yet, ask the
+    /// render thread for it and answer none: the copy comes once the text has (`FileView::answered`), so it is never
+    /// short.
+    pub(super) fn copy(&mut self, cite: bool) -> Option<Passage> {
         match self.selected_text() {
-            Some(Ok(text)) => {
+            Some(Ok((text, pages))) => {
                 self.copying = None;
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                Some(Passage { text, pages, cite })
             }
             Some(Err(missing)) => {
-                self.copying = self.selection;
+                self.copying = self.selection.map(|selection| (selection, cite));
                 for page in missing {
                     self.engine.text(page);
                 }
+                None
             }
-            None => self.copying = None,
+            None => {
+                self.copying = None;
+                None
+            }
         }
     }
 
@@ -237,6 +254,7 @@ impl FileView {
                         let page = spot.page;
                         pdf.pages = Some(pages);
                         pdf.labels = opened.labels;
+                        pdf.info = opened.info;
                         pdf.page = page;
                         pdf.canvas = Some(Canvas {
                             engine,
@@ -300,6 +318,7 @@ impl FileView {
         let Some(canvas) = pdf.canvas.as_mut() else {
             return;
         };
+        let mut copied = None;
         match done {
             Done::Page(key, image) => {
                 canvas.engine.settle(key);
@@ -313,14 +332,17 @@ impl FileView {
             Done::Text(page, text) => {
                 canvas.texts.insert(page, text);
                 // A copy waiting on this page's text copies now, unless the selection changed meanwhile.
-                if canvas.copying.is_some() {
-                    if canvas.copying == canvas.selection && !canvas.selecting {
-                        canvas.copy(cx);
+                if let Some((selection, cite)) = canvas.copying {
+                    if Some(selection) == canvas.selection && !canvas.selecting {
+                        copied = canvas.copy(cite);
                     } else {
                         canvas.copying = None;
                     }
                 }
             }
+        }
+        if let Some(passage) = copied {
+            pdf.write(passage, cx);
         }
         cx.notify();
     }
@@ -797,6 +819,7 @@ pub(super) fn element(
     let page_document = with_travel_keys(page_document, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
+        .on_action(cx.listener(FileView::copy_with_citation))
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
@@ -847,8 +870,13 @@ pub(super) fn element(
             cx.listener(|this, event: &MouseUpEvent, window, cx| {
                 this.select_on_canvas(event.position, false, true, window, cx)
             }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| this.open_pdf_menu(event.position, window, cx)),
         );
     let chip = back_chip(pdf, palette, cx);
+    let menu = pdf_menu(pdf, palette, cx);
     let area = div()
         .relative()
         .flex_1()
@@ -886,6 +914,7 @@ pub(super) fn element(
                 .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
                 .child(page_document),
         )
-        .children(chip);
+        .children(chip)
+        .children(menu);
     with_travel(area, cx).into_any_element()
 }

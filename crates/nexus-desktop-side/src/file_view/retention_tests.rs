@@ -640,6 +640,98 @@ fn copying_a_selection_over_pages_not_read_yet_waits_for_their_text_and_joins_th
     );
 }
 
+/// Five pages of a book, printed pages 60 to 64, with an author and a title. Each page has a running header and
+/// footer, the left pages' unlike the right pages'; the third page's last line, near its foot, breaks a word that the
+/// fourth goes on with.
+fn book_pdf() -> Vec<u8> {
+    let bodies = [
+        "(Page text.) Tj",
+        "(Page text.) Tj",
+        "(Shallow networks can approximate) Tj 0 -500 Td (any function, but deep ones gener-) Tj",
+        "(alize better with fewer) Tj 0 -16 Td (parameters.) Tj",
+        "(Page text.) Tj",
+    ];
+    let streams: Vec<String> = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, body)| {
+            let number = 60 + n;
+            let (header, footer) = if n % 2 == 0 {
+                (format!("{number} 5 Loss functions"), "This work is subject to a license.")
+            } else {
+                (format!("5.3 Example 1: univariate regression {number}"), "Draft: please send errata.")
+            };
+            format!(
+                "BT /F1 9 Tf 72 680 Td ({header}) Tj ET BT /F1 12 Tf 72 600 Td {body} ET BT /F1 9 Tf 72 70 Td ({footer}) Tj ET"
+            )
+        })
+        .collect();
+    super::super::pdf::tests::pdf_described(
+        &streams.iter().map(String::as_str).collect::<Vec<_>>(),
+        "/PageLabels << /Nums [0 << /S /D /St 60 >>] >>",
+        "/Info << /Title (Understanding Deep Learning: A Primer) /Author (Simon J. D. Prince) >>",
+    )
+}
+
+#[gpui_kit::test]
+fn copying_with_citation_over_a_page_break_leaves_out_the_running_heads_and_cites_the_printed_pages(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), book_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let mark = |page, glyph| super::super::reader::Mark { page, glyph };
+    // From the "S" of "Shallow", after the 19 glyphs of "62 5 Loss functions" (its spaces are glyphs too), to the end
+    // of the fourth page.
+    let selection = (mark(2, 19), mark(3, usize::MAX));
+    view.update_in(cx, |view, window, cx| {
+        // A right click with nothing selected opens no menu.
+        view.open_pdf_menu(gpui_kit::point(gpui_kit::px(100.), gpui_kit::px(100.)), window, cx);
+        assert!(pdf_of(view).menu.is_none());
+        pdf_of(view).canvas.as_mut().unwrap().selection = Some(selection);
+        view.copy_with_citation(&super::CopyPdfCitation, window, cx);
+    });
+    cx.run_until_parked();
+    let cited = "Shallow networks can approximate any function, but deep ones generalize better with fewer parameters.\n\
+                 — Simon J. D. Prince, Understanding Deep Learning, pp. 62–63";
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some(cited)
+    );
+    view.update(cx, |view, _| {
+        let texts = &pdf_of(view).canvas.as_ref().unwrap().texts;
+        assert_eq!(texts[&2].glyphs[19].text, "S");
+        assert!(
+            (0..5).all(|page| texts.contains_key(&page)),
+            "the pages around were read too"
+        );
+    });
+    // ⌘C copies the passage alone; the right-click menu over the selection copies it with its citation, and closes.
+    view.update_in(cx, |view, window, cx| {
+        view.copy_selection(&super::CopyPdfText, window, cx);
+        let plain = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(plain.as_deref(), cited.split('\n').next());
+        view.open_pdf_menu(gpui_kit::point(gpui_kit::px(100.), gpui_kit::px(100.)), window, cx);
+        assert!(
+            pdf_of(view).menu.is_some(),
+            "a right click over a selection opens the menu"
+        );
+        view.copy_pdf(true, cx);
+        assert!(pdf_of(view).menu.is_none(), "the menu closes once it copies");
+    });
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some(cited)
+    );
+}
+
 #[gpui_kit::test]
 fn a_drag_held_below_the_view_scrolls_it_and_carries_the_selection_onto_the_next_pages(cx: &mut TestAppContext) {
     use gpui_kit::{Bounds, point, px, size};

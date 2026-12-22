@@ -133,9 +133,11 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         // In an edited file in Files, save it instead (`side/file_view.rs`): the deeper context wins.
         KeyBinding::new(shortcut!("s"), side::file_view::SaveFile, Some("FileView")),
         KeyBinding::new("alt-shift-f", side::file_view::FormatDocument, Some("FileView")),
-        // On a PDF page with focus (`side/file_view.rs`): copy its selected text, turn its pages, zoom it instead of
-        // the app's text size (`zoom.rs`), and go back and forward over its jumps before the window's history.
+        // On a PDF page with focus (`side/file_view.rs`): copy its selected text (with its citation, before the
+        // session's Copy branch), turn its pages, zoom it instead of the app's text size (`zoom.rs`), and go back and
+        // forward over its jumps before the window's history.
         KeyBinding::new(shortcut!("c"), side::file_view::CopyPdfText, Some("PdfPage")),
+        KeyBinding::new(shortcut!("shift-c"), side::file_view::CopyPdfCitation, Some("PdfPage")),
         KeyBinding::new("left", side::file_view::PdfPreviousPage, Some("PdfPage")),
         KeyBinding::new("right", side::file_view::PdfNextPage, Some("PdfPage")),
         KeyBinding::new(shortcut!("="), side::file_view::PdfZoomIn, Some("PdfPage")),
@@ -679,6 +681,32 @@ mod tests {
             assert!(actions.first().is_some_and(|action| action.partial_eq(first)), "{keys}");
             assert!(actions.get(1).is_some_and(|action| action.partial_eq(then)), "{keys}");
         }
+    }
+
+    /// On a PDF page ⇧⌘C copies the selection with its citation; elsewhere it stays the session's Copy branch.
+    #[test]
+    fn copy_with_citation_on_a_pdf_page_comes_before_copy_branch() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let keys = shortcut!("shift-c");
+        let stroke = [Keystroke::parse(keys).unwrap()];
+        let stack = ["Workspace", "FileView", "PdfPage"].map(|context| KeyContext::parse(context).unwrap());
+        let (bindings, _) = keymap.bindings_for_input(&stroke, &stack);
+        let actions: Vec<_> = bindings.iter().map(|binding| binding.action()).collect();
+        assert!(
+            actions
+                .first()
+                .is_some_and(|action| action.partial_eq(&side::file_view::CopyPdfCitation)),
+            "{keys} runs {:?}",
+            actions.iter().map(|action| action.name()).collect::<Vec<_>>()
+        );
+        let (outside, _) = keymap.bindings_for_input(&stroke, &stack[..2]);
+        assert!(
+            outside
+                .first()
+                .is_some_and(|binding| !binding.action().partial_eq(&side::file_view::CopyPdfCitation)),
+            "outside a PDF page {keys} is not the PDF's"
+        );
     }
 
     /// A real notification through GPUI's platform layer, for a person to see: run with

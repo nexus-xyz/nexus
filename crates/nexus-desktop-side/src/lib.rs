@@ -48,6 +48,7 @@ pub mod files;
 mod git_identity;
 mod language_server;
 pub mod pdf;
+mod pdf_citation;
 pub mod pdf_engine;
 mod pdf_history;
 mod pdf_labels;
