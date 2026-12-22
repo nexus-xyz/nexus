@@ -72,6 +72,8 @@ pub mod credential_env;
 pub use nexus_session_types::crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+#[cfg(unix)]
+pub mod desktop_service;
 pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
@@ -3270,8 +3272,13 @@ impl Workbench {
     /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
     /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
     /// sessions show in.
-    pub fn set_project_links(&self, gateway: &str, links: &[project_links::ProjectLink]) -> Result<()> {
-        self.store().set_project_links(gateway, links)
+    pub fn set_project_links(
+        &self,
+        gateway: &str,
+        links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
+    ) -> Result<()> {
+        self.store().set_project_links(gateway, links, drops)
     }
 
     /// [`Workbench::set_project_links`] for a caller whose authority can end: `still` is asked once the store's lock is
@@ -3281,13 +3288,14 @@ impl Workbench {
         &self,
         gateway: &str,
         links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
         still: &dyn Fn() -> bool,
     ) -> Result<()> {
         let store = self.store();
         if !still() {
             return Err("This command's original source authority expired.".into());
         }
-        store.set_project_links(gateway, links)
+        store.set_project_links(gateway, links, drops)
     }
 
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
@@ -6742,7 +6750,7 @@ impl Workbench {
         let protocol = if !resumed && record.automatic_title {
             title::wrap(protocol, &short_id())
         } else {
-            protocol
+            title::hide(protocol)
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
