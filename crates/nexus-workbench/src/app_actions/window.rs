@@ -776,7 +776,9 @@ mod tests {
                 if_rev: Some(9),
             })
         );
+        // A change that changed nothing in the file has no undo, a link or an unlink (#2089).
         assert!(undo_of(&linked, &json!({"changed": false, "was": "prj_2"})).is_empty());
+        assert!(undo_of(&unlinked, &json!({"changed": false, "was": null, "rev": 4})).is_empty());
         let sent = serde_json::to_value(&linked).expect("encodes");
         assert_eq!(sent["command"], "link_folder");
         assert!(
