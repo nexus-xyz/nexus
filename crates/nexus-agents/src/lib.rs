@@ -13,7 +13,7 @@ mod agents;
 mod effort;
 mod entry;
 
-pub use agents::{Antigravity, Claude, Codex, Grok, Opencode};
+pub use agents::{Antigravity, Claude, Codex, Copilot, Grok, Muse, Opencode, Vibe};
 pub use effort::Effort;
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
 
@@ -66,6 +66,12 @@ agents! { $
     // Desktop and the CLI enable the `grok` feature by default.
     #[cfg(feature = "grok")]
     Grok,
+    #[cfg(feature = "copilot")]
+    Copilot,
+    #[cfg(feature = "vibe")]
+    Vibe,
+    #[cfg(feature = "muse")]
+    Muse,
 }
 
 /// The trait every coding agent's type implements in this crate (`src/agents/<agent>.rs`): it gives that agent's
@@ -111,6 +117,10 @@ impl Agent {
         match (self, platform) {
             // Grok 1.0.92, Getting Started, "Windows (PowerShell)": https://docs.x.ai/build/overview
             (Self::Grok, Some(Platform::Windows)) => "irm https://x.ai/cli/install.ps1 | iex",
+            // https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli
+            (Self::Copilot, Some(Platform::Windows)) => "winget install GitHub.Copilot",
+            // The catalog has the Unix installers for Vibe and Muse.
+            (Self::Vibe | Self::Muse, Some(Platform::Windows)) => self.command(),
             // Windows runs a command in `cmd.exe` (`/C`), where `|` pipes to a program, not to PowerShell: each
             // command below starts `powershell` itself and escapes the pipe (`^|`) for `cmd.exe`.
             // Claude Code, "Install on native Windows", "Windows PowerShell": https://code.claude.com/docs/en/setup
@@ -205,9 +215,7 @@ impl std::fmt::Display for Agent {
 mod tests {
     use super::*;
 
-    /// Each variant's place in [`Agent::ALL`]. `agents!` writes `ALL` from the enum's own list; this pins the order
-    /// Gateway's catalog lists them in. The match lists every variant, so a new one does not build here until it has a
-    /// place.
+    /// Each variant's place with all catalog features on. The match forces every new agent to take a place.
     fn place(agent: Agent) -> usize {
         match agent {
             Agent::Claude => 0,
@@ -215,11 +223,18 @@ mod tests {
             Agent::Antigravity => 2,
             Agent::Opencode => 3,
             Agent::Grok => 4,
+            Agent::Copilot => 5,
+            Agent::Vibe => 6,
+            Agent::Muse => 7,
         }
     }
 
     #[test]
-    fn grok_installer_matches_the_local_shell() {
+    fn grok_and_copilot_installers_match_the_local_shell() {
+        assert_eq!(
+            Agent::Copilot.install_command_on(Some(Platform::Windows)),
+            "winget install GitHub.Copilot"
+        );
         assert_eq!(
             Agent::Grok.install_command_on(Some(Platform::Windows)),
             "irm https://x.ai/cli/install.ps1 | iex"
@@ -279,8 +294,7 @@ mod tests {
 
     #[test]
     fn all_lists_every_variant() {
-        let places: Vec<usize> = Agent::ALL.map(place).to_vec();
-        assert_eq!(places, (0..Agent::ALL.len()).collect::<Vec<_>>());
+        assert!(Agent::ALL.map(place).windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(Agent::ALL[place(Agent::Antigravity)], Agent::Antigravity);
     }
 
@@ -305,7 +319,13 @@ mod tests {
                 "antigravity",
                 "opencode",
                 #[cfg(feature = "grok")]
-                "grok"
+                "grok",
+                #[cfg(feature = "copilot")]
+                "copilot",
+                #[cfg(feature = "vibe")]
+                "vibe",
+                #[cfg(feature = "muse")]
+                "muse",
             ]
         );
     }
@@ -321,18 +341,29 @@ mod tests {
         assert_eq!(Agent::from_command("antigravity"), None);
         assert_eq!(Agent::parse_named("cursor"), None);
         assert_eq!(Agent::parse_named("cursor-agent"), None);
-        #[cfg(feature = "grok")]
-        {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode|grok");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode|grok");
-        }
-        #[cfg(not(feature = "grok"))]
-        {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode");
-            assert_eq!(Agent::setup_commands("|"), "claude|codex|agy|opencode");
-            assert_eq!(Agent::parse("grok"), None);
-            assert_eq!(Agent::from_command("grok"), None);
+        let expected = if cfg!(feature = "grok") {
+            "claude|codex|agy|opencode|grok"
+        } else {
+            "claude|codex|agy|opencode"
+        };
+        assert_eq!(Agent::commands("|"), expected);
+        assert_eq!(Agent::setup_commands("|"), expected);
+    }
+
+    #[test]
+    fn catalog_features_gate_parsing_but_keep_serde_ids() {
+        for (agent, id, enabled) in [
+            (Agent::Grok, "grok", cfg!(feature = "grok")),
+            (Agent::Copilot, "copilot", cfg!(feature = "copilot")),
+            (Agent::Vibe, "vibe", cfg!(feature = "vibe")),
+            (Agent::Muse, "muse", cfg!(feature = "muse")),
+        ] {
+            assert_eq!(Agent::parse(id), enabled.then_some(agent), "{id}");
+            assert_eq!(Agent::from_command(id), enabled.then_some(agent), "{id}");
+            assert_eq!(
+                serde_json::from_value::<Agent>(serde_json::json!(id)).expect("stable serde id"),
+                agent
+            );
         }
     }
 
@@ -416,8 +447,8 @@ mod tests {
             }
             assert_eq!(parts, [1; PARTS.len()], "each part once in {}", path.display());
         }
-        // Grok keeps its file without the `grok` feature, which only leaves it out of `ALL`.
-        let agents = Agent::ALL.len() + usize::from(!cfg!(feature = "grok"));
+        // Features control listing. Every variant keeps its file in every build.
+        let agents = place(Agent::Muse) + 1;
         assert_eq!(read, agents, "one file per agent in {}", dir.display());
     }
 }

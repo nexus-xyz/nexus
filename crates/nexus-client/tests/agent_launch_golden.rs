@@ -651,3 +651,34 @@ fn grok_plan_removes_billing_overrides_and_pins_api_key_auth_off() {
         vars(&[("GROK_DISABLE_API_KEY_AUTH", "true"), ("GROK_HOME", "/person/grok")])
     );
 }
+
+#[test]
+fn catalog_only_plan_launches_remove_billing_overrides() {
+    let kept = [("GH_TOKEN", "for-gh"), ("GITHUB_TOKEN", "for-git"), ("PATH", "/bin")];
+    for (agent, overrides) in [
+        (
+            Agent::Copilot,
+            &[
+                "COPILOT_PROVIDER_BASE_URL",
+                "COPILOT_PROVIDER_API_KEY",
+                "COPILOT_PROVIDER_API_KEY_COMMAND",
+                "COPILOT_PROVIDER_BEARER_TOKEN",
+                "COPILOT_PROVIDERS_CONFIG",
+                "COPILOT_OFFLINE",
+                "COPILOT_GITHUB_TOKEN",
+            ][..],
+        ),
+        (Agent::Vibe, &["MISTRAL_API_KEY"][..]),
+        (Agent::Muse, &["META_API_KEY"][..]),
+    ] {
+        let inputs: Vec<_> = kept
+            .into_iter()
+            .chain(overrides.iter().map(|&name| (name, "override")))
+            .collect();
+        assert_eq!(
+            least(agent, Route::Subscription, &inputs),
+            (Vec::new(), vars(&kept)),
+            "{agent}"
+        );
+    }
+}
