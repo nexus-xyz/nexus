@@ -6,6 +6,7 @@
 //! replaced.
 
 mod facts;
+mod gather;
 mod model;
 mod payer;
 mod workspace;

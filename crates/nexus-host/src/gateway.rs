@@ -809,6 +809,9 @@ impl Host for HeadlessHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
+    fn on_cloud_machine(&self) -> bool {
+        self.is_cloud_machine()
+    }
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
     /// machine, the owner key of its session, never the machine's token ([`crate::owner_key`]).
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {

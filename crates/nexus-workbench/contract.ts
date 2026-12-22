@@ -1685,6 +1685,22 @@ export interface Commands {
   wb_pull_requests: { args: { projectId: string }; result: PullRequestInfo[] };
   /** What a new worktree in the project can start from: the default base (`origin/main`) first, then the checked-out branch, then the other branches, most recent first. */
   wb_worktree_bases: { args: { projectId: string }; result: string[] };
+  /**
+   * How a new session starts, with where each value came from and what the person may pick instead. It starts nothing.
+   * `intent`, `start` and `choices` are nexus-protocol's `StartIntent` and `ResolveSessionStartAnswer`. `person` is what
+   * the app keeps of their own: the last picks (the desktop's `newSession` settings), the place they keep for this
+   * project, and `cloud: false` when they can start no cloud machine now. A value asked for that cannot run is `refused`,
+   * and `param` names it.
+   */
+  wb_start_resolve: {
+    args: {
+      intent: { project: string; text: string } & Record<string, unknown>;
+      person?: { picks?: Record<string, unknown>; where?: { kind: string; machine?: string } | null; cloud?: boolean };
+    };
+    result:
+      | { start: Record<string, { value: unknown; from: string }>; choices: Record<string, unknown> }
+      | { refused: { type: string; code: string; message: string; param?: string } };
+  };
   wb_open_in: { args: { threadId: string; repo?: string; editor: string }; result: null };
   /**
    * Opens one file of the session in `editor` (an id from `wb_editors`), at `line` and `col` (1-based) when the editor
