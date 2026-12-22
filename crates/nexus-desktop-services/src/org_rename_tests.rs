@@ -202,3 +202,54 @@ fn a_part_that_fails_leaves_the_move_incomplete() {
         "{not json"
     );
 }
+
+/// Test seam: what runs inside [`move_groups`] between its read and its write, for the file it moves in.
+type BeforeWrite = Box<dyn FnOnce() + Send>;
+static BEFORE_WRITE: std::sync::Mutex<BTreeMap<PathBuf, BeforeWrite>> = std::sync::Mutex::new(BTreeMap::new());
+
+pub(super) fn before_groups_write(file: &Path) {
+    let hook = BEFORE_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(file);
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+/// #2099 step 2: a window's save that comes while the move holds the groups file in memory waits for the move, then
+/// writes on top of it. Without the lock, the move's write took the save away.
+#[test]
+fn a_save_during_the_rename_move_waits_for_it_and_is_kept() {
+    let temp = tempfile::tempdir().expect("test setup");
+    let file = temp.path().join(GROUPS_FILE);
+    write_json(&file, &serde_json::json!({"old": {"projects": [{"id": "p1"}]}})).expect("test setup");
+    let (done, saved) = std::sync::mpsc::channel();
+    let (handed, save) = std::sync::mpsc::channel();
+    let at = file.clone();
+    BEFORE_WRITE.lock().expect("seam").insert(
+        file.clone(),
+        Box::new(move || {
+            // A window's save of another organization, as `project_groups::save_at` makes it.
+            let save = std::thread::spawn(move || {
+                let _one = crate::groups_file::lock();
+                let mut all = read_object(&at).expect("read").expect("a file");
+                all.insert("other".into(), serde_json::json!({"projects": [{"id": "p2"}]}));
+                write_json(&at, &all).expect("write");
+                let _ = done.send(());
+            });
+            // With the lock the save can't run before the move writes; without it, it lands here first.
+            let _ = saved.recv_timeout(std::time::Duration::from_millis(300));
+            handed.send(save).expect("test");
+        }),
+    );
+    assert!(move_groups(&file, "old", "new").expect("move"));
+    // The save runs once the move let go of the file.
+    save.recv().expect("the save started").join().expect("the save");
+    let all = json(&file);
+    assert!(all.get("other").is_some(), "the window's save is kept: {all}");
+    assert!(
+        all.get("new").is_some() && all.get("old").is_none(),
+        "the move is kept: {all}"
+    );
+}

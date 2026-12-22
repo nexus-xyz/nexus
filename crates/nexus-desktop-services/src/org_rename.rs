@@ -23,7 +23,7 @@ use sha2::Digest;
 
 /// The file that maps `<gateway>|<organization id>` to the handle last read for it.
 const HANDLES_FILE: &str = "org-handles.json";
-const GROUPS_FILE: &str = "project-groups.json";
+const GROUPS_FILE: &str = crate::groups_file::NAME;
 const MODES_FILE: &str = "projects-mode.json";
 const ACCOUNTS_FILE: &str = "projects-accounts.json";
 /// Gateway asked for at most this many old handles per sign-in.
@@ -239,7 +239,9 @@ pub fn carry_settings(rename: &Rename) {
 }
 
 /// Move the sidebar's groups of `from` to `to`. Groups of `to` that hold anything are kept, and `from` stays as it is.
+/// It holds the groups file's lock from its read to its write, so a window's save never falls between them.
 fn move_groups(file: &Path, from: &str, to: &str) -> Result<bool, String> {
+    let _one = crate::groups_file::lock();
     let Some(mut all) = read_object(file)? else {
         return Ok(false);
     };
@@ -252,6 +254,8 @@ fn move_groups(file: &Path, from: &str, to: &str) -> Result<bool, String> {
     }
     all.insert(to.to_owned(), old);
     all.remove(from);
+    #[cfg(test)]
+    tests::before_groups_write(file);
     write_json(file, &all)?;
     Ok(true)
 }

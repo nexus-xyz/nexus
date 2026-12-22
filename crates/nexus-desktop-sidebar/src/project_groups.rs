@@ -649,7 +649,7 @@ pub fn section_key(id: &str) -> String {
 }
 
 fn file() -> Option<PathBuf> {
-    nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join("project-groups.json"))
+    nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join(nexus_desktop_services::groups_file::NAME))
 }
 
 /// Every organization's groups in `file`. No file yet is none; a file that doesn't read or parse is an error, so a save
@@ -687,11 +687,9 @@ pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
     save_at(&file().ok_or("No data folder")?, org, groups)
 }
 
-/// One read, merge and write of the groups file at a time, for every window of the app.
-static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+/// One read, merge and write of the groups file at a time, for every window and an organization rename's move.
 pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String> {
-    let _one = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one = nexus_desktop_services::groups_file::lock();
     let mut all = read_all(file)?;
     let mut saved = groups.clone();
     saved.merge_picks(&all.get(org).cloned().unwrap_or_default());
