@@ -405,11 +405,12 @@ pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bo
     if let Err(error) = track_all_branches(&dest, &path) {
         eprintln!("nexus-workbench: clone {}: {error}", dest.display());
     }
+    // Read before the lock: git must not hold up the other clones' deferrals.
+    let origin = auth.as_ref().and_then(|_| origin_of(&dest, &path));
     if auth.is_some()
         && let Ok(mut waiting) = AFTER_SETUP.lock()
     {
         waiting.retain(|deferred| deferred.dest != dest);
-        let origin = origin_of(&dest, &path);
         waiting.push(Deferred {
             dest,
             github_https,
@@ -559,7 +560,15 @@ fn deepen(
     command
         .arg("-C")
         .arg(dest)
-        .args(["fetch", "--quiet", "--unshallow", "--no-tags", "origin"]);
+        // Never into submodules: the setup may have set them up, and their remotes were never checked.
+        .args([
+            "fetch",
+            "--quiet",
+            "--unshallow",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "origin",
+        ]);
     let out = git::output_within(command, limit)
         .map_err(|error| format!("could not run git: {error}"))?
         .ok_or_else(|| format!("its history did not arrive within {}", git::seconds(limit)))?;
@@ -2392,6 +2401,73 @@ mod tests {
         deepen_in_background(persons.clone(), path, false, None);
         settled(&persons);
         assert!(!shallow(&persons));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The fetch after a setup stays in the clone's own repository: a submodule the setup set up is not fetched, since
+    /// its remote was never checked.
+    #[test]
+    fn the_history_fetch_after_a_setup_does_not_go_into_submodules() {
+        let root = temp("submodules");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&sub, &["init", "--quiet", "--initial-branch", "main"]);
+        git_in(&sub, &["commit", "--quiet", "--allow-empty", "-m", "s1"]);
+        git_in(&sub, &["checkout", "--quiet", "-b", "other"]);
+        git_in(&sub, &["commit", "--quiet", "--allow-empty", "-m", "x"]);
+        let x = git::git(&sub, &["rev-parse", "HEAD"]).unwrap_or_else(|e| panic!("{e}"));
+        git_in(&sub, &["checkout", "--quiet", "main"]);
+        let repo = origin(&root);
+        let allow = ["-c", "protocol.file.allow=always"];
+        let sub_url = format!("file://{}", sub.display());
+        git_in(
+            &repo,
+            &[&allow[..], &["submodule", "add", "--quiet", &sub_url, "sub"]].concat(),
+        );
+        git_in(&repo.join("sub"), &["checkout", "--quiet", "other"]);
+        git_in(&repo, &["commit", "--quiet", "-am", "two: sub at x"]);
+        git_in(&repo.join("sub"), &["checkout", "--quiet", "main"]);
+        git_in(&repo, &["commit", "--quiet", "-am", "three: sub at s1"]);
+        let source = format!("file://{}", repo.display());
+        let args = [
+            "clone",
+            "--quiet",
+            "--depth=1",
+            "--single-branch",
+            "--no-tags",
+            &source,
+            "clone",
+        ];
+        git_in(&root, &args);
+        let dest = root.join("clone");
+        let path = std::env::var("PATH").unwrap_or_default();
+
+        let setup = HistoryAfterSetup::new(vec![dest.clone()], &path);
+        deepen_in_background(dest.clone(), path.clone(), false, GithubAuth::new("token"));
+        // The setup sets up the submodule, with only what the clone's tip names.
+        git_in(
+            &dest,
+            &[
+                &allow[..],
+                &["submodule", "update", "--quiet", "--init", "--depth", "1"],
+            ]
+            .concat(),
+        );
+        git_in(&dest.join("sub"), &["config", "protocol.file.allow", "always"]);
+        drop(setup);
+        let until = Instant::now() + Duration::from_secs(60);
+        while deepening(&dest) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            git::git(&dest, &["rev-parse", "--is-shallow-repository"]).as_deref(),
+            Ok("false"),
+            "the clone's own history arrives"
+        );
+        assert!(
+            git::git(&dest.join("sub"), &["cat-file", "-e", &format!("{x}^{{commit}}")]).is_err(),
+            "the submodule was not fetched"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
