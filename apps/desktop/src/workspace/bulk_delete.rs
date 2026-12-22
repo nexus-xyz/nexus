@@ -137,7 +137,10 @@ pub(super) fn cloud_delete(machine: String, wait: std::time::Duration) -> Answer
     async move {
         match answered.await {
             Ok(Ok(crate::cloud::Ended::Gone)) => Ok(None),
-            Ok(Ok(crate::cloud::Ended::Unpushed(_))) => Err("its machine still holds unpushed commits".to_string()),
+            // A forced end answers neither: it deletes without asking.
+            Ok(Ok(crate::cloud::Ended::Unpushed(_) | crate::cloud::Ended::Unchecked(_))) => {
+                Err("its machine still holds unpushed commits".to_string())
+            }
             Ok(Err(error)) => Err(error),
             Err(_) => Err(LOST.to_string()),
         }

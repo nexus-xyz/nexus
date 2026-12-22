@@ -49,6 +49,20 @@ fn client(url: &str, token: &str) -> Client {
     })
 }
 
+/// The app, on the store in `root`.
+fn open(root: &std::path::Path, host: &Arc<SignedIn>) -> Workbench {
+    Workbench::new(
+        Store::open(&root.join("test.sqlite3")).expect("store"),
+        host.clone(),
+        Config {
+            scope: SCOPE.into(),
+            shell: crate::process::Shell::sh(),
+            ..Config::default()
+        },
+    )
+    .expect("workbench")
+}
+
 struct Fixture {
     root: std::path::PathBuf,
     wb: Workbench,
@@ -88,16 +102,7 @@ impl Fixture {
         .await;
         let host = Arc::new(SignedIn(Mutex::new(Some(client(&url, "nxs_token")))));
         let root = std::env::temp_dir().join(format!("nexus-deleted-copies-{}", uuid::Uuid::new_v4()));
-        let wb = Workbench::new(
-            Store::open(&root.join("test.sqlite3")).expect("store"),
-            host.clone(),
-            Config {
-                scope: SCOPE.into(),
-                shell: crate::process::Shell::sh(),
-                ..Config::default()
-            },
-        )
-        .expect("workbench");
+        let wb = open(&root, &host);
         Fixture {
             root,
             wb,
@@ -328,6 +333,41 @@ async fn a_stopped_session_stays_reachable_after_the_same_person_signs_in_again(
     .expect("the pass learns a sign-in while it runs");
     f.wb.shutdown().await;
     runs.await.expect("ends with the workbench");
+}
+
+/// The update path: Ada ran sessions in the version that synced them, updated, and signed in again before she first
+/// opened this one. Her old token is gone, so Gateway never names the sign-in those runs were under.
+#[tokio::test]
+async fn a_synced_session_stays_reachable_after_an_update_and_a_new_sign_in() {
+    let mut f = Fixture::new("ada", deleted).await;
+    for id in ["synced", "local"] {
+        f.thread(id);
+        f.wb.store().set_owner_identity(id, "ada-before").expect("ran");
+    }
+    f.old_build(
+        "insert into session_sync_threads(thread_id,scope,owner,sync_id) values('synced','gw|acme','ada','sync-s');
+         drop table if exists sign_in_people;
+         drop table if exists sign_ins_earlier;",
+    );
+    f.sign_in("ada", "nxs_second");
+    f.wb = open(&f.root, &f.host);
+    assert!(!f.reaches("synced"), "not before Gateway said whose the new sign-in is");
+    f.wb.delete_copies_once().await;
+    assert!(f.reaches("synced"));
+    assert!(!f.reaches("local"), "the earlier version knew no person for it either");
+
+    f.sign_in("bob", "nxs_bob");
+    f.wb.delete_copies_once().await;
+    assert!(!f.reaches("synced"), "another person");
+    // Bob ran it in this version, and Gateway did not say who he is: his run counts, not the old copy.
+    f.wb.store().set_owner_identity("synced", "bob-unnamed").expect("ran");
+    f.sign_in("ada", "nxs_third");
+    f.wb = open(&f.root, &f.host);
+    f.wb.delete_copies_once().await;
+    assert!(
+        !f.reaches("synced"),
+        "only the first start takes sign-ins as an earlier version's"
+    );
 }
 
 #[tokio::test]
