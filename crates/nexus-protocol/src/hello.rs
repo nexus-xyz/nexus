@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::open_enum;
-use crate::wire::Time;
+use crate::wire::{Time, Token};
 
 /// The version of the message format this crate describes. Version 1 is the engine's older format.
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -18,7 +18,7 @@ pub struct ClientHello {
     pub protocol: u32,
     /// A Gateway token, or the engine's token from its token file. Never in the URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
+    pub token: Option<Token>,
     /// Who the app is, for the server's logs and for consent on an engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<ClientInfo>,

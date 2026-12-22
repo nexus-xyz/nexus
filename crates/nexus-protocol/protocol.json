@@ -424,7 +424,7 @@
     {
       "name": "createSession",
       "summary": "Starts a session from an intent.",
-      "level": "stable",
+      "level": "beta",
       "scope": "sessions.start",
       "servers": [
         "gateway",
@@ -438,7 +438,8 @@
       },
       "answer": {
         "$ref": "#/$defs/CreateSessionAnswer"
-      }
+      },
+      "becomes": "stable"
     },
     {
       "name": "stopSession",
