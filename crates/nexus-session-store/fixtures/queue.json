@@ -9,5 +9,8 @@
   {"name": "a server that does not say what waits is not one where nothing waits", "steps": [
     {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}, "expect": {"queue": null}},
     {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null, "queue": []}}, "expect": {"queue": []}}
+  ]},
+  {"name": "a message that the server could not start says why", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null, "queue": [{"turn": "tu_2", "text": "a", "held": true, "error": {"type": "rate_limit_error", "code": "limit_reached", "message": "The limit was reached."}}]}}, "expect": {"queue": ["a"]}}
   ]}
 ]
