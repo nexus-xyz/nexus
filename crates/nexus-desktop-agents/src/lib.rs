@@ -10,12 +10,18 @@ use nexus_workbench::event::SessionAgent;
 mod antigravity;
 mod claude;
 mod codex;
+#[cfg(feature = "copilot")]
+mod copilot;
 #[cfg(feature = "grok")]
 mod grok;
 mod local_acp;
 pub mod modes;
+#[cfg(feature = "muse")]
+mod muse;
 mod nexus;
 mod opencode;
+#[cfg(feature = "vibe")]
+mod vibe;
 
 /// How the login reaches the browser. Claude has only the browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +144,12 @@ pub fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
         SessionAgent::Antigravity => &antigravity::Antigravity,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &grok::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => &copilot::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => &vibe::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => &muse::Muse,
         SessionAgent::Opencode => &opencode::Opencode,
     }
 }
@@ -241,6 +253,12 @@ mod tests {
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",
+                #[cfg(feature = "copilot")]
+                nexus_client::agent_entries::Agent::Copilot.entry().identity.name,
+                #[cfg(feature = "vibe")]
+                nexus_client::agent_entries::Agent::Vibe.entry().identity.name,
+                #[cfg(feature = "muse")]
+                nexus_client::agent_entries::Agent::Muse.entry().identity.name,
             ]
         );
         for agent in SessionAgent::ALL {

@@ -215,6 +215,11 @@ impl Workbench {
         Ok(self.held_session(thread_id)?.is_some())
     }
 
+    /// Whether the store has the session, also one this computer does not show.
+    pub fn has_session(&self, thread_id: &str) -> Result<bool> {
+        Ok(self.reader().thread(thread_id)?.is_some())
+    }
+
     fn held_session(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {
         let record = self.reader().thread(thread_id)?;
         Ok(record.filter(|record| self.emits_scope(&record.scope)))
