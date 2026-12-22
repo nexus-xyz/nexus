@@ -13,7 +13,6 @@ use nexus_workbench::process;
 use nexus_workbench::session_choice::Preference;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::watch;
 
 mod common;
@@ -93,7 +92,7 @@ async fn a_typescript_client_starts_a_session_that_delegates_two_tasks() {
         "project": project, "text": "orchestrate claude 2", "agent": "claude", "provider": "nexus",
         "mode": "acceptEdits", "worktree": false,
     });
-    let client = Command::new("node")
+    let client = process::async_command("node")
         .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/kit/scripts"))
         .args([
             "--experimental-transform-types",
