@@ -1,5 +1,6 @@
-//! The operations that change a session. The commands of one session run in the order the app sent them, and so do the
-//! chunks of one upload; anything else waits for neither. A command the host took goes on when its app leaves.
+//! The operations that change a session. The commands of one session run in the order the app sent them. So do the
+//! changes in its folder, and the chunks of one upload. None of these waits for another. A command the host took goes on
+//! when its app leaves.
 
 use std::collections::HashMap;
 
@@ -29,7 +30,12 @@ const OFFERED: &[&str] = &[
     ops::StopSession::INFO.name,
     ops::UpdateSession::INFO.name,
     ops::DeleteSession::INFO.name,
+    ops::WriteSessionFile::INFO.name,
+    ops::RunSessionGit::INFO.name,
 ];
+
+/// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
+const ON_FOLDER: &[&str] = &[ops::WriteSessionFile::INFO.name, ops::RunSessionGit::INFO.name];
 
 /// These can wait for an agent to start or to stop, so the session's pushes do not wait for them.
 const SLOW: &[&str] = &[
@@ -46,7 +52,10 @@ pub(super) fn is_command(name: &str) -> bool {
 fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
-        format!("{}\n{}", field("session"), field("upload"))
+        format!("upload\n{}\n{}", field("session"), field("upload"))
+    } else if ON_FOLDER.contains(&call.call.as_str()) {
+        // So an interrupt never waits behind a slow `pull`.
+        format!("folder\n{}", field("session"))
     } else {
         field("session").to_owned()
     }
@@ -88,53 +97,89 @@ impl Turn {
 /// The sessions with a quick command under way on a connection. A watch holds its pushes for that long, so an app
 /// gets the answer to its command before what the command did.
 #[derive(Clone)]
-pub(super) struct Running(watch::Sender<HashMap<String, usize>>);
+pub(super) struct Running {
+    counts: watch::Sender<HashMap<Held, usize>>,
+    /// How many commands on a folder had their answer.
+    on_folder: watch::Sender<u64>,
+}
+
+/// The pushes that wait for a command.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Held {
+    /// Of the session's log and text.
+    Log(String),
+    /// Of the changes in its folder.
+    Folder(String),
+}
 
 pub(super) struct Runs {
     running: Running,
-    session: Option<String>,
+    held: Option<Held>,
 }
 
 impl Running {
     pub(super) fn new() -> Running {
-        Running(watch::Sender::new(HashMap::new()))
+        Running {
+            counts: watch::Sender::new(HashMap::new()),
+            on_folder: watch::Sender::new(0),
+        }
     }
 
     pub(super) fn starts(&self, call: &Call) -> Runs {
+        let name = call.call.as_str();
         let session = call.args.get("session").and_then(Value::as_str).map(str::to_owned);
-        let quick = is_command(&call.call) && !SLOW.contains(&call.call.as_str());
-        let session = session.filter(|_| quick);
-        if let Some(session) = &session {
-            self.0
-                .send_modify(|running| *running.entry(session.clone()).or_default() += 1);
+        let held = if ON_FOLDER.contains(&name) {
+            session.map(Held::Folder)
+        } else if is_command(name) && !SLOW.contains(&name) {
+            session.map(Held::Log)
+        } else {
+            None
+        };
+        if let Some(held) = &held {
+            self.counts
+                .send_modify(|running| *running.entry(held.clone()).or_default() += 1);
         }
         Runs {
             running: self.clone(),
-            session,
+            held,
         }
     }
 
     /// Until every quick command on `session` has its answer.
     pub(super) async fn answered(&self, session: &str) {
-        let _ = self
-            .0
-            .subscribe()
-            .wait_for(|running| !running.contains_key(session))
-            .await;
+        self.none(Held::Log(session.to_owned())).await;
+    }
+
+    /// Until every command on the folder of `session` has its answer.
+    pub(super) async fn answered_on_folder(&self, session: &str) {
+        self.none(Held::Folder(session.to_owned())).await;
+    }
+
+    async fn none(&self, held: Held) {
+        let mut counts = self.counts.subscribe();
+        let _ = counts.wait_for(|running| !running.contains_key(&held)).await;
+    }
+
+    /// Moves when a command on a folder had its answer.
+    pub(super) fn folder_commands(&self) -> watch::Receiver<u64> {
+        self.on_folder.subscribe()
     }
 }
 
 impl Drop for Runs {
     fn drop(&mut self) {
-        let Some(session) = &self.session else { return };
-        self.running.0.send_modify(|running| {
-            if let Some(count) = running.get_mut(session) {
+        let Some(held) = &self.held else { return };
+        self.running.counts.send_modify(|running| {
+            if let Some(count) = running.get_mut(held) {
                 *count -= 1;
                 if *count == 0 {
-                    running.remove(session);
+                    running.remove(held);
                 }
             }
         });
+        if matches!(held, Held::Folder(_)) {
+            self.running.on_folder.send_modify(|answered| *answered += 1);
+        }
     }
 }
 
@@ -208,7 +253,7 @@ impl Client {
         }
     }
 
-    async fn held(&self, session: &str) -> Answer<()> {
+    pub(super) async fn held(&self, session: &str) -> Answer<()> {
         let id = session.to_owned();
         read(self.workbench(), move |workbench| {
             match workbench.holds_session(&id).map_err(failed)? {
@@ -299,6 +344,8 @@ impl Client {
                 let attachment = api.upload_attachment(args).await.map_err(refused)?;
                 ok::<ops::UploadAttachment>(&UploadAttachmentAnswer { attachment })
             }
+            name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
+            name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),
