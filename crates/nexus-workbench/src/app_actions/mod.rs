@@ -183,7 +183,7 @@ pub const CATALOG: &[Action] = &[
     },
     Action {
         id: acp_setup::HELP,
-        summary: "Help set up a custom ACP agent in Desktop. Show configuration examples and review steps.",
+        summary: "Help set up a custom ACP agent in Desktop. Show setup steps or explain why setup is unavailable.",
         args: store::no_args,
         tier: Tier::Read,
         runs: Runs::AcpSetup(acp_setup::Action::Help),

@@ -13,6 +13,7 @@ pub mod buttons;
 #[cfg(not(target_family = "wasm"))]
 pub mod card_buttons;
 pub mod card_edge;
+pub mod chat_message;
 pub mod chat_width;
 pub mod clipboard;
 pub mod code_block;
@@ -57,6 +58,7 @@ pub mod panel_state;
 #[cfg(not(target_family = "wasm"))]
 pub mod permission_cards;
 pub mod platform;
+pub mod profile_mark;
 pub mod prose;
 pub mod queue_drag;
 pub mod queued_edit;

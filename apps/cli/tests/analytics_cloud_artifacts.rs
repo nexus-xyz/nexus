@@ -13,6 +13,15 @@ use nexus_cli::{Capture, Captured, Context, run_cli};
 use serde_json::{Value, json};
 
 const SPAN: [&str; 4] = ["--from", "2026-10-01", "--to", "2026-10-28"];
+const CLOUD_JSONL: &str = concat!(
+    "{\"day\":\"2026-10-01\",\"userId\":\"usr_ada\",\"sessionsStarted\":2,\"machineMs\":null,\"planMs\":null}\n",
+    "{\"manifest\":{\"exportId\":\"exp_cloud\",\"rows\":1,\"checksum\":\"sha256:00\",\"complete\":true,\"nextCursor\":null}}\n"
+);
+const AUTHORS_CSV: &str = "rank,userId,shares\r\n1,usr_ada,9\r\n2,usr_bo,4\r\n";
+const INCOMPLETE_SESSIONS_JSONL: &str = concat!(
+    "{\"id\":\"sess_1\"}\n",
+    "{\"manifest\":{\"exportId\":\"exp_sessions\",\"rows\":1,\"checksum\":\"sha256:00\",\"complete\":false,\"nextCursor\":null}}\n"
+);
 
 fn answer(status: u16, body: Value) -> Response {
     (StatusCode::from_u16(status).expect("status"), axum::Json(body)).into_response()
@@ -124,6 +133,11 @@ fn healthy(path: &str, query: &str) -> Response {
         "/v1/analytics/cloud" if query.contains("groupBy=person") => answer(200, machines_by_person()),
         "/v1/analytics/cloud" if query.contains("groupBy=day") => answer(200, machines_by_day()),
         "/v1/analytics/artifacts" => answer(200, artifacts_body()),
+        "/v1/analytics/cloud/export.jsonl" => ([("content-type", "application/jsonl")], CLOUD_JSONL).into_response(),
+        "/v1/analytics/artifacts/authors/export.csv" => ([("content-type", "text/csv")], AUTHORS_CSV).into_response(),
+        "/v1/agents/sessions/export.jsonl" => {
+            ([("content-type", "application/jsonl")], INCOMPLETE_SESSIONS_JSONL).into_response()
+        }
         _ => not_found(),
     }
 }
@@ -184,6 +198,8 @@ struct Run {
     code: i32,
     out: String,
     err: String,
+    written: String,
+    output_file: Option<Vec<u8>>,
     seen: Vec<String>,
 }
 
@@ -202,7 +218,10 @@ fn run(argv: &[&str], route: impl Fn(&str, &str) -> Response + Send + Sync + 'st
         json!({ "url": url, "apiKey": "nx_0123456789abcdef", "kind": "api" }).to_string(),
     )
     .expect("config");
-    let capture = Capture(std::rc::Rc::new(Captured::default()));
+    let capture = Capture(std::rc::Rc::new(Captured {
+        can_stream: true,
+        ..Captured::default()
+    }));
     let ctx = Context {
         config_path,
         io: Box::new(capture.clone()),
@@ -218,12 +237,18 @@ fn run(argv: &[&str], route: impl Fn(&str, &str) -> Response + Send + Sync + 'st
     };
     let argv: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
     let code = run_cli(&argv, &ctx);
+    let output_file = argv
+        .windows(2)
+        .find(|args| args[0] == "--out")
+        .and_then(|args| std::fs::read(dir.join(&args[1])).ok());
     let seen = seen.lock().expect("seen").clone();
     let _ = std::fs::remove_dir_all(&dir);
     Run {
         code,
         out: capture.0.out.borrow().join("\n"),
         err: capture.0.err.borrow().join("\n"),
+        written: capture.0.written.borrow().clone(),
+        output_file,
         seen,
     }
 }
@@ -270,6 +295,72 @@ fn month_query() -> String {
     let today = time::OffsetDateTime::now_utc().date();
     let first = today.replace_day(1).unwrap_or(today);
     format!("from={first}&to={today}")
+}
+
+#[test]
+fn cloud_export_streams_gateways_jsonl_with_the_span_and_cursor() {
+    let file = run(
+        &over_span(&["analytics", "cloud", "--jsonl", "--cursor", "next+part"]),
+        healthy,
+    );
+    assert_eq!(file.code, 0, "{}", file.err);
+    assert_eq!(
+        file.seen,
+        ["/v1/analytics/cloud/export.jsonl?from=2026-10-01&to=2026-10-28&cursor=next%2Bpart"]
+    );
+    assert_eq!(file.written, CLOUD_JSONL);
+    assert!(file.err.is_empty(), "{}", file.err);
+}
+
+#[test]
+fn artifacts_export_writes_gateways_authors_csv_to_out_with_the_span() {
+    let file = run(
+        &over_span(&["analytics", "artifacts", "--csv", "--out", "authors.csv"]),
+        healthy,
+    );
+    assert_eq!(file.code, 0, "{}", file.err);
+    assert_eq!(
+        file.seen,
+        ["/v1/analytics/artifacts/authors/export.csv?from=2026-10-01&to=2026-10-28"]
+    );
+    assert_eq!(file.output_file.as_deref(), Some(AUTHORS_CSV.as_bytes()));
+    assert!(file.written.is_empty());
+}
+
+#[test]
+fn the_files_default_to_the_current_month_like_the_tabs() {
+    let month = month_query();
+    for (tab, format, path) in [
+        ("cloud", "--jsonl", "/v1/analytics/cloud/export.jsonl"),
+        ("artifacts", "--csv", "/v1/analytics/artifacts/authors/export.csv"),
+    ] {
+        let file = run(&["analytics", tab, format], healthy);
+        assert_eq!(file.code, 0, "{}", file.err);
+        assert_eq!(file.seen, [format!("{path}?{month}")]);
+    }
+}
+
+#[test]
+fn the_files_refuse_view_flags_before_sending_a_request() {
+    for tab in ["cloud", "artifacts"] {
+        let file = run(&["analytics", tab, "--csv", "--by", "person"], healthy);
+        assert_eq!(file.code, 2, "{}", file.err);
+        assert!(file.err.contains("--by does not apply"), "{}", file.err);
+        assert!(file.seen.is_empty(), "{:?}", file.seen);
+    }
+}
+
+#[test]
+fn an_incomplete_manifest_with_no_cursor_says_later_files_cannot_supply_the_rows() {
+    for argv in [&["agents", "--jsonl"][..], &["agents", "--jsonl", "--json"][..]] {
+        let file = run(argv, healthy);
+        assert_eq!(file.code, 0, "{}", file.err);
+        assert_eq!(file.written, INCOMPLETE_SESSIONS_JSONL);
+        assert_eq!(
+            file.err,
+            "The file is incomplete. No later file can supply the missing rows."
+        );
+    }
 }
 
 // ---------------------------------------------------------------- cloud

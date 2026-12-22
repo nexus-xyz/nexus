@@ -144,7 +144,10 @@ async fn desktop_started_child_proposes_and_saves_disabled() {
         .iter()
         .map(|action| &action["id"])
         .collect();
-    assert_eq!(actions, [&json!(ADD), &json!(STATUS)]);
+    assert_eq!(
+        actions,
+        [&json!(crate::app_actions::acp_setup::HELP), &json!(ADD), &json!(STATUS)]
+    );
     let denied = child
         .tool(
             "do_app_action",

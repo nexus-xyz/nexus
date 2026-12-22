@@ -46,7 +46,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("create a profile fixture directory");
         let mut host = crate::code_run::fixture_host(Arc::new(|| None));
         let adapter = Self::new_adapter(dir.path(), host.mcp_setup.clone());
-        host.acp_proposals = Some(Arc::new(adapter));
+        host.acp_proposals = Ok(Arc::new(adapter));
         *host.scope.write().expect("set fixture scope") = SCOPE.into();
         let host = Arc::new(host);
         let wb = Workbench::new(
@@ -205,8 +205,64 @@ async fn listing_drops_a_revoked_profile() {
         .revoke_target(&authority, fixture.id)
         .expect("read target")
         .expect("saved profile");
-    adapter.revoke_profile(&authority, &target).expect("revoke the profile");
+    adapter
+        .revoke_profile(&fixture.wb, &authority, &target)
+        .expect("revoke the profile");
     assert!(!listed_as_launchable());
+}
+
+#[tokio::test]
+async fn revocation_stops_only_the_revoked_profiles_live_session() {
+    use crate::code_run::acp_runs::tests::SessionFixture;
+    use nexus_workbench::event::{TurnStatus, WbEvent};
+    use nexus_workbench::store::custom::CustomEventBody;
+
+    let fixture = SessionFixture::with_host(|host| host).await;
+    let revoked = fixture.approve("load", false).await;
+    let kept = fixture.approve("fresh", false).await;
+    let stopped_id = fixture.start(revoked, "ask").await;
+    let running_id = fixture.start(kept, "ask").await;
+    fixture.ask(&stopped_id).await;
+    fixture.ask(&running_id).await;
+
+    let adapter = fixture.bound.adapter().clone();
+    let (_surface, _receiver) = adapter.mount().expect("mount review surface");
+    let authority = adapter.authority().expect("current review authority");
+    let target = adapter
+        .revoke_target(&authority, revoked)
+        .expect("read target")
+        .expect("approved profile");
+    let wb = fixture.bound.wb.clone();
+    timeout(
+        LIMIT,
+        nexus_task::spawn_blocking(move || adapter.revoke_profile(&wb, &authority, &target)),
+    )
+    .await
+    .expect("finish revocation")
+    .expect("join the revoke operation")
+    .expect("revoke the profile");
+
+    {
+        let control = fixture.bound.adapter().control.lock().expect("read live runs");
+        assert!(!control.runs.contains_key(&stopped_id));
+        assert!(!control.runs[&running_id].is_finished());
+    }
+    let events = fixture
+        .runner
+        .events(stopped_id)
+        .await
+        .expect("read the stopped session");
+    assert!(events.iter().any(|row| matches!(
+        &row.body,
+        CustomEventBody::Event(event) if matches!(
+            event.as_ref(), WbEvent::TurnEnd { status: TurnStatus::Interrupted, .. }
+        )
+    )));
+    fixture
+        .runner
+        .stop(running_id)
+        .await
+        .expect("stop the remaining session");
 }
 
 #[tokio::test]
@@ -446,6 +502,10 @@ async fn managed_policy_blocks_an_owner_prepared_under_unmanaged_policy() {
     let fixture = Fixture::new().await;
     let policy = fixture.owner().test_policy.as_ref().expect("fixture policy");
     policy.store(false, Ordering::SeqCst);
+    assert_eq!(
+        nexus_workbench::Host::acp_setup(fixture.host.as_ref()).err(),
+        Some(nexus_workbench::app_actions::acp_setup::Unavailable::ManagedInstall)
+    );
     let error = fixture
         .host
         .local_acp_owner(|_, _| panic!("admitted after policy changed"))

@@ -1,6 +1,6 @@
 //! Route portable ACP profiles to the Desktop review owner.
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -175,7 +175,7 @@ impl Submission {
 pub trait Review: Send + Sync {
     /// Return the current authority only when policy and the review surface permit setup.
     /// This snapshot must be cheap and must not read credentials.
-    fn authority(&self) -> Option<Authority>;
+    fn authority(&self) -> Result<Authority, Unavailable>;
 
     fn revoke_target(
         &self,
@@ -183,7 +183,7 @@ pub trait Review: Send + Sync {
         id: crate::acp_profile::ProfileId,
     ) -> Result<Option<RevokeTarget>, String>;
 
-    fn revoke_profile(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String>;
+    fn revoke_profile(&self, wb: &Workbench, authority: &Authority, target: &RevokeTarget) -> Result<(), String>;
 
     /// Queue one draft per authority epoch through Submission::admit.
     /// The human decision path checks the owner again before saving.
@@ -193,6 +193,53 @@ pub trait Review: Send + Sync {
     /// A rejected conflict leaves the previous receipt intact.
     /// Return Pending until the run records the outcome, or Unavailable for a missing receipt.
     fn status(&self, owner: Owner) -> Outcome;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    Platform,
+    FlagOff,
+    ServiceMode,
+    ManagedInstall,
+    Session,
+    PlanMode,
+    Account,
+    ReviewSurface,
+    LocalStorage,
+    DesktopOnly,
+    NotReady,
+}
+
+impl Unavailable {
+    fn response(self) -> Value {
+        let message = match self {
+            Self::Platform => "Custom agents are not available on this platform yet.",
+            Self::FlagOff => {
+                "Custom agents are off in this Desktop. On Linux, start Desktop with NEXUS_DESKTOP_LOCAL_ACP=1."
+            }
+            Self::ServiceMode => "Custom agents are off while Nexus keeps agents running in the background.",
+            Self::ManagedInstall => "Custom agents are off in this organization-managed Desktop install.",
+            Self::Session => "Ask in a top-level session in Desktop.",
+            Self::PlanMode => "Leave plan mode to set up a custom agent.",
+            Self::Account => "Sign in to Nexus in Desktop first.",
+            Self::ReviewSurface => "Open the Nexus Desktop window and try again.",
+            Self::LocalStorage => "Custom agent setup needs working local storage in Desktop.",
+            Self::DesktopOnly => "Custom agent setup is available only in Nexus Desktop.",
+            Self::NotReady => "Custom agent setup is unavailable in this run.",
+        };
+        json!({"status": "unavailable", "message": message})
+    }
+}
+
+static SERVICE_BLOCKER: OnceLock<Unavailable> = OnceLock::new();
+
+/// Set the setup blocker before the Desktop background service runs any sessions.
+pub fn set_desktop_service_blocker(reason: Unavailable) {
+    let _ = SERVICE_BLOCKER.set(reason);
+}
+
+pub(crate) fn no_desktop_review() -> Unavailable {
+    SERVICE_BLOCKER.get().copied().unwrap_or(Unavailable::DesktopOnly)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -276,11 +323,10 @@ impl Action {
         args: Option<&Value>,
         received_turn: Option<String>,
     ) -> Result<Value, crate::linked::OrchError> {
-        let (Some(grant), Some(review)) = (grant, wb.inner.host.acp_setup()) else {
-            return Ok(unavailable());
-        };
-        let Some(owner) = context(wb, caller, grant, review.as_ref()) else {
-            return Ok(unavailable());
+        let (review, owner) = match context(wb, caller, grant) {
+            Ok(context) => context,
+            Err(reason) if matches!(self, Self::Help) => return Ok(reason.response()),
+            Err(_) => return Ok(unavailable()),
         };
         Ok(match self {
             Self::Revoke => return revoke::ask(wb, owner, review.as_ref(), args),
@@ -340,6 +386,7 @@ fn help() -> Value {
         "guidance": [
             "Send the profile as JSON text in args.profile. Use version 1 and protocol acp.",
             "Use the absolute path to an installed executable that speaks ACP over stdin and stdout.",
+            "Optional icon: an absolute path to a local SVG or PNG file.",
             "Replace the example path with the exact local path. Use the agent executable directly.",
             "Pass args as an array of literal strings. Avoid shell commands, pipes, and variable expansion.",
             ENV_GUIDANCE,
@@ -370,21 +417,35 @@ fn eligible(record: &ThreadRecord) -> bool {
 }
 
 fn eligible_caller(wb: &Workbench, caller: &str, authority: &Authority, choice_identity: Option<&str>) -> bool {
-    wb.inner.host.cloud_session(caller).is_none()
-        && wb.inner.host.session_choice_identity().as_deref() == choice_identity
-        && wb.record(caller).is_ok_and(|record| {
-            record.scope == authority.scope
-                && wb.in_scope(&record.scope)
-                && eligible(&record)
-                && setup_rights::mode(wb, &record).is_some_and(|mode| mode != PermissionMode::Plan)
-        })
+    eligible_session(wb, caller, choice_identity).is_ok_and(|record| record.scope == authority.scope)
 }
 
-fn context(wb: &Workbench, caller: &str, grant: &Grant, review: &dyn Review) -> Option<Owner> {
-    if grant.toolsets.app != AppActions::Full {
-        return None;
+fn eligible_session(wb: &Workbench, caller: &str, choice_identity: Option<&str>) -> Result<ThreadRecord, Unavailable> {
+    let record = wb.record(caller).map_err(|_| Unavailable::NotReady)?;
+    if wb.inner.host.cloud_session(caller).is_some() || !eligible(&record) {
+        return Err(Unavailable::Session);
     }
-    let authority = review.authority()?;
+    if setup_rights::mode(wb, &record).ok_or(Unavailable::NotReady)? == PermissionMode::Plan {
+        return Err(Unavailable::PlanMode);
+    }
+    if !wb.in_scope(&record.scope) || wb.inner.host.session_choice_identity().as_deref() != choice_identity {
+        return Err(Unavailable::Account);
+    }
+    Ok(record)
+}
+
+fn context(wb: &Workbench, caller: &str, grant: Option<&Grant>) -> Result<(Arc<dyn Review>, Owner), Unavailable> {
+    let review = wb.inner.host.acp_setup()?;
+    let grant = grant.ok_or(Unavailable::NotReady)?;
+    let authority = review.authority();
+    let record = eligible_session(wb, caller, grant.choice_identity.as_deref())?;
+    if grant.toolsets.app != AppActions::Full {
+        return Err(Unavailable::Session);
+    }
+    let authority = authority?;
+    if record.scope != authority.scope {
+        return Err(Unavailable::Account);
+    }
     let owner = Owner {
         workbench: Arc::downgrade(&wb.inner),
         session: caller.into(),
@@ -392,7 +453,11 @@ fn context(wb: &Workbench, caller: &str, grant: &Grant, review: &dyn Review) -> 
         choice_identity: grant.choice_identity.clone(),
         authority,
     };
-    owner.is_current(&owner.authority).then_some(owner)
+    let live = wb.live(caller).ok_or(Unavailable::NotReady)?;
+    if !owner.holds_grant(&live.state()) {
+        return Err(Unavailable::NotReady);
+    }
+    Ok((review, owner))
 }
 
 /// Pin the turn at RPC ingress before the blocking validation can take time.
@@ -417,9 +482,7 @@ pub(crate) async fn available(wb: &Workbench, caller: &str, grant: Option<&Grant
 }
 
 pub(crate) fn available_now(wb: &Workbench, caller: &str, grant: Option<&Grant>) -> bool {
-    grant
-        .zip(wb.inner.host.acp_setup())
-        .is_some_and(|(grant, review)| context(wb, caller, grant, review.as_ref()).is_some())
+    context(wb, caller, grant).is_ok()
 }
 
 #[cfg(test)]

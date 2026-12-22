@@ -10,7 +10,7 @@ use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::RECONNECTING as RETRY_STEP;
-use super::{CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
+use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
 
@@ -209,6 +209,9 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
     }
     let step = machine.progress.as_ref().filter(|_| coming.steps);
     Some(StartLine::Busy(match step {
+        // One of the few retries after a failure only a person can fix: which one, so the line does not read as a
+        // fresh start each time.
+        Some(CloudProgress { retry: Some(n), .. }) => format!("{} · {}", coming.title, retry_line(*n)),
         // Waiting out an error that heals: it says so, not the step it waits at.
         Some(progress) if progress.detail.as_deref() == Some(RETRY_STEP) => {
             format!("{} · {RETRY_STEP}", coming.title)
@@ -216,6 +219,28 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))
+}
+
+/// "Retry 2 of 3": the step of a machine that a call tries again by itself after a failure only a person can fix.
+pub fn retry_line(n: u32) -> String {
+    tr("Retry {n} of {max}")
+        .replace("{n}", &n.to_string())
+        .replace("{max}", &AUTO_RETRIES.to_string())
+}
+
+/// Under a failed machine's reason: how many of its [`AUTO_RETRIES`] retries it used, or that they ran out and only
+/// Try again tries once more. None before the first retry.
+pub fn retries_note(progress: Option<&CloudProgress>) -> Option<String> {
+    let used = progress.filter(|progress| progress.error.is_some())?.retry?;
+    let text = if used >= AUTO_RETRIES {
+        tr("Stopped retrying after {max} tries. Fix the cause, then Try again.")
+    } else {
+        tr("Retried {n} of {max} times.")
+    };
+    Some(
+        text.replace("{n}", &used.to_string())
+            .replace("{max}", &AUTO_RETRIES.to_string()),
+    )
 }
 
 /// `line` once the host reports its step `running`: the session starts on the machine then, whatever the machine's own

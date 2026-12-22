@@ -5,7 +5,7 @@
 use super::{Cut, NoticeKind, Resumed, WatchEnd, WatchNotice};
 
 /// The kind that a notice logged with no kind had, by its words. None for words that only said something.
-pub(crate) fn kind(text: &str) -> Option<NoticeKind> {
+pub fn kind(text: &str) -> Option<NoticeKind> {
     let kind = match text {
         "Nexus closed while this session was working." => NoticeKind::Cut { by: Cut::Closed },
         "Stopped when Nexus quit." => NoticeKind::Cut { by: Cut::Quit },
@@ -35,7 +35,7 @@ pub(crate) fn kind(text: &str) -> Option<NoticeKind> {
 
 /// Whether a `User` row that follows a resume's notice is the resume's own message. Before Nexus resumed a turn in its
 /// own name, a resume logged its Continue as a `User` row, and that row is not the person's.
-pub(crate) fn resume_message(text: &str) -> bool {
+pub fn resume_message(text: &str) -> bool {
     text == "Continue where you left off."
 }
 
