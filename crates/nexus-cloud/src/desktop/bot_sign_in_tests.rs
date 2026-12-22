@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::fake::{Config, FakeBoat};
-use crate::fake_gateway::{FakeGateway, GatewayCall, GatewayConfig};
+use crate::fake_gateway::{FakeGateway, GatewayCall, GatewayConfig, WORKER_SESSION};
 use crate::link::{BotEnv, Provision};
 
 const TOKEN: &str = "nxd_test";
@@ -373,21 +373,21 @@ async fn the_chats_own_claim_follows_the_same_rule_as_the_poll() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reservation_gateway_no_longer_lists_as_the_same_is_never_acknowledged() {
     // Listed again with no reservation, then as a worker's entry only: the sign-in was written, but it is no longer
-    // the reservation this computer made, so nothing is acknowledged.
+    // the reservation this computer made, so the conversation's is never acknowledged.
     for as_worker in [false, true] {
         let rig = Rig::new(true, &[]).await;
         rig.gateway.serve_bot_conversations(&[BOT], false);
         rig.gateway.relist_reserved(BOT, as_worker);
         rig.poll().await;
         rig.settle().await;
-        assert_eq!(rig.written().len(), 1, "written once (as_worker: {as_worker})");
+        assert!(!rig.written().is_empty(), "written (as_worker: {as_worker})");
         assert_eq!(rig.gateway.bot_signed_in(BOT), None, "as_worker: {as_worker}");
         rig.assert_no_run_and_nothing_relayed(None);
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_machine_the_sign_ins_name_is_a_bots_though_the_machine_list_does_not_say() {
+async fn a_plan_workers_machine_is_a_bots_and_its_sign_in_goes_over_ssh_to_the_workers_route() {
     let rig = Rig::new(true, &[]).await;
     let body = json!({ "repo": "acme/web", "agent": "claude", "prompt": "Fix the login" });
     let session = rig.env.client.post("/v1/sessions", body).await.expect("a session");
@@ -412,7 +412,15 @@ async fn a_machine_the_sign_ins_name_is_a_bots_though_the_machine_list_does_not_
         "nothing went through Gateway"
     );
     assert_eq!(rig.env.setups.load(Ordering::SeqCst), 0, "no ordinary SSH setup");
-    assert!(rig.written().is_empty(), "a worker's sign-in waits for its own route");
+    // Gateway reserved the worker on this computer's account: its sign-in is written over SSH and acknowledged on the
+    // worker's own route.
+    assert_eq!(rig.written(), vec![agent_env_line()], "the worker's sign-in, over SSH");
+    assert_eq!(
+        rig.gateway.worker_signed_in(BOT, WORKER_SESSION),
+        Some(json!({ "machineId": machine, "accountId": plan_accounts::MAIN })),
+        "acknowledged on the worker's route"
+    );
+    assert_eq!(rig.gateway.bot_signed_in(BOT), None, "not as the bot's conversation");
 }
 
 /// A sync from a focus or a sign-in change, before the 30 s poll ran: it reads the sign-ins first, so it never connects

@@ -26,9 +26,14 @@ pub(super) struct Conversations {
     /// Bots whose reservation, once made, the list shows otherwise: true as a worker's entry only, false unreserved.
     /// The acknowledgement still takes it, so only the app's own check stops it.
     pub(super) relist: HashMap<String, bool>,
-    /// Plan workers listed as well: `(bot, machine)`.
+    /// Plan workers listed as well: `(bot, machine)`. Each is session [`WORKER_SESSION`] on account `c_0`.
     pub(super) workers: Vec<(String, String)>,
+    /// The workers' acknowledgements, by `bot/session`.
+    pub(super) workers_signed_in: HashMap<String, Value>,
 }
+
+/// The session of every plan worker the fake lists.
+pub const WORKER_SESSION: &str = "cs_worker";
 
 impl FakeGateway {
     /// From now on the fake serves conversations: `bots` wait for their sign-in, and `legacy_waiting` says whether a
@@ -66,6 +71,15 @@ impl FakeGateway {
         let slot = self.shared.conversations.lock().ok()?;
         slot.as_ref()?.signed_in.get(bot).cloned()
     }
+
+    /// Plan worker `session` of bot `bot`'s acknowledged sign-in (`{machineId, accountId}`), once the app sent it.
+    pub fn worker_signed_in(&self, bot: &str, session: &str) -> Option<Value> {
+        let slot = self.shared.conversations.lock().ok()?;
+        slot.as_ref()?
+            .workers_signed_in
+            .get(&format!("{bot}/{session}"))
+            .cloned()
+    }
 }
 
 /// One of the routes above, by the path's segments after `/v1/bots`.
@@ -78,6 +92,7 @@ pub(super) async fn call(shared: &Shared, method: &str, segments: &[&str], body:
         ("GET", ["plan", "sign-ins"]) => (200, list(shared)),
         ("POST", [bot, "conversation", "sign-in"]) => reserve(shared, bot, body).await,
         ("POST", [bot, "conversation", "signed-in"]) => acknowledge(shared, bot, body),
+        ("POST", [bot, "workers", session, "signed-in"]) => acknowledge_worker(shared, bot, session, body),
         _ => refusal(404, "not_found", "No such route."),
     }
 }
@@ -93,7 +108,7 @@ fn list(shared: &Shared) -> Value {
         .map(|(bot, reserved)| match (reserved, conversations.relist.get(bot)) {
             (None, _) | (Some(_), Some(false)) => json!({ "kind": "generation", "botId": bot }),
             (Some((_, machine, account)), Some(true)) => json!({
-                "kind": "worker", "botId": bot, "workerSessionId": "cs_worker", "machineId": machine,
+                "kind": "worker", "botId": bot, "workerSessionId": WORKER_SESSION, "machineId": machine,
                 "accountId": account
             }),
             (Some((generation, machine, account)), None) => json!({
@@ -102,7 +117,7 @@ fn list(shared: &Shared) -> Value {
         })
         .collect();
     entries.extend(conversations.workers.iter().map(|(bot, machine)| {
-        json!({ "kind": "worker", "botId": bot, "workerSessionId": "cs_worker", "machineId": machine, "accountId": "c_0" })
+        json!({ "kind": "worker", "botId": bot, "workerSessionId": WORKER_SESSION, "machineId": machine, "accountId": "c_0" })
     }));
     // Gateway's key for the list is `entries` (its `SignIns`); the client reads that name only.
     json!({ "entries": entries, "legacyWaiting": conversations.legacy_waiting })
@@ -165,4 +180,25 @@ fn acknowledge(shared: &Shared, bot: &str, body: &Value) -> (u16, Value) {
     conversations.waiting.remove(bot);
     conversations.signed_in.insert(bot.to_string(), body.clone());
     (200, json!({}))
+}
+
+/// `POST …/workers/{session}/signed-in {machineId, accountId}`: the worker must be listed with that machine, on `c_0`.
+fn acknowledge_worker(shared: &Shared, bot: &str, session: &str, body: &Value) -> (u16, Value) {
+    let Ok(mut slot) = shared.conversations.lock() else {
+        return refusal(500, "internal", "The fake's lock failed.");
+    };
+    let Some(conversations) = slot.as_mut() else {
+        return refusal(404, "not_found", "No such route.");
+    };
+    let listed = conversations.workers.iter().position(|(owner, machine)| {
+        owner == bot && session == WORKER_SESSION && body["machineId"] == json!(machine) && body["accountId"] == "c_0"
+    });
+    let Some(at) = listed else {
+        return refusal(409, "stale_sign_in", "That is not the worker's reservation.");
+    };
+    conversations.workers.remove(at);
+    conversations
+        .workers_signed_in
+        .insert(format!("{bot}/{session}"), body.clone());
+    (200, json!({ "sessionId": session, "state": "opened" }))
 }

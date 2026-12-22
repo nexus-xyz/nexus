@@ -57,6 +57,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 #[path = "fake_gateway_bot_conversation.rs"]
 mod bot_conversation;
+pub use bot_conversation::WORKER_SESSION;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::boat::Boat;

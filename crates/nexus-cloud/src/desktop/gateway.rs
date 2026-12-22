@@ -468,6 +468,16 @@ impl GatewayCloud {
             .map(drop)
     }
 
+    /// Tells Gateway plan worker `session` of bot `bot` holds the sign-in now (`POST …/workers/{cs}/signed-in`).
+    pub(super) async fn worker_signed_in(&self, bot: &str, session: &str, body: &bc::WorkerSignedIn) -> Result<()> {
+        let body = serde_json::to_value(body).map_err(|e| Error::Other(e.to_string()))?;
+        self.client
+            .post(&bc::worker_signed_in(bot, session), body)
+            .await
+            .map_err(error)
+            .map(drop)
+    }
+
     pub async fn machine(&self, id: &str) -> Result<GatewayMachine> {
         let id = checked(id)?;
         let answer = self

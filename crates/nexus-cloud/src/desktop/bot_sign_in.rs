@@ -9,7 +9,8 @@
 //! 2. It syncs the machine list, as before.
 //! 3. It claims plan runs only when `legacyWaiting` is true, or when Gateway has no such route (an older Gateway). A
 //!    failed read claims nothing this time.
-//! 4. It signs in each waiting bot ([`Inner::sign_in_bot`]) in the background, one at a time per bot.
+//! 4. It signs in each waiting bot and plan worker ([`Inner::sign_in_bot`]) in the background, one at a time per
+//!    conversation and per worker.
 //!
 //! Every machine the sign-ins name is a bot's, and no sync connects to it. A sync that runs before any read of them
 //! for the sign-in now (a focus, a sign-in change) reads them first ([`Inner::name_bot_machines`]).
@@ -22,8 +23,11 @@
 //! is never replaced by another: the bot waits.
 //!
 //! The New bot form holds first sign-ins ([`Cloud::hold_bot_sign_ins`]) until the person's account pick for the bot
-//! is saved, so a poll cannot sign a new bot in on another account. Plan workers sign in through a route Gateway does
-//! not have yet: this module skips them.
+//! is saved, so a poll cannot sign a new bot in on another account.
+//!
+//! A plan worker comes reserved: Gateway names its session, machine and account. Its sign-in writes the same
+//! `agent.env` over SSH, checks the list still names that worker unchanged, and acknowledges with
+//! `POST …/workers/{session}/signed-in {machineId, accountId}`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
@@ -209,12 +213,8 @@ impl Inner {
             eprintln!("nexus-desktop: bot runs on the plan: {error}");
         }
         let Ok(Some(list)) = read else { return };
-        for entry in list
-            .sign_ins
-            .into_iter()
-            .filter(|entry| entry.kind == SignInKind::Generation)
-        {
-            // Marked before the task starts, so the next poll never starts the same bot again.
+        for entry in list.sign_ins {
+            // Marked before the task starts, so the next poll never starts the same sign-in again.
             if !self.begin_sign_in(&entry) {
                 continue;
             }
@@ -223,7 +223,7 @@ impl Inner {
                 let Some(inner) = weak.upgrade() else { return };
                 let _running = Running {
                     sign_ins: &inner.bot_sign_ins,
-                    bot: entry.bot_id.clone(),
+                    bot: running_key(&entry),
                 };
                 if let Err(error) = inner.sign_in_bot(owner, entry).await {
                     eprintln!("nexus-desktop: a bot's sign-in: {error}");
@@ -265,8 +265,8 @@ impl Inner {
         claims(&self.read_bot_sign_ins(owner).await)
     }
 
-    /// Whether Gateway still lists `answer` as bot `bot`'s reservation for this computer.
-    async fn reservation_holds(&self, gateway: &Owned, bot: &str, answer: &bc::SignInAnswer) -> Result<bool, String> {
+    /// Whether Gateway still lists `signing`'s reservation for this computer.
+    async fn reservation_holds(&self, gateway: &Owned, signing: &Signing) -> Result<bool, String> {
         let list = gateway
             .gateway()
             .map_err(|e| e.to_string())?
@@ -274,7 +274,7 @@ impl Inner {
             .await
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
-        Ok(still_reserved(&list, bot, answer))
+        Ok(signing.holds(&list))
     }
 
     /// Saves the mark on each saved machine a sign-in named, so a start after a restart leaves it alone too.
@@ -297,16 +297,17 @@ impl Inner {
         });
     }
 
-    /// Marks bot `entry` as signing in, unless it already is or its first sign-in is held: whether it may start.
+    /// Marks `entry` as signing in, unless it already is or a bot's first sign-in is held: whether it may start.
     fn begin_sign_in(&self, entry: &SignInEntry) -> bool {
-        // A first sign-in waits while the person's account pick for the bot is not saved yet.
-        if reserved(entry).is_none() && self.bot_sign_ins.held(&entry.bot_id) {
+        // A first sign-in waits while the person's account pick for the bot is not saved yet. A worker's machine and
+        // account are Gateway's reservation already.
+        if entry.kind == SignInKind::Generation && reserved(entry).is_none() && self.bot_sign_ins.held(&entry.bot_id) {
             return false;
         }
         self.bot_sign_ins
             .running
             .lock()
-            .is_ok_and(|mut running| running.insert(entry.bot_id.clone()))
+            .is_ok_and(|mut running| running.insert(running_key(entry)))
     }
 
     /// `GET /v1/bots/plan/sign-ins` for sign-in `owner`. None: this Gateway has no such route.
@@ -338,34 +339,37 @@ impl Inner {
         Ok(if account.is_empty() { MAIN.to_string() } else { account })
     }
 
-    /// Signs bot `entry` in on its conversation machine for sign-in `owner`, once [`Inner::begin_sign_in`] let it
-    /// start: see the module's documentation.
+    /// Signs `entry` in for sign-in `owner`, a bot's conversation or one of its plan workers, once
+    /// [`Inner::begin_sign_in`] let it start: see the module's documentation.
     async fn sign_in_bot(self: &Arc<Self>, owner: Owner, entry: SignInEntry) -> Result<(), String> {
         let bot = entry.bot_id.clone();
-        let reservation = reserved(&entry);
         let gateway = self.provider(owner)?;
-        let answer = match reservation {
-            Some(answer) => answer,
-            None => {
+        let signing = match (entry.kind, reserved(&entry)) {
+            (SignInKind::Worker, _) => {
+                Signing::worker(&entry).ok_or("A plan worker's entry names no session, machine or account.")?
+            }
+            (_, Some(answer)) => Signing::Conversation { bot, answer },
+            (_, None) => {
                 let body = bc::SignInRequest {
                     computer_id: self.computer_id()?,
                     account_id: self.sign_in_account(owner, &bot)?,
                 };
-                gateway
+                let answer = gateway
                     .gateway()
                     .map_err(|e| e.to_string())?
                     .bot_sign_in(&bot, &body)
                     .await
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                Signing::Conversation { bot, answer }
             }
         };
         self.still(owner)?;
-        let machine = answer.machine_id.clone();
+        let machine = signing.machine().to_string();
         let new = self
             .bot_sign_ins
             .named
             .lock()
-            .is_ok_and(|mut named| named.insert(machine.clone(), "bot_conversation".into()).is_none());
+            .is_ok_and(|mut named| named.insert(machine.clone(), signing.by().into()).is_none());
         // A relay a sync opened before this reservation named the machine closes, as for a read's names.
         if new {
             self.let_go(&machine);
@@ -379,15 +383,11 @@ impl Inner {
                 "Machine {machine} is not marked as the bot's: nothing is written there."
             ));
         }
+        let account = signing.account().to_string();
         let token = self
-            .while_owner(owner, || self.saved_token(owner, &answer.account_id))
+            .while_owner(owner, || self.saved_token(owner, &account))
             .flatten()
-            .ok_or_else(|| {
-                format!(
-                    "Account {} has no token on this computer: the bot waits.",
-                    answer.account_id
-                )
-            })?;
+            .ok_or_else(|| format!("Account {account} has no token on this computer: the bot waits."))?;
         let agent_env = agent_env(Some(token)).ok_or_else(|| "The account's token is empty.".to_string())?;
         let target = self.ssh_target(owner, &machine, &self.live_of(&machine)).await?;
         let started = Instant::now();
@@ -403,7 +403,7 @@ impl Inner {
                 BotEnv::Wait if started.elapsed() < SETUP_WAIT => {
                     tokio::time::sleep(ASK_AGAIN).await;
                     // A reservation Gateway let go of meanwhile frees the bot for its next one.
-                    if !self.reservation_holds(&gateway, &bot, &answer).await? {
+                    if !self.reservation_holds(&gateway, &signing).await? {
                         return Ok(());
                     }
                 }
@@ -416,21 +416,103 @@ impl Inner {
             return Err("The bot's machine did not keep its sign-in.".into());
         }
         // Acknowledged only while the same reservation still waits for this computer.
-        if !self.reservation_holds(&gateway, &bot, &answer).await? {
+        if !self.reservation_holds(&gateway, &signing).await? {
             return Ok(());
         }
         self.still(owner)?;
-        let ack = bc::SignedIn {
-            generation: answer.generation,
-            machine_id: answer.machine_id,
-            account_id: answer.account_id,
+        let gateway = gateway.gateway().map_err(|e| e.to_string())?;
+        let acked = match signing {
+            Signing::Conversation { bot, answer } => {
+                let ack = bc::SignedIn {
+                    generation: answer.generation,
+                    machine_id: answer.machine_id,
+                    account_id: answer.account_id,
+                };
+                gateway.bot_signed_in(&bot, &ack).await
+            }
+            Signing::Worker {
+                bot,
+                session,
+                machine,
+                account,
+            } => {
+                let ack = bc::WorkerSignedIn {
+                    machine_id: machine,
+                    account_id: account,
+                };
+                gateway.worker_signed_in(&bot, &session, &ack).await
+            }
         };
-        gateway
-            .gateway()
-            .map_err(|e| e.to_string())?
-            .bot_signed_in(&bot, &ack)
-            .await
-            .map_err(|e| e.to_string())
+        acked.map_err(|e| e.to_string())
+    }
+}
+
+/// What one sign-in is for: a bot's conversation, or one of its plan workers.
+#[derive(Debug, Clone, PartialEq)]
+enum Signing {
+    /// The conversation's reservation: its generation, machine and account.
+    Conversation { bot: String, answer: bc::SignInAnswer },
+    /// A plan worker Gateway reserved: its session, machine and account.
+    Worker {
+        bot: String,
+        session: String,
+        machine: String,
+        account: String,
+    },
+}
+
+impl Signing {
+    /// Plan worker `entry`, once its entry names everything a sign-in needs.
+    fn worker(entry: &SignInEntry) -> Option<Signing> {
+        Some(Signing::Worker {
+            bot: entry.bot_id.clone(),
+            session: entry.worker_session_id.clone().filter(|s| !s.is_empty())?,
+            machine: entry.machine_id.clone().filter(|m| !m.is_empty())?,
+            account: entry.account_id.clone().filter(|a| !a.is_empty())?,
+        })
+    }
+
+    fn machine(&self) -> &str {
+        match self {
+            Signing::Conversation { answer, .. } => &answer.machine_id,
+            Signing::Worker { machine, .. } => machine,
+        }
+    }
+
+    fn account(&self) -> &str {
+        match self {
+            Signing::Conversation { answer, .. } => &answer.account_id,
+            Signing::Worker { account, .. } => account,
+        }
+    }
+
+    /// The machine's `managedBy`.
+    fn by(&self) -> &'static str {
+        match self {
+            Signing::Conversation { .. } => "bot_conversation",
+            Signing::Worker { .. } => "bot_worker",
+        }
+    }
+
+    /// Whether `list` still holds this reservation, unchanged.
+    fn holds(&self, list: &bc::SignIns) -> bool {
+        match self {
+            Signing::Conversation { bot, answer } => still_reserved(list, bot, answer),
+            Signing::Worker { .. } => list
+                .sign_ins
+                .iter()
+                .filter(|entry| entry.kind == SignInKind::Worker)
+                .any(|entry| Signing::worker(entry).as_ref() == Some(self)),
+        }
+    }
+}
+
+/// The key of `entry`'s sign-in in [`BotSignIns::running`]: its bot for a conversation, its session for a worker, so
+/// a bot's workers sign in alongside its conversation.
+fn running_key(entry: &SignInEntry) -> String {
+    match (entry.kind, &entry.worker_session_id) {
+        (SignInKind::Worker, Some(session)) => format!("{}/{session}", entry.bot_id),
+        _ => entry.bot_id.clone(),
     }
 }
 
