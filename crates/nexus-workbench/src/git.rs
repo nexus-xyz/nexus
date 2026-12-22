@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+pub(crate) mod checkout;
 pub mod editor;
 mod force_remove;
 
@@ -390,7 +391,7 @@ fn has_commits(repo: &Path, base: &str) -> Result<(), String> {
 /// app makes worktrees at once. Never held during a fetch.
 static WORKTREE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
 
-fn worktree_lock(repo: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn worktree_lock(repo: &Path) -> Arc<Mutex<()>> {
     let common = git(repo, &["rev-parse", "--git-common-dir"])
         .map(|dir| repo.join(dir.trim()))
         .unwrap_or_else(|_| repo.to_path_buf());
@@ -1403,6 +1404,59 @@ pub fn untracked_files(dir: &Path) -> Result<Vec<String>, String> {
         .filter(|name| !name.is_empty())
         .map(String::from)
         .collect())
+}
+
+/// How many tracked files in `dir` differ from `HEAD` (staged or unstaged), ignoring untracked files.
+pub(crate) fn tracked_changed_count(dir: &Path) -> Result<usize, String> {
+    Ok(git(
+        dir,
+        &["status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=no"],
+    )?
+    .split('\0')
+    .filter(|name| !name.is_empty())
+    .count())
+}
+
+/// Conflicting paths between `ours` and `theirs` without touching the index or working tree.
+/// Uses `git merge-tree --write-tree` (Git 2.38+); older Git, timeouts, or other errors return `Err`.
+pub(crate) fn merge_tree_conflicts(dir: &Path, ours: &str, theirs: &str) -> Result<Vec<String>, String> {
+    const LIMIT: Duration = Duration::from_secs(20);
+    check_ref_arg("base", ours)?;
+    check_ref_arg("branch", theirs)?;
+    let mut command = git_command(dir);
+    command.args([
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        ours,
+        theirs,
+    ]);
+    let out = output_within(command, LIMIT)
+        .map_err(|error| format!("Could not run git merge-tree: {error}"))?
+        .ok_or_else(|| format!("git merge-tree timed out after {}.", seconds(LIMIT)))?;
+    if !out.complete {
+        return Err("git merge-tree output was truncated or not valid UTF-8.".into());
+    }
+    let stderr = out.stderr.trim();
+    if !out.success && !stderr.is_empty() {
+        return Err(stderr.to_string());
+    }
+    let mut fields = out.stdout.split('\0');
+    let first = fields.next().unwrap_or_default();
+    if !matches!(first.len(), 40 | 64) || !first.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("git merge-tree failed without a tree object.".into());
+    }
+    if out.success {
+        checkout::check_incoming(dir, ours, first)?;
+        return Ok(Vec::new());
+    }
+    let paths: Vec<String> = fields.filter(|path| !path.is_empty()).map(String::from).collect();
+    if paths.is_empty() {
+        return Err("git merge-tree reported a conflict without listing paths.".into());
+    }
+    Ok(paths)
 }
 
 /// The subjects of up to `limit` commits `range` names (`HEAD`, `origin/main..HEAD`), newest first. Empty when it

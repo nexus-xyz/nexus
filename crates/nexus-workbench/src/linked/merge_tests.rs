@@ -213,3 +213,255 @@ fn siblings_share_the_parent_the_group_and_the_task_and_are_not_archived() {
     // No task known (its first message isn't logged yet): no sibling is sure, so none.
     assert!(siblings(&threads, &kept, |_| None).is_empty());
 }
+
+#[test]
+fn merge_tree_conflicts_reports_clean_conflicts_spaces_and_errors() {
+    let repos = Repos::new("merge-tree");
+    let base = run(&repos.parent(), &["rev-parse", "HEAD"]);
+    assert_eq!(git::merge_tree_conflicts(&repos.parent(), &base, &base), Ok(vec![]));
+
+    commit(&repos.child(), "b.rs", "new\n", "add b");
+    let child_tip = run(&repos.child(), &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git::merge_tree_conflicts(&repos.parent(), &base, &child_tip),
+        Ok(vec![])
+    );
+
+    commit(&repos.child(), "a.rs", "one\nTWO\nthree\n", "child a");
+    commit(&repos.child(), "with space.txt", "theirs\n", "child space");
+    commit(&repos.parent(), "a.rs", "one\n2\nthree\n", "parent a");
+    commit(&repos.parent(), "with space.txt", "ours\n", "parent space");
+    let parent_tip = run(&repos.parent(), &["rev-parse", "HEAD"]);
+    let child_tip = run(&repos.child(), &["rev-parse", "HEAD"]);
+    let mut paths =
+        git::merge_tree_conflicts(&repos.parent(), &parent_tip, &child_tip).unwrap_or_else(|e| panic!("{e}"));
+    paths.sort();
+    assert_eq!(paths, vec!["a.rs".to_string(), "with space.txt".to_string()]);
+    assert!(!merging(&repos.parent()));
+    assert_eq!(run(&repos.parent(), &["status", "--porcelain"]), "");
+
+    assert!(git::merge_tree_conflicts(&repos.parent(), "-x", &child_tip).is_err());
+    assert!(git::merge_tree_conflicts(&repos.parent(), &parent_tip, "refs/heads/missing").is_err());
+
+    run(&repos.parent(), &["checkout", "-q", "--orphan", "orphan-branch"]);
+    run(&repos.parent(), &["rm", "-rfq", "."]);
+    commit(&repos.parent(), "orphan.txt", "alone\n", "orphan");
+    let orphan_tip = run(&repos.parent(), &["rev-parse", "HEAD"]);
+    assert!(git::merge_tree_conflicts(&repos.parent(), &orphan_tip, &child_tip).is_err());
+}
+
+#[test]
+fn active_compare_keeps_replays_keep_undo_and_mismatched_undo() {
+    use crate::event::{CompareKept, CompareUndone, NoticeKind};
+
+    let kept_a = CompareKept {
+        child: "a".into(),
+        branch: "nexus/a".into(),
+        into: "main".into(),
+        group: Some("g1".into()),
+        before_head: "h0".into(),
+        merge_commit: Some("m1".into()),
+        discarded: vec!["b".into()],
+    };
+    let kept_uptodate = CompareKept {
+        child: "c".into(),
+        branch: "nexus/c".into(),
+        into: "main".into(),
+        group: Some("g2".into()),
+        before_head: "h0".into(),
+        merge_commit: None,
+        discarded: vec![],
+    };
+    let wrong_undo = CompareUndone {
+        child: "a".into(),
+        group: Some("g1".into()),
+        before_head: "h0".into(),
+        merge_commit: Some("m_other".into()),
+    };
+    let right_undo = CompareUndone {
+        merge_commit: Some("m1".into()),
+        ..wrong_undo.clone()
+    };
+    let kept_b = CompareKept {
+        child: "b".into(),
+        branch: "nexus/b".into(),
+        into: "main".into(),
+        group: Some("g1".into()),
+        before_head: "h0".into(),
+        merge_commit: Some("m2".into()),
+        discarded: vec!["a".into()],
+    };
+
+    let active = active_compare_keeps([
+        NoticeKind::Moved,
+        NoticeKind::CompareKept(kept_a),
+        NoticeKind::CompareKept(kept_uptodate.clone()),
+        NoticeKind::CompareUndone(wrong_undo),
+        NoticeKind::CompareUndone(right_undo),
+        NoticeKind::CompareKept(kept_b.clone()),
+    ]);
+    assert_eq!(active, vec![kept_uptodate, kept_b]);
+}
+
+#[tokio::test]
+async fn reverting_hold_blocks_preview_and_checked_keep_and_feature_is_advertised() {
+    use std::sync::Arc;
+
+    use futures::future::BoxFuture;
+
+    use crate::event::Usage;
+    use crate::store::{Store, ThreadRecord};
+    use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Reverting};
+
+    struct Quiet;
+    impl Host for Quiet {
+        fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+            Box::pin(async { Err("no launches".into()) })
+        }
+        fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
+            Box::pin(async { true })
+        }
+        fn price(&self, _: &str, _: &Usage) -> Option<f64> {
+            None
+        }
+        fn emit(&self, _: Emit) {}
+    }
+
+    let repos = Repos::new("revert-hold");
+    let config = Config {
+        scope: "gw|org".into(),
+        shell: crate::process::Shell::sh(),
+        ..Config::default()
+    };
+    let wb = Workbench::new(Store::in_memory().expect("store"), Arc::new(Quiet), config).expect("workbench");
+    assert!(wb.features().iter().any(|f| f == CHECKED_KEEP_FEATURE));
+    let project = wb.add_project(&repos.parent()).expect("project");
+
+    let make = |id: &str, parent: Option<&str>, worktree: serde_json::Value| ThreadRecord {
+        summary: serde_json::from_value(serde_json::json!({
+            "id": id, "projectId": project.id, "title": id, "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
+            "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false,
+            "parentThreadId": parent, "worktree": worktree,
+        }))
+        .expect("summary"),
+        native_id: id.into(),
+        native_started: false,
+        scope: "gw|org".into(),
+        fork_from: None,
+        seed: None,
+        automatic_title: false,
+        delivered_seq: 0,
+        halt: None,
+    };
+    wb.store()
+        .insert_thread(&make("t_lead", None, serde_json::Value::Null))
+        .expect("lead");
+    wb.store()
+        .insert_thread(&make(
+            "t_child",
+            Some("t_lead"),
+            serde_json::json!({ "path": repos.child(), "branch": BRANCH, "base": "main", "removed": false }),
+        ))
+        .expect("child");
+
+    let head = run(&repos.parent(), &["rev-parse", "HEAD"]);
+    let args = KeepCheckedArgs {
+        expected_parent_branch: run(&repos.parent(), &["branch", "--show-current"]),
+        expected_child_snapshot: None,
+        expected_parent_head: head.clone(),
+        expected_child_head: head,
+        commit_uncommitted: false,
+    };
+
+    let hold_parent = Reverting::hold(&wb, "t_lead").expect("hold parent");
+    assert_eq!(
+        wb.preview_subsession_merge("t_child").await.expect("preview").status,
+        MergePreviewStatus::ParentBusy
+    );
+    assert!(wb.keep_subsession_checked("t_child", args.clone()).await.is_err());
+    drop(hold_parent);
+
+    let hold_child = Reverting::hold(&wb, "t_child").expect("hold child");
+    assert_eq!(
+        wb.preview_subsession_merge("t_child").await.expect("preview").status,
+        MergePreviewStatus::ChildBusy
+    );
+    assert!(wb.keep_subsession_checked("t_child", args).await.is_err());
+    drop(hold_child);
+
+    assert_eq!(
+        wb.preview_subsession_merge("t_child").await.expect("preview").status,
+        MergePreviewStatus::UpToDate
+    );
+    wb.shutdown().await;
+}
+
+#[test]
+fn ignored_file_and_directory_collisions_preserve_private_data() {
+    for (incoming, existing) in [("f", "f"), ("f", "f/local"), ("f/code", "f")] {
+        let repos = Repos::new("ignored");
+        let parent = repos.parent();
+        let child = repos.child();
+        write(&parent, ".git/info/exclude", "/f\n");
+        std::fs::create_dir_all(child.join(incoming).parent().expect("directory")).expect("child directory");
+        write(&child, incoming, "from attempt");
+        run(&child, &["add", "-f", incoming]);
+        run(&child, &["commit", "-qm", "add file"]);
+        std::fs::create_dir_all(parent.join(existing).parent().expect("directory")).expect("parent directory");
+        write(&parent, existing, "private");
+        let head = run(&parent, &["rev-parse", "HEAD"]);
+        let refused = merge_into(&repos.target()).expect_err("ignored collision");
+        assert!(refused.contains("untracked file"), "{refused}");
+        assert_eq!(run(&parent, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            std::fs::read_to_string(parent.join(existing)).expect("local"),
+            "private"
+        );
+    }
+}
+
+#[test]
+fn tracked_count_refreshes_metadata_without_writing_the_index() {
+    let repos = Repos::new("touch");
+    let dir = repos.parent();
+    let index = std::fs::read(dir.join(".git/index")).expect("index");
+    std::fs::File::open(dir.join("a.rs"))
+        .expect("tracked")
+        .set_modified(std::time::UNIX_EPOCH)
+        .expect("touch");
+    assert_eq!(git::tracked_changed_count(&dir), Ok(0));
+    assert_eq!(std::fs::read(dir.join(".git/index")).expect("index"), index);
+}
+
+#[test]
+fn undo_locks_the_index_head_and_branch_through_checkout() {
+    let repos = Repos::new("undo-races");
+    let dir = repos.parent();
+    let base = run(&dir, &["rev-parse", "HEAD"]);
+    commit(&dir, "b.rs", "from merge", "change");
+    let tip = run(&dir, &["rev-parse", "HEAD"]);
+    run(&dir, &["branch", "other"]);
+    write(&dir, "local", "local");
+    git::checkout::undo(&dir, "main", &tip, &base, || {
+        for args in [
+            vec!["switch", "other"],
+            vec!["add", "local"],
+            vec!["commit", "--allow-empty", "-m", "late"],
+            vec!["update-ref", "refs/heads/main", &base, &tip],
+        ] {
+            assert!(git::git(&dir, &args).is_err(), "unexpectedly ran {args:?}");
+        }
+        Ok(())
+    })
+    .expect("protected checkout");
+    assert_eq!(run(&dir, &["rev-parse", "HEAD"]), base);
+    assert_eq!(run(&dir, &["rev-parse", "other"]), tip);
+    assert_eq!(run(&dir, &["status", "--porcelain"]), "?? local");
+    assert!(git::checkout::undo(&dir, "main", &tip, &base, || Ok(())).is_err());
+    run(&dir, &["switch", "other"]);
+    assert!(git::checkout::undo(&dir, "main", &base, &tip, || Ok(())).is_err());
+    run(&dir, &["add", "local"]);
+    assert!(git::checkout::undo(&dir, "other", &tip, &base, || Ok(())).is_err());
+    assert_eq!(run(&dir, &["show", ":local"]), "local");
+}

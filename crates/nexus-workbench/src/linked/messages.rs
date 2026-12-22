@@ -217,6 +217,11 @@ impl Workbench {
     /// A send's checks on a caller and a peer that [`Workbench::other_session`] admitted: Plan only, a halt, a
     /// permission level above the caller's, and a target the person stopped.
     fn peer_reach(&self, caller: &ThreadRecord, target: &ThreadRecord) -> Result<(), OrchError> {
+        if super::compare::is_person_compare(&caller.summary)
+            && caller.summary.parent_thread_id.as_deref() == Some(&target.summary.id)
+        {
+            return refuse(OrchCode::BadInput, "A comparison attempt cannot message its parent.");
+        }
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(caller)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
