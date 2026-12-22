@@ -135,6 +135,19 @@ Object.assign(cases, {
     t.check((await app.until((x) => x.messages.length === 12 && x.alert === "", 45_000)).messages.length === 12, "opens by itself once the server can");
   } },
 
+  "the socket is at another address": { seconds: 90, async run(t) {
+    // As on nexus.inc, whose host carries no WebSocket. A browser hides what another address answers to a plain request.
+    t.gateway.boot.core = `${t.gateway.origin.replace("http://127.0.0.1", "ws://localhost")}/v1/core`;
+    t.gateway.core.on = false;
+    const app = await t.open("/acme/sessions/cs_1", { ready: false });
+    await app.drawn();
+    const text = await app.until((x) => x.alert !== "", 15_000);
+    t.check(/can't open Nexus on the web yet/.test(text.alert), `says that this server can't, got "${text.alert}"`);
+    t.gateway.core.on = true;
+    const back = await app.until((x) => x.messages.length === 12 && x.alert === "", 45_000);
+    t.check(back.messages.length === 12, "opens once the server can");
+  } },
+
   "stall: an answer that stops without an end": { seconds: 90, async run(t) {
     t.gateway.stream.end = "stall";
     const app = await t.open("/acme/sessions/cs_1");

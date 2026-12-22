@@ -420,7 +420,7 @@ impl NexusWeb {
         let client = nexus_desktop_protocol::connect(config, &socket, cx);
         self.cloud
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
-        self.look_for_protocol(client, socket, cx);
+        self.look_for_protocol(client, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
@@ -434,7 +434,7 @@ impl NexusWeb {
 
     /// Until the first connection: when a try fails, finds out whether this Gateway has the core protocol at all.
     #[cfg(target_family = "wasm")]
-    fn look_for_protocol(&self, client: nexus_protocol_client::Client, socket: String, cx: &mut Context<Self>) {
+    fn look_for_protocol(&self, client: nexus_protocol_client::Client, cx: &mut Context<Self>) {
         use futures::StreamExt as _;
         use nexus_protocol_client::Status;
         let cloud = self.cloud.downgrade();
@@ -445,7 +445,7 @@ impl NexusWeb {
             while let Some(status) = changes.next().await {
                 match status {
                     Status::Up | Status::Closed => return,
-                    Status::Waiting { .. } if gateway::lacks_protocol(&socket).await => {
+                    Status::Waiting { .. } if gateway::lacks_protocol().await => {
                         cloud.update(cx, |cloud, cx| cloud.unsupported(cx)).ok();
                     }
                     _ => {}

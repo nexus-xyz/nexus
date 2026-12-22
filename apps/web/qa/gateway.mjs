@@ -41,6 +41,8 @@ export class Gateway {
     this.session = { status: 200, body: null, delayMs: 0 };
     this.token = 1;
     this.made = 0;
+    /** What nexus.inc's page tells the app: where its session and sign-out are. */
+    this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
     this.titles = ["Release plan", "Wasm size", "Trip to Lisbon", "Hiring loop"];
@@ -129,7 +131,7 @@ export class Gateway {
     const type = TYPES[path.extname(file)] ?? "application/octet-stream";
     if (page) {
       // The two tags nexus.inc's page adds: its base path, and where its session and sign-out are.
-      const boot = JSON.stringify({ v: 1, session: "/app/api/session", signOut: "/app/sign-out" });
+      const boot = JSON.stringify(this.boot);
       const html = fs.readFileSync(file, "utf8").replace("<title>", `<meta name="nexus-base" content=""><script type="application/json" id="nexus-boot">${boot}</script><title>`);
       res.writeHead(200, { "content-type": type, "cache-control": "no-cache" });
       return res.end(html);
