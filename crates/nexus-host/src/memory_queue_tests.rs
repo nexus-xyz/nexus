@@ -308,6 +308,36 @@ fn a_write_is_checked_against_the_copy_without_replaying_the_queue_over_it() {
     assert_eq!(shown(&kept), ["From the app", "New"]);
 }
 
+/// A copy from the app cut off at its start, while the queue reads, leaves the copy as it was: the next `recall` does
+/// not put the waiting changes on top of a copy that already shows them (#2341). Here that would apply the edit to
+/// "B" again and skip the later edit back.
+#[test]
+fn a_copy_from_the_app_cut_off_at_its_start_shows_no_older_note_text() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let kept = queue_on(
+        tmp.path(),
+        Box::new(ChangeQueue::new(tmp.path().join("memory-queue.json"))),
+        Arc::new(fakes::StopAfterMark(armed.clone())),
+    );
+    let (copy, note) = fresh(tmp.path());
+    kept.install(copy.clone()).expect("installed");
+    let write = |name: &str, arguments: Value| kept.answer("t1", &message(name, arguments), false).expect("kept");
+    write("edit", json!({"id": note, "text": "B"}));
+    let mut changed = copy;
+    changed.notes[0].text = "C".into();
+    kept.install(changed.clone()).expect("installed");
+    write("edit", json!({"id": note, "text": "From the app"}));
+    assert_eq!(shown(&kept), ["From the app"]);
+
+    set(&armed, true);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kept.install(changed)));
+    let restarted = queue(tmp.path());
+    let all = recalled(&restarted);
+    assert!(all.contains("From the app"), "{all}");
+    assert_eq!(shown(&restarted), ["From the app"]);
+}
+
 /// The host stopped after a push: a retry of that change after the restart is told it was kept, and the copy shows it.
 #[test]
 fn a_retry_after_a_crash_shows_its_change_before_it_is_told_kept() {

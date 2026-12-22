@@ -35,6 +35,42 @@ impl Changes for Flaky {
     }
 }
 
+/// The machine's own files, but once `armed`, the host stops (a panic, as a crash) right after its stale mark is
+/// renamed into place.
+pub(crate) struct StopAfterMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Disk for StopAfterMark {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        super::ports::Files.read(path)
+    }
+
+    fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        super::ports::Files.create(path, bytes)
+    }
+
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.sync(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        super::ports::Files.rename(from, to)?;
+        let mark = to.extension().is_some_and(|extension| extension == "stale");
+        assert!(
+            !(mark && self.0.load(std::sync::atomic::Ordering::SeqCst)),
+            "the host stopped after its stale mark"
+        );
+        Ok(())
+    }
+
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        super::ports::Files.sync_folder(folder)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.remove(path)
+    }
+}
+
 /// A queue whose push renames the new queue into place, then fails, as a failed folder sync does.
 pub(crate) struct SyncFails(pub(crate) ChangeQueue);
 

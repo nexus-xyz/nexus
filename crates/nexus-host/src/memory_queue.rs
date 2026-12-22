@@ -355,14 +355,10 @@ impl MemoryQueue {
     /// waiting changes show again at the next `recall` ([`Self::repair`]).
     pub(crate) fn install(&self, notes: CloudNotes) -> std::io::Result<()> {
         let _held = self.hold();
-        // On disk before the copy changes. A withdrawal is repaired from no notes at all, never from what the machine
-        // showed before; any other copy from what it shows once this install is done.
-        let mark = if notes.notes.is_empty() {
-            Stale::Withdrawn
-        } else {
-            Stale::All
-        };
-        if let Err(error) = self.mark(&mark) {
+        // A withdrawal is marked before the copy changes: it is repaired from no notes at all, never from what the
+        // machine showed before.
+        let withdrawal = notes.notes.is_empty();
+        if withdrawal && let Err(error) = self.mark(&Stale::Withdrawn) {
             eprintln!("nexus-host: the notes' copy has no stale mark: {error}");
         }
         match self.queue.changes() {
@@ -373,7 +369,13 @@ impl MemoryQueue {
             }
             Err(error) => {
                 eprintln!("nexus-host: could not read the note changes that wait for the app: {error}");
-                self.copy.install_copy(&notes)
+                self.copy.install_copy(&notes)?;
+                // Marked only once the copy is the app's alone: a repair puts the waiting changes on top of it, never
+                // on top of a copy that already shows them (#2341).
+                if !withdrawal && let Err(error) = self.mark(&Stale::All) {
+                    eprintln!("nexus-host: the notes' copy has no stale mark: {error}");
+                }
+                Ok(())
             }
         }
     }
