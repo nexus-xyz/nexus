@@ -302,6 +302,7 @@ mod project_clone_here_folder;
 mod project_clone_here_setup;
 #[cfg(test)]
 mod project_clone_here_tests;
+mod project_clone_server;
 mod project_delete;
 mod project_files;
 use nexus_desktop_sidebar::project_list;

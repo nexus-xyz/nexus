@@ -16,6 +16,14 @@ const SCOPE: &str = "gw|acme";
 struct SignedIn(Mutex<Option<Client>>);
 
 impl Host for SignedIn {
+    fn session_choice_identity(&self) -> Option<String> {
+        let client = self.0.lock().expect("client").clone()?;
+        client
+            .options()
+            .api_key
+            .as_deref()
+            .map(crate::session_choice::sign_in_identity)
+    }
     fn bots_gateway(&self) -> Option<Client> {
         self.0.lock().expect("client").clone()
     }
@@ -34,9 +42,20 @@ impl Host for SignedIn {
     }
 }
 
+fn client(url: &str, token: &str) -> Client {
+    Client::new(ClientOptions {
+        api_key: Some(token.into()),
+        ..ClientOptions::new(url)
+    })
+}
+
 struct Fixture {
     root: std::path::PathBuf,
     wb: Workbench,
+    host: Arc<SignedIn>,
+    url: String,
+    /// Whose the sign-in is, as Gateway answers.
+    person: Arc<Mutex<&'static str>>,
     asked: Arc<Mutex<Vec<String>>>,
     offline: Arc<AtomicBool>,
     server: tokio::task::JoinHandle<()>,
@@ -54,26 +73,24 @@ impl Fixture {
     async fn new(person: &'static str, answer: fn(&str) -> (u16, Value)) -> Fixture {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let offline = Arc::new(AtomicBool::new(false));
-        let (seen, down) = (asked.clone(), offline.clone());
+        let person = Arc::new(Mutex::new(person));
+        let (seen, down, who) = (asked.clone(), offline.clone(), person.clone());
         let (url, server) = crate::agent_launch::test_gateway::fake_gateway(move |path: &str, _: &str| {
             seen.lock().expect("asked").push(path.to_string());
             if down.load(SeqCst) {
                 return None;
             }
             Some(match path {
-                "/v1/auth/whoami" => (200, json!({"kind": "person", "userId": person})),
+                "/v1/auth/whoami" => (200, json!({"kind": "person", "userId": *who.lock().expect("person")})),
                 path => answer(path),
             })
         })
         .await;
-        let client = Client::new(ClientOptions {
-            api_key: Some("nxs_token".into()),
-            ..ClientOptions::new(&url)
-        });
+        let host = Arc::new(SignedIn(Mutex::new(Some(client(&url, "nxs_token")))));
         let root = std::env::temp_dir().join(format!("nexus-deleted-copies-{}", uuid::Uuid::new_v4()));
         let wb = Workbench::new(
             Store::open(&root.join("test.sqlite3")).expect("store"),
-            Arc::new(SignedIn(Mutex::new(Some(client)))),
+            host.clone(),
             Config {
                 scope: SCOPE.into(),
                 shell: crate::process::Shell::sh(),
@@ -84,10 +101,24 @@ impl Fixture {
         Fixture {
             root,
             wb,
+            host,
+            url,
+            person,
             asked,
             offline,
             server,
         }
+    }
+
+    /// Signs in anew: `person`, with a new token.
+    fn sign_in(&self, person: &'static str, token: &str) {
+        *self.person.lock().expect("person") = person;
+        *self.host.0.lock().expect("client") = Some(client(&self.url, token));
+    }
+
+    /// Whether another session of the signed-in person may reach the stopped session `id`.
+    fn reaches(&self, id: &str) -> bool {
+        self.wb.peer_owned(id).expect("reads")
     }
 
     /// Writes to the store as the version that synced sessions did.
@@ -246,4 +277,90 @@ async fn a_gateway_that_does_not_take_the_deletion_yet_keeps_it_waiting() {
     assert_eq!(f.wb.delete_copies_once().await, Left::Waiting);
     assert_eq!(f.deletions().len(), 2, "one refusal does not hold back the others");
     assert_eq!(f.waiting(), 1);
+}
+
+/// A computer Ada used: `synced` is a session an earlier version stored in Gateway for her, `ran` one whose last run
+/// was under her sign-in, and `unknown` one with neither.
+async fn adas_computer() -> Fixture {
+    let f = Fixture::new("ada", deleted).await;
+    for id in ["synced", "ran", "unknown"] {
+        f.thread(id);
+    }
+    f.old_build(
+        "insert into session_sync_threads(thread_id,scope,owner,sync_id) values('synced','gw|acme','ada','sync-s');",
+    );
+    let first = crate::session_choice::sign_in_identity("nxs_token");
+    f.wb.store().set_owner_identity("ran", &first).expect("ran");
+    f.wb.delete_copies_once().await;
+    f
+}
+
+#[tokio::test]
+async fn a_stopped_session_stays_reachable_after_the_same_person_signs_in_again() {
+    let f = adas_computer().await;
+    assert!(f.reaches("synced") && f.reaches("ran"));
+    f.sign_in("ada", "nxs_second");
+    assert!(
+        !f.reaches("synced") && !f.reaches("ran"),
+        "not before Gateway said whose it is"
+    );
+    let wb = f.wb.clone();
+    let runs = nexus_task::spawn(async move { wb.delete_copies_until_shutdown().await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !f.reaches("synced") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the pass learns the new sign-in at start");
+    assert!(f.reaches("ran"));
+    assert!(!f.reaches("unknown"), "a session with no person stays unreachable");
+
+    // Again while the app runs: the host says so (`refresh_scope_context`), and it does not wait for the next check.
+    f.sign_in("ada", "nxs_third");
+    f.wb.refresh_scope_context();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !f.reaches("ran") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the pass learns a sign-in while it runs");
+    f.wb.shutdown().await;
+    runs.await.expect("ends with the workbench");
+}
+
+#[tokio::test]
+async fn a_stopped_session_is_never_reachable_by_another_person() {
+    let f = adas_computer().await;
+    f.sign_in("bob", "nxs_bob");
+    assert!(!f.reaches("synced") && !f.reaches("ran"));
+    assert_eq!(f.wb.delete_copies_once().await, Left::Nothing);
+    assert!(!f.reaches("synced") && !f.reaches("ran"), "known, and not hers");
+
+    // Bob's run on a session Ada once synced: it is the last run's person who counts, even while unknown.
+    f.wb.store()
+        .set_owner_identity("synced", &crate::session_choice::sign_in_identity("nxs_bob"))
+        .expect("ran");
+    assert!(f.reaches("synced"));
+    f.sign_in("ada", "nxs_second");
+    f.wb.delete_copies_once().await;
+    assert!(!f.reaches("synced") && f.reaches("ran"));
+    f.wb.store().set_owner_identity("synced", "never-asked").expect("ran");
+    assert!(!f.reaches("synced"), "an unknown person is not a match");
+}
+
+#[tokio::test]
+async fn a_credential_that_is_no_persons_matches_no_one_and_is_asked_once() {
+    let f = adas_computer().await;
+    // Gateway names no user for a machine's token.
+    f.sign_in("", "nxs_machine");
+    f.wb.store().set_owner_identity("ran", "machine-before").expect("ran");
+    f.wb.store().set_sign_in_person("machine-before", None).expect("kept");
+    f.asked.lock().expect("asked").clear();
+    for _ in 0..2 {
+        assert_eq!(f.wb.delete_copies_once().await, Left::Nothing);
+    }
+    assert_eq!(f.asked.lock().expect("asked").len(), 1);
+    assert!(!f.reaches("synced") && !f.reaches("ran"), "two unknowns are no match");
 }
