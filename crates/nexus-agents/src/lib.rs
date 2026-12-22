@@ -119,8 +119,6 @@ impl Agent {
             (Self::Grok, Some(Platform::Windows)) => "irm https://x.ai/cli/install.ps1 | iex",
             // https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli
             (Self::Copilot, Some(Platform::Windows)) => "winget install GitHub.Copilot",
-            // The catalog has the Unix installers for Vibe and Muse.
-            (Self::Vibe | Self::Muse, Some(Platform::Windows)) => self.command(),
             // Windows runs a command in `cmd.exe` (`/C`), where `|` pipes to a program, not to PowerShell: each
             // command below starts `powershell` itself and escapes the pipe (`^|`) for `cmd.exe`.
             // Claude Code, "Install on native Windows", "Windows PowerShell": https://code.claude.com/docs/en/setup

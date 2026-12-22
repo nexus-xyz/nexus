@@ -16,7 +16,7 @@ static VIBE: AgentEntry = AgentEntry {
         id: "vibe",
         executable: "vibe",
         name: "Mistral Vibe",
-        vendor: "Mistral",
+        vendor: "Mistral AI",
         plan: "Mistral Vibe",
     },
     // The installer provides both `vibe` and `vibe-acp`.
