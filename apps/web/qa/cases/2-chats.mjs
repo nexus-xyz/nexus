@@ -110,7 +110,8 @@ export default {
     const row = { x: 455, y: 695, width: 300, height: 22 };
     const app = await t.open("/acme/sessions/cs_1");
     t.check((await app.lines(row)).length === 0, "nothing waits at first");
-    Object.assign(t.gateway.stream, { words: Array(400).fill("word"), gapMs: 100 });
+    // The answer outlasts a reload on a slow computer. Once it ends, the waiting message goes, as it should.
+    Object.assign(t.gateway.stream, { words: Array(4000).fill("word"), gapMs: 100 });
     await app.send("first"); await app.until((x) => x.messages.length === 14);
     await app.page.keyboard.type("second"); await app.page.keyboard.press("Enter");
     await app.wait(500); await t.shot("before");
