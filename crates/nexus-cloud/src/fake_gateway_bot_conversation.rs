@@ -104,7 +104,8 @@ fn list(shared: &Shared) -> Value {
     entries.extend(conversations.workers.iter().map(|(bot, machine)| {
         json!({ "kind": "worker", "botId": bot, "workerSessionId": "cs_worker", "machineId": machine, "accountId": "c_0" })
     }));
-    json!({ "signIns": entries, "legacyWaiting": conversations.legacy_waiting })
+    // Gateway's key for the list is `entries` (its `SignIns`); the client reads that name only.
+    json!({ "entries": entries, "legacyWaiting": conversations.legacy_waiting })
 }
 
 async fn reserve(shared: &Shared, bot: &str, body: &Value) -> (u16, Value) {

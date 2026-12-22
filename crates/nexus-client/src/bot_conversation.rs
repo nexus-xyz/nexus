@@ -135,7 +135,8 @@ pub struct SignInEntry {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SignIns {
-    #[serde(deserialize_with = "objects")]
+    /// Gateway's `entries`.
+    #[serde(rename = "entries", deserialize_with = "objects")]
     pub sign_ins: Vec<SignInEntry>,
     /// This sign-in has runs from before the conversation that wait for its plan: only then does the app claim them.
     pub legacy_waiting: bool,
