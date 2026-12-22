@@ -35,8 +35,10 @@ const SKIPPED: &[(&str, &str)] = &[
     ("token-expiry", "the host's token does not end"),
 ];
 
-/// The folders of scenarios for operations this host does not offer.
-const NOT_OFFERED: &[&str] = &["computer", "start", "terminals", "tools", "workspace"];
+/// The folders of scenarios this host does not play. It offers no operation of theirs, except of `start`: those
+/// scenarios name agents, models and places of their own, and this host answers what the computer has
+/// (`start_resolver`'s shared cases cover its rules).
+const NOT_PLAYED: &[&str] = &["computer", "start", "terminals", "tools", "workspace"];
 
 const SCOPE: &str = "gw|org_1";
 
@@ -279,7 +281,7 @@ pub(super) fn on_a_still_clock(test: impl Future<Output = ()>) {
 /// Every scenario, with the folder it is in: a file at the top has none.
 fn scenarios() -> Vec<(String, Scenario)> {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-protocol/conformance");
-    let in_a_folder: BTreeMap<String, String> = NOT_OFFERED
+    let in_a_folder: BTreeMap<String, String> = NOT_PLAYED
         .iter()
         .flat_map(|name| {
             let scenarios = nexus_protocol::conformance::load_dir(&folder.join(name)).expect("the scenarios");
@@ -299,7 +301,7 @@ fn the_host_plays_every_scenario_it_offers() {
     let mut failures = Vec::new();
     let mut played = 0;
     for (folder, scenario) in scenarios() {
-        if NOT_OFFERED.contains(&folder.as_str()) {
+        if NOT_PLAYED.contains(&folder.as_str()) {
             continue;
         }
         if let Some(at) = skipped.iter().position(|name| *name == scenario.name) {
