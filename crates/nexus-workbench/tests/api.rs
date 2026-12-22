@@ -238,7 +238,7 @@ impl Machine for SlowDiscovery {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
                 #[cfg(feature = "copilot")]
-                SessionAgent::Copilot => panic!("unavailable agent reached model discovery"),
+                SessionAgent::Copilot => Some(one_model("copilot-model")),
                 #[cfg(feature = "vibe")]
                 SessionAgent::Vibe => panic!("unavailable agent reached model discovery"),
                 #[cfg(feature = "muse")]
@@ -294,9 +294,14 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
         Some(vec!["gemini-9-pro".to_string()])
     );
     assert_eq!(models_of(&all, SessionAgent::Codex), Some(vec!["gpt-9".to_string()]));
+    #[cfg(feature = "copilot")]
+    assert_eq!(
+        models_of(&all, SessionAgent::Copilot),
+        Some(vec!["copilot-model".to_string()])
+    );
     for agent in SessionAgent::ALL
         .into_iter()
-        .filter(|agent| matches!(agent.as_str(), "copilot" | "vibe" | "muse"))
+        .filter(|agent| matches!(agent.as_str(), "vibe" | "muse"))
     {
         let row = all
             .iter()
