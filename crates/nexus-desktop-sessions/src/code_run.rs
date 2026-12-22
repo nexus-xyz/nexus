@@ -1797,11 +1797,12 @@ impl CodeRunner {
         decision: Decision,
         message: Option<String>,
         suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
     ) -> Answer<Value> {
         let sessions = self.local_sessions();
         self.ask(move |_| async move {
             sessions
-                .approve(thread, request, decision, message, suggestion, None)
+                .approve(thread, request, decision, message, suggestion, answers)
                 .await?;
             Ok(Value::Null)
         })

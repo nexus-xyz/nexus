@@ -46,17 +46,27 @@ impl PermissionQueue {
             .find(|block| tool_request(block) == self.open.as_deref())
     }
 
-    /// Questions and plans retain their existing dock priority over tool decisions.
+    /// Questions and plans retain their existing dock priority over tool decisions. One whose answer landed, or that the
+    /// agent no longer waits on, gives way while its log catches up.
     pub fn current<'a>(&self, blocks: &'a [Block]) -> Option<&'a Block> {
-        match nexus_desktop_sessions::code::pending_approval(blocks) {
+        match self.waiting(blocks) {
             Some(block @ Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL => Some(block),
             _ => self.selected(blocks),
         }
     }
 
+    /// The request the agent waits on, if any: the latest unanswered one, past those settled here
+    /// ([`code::pending_approval`](nexus_desktop_sessions::code::pending_approval) without them).
+    pub fn waiting<'a>(&self, blocks: &'a [Block]) -> Option<&'a Block> {
+        blocks
+            .iter()
+            .rev()
+            .find(|block| open_request(block).is_some_and(|id| !self.settled.contains(id)))
+    }
+
     pub fn follow(&mut self, blocks: &[Block]) {
         let before = self.open.clone();
-        let ids: HashSet<_> = blocks.iter().filter_map(tool_request).map(str::to_owned).collect();
+        let ids: HashSet<_> = blocks.iter().filter_map(open_request).map(str::to_owned).collect();
         self.busy.retain(|id| ids.contains(id));
         self.settled.retain(|id| ids.contains(id));
         self.errors.retain(|id, _| ids.contains(id));
@@ -95,9 +105,9 @@ impl PermissionQueue {
         }
     }
 
-    /// Start answering `id`: false when it is not pending or already on its way.
+    /// Start answering `id`, a tool request, question or plan: false when it is not pending or already on its way.
     pub fn begin(&mut self, blocks: &[Block], id: &str) -> bool {
-        if !self.pending(blocks).iter().any(|block| tool_request(block) == Some(id)) {
+        if self.settled.contains(id) || !blocks.iter().any(|block| open_request(block) == Some(id)) {
             return false;
         }
         if !self.busy.insert(id.to_string()) {
@@ -107,17 +117,18 @@ impl PermissionQueue {
         true
     }
 
-    /// The answer to `id` landed (or failed, with why).
+    /// The answer to `id` landed (or failed, with why). A refusal because the agent no longer waits on it settles it
+    /// too: no answer can reach it, and the event that ended it may still be on its way, or lost.
     pub fn finish(&mut self, id: String, result: Result<(), String>) {
         self.keep_focus = true;
         self.busy.remove(&id);
         match result {
-            Ok(()) => {
+            Err(error) if !nexus_workbench::request_gone(&error) => {
+                self.errors.insert(id, error);
+            }
+            _ => {
                 self.settled.insert(id);
                 self.noting = false;
-            }
-            Err(error) => {
-                self.errors.insert(id, error);
             }
         }
     }
@@ -130,6 +141,18 @@ impl PermissionQueue {
     /// Why the last answer to `id` failed.
     pub fn error(&self, id: &str) -> Option<&String> {
         self.errors.get(id)
+    }
+}
+
+/// Any request the agent waits on, a question or plan included: its id.
+fn open_request(block: &Block) -> Option<&str> {
+    match block {
+        Block::Approval {
+            request_id,
+            answer: None,
+            ..
+        } => Some(request_id),
+        _ => None,
     }
 }
 
@@ -204,6 +227,34 @@ mod tests {
         queue.open = None;
         queue.follow(&blocks);
         assert!(queue.selected(&blocks).is_none(), "a collapsed request stays collapsed");
+    }
+
+    // The agent moved on but the event that ended its question never reached this computer: Skip was refused with
+    // "already answered", and the card stayed over the composer for good.
+    #[test]
+    fn a_question_the_agent_no_longer_waits_on_gives_way_when_its_answer_is_refused() {
+        let mut question = request("question", "");
+        if let Block::Approval { tool, .. } = &mut question {
+            *tool = QUESTION_TOOL.into();
+        }
+        let blocks = vec![request("command", "echo hello"), question];
+        let mut queue = PermissionQueue::default();
+        queue.follow(&blocks);
+        assert!(queue.begin(&blocks, "question"));
+        queue.finish("question".into(), Err("The server refused: offline".into()));
+        assert!(
+            queue.error("question").is_some(),
+            "another failure keeps the card, with why"
+        );
+        assert!(queue.begin(&blocks, "question"));
+        queue.finish(
+            "question".into(),
+            Err(format!("The server refused: {}", nexus_workbench::REQUEST_GONE)),
+        );
+        queue.follow(&blocks);
+        assert!(!queue.begin(&blocks, "question"));
+        assert!(matches!(queue.waiting(&blocks), Some(Block::Approval { request_id, .. }) if request_id == "command"));
+        assert!(matches!(queue.current(&blocks), Some(Block::Approval { request_id, .. }) if request_id == "command"));
     }
 
     #[test]
