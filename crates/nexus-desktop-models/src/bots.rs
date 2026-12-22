@@ -57,6 +57,8 @@ pub mod compose;
 mod queue;
 #[path = "bots_runs.rs"]
 pub mod runs;
+#[path = "bots_turns.rs"]
+pub mod turns;
 pub use chat::Chat;
 
 #[path = "bots_connector_reads.rs"]
@@ -184,6 +186,8 @@ enum Call {
     Follow(String),
     /// The reading of run `id`'s session.
     Run(String),
+    /// The reading of conversation session `id`, which holds turns' events.
+    Turns(String),
     /// Run `id`'s stop.
     Stop(String),
     /// Run `id`, taken back.
@@ -225,6 +229,8 @@ pub struct Bots {
     keeps_queued: bool,
     /// What was read of each run's session, by run.
     logs: HashMap<String, runs::RunLog>,
+    /// What was read of each conversation session, by session (`bots_turns.rs`).
+    turn_logs: HashMap<String, runs::RunLog>,
     stopping: HashMap<String, WriteState>,
     triggers: HashMap<String, Load<Vec<BotTrigger>>>,
     trigger_writes: HashMap<String, WriteState>,

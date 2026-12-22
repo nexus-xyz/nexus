@@ -463,6 +463,8 @@ mod chat;
 mod queue;
 #[path = "bots_runs_tests.rs"]
 mod runs;
+#[path = "bots_turns_tests.rs"]
+mod turns;
 
 #[path = "bots_connector_reads_tests.rs"]
 mod connector_reads;
