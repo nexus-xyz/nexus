@@ -188,7 +188,7 @@ impl NexusWeb {
     /// the composer has focus, and its Page Up and Page Down come as actions.
     fn scroll_by_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.key == "escape" && !self.shell.person_menu {
+        if keystroke.key == "escape" && !self.shell.has_menu() {
             return self.on_stop(&Stop, window, cx);
         }
         if keystroke.modifiers.modified() || self.composer.focus_handle(cx).is_focused(window) {

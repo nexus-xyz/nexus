@@ -151,6 +151,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/queue.rs` | Stop, Queue and the messages that wait, while an answer comes. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
+| `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/direction.rs` | Which way a message reads: right-to-left messages align right. |

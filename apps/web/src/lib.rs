@@ -8,6 +8,7 @@ pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;
 mod chat;
+mod chat_list;
 #[cfg(test)]
 mod chat_tests;
 pub mod cloud;

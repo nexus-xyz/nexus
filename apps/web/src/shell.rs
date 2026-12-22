@@ -1,7 +1,7 @@
 //! Desktop's window in the browser: its frame, its head and its sidebar, drawn by the crates Desktop draws them with
 //! (`nexus_desktop_ui::window_head`, `nexus-desktop-sidebar`). The browser has the person's cloud chats and no local
 //! sessions, so the sidebar shows the places and rows the browser can act on: New session, and the chats in the
-//! default section, "General". What Desktop shows on top of that (Search, Inbox, Artifacts, projects, Code sessions)
+//! default section, "General" (`chat_list.rs`). What Desktop shows on top of that (Search, Inbox, Artifacts, projects, Code sessions)
 //! comes as each view moves to a crate that builds for the browser.
 
 use std::rc::Rc;
@@ -10,7 +10,6 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
 use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
@@ -18,7 +17,6 @@ use nexus_desktop_sidebar::panel::{self, Panel};
 use nexus_desktop_sidebar::rows::{ROW_TEXT, place_row};
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
-use nexus_desktop_sidebar::{chat_rows, sessions_list};
 use nexus_desktop_ui::buttons::{focusable_inside, glyph};
 use nexus_desktop_ui::frost::{self, Frost, Look};
 use nexus_desktop_ui::i18n::tr;
@@ -26,15 +24,10 @@ use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 use nexus_desktop_ui::status_marks::Marks;
 use nexus_desktop_ui::tokens;
 use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
-use nexus_session_types::attention::Mark;
 
 use crate::app::{NexusWeb, narrow};
+use crate::chat_list::RowOpen;
 use crate::gateway::Session;
-
-/// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
-const GENERAL: &str = "General";
-/// The default section's id (`project_groups::DEFAULT_SECTION`).
-const SECTION: &str = "general";
 
 /// The browser app as the sidebar's host: what the sidebar's view needs from its window.
 struct WebHost(WeakEntity<NexusWeb>);
@@ -101,6 +94,8 @@ pub struct Shell {
     pub sidebar: Entity<Sidebar>,
     pub open: bool,
     pub person_menu: bool,
+    /// The menu or the name field open on a chat's row.
+    pub(crate) row: Option<RowOpen>,
     marks: Entity<nexus_desktop_ui::status_marks::Overlay>,
     edge_cue: Entity<EdgeCue>,
 }
@@ -120,10 +115,23 @@ impl Shell {
             sidebar,
             open: true,
             person_menu: false,
+            row: None,
             marks: overlay,
             edge_cue,
         };
         (shell, subscription)
+    }
+}
+
+impl Shell {
+    /// A menu or a name field is open: Escape is for it.
+    pub(crate) fn has_menu(&self) -> bool {
+        self.person_menu || self.row.is_some()
+    }
+
+    /// Closes the open menu or name field. False: none was open.
+    pub(crate) fn close_menus(&mut self) -> bool {
+        std::mem::take(&mut self.person_menu) | self.row.take().is_some()
     }
 }
 
@@ -153,8 +161,7 @@ impl NexusWeb {
             .font_family(tokens::UI_FONT)
             // Escape closes the person's menu, as on Desktop.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.shell.person_menu {
-                    this.shell.person_menu = false;
+                if event.keystroke.key == "escape" && this.shell.close_menus() {
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -313,85 +320,7 @@ impl NexusWeb {
             below_list: Vec::new(),
             person: self.render_person(person, palette, window, cx).into_any_element(),
         }
-        .render(sb, palette, || vec![self.render_general(sb, palette, cx)])
-    }
-
-    /// The default section: its head, which folds it, and the chats in it, newest first, five and the open one until
-    /// "Show N more".
-    fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let folded = sb.folded_sections.contains(SECTION);
-        let (chats, hidden) = self.listed(sb.section_show_all.contains(SECTION), cx);
-        let head = focusable_inside(chat_rows::section_head(SECTION, palette), palette)
-            .cursor_pointer()
-            .on_click(sb.on(|sb, _, _, cx| {
-                let folded = sb.folded_sections.contains(SECTION);
-                sb.fold_section(SECTION, !folded, cx);
-            }))
-            .child(div().flex_1().min_w(px(0.)).truncate().child(tr(GENERAL)));
-        let empty = chats.is_empty() && self.cloud.read(cx).has_loaded();
-        let rows = chats
-            .iter()
-            .filter(|_| !folded)
-            .map(|chat| {
-                // The list can hear of a new answer after the chat does.
-                let answering = chat.mark == Mark::Running || (chat.open && self.open().streaming.is_some());
-                let summary = SessionSummary {
-                    id: chat.id.clone(),
-                    title: chat.title.clone(),
-                    day: None,
-                    at_ms: None,
-                };
-                let row = chat_rows::chat_row(sb, &summary, chat.open, answering, false, None, true, palette);
-                focusable_inside(row, palette)
-                    .on_click(cx.listener({
-                        let id = chat.id.clone();
-                        move |this, event: &ClickEvent, _, cx| {
-                            let modifiers = event.modifiers();
-                            if modifiers.control || modifiers.platform {
-                                this.open_chat_in_new_tab(&id, cx);
-                            } else {
-                                this.open_chat(id.clone(), cx);
-                            }
-                        }
-                    }))
-                    .on_aux_click(cx.listener({
-                        let id = chat.id.clone();
-                        move |this, event: &ClickEvent, _, cx| {
-                            if event.is_middle_click() {
-                                this.open_chat_in_new_tab(&id, cx);
-                            }
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
-        let more = (hidden > 0 && !folded).then(|| {
-            focusable_inside(
-                chat_rows::show_more_link("section-show-more-general".into(), palette),
-                palette,
-            )
-            .on_click(sb.on(|sb, _, _, cx| {
-                sb.section_show_all.insert(SECTION.into());
-                cx.notify();
-            }))
-            .child(div().underline().child(sessions_list::show_more_label(hidden)))
-        });
-        let empty = empty.then(|| {
-            div()
-                .px(px(8.))
-                .pt(px(4.))
-                .pb(px(8.))
-                .text_size(px(12.5))
-                .text_color(palette.faint)
-                .child(tr("Your chats show here."))
-        });
-        v_flex()
-            .mt(px(nexus_desktop_sidebar::rows::HEAD_GAP))
-            .child(head)
-            .children(rows)
-            .children(more)
-            .children(empty)
-            .into_any_element()
+        .render(sb, palette, || self.render_chats(sb, palette, cx))
     }
 
     /// The person at the foot, as Desktop's: their row opens their menu, which signs out. The browser has no settings

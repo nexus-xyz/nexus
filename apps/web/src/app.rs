@@ -619,21 +619,7 @@ impl NexusWeb {
     /// The sidebar's chats, by the shared rules: the last used first, five and the open one unless `all`, and how
     /// many more there are.
     pub(crate) fn listed(&self, all: bool, cx: &App) -> (Vec<Row>, usize) {
-        let mut arrangement = Arrangement::default();
-        if all {
-            arrangement.show_all.insert(format!("section:{DEFAULT_SECTION}"));
-        }
-        let now = web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
-        let sidebar = Sidebar::of(Input {
-            sessions: self.cloud.read(cx).rows(),
-            projects: &[],
-            arrangement: &arrangement,
-            open: self.open.id.as_deref(),
-            query: "",
-            now,
-        });
+        let sidebar = self.sidebar(all, cx);
         let hidden = sidebar.groups.iter().map(|group| group.hidden).sum::<usize>();
         // The browser has no place of its own yet for the chats put aside on Desktop: they come last.
         let aside = sidebar.snoozed.into_iter().chain(sidebar.settled);
@@ -643,6 +629,29 @@ impl NexusWeb {
             return (rows, 0);
         }
         (rows, hidden + aside.count())
+    }
+
+    /// The archived chats.
+    pub(crate) fn archived(&self, cx: &App) -> Vec<Row> {
+        self.sidebar(true, cx).archived
+    }
+
+    fn sidebar(&self, all: bool, cx: &App) -> Sidebar {
+        let mut arrangement = Arrangement::default();
+        if all {
+            arrangement.show_all.insert(format!("section:{DEFAULT_SECTION}"));
+        }
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
+        Sidebar::of(Input {
+            sessions: self.cloud.read(cx).rows(),
+            projects: &[],
+            arrangement: &arrangement,
+            open: self.open.id.as_deref(),
+            query: "",
+            now,
+        })
     }
 
     /// Opens the chat again when it did not open, or asks the question again whose answer failed.
@@ -683,7 +692,7 @@ impl NexusWeb {
         self.composer.update(cx, |composer, cx| composer.focus(window, cx));
     }
 
-    fn start_chat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_chat(&mut self, cx: &mut Context<Self>) {
         self.new_chat_draft(cx);
         self.set_address(true);
         self.list_open = false;

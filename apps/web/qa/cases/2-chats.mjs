@@ -193,19 +193,24 @@ export default {
     t.check(text.chats[0] === "Older chat 9", `the chat just used is first, got ${text.chats[0]}`);
   },
 
-  "rename, archive or delete a chat": { missing: true, async run(t) {
+  async "rename, archive or delete a chat"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     const rows = await app.lines({ x: 20, y: 130, width: 190, height: 500 });
+    // The last row, "Hiring loop". Its menu opens under it: Rename, Archive, Delete.
     const y = (rows.at(-1)[0] + rows.at(-1)[1]) / 2;
-    await app.quiet();
-    // The sidebar alone: the caret blinks in the composer.
-    const clip = { x: 0, y: 0, width: 256, height: 800 };
-    const before = (await app.page.screenshot({ clip })).toString("base64");
-    await app.click(90, y, { button: "right" }); await app.wait(400);
-    await t.shot("right-click");
-    await app.page.mouse.move(700, 300); await app.wait(300);
-    t.check(before !== (await app.page.screenshot({ clip })).toString("base64"), "a right-click on a chat opens its menu");
-  } },
+    const choose = async (down) => { await app.click(90, y, { button: "right" }); await app.wait(400); await app.click(150, y + down); await app.wait(300); };
+    await app.click(90, y, { button: "right" }); await app.wait(400); await t.shot("menu");
+    await app.page.keyboard.press("Escape"); await app.wait(200);
+    await choose(36);
+    await app.page.keyboard.press("Control+a"); await app.page.keyboard.type("Hiring in May"); await t.shot("rename"); await app.page.keyboard.press("Enter");
+    let { chats } = await app.until((x) => x.chats.includes("Hiring in May"), 4000);
+    t.check(chats.includes("Hiring in May"), `renamed, got ${JSON.stringify(chats)}`);
+    await choose(67);
+    ({ chats } = await app.until((x) => x.chats.length === 3, 4000));
+    t.check(!chats.includes("Hiring in May"), `archived, got ${JSON.stringify(chats)}`);
+    await app.quiet(); await t.shot("archived");
+    t.check(t.gateway.core.calls.some(({ call, args }) => call === "updateSession" && args.archived === true), "Gateway has it in its archive");
+  },
 
   async "a message that fails comes back"(t) {
     t.gateway.core.fail("sendSessionMessage", 500, { times: 1 });

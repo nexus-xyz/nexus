@@ -12,11 +12,12 @@ use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::SessionsFeed;
-use nexus_protocol::args::WatchSessionsArgs;
+use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
+use nexus_protocol::ops::{DeleteSession, Operation, UpdateSession};
 use nexus_protocol::rows::{PlaceKind, SessionKind, SessionRow};
 use nexus_protocol_client::{CallError, Client, Status};
 
-use crate::conversation::{Conversation, Told};
+use crate::conversation::{self, Conversation, Told};
 use crate::gateway::Failure;
 use crate::health::Health;
 use crate::{notice, samples};
@@ -56,6 +57,8 @@ pub struct Cloud {
     /// Why the server refused the list. It is asked for again.
     refused: Option<SharedString>,
     refusals: u32,
+    /// Why the last rename, archive or delete did not happen.
+    trouble: Option<SharedString>,
     /// The chats opened last, the last one at the end.
     kept: Vec<Kept>,
     _connection: Option<Task<()>>,
@@ -79,6 +82,7 @@ impl Cloud {
             list: None,
             refused: None,
             refusals: 0,
+            trouble: None,
             kept: Vec::new(),
             _connection: None,
             _list_again: None,
@@ -185,7 +189,7 @@ impl Cloud {
             return None;
         }
         let down = self.health.notice(online, self.now(cx)).map(SharedString::from);
-        down.or_else(|| self.refused.clone())
+        down.or_else(|| self.refused.clone()).or_else(|| self.trouble.clone())
     }
 
     // The list.
@@ -294,6 +298,65 @@ impl Cloud {
             self.kept.remove(at);
         }
         chat
+    }
+
+    /// Names a chat. An empty name changes nothing.
+    pub fn rename(&mut self, id: &str, title: String, cx: &mut Context<Self>) {
+        if title.is_empty() || self.row(id).is_some_and(|row| row.title == title) {
+            return;
+        }
+        self.update_chat(id, |args| args.title = Some(title), cx);
+    }
+
+    /// Puts a chat in the archive, or takes it out.
+    pub fn archive(&mut self, id: &str, archived: bool, cx: &mut Context<Self>) {
+        self.update_chat(id, |args| args.archived = Some(archived), cx);
+    }
+
+    fn update_chat(&mut self, id: &str, what: impl FnOnce(&mut UpdateSessionArgs), cx: &mut Context<Self>) {
+        let mut args = UpdateSessionArgs {
+            session: id.to_owned(),
+            title: None,
+            archived: None,
+            pinned: None,
+            settled: None,
+            snoozed_until: None,
+            continue_at_reset: None,
+            name: None,
+            idempotency_key: Client::new_key(),
+        };
+        what(&mut args);
+        self.change::<UpdateSession>(args, cx);
+    }
+
+    /// Deletes a chat and its messages.
+    pub fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.kept.retain(|kept| kept.chat.read(cx).id(cx) != Some(id));
+        let args = SessionCommandArgs {
+            session: id.to_owned(),
+            idempotency_key: Client::new_key(),
+        };
+        self.change::<DeleteSession>(args, cx);
+    }
+
+    /// Changes a chat. The list follows with the server's own push, so a refusal leaves nothing to take back.
+    fn change<O: Operation>(&mut self, args: O::Args, cx: &mut Context<Self>)
+    where
+        O::Args: 'static,
+        O::Answer: 'static,
+    {
+        self.trouble = None;
+        let Some(client) = &self.client else { return };
+        let answer = conversation::change::<O>(client, args);
+        cx.spawn(async move |this, cx| {
+            let Err(error) = answer.await else { return };
+            this.update(cx, |this, cx| {
+                this.trouble = Some(notice::refused(&error).into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Sends `text` in `chat`, and makes the chat first when it is a new one.

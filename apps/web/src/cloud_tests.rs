@@ -314,6 +314,41 @@ fn a_chat_that_is_not_there_has_its_page_and_one_on_its_way_shows_grey_lines(cx:
     app.read_with(cx, |app, _| assert!(app.open().missing));
 }
 
+#[gpui_kit::test]
+fn a_chat_is_renamed_archived_restored_and_deleted(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
+    let archived = |app: &Entity<NexusWeb>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| {
+            app.archived(cx).into_iter().map(|row| row.title).collect::<Vec<_>>()
+        })
+    };
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.rename("cs_1".into(), "Release plan".into(), window, cx);
+        });
+    });
+    draw(cx);
+    cx.simulate_input(" for May");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    assert_eq!(listed(&app, cx), ["Trip to Lisbon", "Release plan for May"]);
+    let cloud = app.read_with(cx, |app, _| app.cloud.clone());
+    cloud.update(cx, |cloud, cx| cloud.archive("cs_2", true, cx));
+    server.settle(cx);
+    assert_eq!(listed(&app, cx), ["Release plan for May"]);
+    assert_eq!(archived(&app, cx), ["Trip to Lisbon"]);
+    cloud.update(cx, |cloud, cx| cloud.archive("cs_2", false, cx));
+    server.settle(cx);
+    assert_eq!(archived(&app, cx), Vec::<String>::new());
+    // The open chat goes, and a new one takes its place.
+    app.update(cx, |app, cx| app.delete_chat("cs_1", cx));
+    server.settle(cx);
+    assert_eq!(listed(&app, cx), ["Trip to Lisbon"]);
+    app.read_with(cx, |app, _| {
+        assert_eq!((&app.open().id, app.open().missing), (&None, false))
+    });
+}
+
 fn waiting(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
     app.read_with(cx, |app, _| {
         app.open()
