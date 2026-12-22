@@ -180,6 +180,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         let caller = self.orchestrating_parent(caller_id)?;
         let target = self.other_session(&caller, target_id)?;
+        self.allow_nexus(&caller, target.summary.agent)?;
         if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
@@ -217,6 +218,7 @@ impl Workbench {
     /// A send's checks on a caller and a peer that [`Workbench::other_session`] admitted: Plan only, a halt, a
     /// permission level above the caller's, and a target the person stopped.
     fn peer_reach(&self, caller: &ThreadRecord, target: &ThreadRecord) -> Result<(), OrchError> {
+        self.allow_nexus(caller, target.summary.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(caller)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
@@ -508,17 +510,39 @@ impl Workbench {
         }
     }
 
-    fn peer_owned(&self, id: &str) -> crate::Result<bool> {
+    pub(crate) fn peer_owned(&self, id: &str) -> crate::Result<bool> {
+        if let Some(mine) = self.synced_for_me(id)? {
+            return Ok(mine);
+        }
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };
         // A current run speaks for itself. A session that is not running has the account of its last
-        // signed-in run (`store::reach`); one that never ran signed in since Nexus kept it stays unreachable.
+        // signed-in run (`store::reach`), or the person an earlier version synced it for when that run says no person;
+        // one with neither stays unreachable.
         if let Some(live) = self.live(id) {
             return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
         }
-        let owner = self.reader().owner_identity(id, &self.config().scope)?;
-        Ok(owner == Some(active_identity))
+        let scope = self.config().scope;
+        let owner = self.reader().owner_identity(id, &scope)?;
+        if owner.as_ref() == Some(&active_identity) {
+            return Ok(true);
+        }
+        // Each sign-in makes a new account fingerprint, so another one may still be the same person. Only a person
+        // Gateway named on both sides counts.
+        let Some(active) = self.reader().sign_in_person(&active_identity)?.flatten() else {
+            return Ok(false);
+        };
+        let person = match owner {
+            Some(identity) => match self.reader().sign_in_person(&identity)? {
+                Some(person) => person,
+                // An earlier version's sign-in, which Gateway can no longer name.
+                None if self.reader().earlier_sign_in(&identity)? => self.reader().synced_owner(id, &scope)?,
+                None => None,
+            },
+            None => self.reader().synced_owner(id, &scope)?,
+        };
+        Ok(person == Some(active))
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {

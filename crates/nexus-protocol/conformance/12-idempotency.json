@@ -1,0 +1,34 @@
+{
+  "name": "idempotency",
+  "about": "A change of state needs idempotencyKey. The same key with the same arguments gets the first answer again. The same key with other arguments gets idempotency_key_reused. A key outlives its connection: an app sends a call again after a reconnect.",
+  "covers": ["idempotency", "turns"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": true, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Run the tests"},
+      {"kind": "turnStart", "turnId": "tu_1"},
+      {"kind": "text", "id": "m_1", "text": "Running them now.", "parent": null}
+    ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Now fix the lint"}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "idempotency_key_required", "param": "idempotencyKey"}}},
+    {"send": {"id": 2, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Now fix the lint", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"turn": "$save:turn", "queued": true, "position": 1}}},
+    {"send": {"id": 3, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Now fix the lint", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 3, "ok": {"turn": "$var:turn", "queued": true, "position": 1}}},
+    {"send": {"id": 4, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Something else", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 4, "error": {"type": "invalid_request_error", "code": "idempotency_key_reused"}}},
+    {"send": {"id": 5, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 5, "ok": {"row": {"queued": 1}}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Now fix the lint", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"turn": "$var:turn", "queued": true, "position": 1}}},
+    {"send": {"id": 2, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Something else", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "idempotency_key_reused"}}},
+    {"send": {"id": 3, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 3, "ok": {"row": {"queued": 1}}}}
+  ]
+}

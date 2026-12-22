@@ -17,7 +17,8 @@ use serde_json::{Map, Value, json};
 
 use super::tools::{bad, result};
 use crate::Workbench;
-use crate::event::PermissionMode;
+use crate::agent_sandbox::{Policy, allow_nexus};
+use crate::event::{PermissionMode, SessionAgent};
 use crate::linked::{OrchCode, OrchError};
 
 pub const LIST_BOTS: &str = "list_bots";
@@ -181,8 +182,12 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     {
         return Some(result(Err(error)));
     }
+    let policy = match workbench.record(caller) {
+        Ok(record) => workbench.sandbox_policy(caller, record.summary.agent),
+        Err(error) => return Some(result(Err(error.into()))),
+    };
     let host = &workbench.inner.host;
-    call_with(host.bots_gateway(), host.cloud_session(caller), name, arguments).await
+    call_with(host.bots_gateway(), host.cloud_session(caller), name, arguments, policy).await
 }
 
 /// One of [`ASKS`] runs only where the agent asks the person per tool call: not in Plan only, and not in a mode that
@@ -226,6 +231,7 @@ pub(crate) async fn call_with(
     caller_session: Option<String>,
     name: &str,
     arguments: Option<&Value>,
+    policy: Policy,
 ) -> Option<Value> {
     if !NAMES.contains(&name) {
         return None;
@@ -240,16 +246,26 @@ pub(crate) async fn call_with(
     let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
     let answer = match name {
         LIST_BOTS => gateway(client.get("/v1/bots").await, "GET /v1/bots"),
-        CREATE_BOT => match create_body(args) {
+        CREATE_BOT => match create_body(args).and_then(|body| {
+            check_bot_agent(policy, &body)?;
+            Ok(body)
+        }) {
             Ok(body) => gateway(client.post("/v1/bots", body).await, "POST /v1/bots"),
             Err(error) => Err(error),
         },
         MESSAGE_BOT => match (string(args, "bot_id"), string(args, "text")) {
             (Ok(bot), Ok(text)) => {
-                // Gateway's SendBotMessageRequest names a sending bot, not a session: from a
-                // session, the sender is the person's Nexus.
-                let path = format!("/v1/bots/{}/messages", enc(&bot));
-                gateway(client.post(&path, json!({"text": text})).await, &format!("POST {path}"))
+                async {
+                    // Gateway's SendBotMessageRequest names a sending bot, not a session: from a
+                    // session, the sender is the person's Nexus.
+                    if policy == Policy::Desktop {
+                        let metadata = read_target(&client, &bot, policy).await?;
+                        check_bot_agent(policy, &metadata)?;
+                    }
+                    let path = nexus_client::bot_work::messages(&bot);
+                    gateway(client.post(&path, json!({"text": text})).await, &format!("POST {path}"))
+                }
+                .await
             }
             (Err(error), _) | (_, Err(error)) => Err(error),
         },
@@ -267,9 +283,23 @@ pub(crate) async fn call_with(
             }
             (Err(error), _) | (_, Err(error)) => Err(error),
         },
-        _ => start_worker(&client, caller_session.as_deref(), args).await,
+        _ => start_worker(&client, caller_session.as_deref(), args, policy).await,
     };
     Some(result(answer))
+}
+
+fn check_bot_agent(policy: Policy, bot: &Value) -> Result<(), OrchError> {
+    if policy != Policy::Desktop {
+        return Ok(());
+    }
+    if bot["kind"] == "nexus" {
+        return allow_nexus(policy, SessionAgent::Nexus);
+    }
+    let agent = bot["agent"]
+        .as_str()
+        .and_then(|id| SessionAgent::parse(id.strip_suffix("-code").unwrap_or(id)))
+        .ok_or_else(|| bad("Nexus could not identify the bot's agent. Choose another bot or ask the person to act."))?;
+    allow_nexus(policy, agent)
 }
 
 /// The policy tools' optional `team`.
@@ -343,10 +373,6 @@ fn policy_answer(answer: Result<Value, nexus_client::Error>, what: &str) -> Resu
     })
 }
 
-fn enc(id: &str) -> String {
-    nexus_client::url::enc(id)
-}
-
 fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
     match args.get(name).and_then(Value::as_str).map(str::trim) {
         Some(value) if !value.is_empty() => Ok(value.to_string()),
@@ -367,10 +393,16 @@ pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError>
             _ => return Err(bad("owner is person or company.")),
         },
     };
+    let agent = string(args, "agent")?;
+    if SessionAgent::parse(agent.strip_suffix("-code").unwrap_or(&agent)).is_none() {
+        return Err(bad(format!(
+            "Unknown bot agent {agent}. Choose a supported coding agent."
+        )));
+    }
     let mut body = json!({
         "name": string(args, "name")?,
         "job": string(args, "job")?,
-        "agent": string(args, "agent")?,
+        "agent": agent,
         "ownerKind": owner,
         "runsOn": "cloud",
     });
@@ -391,18 +423,27 @@ pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError>
     Ok(body)
 }
 
+async fn read_target(client: &nexus_client::Client, bot: &str, policy: Policy) -> Result<Value, OrchError> {
+    if bot == nexus_client::bots::NEXUS {
+        allow_nexus(policy, SessionAgent::Nexus)?;
+    }
+    let path = nexus_client::bots::one(bot);
+    gateway(client.get(&path).await, &format!("GET {path}"))
+}
+
 async fn start_worker(
     client: &nexus_client::Client,
     caller_session: Option<&str>,
     args: &Map<String, Value>,
+    policy: Policy,
 ) -> Result<Value, OrchError> {
     let bot = string(args, "bot_id")?;
     let project = string(args, "project")?;
     let prompt = string(args, "prompt")?;
-    let bot_path = format!("/v1/bots/{}", enc(&bot));
-    let read = gateway(client.get(&bot_path).await, &format!("GET {bot_path}"))?;
+    let read = read_target(client, &bot, policy).await?;
+    check_bot_agent(policy, &read)?;
     let cap = read["limits"]["maxWorkers"].as_u64().unwrap_or(DEFAULT_MAX_WORKERS);
-    let workers_path = format!("{bot_path}/workers");
+    let workers_path = nexus_client::bot_work::workers(&bot, false);
     let open = gateway(
         client.get(&format!("{workers_path}?state=open")).await,
         &format!("GET {workers_path}"),
@@ -488,7 +529,9 @@ fn gateway(answer: Result<Value, nexus_client::Error>, what: &str) -> Result<Val
     }
 }
 
+// The Gateway tests run on Unix only: their helpers are unused on Windows.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
     #[cfg(unix)]
     use std::sync::{Arc, Mutex};
@@ -619,6 +662,43 @@ mod tests {
         assert!(worker_refusal(None, &[], 0).is_some());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sandboxed_bot_tools_cannot_create_or_run_a_nexus_bot() {
+        let (url, server) =
+            crate::agent_launch::test_gateway::fake_gateway(|path, body| match (path, body.is_empty()) {
+                ("/v1/bots/bot_nexus", true) => (200, json!({"id":"bot_nexus","agent":"nexus","kind":"nexus"})),
+                ("/v1/bots/bot_claude", true) => {
+                    (200, json!({"id":"bot_claude","agent":"claude-code","kind":"custom"}))
+                }
+                (_, false) => (200, json!({"accepted": true})),
+                _ => (404, json!({"error":{"code":"not_found","message":"No such bot"}})),
+            })
+            .await;
+        let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+        for (name, args) in [
+            (CREATE_BOT, json!({"name":"Bot", "job":"A task", "agent":"nexus"})),
+            (MESSAGE_BOT, json!({"bot_id":"bot_nexus", "text":"A task"})),
+            (
+                START_WORKER,
+                json!({"bot_id":"bot_nexus", "project":"example/project", "prompt":"A task"}),
+            ),
+        ] {
+            let answer = call_with(Some(client.clone()), None, name, Some(&args), Policy::Desktop)
+                .await
+                .expect("bot tool");
+            assert_eq!(text(&answer)["code"], "sandboxed", "{answer}");
+        }
+        for (target, policy) in [("bot_claude", Policy::Desktop), ("bot_nexus", Policy::Exempt)] {
+            let args = json!({"bot_id":target, "text":"A task"});
+            let answer = call_with(Some(client.clone()), None, MESSAGE_BOT, Some(&args), policy)
+                .await
+                .expect("message bot");
+            assert_eq!(text(&answer)["accepted"], true, "{answer}");
+        }
+        server.abort();
+    }
+
     // The stand-in Gateway is Unix-only ([`crate::agent_launch::tests`]).
     #[cfg(unix)]
     #[tokio::test]
@@ -651,6 +731,7 @@ mod tests {
             Some("cs_lead".into()),
             START_WORKER,
             Some(&arguments),
+            Policy::Exempt,
         )
         .await
         .expect("a bot tool");
@@ -664,7 +745,7 @@ mod tests {
         );
 
         // Bots off: list_bots says so in words, with a code the agent can read.
-        let listed = call_with(Some(client), None, LIST_BOTS, None)
+        let listed = call_with(Some(client), None, LIST_BOTS, None, Policy::Exempt)
             .await
             .expect("a bot tool");
         assert_eq!(listed["isError"], true);
@@ -675,7 +756,11 @@ mod tests {
                 .expect("message")
                 .contains("not available yet")
         );
-        assert!(call_with(None, None, "start_session", None).await.is_none());
+        assert!(
+            call_with(None, None, "start_session", None, Policy::Exempt)
+                .await
+                .is_none()
+        );
         server.abort();
     }
 
@@ -730,9 +815,15 @@ mod tests {
         .await;
         let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
         let arguments = json!({"enabled": false});
-        let refused = call_with(Some(client.clone()), None, SET_BOTS_POLICY, Some(&arguments))
-            .await
-            .expect("a bot tool");
+        let refused = call_with(
+            Some(client.clone()),
+            None,
+            SET_BOTS_POLICY,
+            Some(&arguments),
+            Policy::Exempt,
+        )
+        .await
+        .expect("a bot tool");
         assert_eq!(refused["isError"], true, "{refused}");
         assert_eq!(text(&refused)["code"], "admin_only");
         assert!(
@@ -742,7 +833,7 @@ mod tests {
                 .contains("owners and admins")
         );
         let arguments = json!({"trust_cap": "never", "team": "eng"});
-        let saved = call_with(Some(client), None, SET_BOTS_POLICY, Some(&arguments))
+        let saved = call_with(Some(client), None, SET_BOTS_POLICY, Some(&arguments), Policy::Exempt)
             .await
             .expect("a bot tool");
         assert_eq!(saved["isError"], false, "{saved}");

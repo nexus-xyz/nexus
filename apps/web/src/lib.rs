@@ -1,17 +1,36 @@
 //! Nexus in the browser: GPUI on its web platform, built to WebAssembly (README.md).
 //!
-//! The page (`web/index.html`, or nexus.inc's `/app/gpui`) loads `nexus_web.js`, which runs [`start`]. GPUI draws into
+//! The page (`web/index.html`, or nexus.inc's workspace page) loads `nexus_web.js`, which runs [`start`]. GPUI draws into
 //! the page's one canvas with WebGPU, else WebGL2.
 
+pub mod a11y;
 pub mod app;
+#[cfg(target_family = "wasm")]
+mod browser;
+mod chat;
+#[cfg(test)]
+mod chat_tests;
+mod composer;
+mod direction;
+pub mod fonts;
 pub mod gateway;
+mod notice;
+mod paste;
+#[cfg(target_family = "wasm")]
+mod platform;
 mod preview;
+pub mod route;
+pub mod saved;
+mod shell;
+mod transcript;
 
-/// The fonts the app draws with. The browser exposes no system fonts to GPUI.
-pub const FONTS: [&[u8]; 4] = [
+/// The fonts the app draws with, Desktop's weights of them. The browser exposes no system fonts to GPUI; [`fonts`]
+/// fetches the rest on need.
+pub const FONTS: [&[u8]; 5] = [
     include_bytes!("../../desktop/assets/fonts/DMSans-Regular.ttf"),
     include_bytes!("../../desktop/assets/fonts/DMSans-Medium.ttf"),
     include_bytes!("../../desktop/assets/fonts/DMSans-SemiBold.ttf"),
+    include_bytes!("../../desktop/assets/fonts/DMSans-Bold.ttf"),
     include_bytes!("../../desktop/assets/fonts/GeistMono-Regular.ttf"),
 ];
 
@@ -22,6 +41,9 @@ pub fn run(cx: &mut gpui_kit::App) {
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::error!("fonts: {error}");
     }
+    #[cfg(target_family = "wasm")]
+    fonts::watch(cx);
+    composer::bind_keys(cx);
     app::open(cx);
 }
 
@@ -30,9 +52,21 @@ pub fn run(cx: &mut gpui_kit::App) {
 pub fn start() {
     gpui_kit::platform::web_init();
     report_panics();
+    // No local machine, CEF or microphone, and the choices in the page's storage (`platform.rs`).
+    platform::install();
     // web_init logs at debug, which floods the console with renderer detail.
     log::set_max_level(log::LevelFilter::Info);
-    gpui_kit::platform::single_threaded_web().run(run);
+    // The canvas fallback also draws Chinese, Japanese and Korean with the browser's fonts: the bundled fonts have
+    // no CJK glyphs, and the default fallback covers emoji only.
+    let platform = gpui_kit::web::WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        gpui_kit::web::WebBackendPreference::Auto,
+        gpui_kit::web::CanvasFontFallback::EmojiAndCjk,
+    );
+    // The icons and drawings the app shows, built into the bundle. It has none of Desktop's makers' marks or logos.
+    gpui_kit::Application::with_platform(std::rc::Rc::new(platform))
+        .with_assets(nexus_desktop_ui::assets::web_icons::WebAssets)
+        .run(run);
 }
 
 /// After a panic the app cannot go on. The page's boot.js shows a Reload panel; this hook asks it to, through

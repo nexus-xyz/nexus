@@ -7,6 +7,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use nexus_protocol::args::GetTurnArgs;
+use nexus_protocol::hello::Limits;
+use nexus_protocol::turns::TurnState;
 use nexus_workbench::event::{
     Decision, Effort, Image, LimitStop, Pending, PermissionMode, SessionAgent, StoredEvent, TaskStatus, ThreadStatus,
     ThreadSummary, TurnStatus, Usage, Via, WbEvent,
@@ -14,6 +17,7 @@ use nexus_workbench::event::{
 use nexus_workbench::plans::{Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
+use nexus_workbench::turn_results::message_turn_id;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
 
 #[derive(Default)]
@@ -3836,6 +3840,53 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The core protocol's `getTurn` over a real run: a queued message has its turn's id while it waits, and the turn it
+/// starts carries that id. A message sent into a turn answers with that turn.
+#[tokio::test]
+async fn a_queued_messages_turn_is_known_before_it_starts() {
+    let s = setup_with_interrupt_grace("turn-id", QUEUE_INTERRUPT_GRACE);
+    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
+    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "slow");
+    let turn = async |seq, wait_ms| {
+        let args = GetTurnArgs {
+            session: id.clone(),
+            turn: message_turn_id(&id, seq),
+            offset: None,
+            wait_ms,
+        };
+        s.workbench
+            .turn(&args, &Limits::default())
+            .await
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    assert_eq!(turn(first, None).await.state, TurnState::Running);
+    assert_eq!(turn(seqs[0], None).await.state, TurnState::Queued);
+    s.workbench.queue_cancel(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(turn(seqs[1], None).await.state, TurnState::Interrupted);
+
+    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    let answered = turn(seqs[0], Some(30_000)).await;
+    assert_eq!(answered.state, TurnState::Done);
+    assert_eq!(
+        answered.result.and_then(|result| result.text).as_deref(),
+        Some("Message 2 of this session. Heard: first recall")
+    );
+    assert_eq!(turn(first, None).await.state, TurnState::Interrupted);
+    let starts: Vec<_> = s
+        .workbench
+        .events(&id, 0)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            WbEvent::TurnStart { turn_id } => Some(turn_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [message_turn_id(&id, first), message_turn_id(&id, seqs[0])]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A rewrite of a message the agent already has, pressed as the queue let it go, goes as a follow-up message.
 #[tokio::test]
 async fn a_rewrite_of_a_message_the_agent_has_goes_as_a_follow_up() {
@@ -4034,7 +4085,7 @@ async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
 #[tokio::test]
 async fn interrupt_escalation_leaves_queued_messages_unread() {
     let s = setup_with_interrupt_grace("queue-escalation", Duration::ZERO);
-    let (id, seqs) = start_with_queue(&s, "slow deaf", &["first recall", "second recall"]).await;
+    let (id, seqs) = start_with_queue(&s, "slow stubborn", &["first recall", "second recall"]).await;
     // The stand-in ignores Interrupt and returns a result when escalation closes stdin.
     s.workbench.interrupt(&id).expect("interrupt the running turn");
     until_stopped(&s.workbench, &id).await;
@@ -4133,6 +4184,64 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[tokio::test]
+async fn the_claude_sandbox_notice_appears_once_across_start_and_resume() {
+    use nexus_workbench::agent_sandbox::{self, Policy, Use};
+    use nexus_workbench::event::NoticeKind;
+
+    const CASE: &str = "NEXUS_TEST_CLAUDE_SANDBOX_NOTICE";
+    if std::env::var_os(CASE).is_none() {
+        let output = process::command(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "claude_session::the_claude_sandbox_notice_appears_once_across_start_and_resume",
+                "--nocapture",
+            ])
+            .env(CASE, "1")
+            .output()
+            .expect("run the test with an isolated sandbox hook");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    agent_sandbox::install(
+        |_, _, thread, purpose| {
+            if let (Some(_), Use::Agent(Policy::Desktop, notice)) = (thread, purpose) {
+                *notice = Some("Claude Code uses the Desktop sandbox.");
+            }
+            Ok(None)
+        },
+        |_| Policy::Desktop,
+    );
+    let s = setup("claude-sandbox-notice");
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .expect("start Claude")
+        .id;
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.restart(&id).expect("restart Claude");
+    until_stopped(&s.workbench, &id).await;
+    s.workbench.send(&id, "again").await.expect("resume Claude");
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    let events = s.workbench.events(&id, 0).expect("read session events");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| row.event.notice_kind() == Some(NoticeKind::ClaudeSandboxDisabled))
+            .count(),
+        1
+    );
+    assert_eq!(s.host.launches.lock().expect("read launches").len(), 2);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]

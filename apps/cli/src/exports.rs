@@ -49,12 +49,13 @@ pub fn given(cmd: &Cmd, name: &str) -> bool {
     cmd.flag(name).is_some() || cmd.has(name)
 }
 
-/// The query of these filters: each set flag, in order. `from` may come from elsewhere (`--days`).
-pub fn filters(cmd: &Cmd, names: &[&str], from: Option<String>) -> String {
+/// The query of these filters: each set flag, in order, with any resolved dates.
+pub fn filters(cmd: &Cmd, names: &[&str], from: Option<String>, to: Option<String>) -> String {
     let query: Vec<(&str, Option<String>)> = names
         .iter()
         .map(|name| match *name {
             "from" => ("from", from.clone().or_else(|| cmd.flag_set_str("from"))),
+            "to" => ("to", to.clone().or_else(|| cmd.flag_set_str("to"))),
             // A person may name an agent by its command (`agy`); Gateway filters by its id (`antigravity`).
             "agent" => (
                 "agent",
@@ -89,31 +90,37 @@ pub fn write_file(cmd: &Cmd, base: &str, format: &str, query: &str) -> Result<i3
         std::fs::write(cmd.ctx.cwd.join(out), &file.body)
             .map_err(|error| Error::Cli(CliError::new(format!("Could not write {out}: {error}"))))?;
         if cmd.json {
-            return Ok(cmd.print(&json!({ "path": out, "bytes": file.body.len(), "exportId": file.export_id })));
+            cmd.print(&json!({ "path": out, "bytes": file.body.len(), "exportId": file.export_id }));
+        } else {
+            cmd.out(format!("{} Wrote {out} ({} bytes).", cmd.style.ok, file.body.len()));
         }
-        cmd.out(format!("{} Wrote {out} ({} bytes).", cmd.style.ok, file.body.len()));
     } else {
         let text = String::from_utf8_lossy(&file.body);
         if !cmd.ctx.io.write(&text) {
             cmd.out(text.strip_suffix('\n').unwrap_or(&text));
         }
     }
-    if cmd.json {
-        return Ok(0);
-    }
-    if let (Some(id), "csv") = (&file.export_id, format) {
+    if !cmd.json
+        && let (Some(id), "csv") = (&file.export_id, format)
+    {
         cmd.ctx.io.err(&format!(
             "Export {id}: its manifest (rows, checksum) is in the audit log: nexus audit --target {id} --json"
         ));
     }
     if let Some(manifest) = manifest
         && manifest.get("complete") == Some(&Value::Bool(false))
-        && let Some(next) = manifest.get("nextCursor").and_then(Value::as_str)
     {
-        cmd.ctx.io.err(&format!(
-            "The file stops at {} rows, the limit. For the rest: the same command with --cursor {next}",
-            manifest.get("rows").map(Value::to_string).unwrap_or_default()
-        ));
+        match manifest.get("nextCursor") {
+            Some(Value::String(next)) if !cmd.json => cmd.ctx.io.err(&format!(
+                "The file stops at {} rows, the limit. For the rest: the same command with --cursor {next}",
+                manifest.get("rows").map(Value::to_string).unwrap_or_default()
+            )),
+            None | Some(Value::Null) => cmd
+                .ctx
+                .io
+                .err("The file is incomplete. No later file can supply the missing rows."),
+            _ => {}
+        }
     }
     Ok(0)
 }

@@ -71,7 +71,7 @@ flowchart LR
 | `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
-| `packages/kit` | `@nexus/kit`: the typed Gateway client and shared types in TypeScript. |
+| `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and shared types in TypeScript. |
 | `plugins` | A plugin template and an example plugin. A plugin is one MCP server with a manifest. |
 | `docs` | The OpenAPI contract, the plugin docs and the guides. |
 | `vendor` | Patched copies of GPUI crates and `global-hotkey`. [vendor/README.md](vendor/README.md) lists every change. |
@@ -103,6 +103,11 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-browser` | The session browser's rules: allowed addresses, dev-server checks, cookie import. | `nexus-client` |
 | `nexus-desktop-record` | Screen recordings for agents (macOS). | none |
 | `nexus-theme-rules` | The colour theme and layout rules every app shares, with fixtures for other languages. No UI, no I/O; builds for wasm. | none |
+| `nexus-protocol` | The core protocol's wire types, and the `protocol.json` schema made from them. No I/O; builds for wasm. | `nexus-session-types` |
+| `nexus-protocol-fake` | An in-memory protocol server with a fake clock, for tests. It plays the conformance scenarios, in memory or on a loopback WebSocket. | `nexus-protocol`, `nexus-task` |
+| `nexus-protocol-client` | The core protocol's client: calls, subscriptions, reconnects. tokio natively; the browser's WebSocket and the app's executor on wasm. | `nexus-protocol` |
+| `nexus-session-store` | One session as an app holds it, built from what `watchSession` pushes. No I/O, no UI toolkit; builds for wasm. | `nexus-protocol`, `nexus-session-types` |
+| `nexus-desktop-protocol` | The core protocol in GPUI: the client on GPUI's executor, and entities for its subscriptions. Builds for wasm. | `nexus-protocol`, `nexus-protocol-client`, `nexus-session-store`, `nexus-task` |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
 | `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
 

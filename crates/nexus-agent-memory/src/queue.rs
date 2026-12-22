@@ -311,6 +311,15 @@ impl Store {
     }
 }
 
+/// Why [`ChangeQueue::push_outcome`] failed, with what the agent is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PushError {
+    /// The queue did not change.
+    Refused(String),
+    /// The change is in the queue, but its folder did not sync: a crash may lose it.
+    Unsynced(String),
+}
+
 /// The changes that wait on a machine, oldest first, in one file (0600, replaced whole). One host uses it at a time.
 #[derive(Clone, Debug)]
 pub struct ChangeQueue {
@@ -333,20 +342,27 @@ impl ChangeQueue {
     /// Adds `change` at the end, on disk before this returns. Refuses past the bounds: with [`tools::TOO_LARGE`]
     /// when the change alone is, else with [`tools::QUEUE_FULL`].
     pub fn push(&self, change: QueuedChange) -> Result<(), String> {
-        let failed = |error: &dyn std::fmt::Display| format!("The note was not saved: {error}");
+        self.push_outcome(change)
+            .map_err(|(PushError::Refused(why) | PushError::Unsynced(why))| why)
+    }
+
+    /// [`Self::push`], telling a refusal (the queue did not change) from a push whose folder sync failed after its
+    /// rename: the running machine sees the change then, but a crash may still lose it.
+    pub fn push_outcome(&self, change: QueuedChange) -> Result<(), PushError> {
+        let failed = |error: &dyn std::fmt::Display| PushError::Refused(format!("The note was not saved: {error}"));
         let mut changes = self.changes().map_err(|error| failed(&error))?;
         let alone = serde_json::to_vec(std::slice::from_ref(&change)).map_err(|error| failed(&error))?;
         if alone.len() > QUEUE_BYTES {
-            return Err(tools::TOO_LARGE.into());
+            return Err(PushError::Refused(tools::TOO_LARGE.into()));
         }
         changes.push(change);
         let bytes = serde_json::to_vec(&changes).map_err(|error| failed(&error))?;
         if changes.len() > QUEUE_CHANGES || bytes.len() > QUEUE_BYTES {
-            return Err(tools::QUEUE_FULL.into());
+            return Err(PushError::Refused(tools::QUEUE_FULL.into()));
         }
-        write_atomic(&self.path, &bytes)
-            .and_then(|()| sync_parent(&self.path))
-            .map_err(|error| failed(&error))
+        // The rename is its last step: an error from it means the queue did not change.
+        write_atomic(&self.path, &bytes).map_err(|error| failed(&error))?;
+        sync_parent(&self.path).map_err(|error| PushError::Unsynced(format!("The note was not saved: {error}")))
     }
 
     /// The app is done with change `id`: it goes, on disk before this returns. One that is gone already changes

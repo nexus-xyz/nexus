@@ -472,7 +472,36 @@ async fn answer(checked: Checked) -> Response<Body> {
                         .ok()
                         .is_some_and(|record| workbench.live_steering(caller, record.summary.agent))
                 });
-            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
+            let mut agents = workbench.config().subsession_agents;
+            let sandboxed = caller
+                .built_in()
+                .and_then(|caller| workbench.record(caller).ok())
+                .is_some_and(|record| {
+                    workbench
+                        .allow_nexus(&record, crate::event::SessionAgent::Nexus)
+                        .is_err()
+                });
+            if sandboxed {
+                agents = agents.with(crate::event::SessionAgent::Nexus, false);
+            }
+            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, agents);
+            if sandboxed {
+                for tool in &mut listed {
+                    let note = match tool["name"].as_str().unwrap_or_default() {
+                        "terminal_open" => "The shell runs in this session's sandbox.",
+                        "terminal_run" => "The command runs in this session's sandbox, including after approval.",
+                        "terminal_request_user" => {
+                            "Approval keeps an unchanged command in the sandbox. An edited command runs outside it."
+                        }
+                        "terminal_input" => "Use terminal_open for a sandboxed shell that can take input.",
+                        "create_bot" | "message_bot" | "start_worker" => {
+                            "This session cannot use this tool with a bot that runs Nexus."
+                        }
+                        _ => continue,
+                    };
+                    tool["description"] = json!(format!("{} {note}", tool["description"].as_str().unwrap_or_default()));
+                }
+            }
             if !caller
                 .built_in()
                 .is_some_and(|caller| result_pages_supported(&workbench, caller))
@@ -486,6 +515,11 @@ async fn answer(checked: Checked) -> Response<Body> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = params.get("arguments");
+            // One variant on Windows, two where local memory tools exist.
+            #[cfg_attr(
+                not(any(target_os = "linux", target_os = "macos")),
+                allow(clippy::infallible_destructuring_match)
+            )]
             let caller = match caller {
                 Caller::BuiltIn(caller) => caller,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -23,7 +23,8 @@ Version 2 ships only when the checks in [Testing](#testing) pass on both servers
 
 - Two servers speak the protocol. Gateway serves your account, your projects and your cloud sessions.
   The local engine (`nexus-host`) serves the sessions on its own computer.
-- Local sessions never leave their computer through this protocol. Gateway never serves them.
+- Gateway serves a local session only when its owner turned on [remote control](#remote-control) for that computer.
+  Without it, a local session never leaves its computer through this protocol.
 - For a cloud session, Gateway is a client of the cloud machine's engine. An app never connects to a cloud machine.
 - A call has an `id` and gets one answer. A subscription streams pushes, tagged with its `sub`.
 - A session's events are numbered by `seq`, from 1, with no gaps. An app resumes from its last `seq`.
@@ -113,6 +114,8 @@ The server answers:
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
 - An engine speaks versions 1 and 2 on the same socket. Gateway serves only version 2.
 - A hello never signs the engine in to an account, and never changes a server's identity or settings.
+- For [remote control](#remote-control), the engine opens the connection to Gateway, and Gateway is the app.
+  Gateway sends the first hello, with no `token`. The engine answers it as it answers any app.
 
 ## Sign-in and access
 
@@ -153,6 +156,8 @@ The Scope column names the OAuth scope that a third-party token needs.
 A Nexus app's token carries the person's own permissions.
 New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 
+<!-- protocol.json: operations -->
+
 | Operation | What it does | Servers | Scope | Level |
 | --- | --- | --- | --- | --- |
 | `ping` | Answers `{now}`. | both | none | stable |
@@ -188,7 +193,11 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
 
+<!-- /protocol.json -->
+
 Workspace operations, under the `workspace` feature:
+
+<!-- protocol.json: workspace -->
 
 | Operation | What it does | Scope | Level |
 | --- | --- | --- | --- |
@@ -202,12 +211,19 @@ Workspace operations, under the `workspace` feature:
 | `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests. | `workspace.read` | beta |
 | `runSessionGit` | Commits, fetches, pulls, creates a branch or switches branch. | none | internal |
 
+<!-- /protocol.json -->
+
+<!-- protocol.json: terminals -->
+
 Terminal operations, under the `terminals` feature, are all internal:
 `listTerminals`, `openTerminal`, `watchTerminal`, `writeTerminal`, `resizeTerminal`, `closeTerminal` and `changeTerminal`.
 
+<!-- /protocol.json -->
+
 - A server that does not offer an operation answers `unknown_call`.
 - A server asked about a session it does not hold answers `session_not_found`.
-- Gateway answers `session_local` for a session that lives on a person's computer.
+- Gateway answers `session_local` for a session on a person's computer that remote control does not include.
+  When Gateway does not know the session at all, it answers `session_not_found`.
 - The argument and answer schemas of every operation are in `protocol.json`.
 
 ## Session rows
@@ -225,6 +241,8 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 - `kind` is `code` for an agent session on an engine, or `chat` for a Nexus chat that Gateway runs.
 - `state` is `starting`, `running`, `stopped` or `failed`. `stopped` and `failed` are final.
 - `where.kind` is `cloud`, `local` or `server`. Read an unknown kind as "other".
+- On a local session that Gateway serves, `where` also has the computer's `machine` id, its `name` and `online`.
+  While `online` is false, the rest of the row is what Gateway last stored.
 - `parent` is the session that started this one, when an agent delegated it.
 
 ## Subscriptions
@@ -313,11 +331,20 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - Send an intent. Only `project` and `text` are required.
   Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
-- In `start`, each field says where its value came from: `asked`, `project`, `person`, `policy` or `default`.
-- `choices` lists the values that this caller may pick for each field.
-- `createSession` takes the same intent and the same rules. It answers the row and the `start` it used.
-- Upload attachments first with `uploadAttachment`. Name them by id in `attachments`.
+  `text` may be empty there, while the person still types.
+- In `start`, each field is `{value, from}`. `from` says where the value came from:
+  `asked`, `project`, `person`, `policy` or `default`.
+  `start` leaves out `project`, `text` and `attachments`: they are always the caller's own.
+- `choices` lists the values that this caller may pick for each field, for the start beside it.
+  An empty list means: leave the field out. `branch` and `review` take any text, so they have no list.
+  `moreBases` says that the repository has more branches than `base` lists. The caller may name those too.
+- `base` and `branch` need a worktree. `review` is the URL of a pull request.
+- `createSession` takes the same intent and the same rules.
+  It answers the row, the `start` it used and the first message's `turn`.
+- Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
+  The server never puts another value in the place of one that was asked for.
+- When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
 
 ## Turns and prompts
 
@@ -328,27 +355,87 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `getTurn` works on any turn the token may read. It needs no parent session.
 - Long `result.text` comes in pages. The answer carries `textLength` and `nextOffset`.
   Call again with `offset` until `nextOffset` is `null`.
-- `waitMs` makes `getTurn` answer when the turn ends or the wait passes.
+  `offset` counts UTF-16 units. A page never cuts a character in two.
+  Any other `offset` inside a character, or past the end, gets `invalid_request`.
+- `waitMs` makes `getTurn` answer when the turn ends or the wait passes. It waits `limits.turnWaitMs` at most.
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
+  `options` holds only the decisions that the agent takes. `allowSession` needs a rule of the agent's for the session.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
+  Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
+
+## Remote control
+
+With remote control on, Gateway serves a computer's sessions to their owner's other devices.
+They are in the same lists and take the same operations as cloud sessions.
+An app needs no other code for them than the offline state.
+
+```json
+{"where": {"kind": "local", "machine": "cp_…", "name": "Studio", "online": false}}
+```
+
+The computer:
+
+- Remote control is off until the person accepts it on that computer. No operation of this protocol turns it on.
+- It includes the sessions that start after that. An earlier session stays out until the person adds it on the computer.
+- The engine opens the connection to Gateway. Nothing connects in to the computer.
+- On that connection, the engine offers only the sessions that remote control includes.
+  Any other session gets `session_not_found`.
+- The engine stays the only writer. Gateway stores its events in `seq` order, and people can read them there.
+  After a break, the engine sends the events that Gateway does not have.
+- Apps on the computer use the local engine, and never wait for Gateway.
+
+Access:
+
+- Only the person who owns the computer sees its sessions. Anyone else gets `session_not_found`.
+- A remote app never widens the permission mode that a session has.
+
+While the computer is offline:
+
+- `listSessions`, `watchSessions`, `getSession`, `listSessionEvents`, `watchSession` and `getTurn` work,
+  with what Gateway stored.
+- `sendSessionMessage` answers `queued: true`, and the message waits on Gateway.
+  Its `turn` stays the same when the computer takes it. The messages go in the order the person sent them.
+- `changeQueuedMessage` works on a message that waits on Gateway, so the person can take it back.
+- Every other call on the session gets `computer_offline` at once. Nothing of it happens later.
+  The same call with the same `idempotencyKey` works once the computer is back.
+- A subscription to the session's changes or to a terminal ends with `computer_offline`.
+
+When Gateway sends the computer a message that waited, it adds the message's `turn` to `sendSessionMessage`.
+An app that sends `turn` gets `invalid_request`.
+
+When remote control goes off, on the computer, from another device or for the organization:
+
+- Gateway deletes its copies. The computer keeps the originals.
+- The sessions leave every list, and their subscriptions end with `access_revoked`.
+- Messages that wait are deleted.
+- Gateway closes the engine's connection with code 4002.
 
 ## Workspace
 
 For a cloud session, Gateway checks access, then forwards each call to the machine's engine.
 A sleeping machine cannot answer, so Gateway answers `host_offline`. The session's events stay readable.
+For a session on a person's computer, Gateway forwards in the same way and answers `computer_offline`.
 
 - A path is relative to the session's folder. The engine resolves links first.
   A path outside the folder gets `path_outside_session`. A write under `.git` gets `path_protected`.
+- Folders, searches and changed files come in pages, like the session rows: call again with `cursor` set to `next`.
+- `readSessionFile` answers a range: `content`, `encoding`, the file's `size` and `sha256`, and `nextOffset`.
+  Call again with `offset` until `nextOffset` is `null`. If the `sha256` differs between two ranges, start again.
 - `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
   If the file changed since, the answer is `file_changed`.
+- `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
+- `watchSessionChanges` sends `sessionChanges` pushes: the whole list in pages, `reset: true` on the first and
+  `more: true` until the last. After a change, the whole list comes again.
 - `runSessionGit` takes an `action` with a `kind`: `commit`, `fetch`, `pull`, `createBranch` or `switchBranch`.
   Git's own failures answer `git_failed`.
 - A terminal's `kind` is `shell` or `command`.
 - `watchTerminal` takes `after`, a byte cursor, and sends `terminalOutput` pushes: `{terminal, at, data, truncated}`.
   `data` is base64. `at` is the cursor of its first byte. After a drop, watch again from your cursor.
+  `truncated` is true when the server no longer keeps some bytes after your cursor.
+  A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
 
 Access:
@@ -356,6 +443,8 @@ Access:
 - A file write, a git action or a terminal can run code.
   A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
 - So `writeSessionFile`, `runSessionGit` and every terminal operation are internal, and owner-only, in this version.
+  Anyone else gets `owner_only`, before any other check.
+  Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - A person the owner shares the session with may read files, changes and git state.
 - For that person, the workspace operations skip git-ignored files.
   In a folder without a git repository, they skip every file.
@@ -377,12 +466,16 @@ Some tools need a screen and a person. An app offers that work in its hello `fea
 `browser`, `secret`, `window` and `consent`.
 
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
-  `available` is false while no connected app offers a required feature.
-- The engine sends a `uiRequest` push, `{id, feature, command, args}`, to one app that listed the feature.
+  `available` is false while no connected app offers a required feature. A long list comes in pages.
+- The engine sends a `uiRequest` push, `{id, session, feature, command, args}`, to one app that listed the feature.
+  `id` is the prompt's `requestId`.
+- Only the owner's Nexus apps take requests. A third-party app, or a person the session is shared with, gets none.
 - The app answers with `answerUiRequest`. A secret goes only to the engine. No event stores it.
+- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
 - While the request waits, it is an open prompt of kind `ui`. An app with the feature that connects meanwhile gets it.
 - For a cloud session, Gateway sends the request to the person's Nexus apps, and returns the answer.
 - With no app for the feature after the tool's wait, the caller gets `ui_unavailable`.
+  The prompt closes with `deny`, and `ui_unavailable` as its message.
 
 ## Errors
 
@@ -409,24 +502,30 @@ An error is the object that Gateway's REST API returns under `error`:
 | `prompt_not_open` | The prompt already has an answer, or it closed. |
 | `turn_not_found` | No such turn in the session. |
 | `ui_unavailable` | No app can take the request. |
+| `feature_required` | Only the owner's Nexus app that offers the prompt's feature may answer it. |
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
 | `engine_signed_out` | The local engine has no sign-in. |
-| `access_revoked` | The person lost access to the session. It ends a subscription. |
+| `access_revoked` | The person lost access to the session, or remote control went off. It ends a subscription. |
 | `session_deleted` | The session was deleted. It ends a subscription. |
 | `path_outside_session` | The path leaves the session's folder. |
 | `path_protected` | The path is inside `.git`. |
 | `path_private` | The file is git-ignored, or the folder has no git repository. Only the owner reads such files. |
 | `file_changed` | The file changed after the app read it. |
+| `file_not_found` | No such file or folder in the session. |
 | `file_too_large` | The write is over the limit. |
-| `diff_too_large` | The diff is over the limit. The answer still carries its line counts. |
+| `diff_too_large` | The diff is over the limit. The answer still carries its line counts, in `nexus`. |
 | `git_failed` | Git refused the action. `nexus.output` holds its message. |
 | `terminal_not_found` | No such terminal in the session. |
+| `terminal_limit` | The session has too many open terminals. |
+| `terminal_wrong_state` | The terminal's state does not allow this, such as keys after it ended. |
+| `owner_only` | Only the session's owner may do this. |
 | `unknown_call` | This server has no such operation. |
 | `invalid_request` | The arguments do not match the schema. `param` names the field. |
 | `session_not_found` | This server holds no such session. |
-| `session_local` | The session lives on a person's computer. Gateway does not serve it. |
+| `session_local` | The session lives on a person's computer, and Gateway does not serve it: remote control does not include it. |
 | `session_ended` | The session stopped or failed. It takes no more commands. |
 | `host_offline` | Gateway cannot reach the session's machine now. |
+| `computer_offline` | The session's computer is offline, and this call does not wait for it. |
 | `idempotency_key_required` | This operation needs `idempotencyKey`. |
 | `idempotency_key_reused` | The key came before with other arguments. |
 | `confirmation_required` | The action needs the person to confirm. |
@@ -445,6 +544,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | 1012 | The server restarts. | Reconnect. |
 | 1013 | Try again later. | Reconnect after a wait. |
 | 4001 | The token expired. | Get a new token, then reconnect. |
+| 4002 | Remote control is off for this computer. Only an engine gets it. | Turn the switch off. Do not reconnect. |
 
 - Reconnect with exponential backoff and full jitter.
   The first wait is a random time up to `limits.reconnectBaseMs`. Each later wait doubles, up to `limits.reconnectMaxMs`.
@@ -486,7 +586,9 @@ An error is the object that Gateway's REST API returns under `error`:
 ## Security and privacy
 
 - Gateway serves a cloud session only to its owner and to the people the owner shares it with.
-- Local sessions never leave their computer through this protocol.
+- A local session leaves its computer through this protocol only while remote control is on and includes it.
+  Gateway then stores its events, and serves them to nobody but the owner.
+  The events hold what the agent read and ran. Files that the agent did not read stay on the computer.
 - No cookies, and no token in a URL. Gateway checks a browser's origin. The engine refuses any `Origin`.
 - Each server checks the scope and the schema of every call before it acts.
 - Servers never log message content. Each change of state goes to an audit log, without content or keystrokes.
@@ -499,7 +601,7 @@ An error is the object that Gateway's REST API returns under `error`:
 
 ## Not in version 2
 
-- Reaching a local engine from another device.
+- Starting a session on a person's computer from another device.
 - Isolated environments for agents, and batch jobs across machines.
   Version 2 leaves room: `where.kind` is open, rows carry `parent`, and a new feature can add operations.
 - Worktrees, project settings, pull request links, schedules, voice and presence.

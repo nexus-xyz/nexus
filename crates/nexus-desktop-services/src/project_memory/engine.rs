@@ -21,6 +21,10 @@ use super::{Call, Gateway, Reply, Status, cleanup, events, gate, sync_once};
 
 /// The pass between wake signals while memory syncs, paced down while no window has the focus.
 const POLL: Duration = Duration::from_secs(60);
+/// The longest an open under the cache gate waits for a session that writes to the cache.
+const OPEN_BUSY: Duration = Duration::from_millis(100);
+/// The longest the start-up restore waits out a busy cache, in tries of [`OPEN_BUSY`]: what SQLite waited before.
+const RESTORE_WAIT: Duration = Duration::from_secs(5);
 /// The longest wait after failed passes.
 pub(super) const MOST: Duration = Duration::from_secs(300);
 
@@ -50,20 +54,22 @@ pub struct Target {
 
 impl Target {
     /// Open the cache, making it if need be, while the sync's epoch is current; None once a sign-out or another
-    /// sign-in moved it, and while a sign-out's cleanup is unfinished ([`cleanup::cleared`]).
+    /// sign-in moved it, and while a sign-out's cleanup is unfinished ([`cleanup::cleared`]). It opens under the gate,
+    /// so it waits at most [`OPEN_BUSY`] for a session that writes to the cache: a sign-out never waits on SQLite
+    /// behind it. A busy cache is an error, and the pass tries again later.
     pub(super) fn open(&self) -> Option<std::io::Result<ProjectCache>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open(&self.cache))
+            cleanup::cleared(&self.root).then(|| ProjectCache::open_waiting(&self.cache, OPEN_BUSY))
         })
         .flatten()
     }
 
     /// Open the cache only if it exists, while the sync's epoch is current. None once the epoch moved, or while a
     /// sign-out's cleanup is unfinished; `Ok(None)` when there is no cache; an error when it exists but did not open
-    /// (busy, for one), which a caller may try again.
+    /// (busy, for one), which a caller may try again. Like [`Self::open`], it waits at most [`OPEN_BUSY`] under the gate.
     pub(super) fn open_existing(&self) -> Option<std::io::Result<Option<ProjectCache>>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open_existing(&self.cache))
+            cleanup::cleared(&self.root).then(|| ProjectCache::open_existing_waiting(&self.cache, OPEN_BUSY))
         })
         .flatten()
     }
@@ -175,9 +181,24 @@ pub fn start(target: Target, on_status: impl Fn(Status, Option<String>, &mut App
 /// The instance of a cache that finished a sync at some time, while it keeps read access or memory is off; None for
 /// a first sync. A cursor that expired since, with its new snapshot not read yet, still leaves the notes it brought.
 fn restored(target: &Target) -> Option<String> {
-    let cache = target.open_existing()?.ok()??;
+    let cache = open_for_restore(target)?;
     let open = cache.access().ok()? != Access::None || cache.memory_off().ok()?;
     open.then(|| synced_instance(&cache)).flatten()
+}
+
+/// The cache to restore from, waiting out a connection that holds it (a session that checkpoints, for one). Each try
+/// opens under the gate for at most [`OPEN_BUSY`], with its epoch and sign-out checks, so a sign-out never waits behind
+/// the restore; the tries go on for up to [`RESTORE_WAIT`]. None when there is no cache, the epoch moved, a sign-out's
+/// cleanup is pending, or the cache stayed busy.
+fn open_for_restore(target: &Target) -> Option<ProjectCache> {
+    let deadline = std::time::Instant::now() + RESTORE_WAIT;
+    loop {
+        match target.open_existing()? {
+            Ok(cache) => return cache,
+            Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(OPEN_BUSY),
+            Err(_) => return None,
+        }
+    }
 }
 
 /// The cache's instance once it finished a sync at some time.

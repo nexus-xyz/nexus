@@ -297,6 +297,10 @@ impl Workspace {
         if self.org_scope.team_presence.sharing_focus.is_none() {
             self.org_scope.team_presence.sharing_focus = Some(cx.focus_handle());
         }
+        // The rail marks a waiting direct message on every tab, so its channels are read with the account.
+        if crate::paths::new_design() {
+            super::channels::ChannelsOpen::prepare(self, window, cx);
+        }
         self.sync_team_sessions(window, cx);
         if scope.is_none() || !window.is_visible() || self.org_scope.team_presence.disabled {
             self.org_scope.team_presence.poll = None;
