@@ -439,7 +439,6 @@ pub struct Driver {
     mcp: SessionMcp,
     additional_directories: Vec<PathBuf>,
     startup_instructions: StartupInstructions,
-    additional_directories: Vec<PathBuf>,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
     early_app_discovery: Option<(String, AppDiscovery)>,
@@ -518,7 +517,6 @@ impl Driver {
             mcp: SessionMcp::default(),
             additional_directories: Vec::new(),
             startup_instructions: StartupInstructions::None,
-            additional_directories: Vec::new(),
             app_http_capability: None,
             app_http_discovery: None,
             early_app_discovery: None,
@@ -563,9 +561,6 @@ impl Driver {
             if !meta.is_null() {
                 params["_meta"] = meta;
             }
-        }
-        if !self.additional_directories.is_empty() {
-            params["additionalDirectories"] = json!(self.additional_directories);
         }
         if !self.additional_directories.is_empty() {
             params["additionalDirectories"] = json!(self.additional_directories);
