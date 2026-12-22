@@ -118,7 +118,8 @@ mod dom {
     }
 
     impl Mirror {
-        pub fn new() -> Option<Mirror> {
+        /// Calls `open` with the address of a chat link the person follows.
+        pub fn new(open: impl Fn(String) + 'static) -> Option<Mirror> {
             let document = web_sys::window()?.document()?;
             let root = element(&document, "div", &[("id", "nexus-a11y")])?;
             // Out of sight, still read and found: the usual visually-hidden pattern.
@@ -150,7 +151,7 @@ mod dom {
             root.append_child(&nav).ok()?;
             root.append_child(&main).ok()?;
             document.body()?.append_child(&root).ok()?;
-            follow_links(&nav);
+            follow_links(&nav, open);
             Some(Mirror {
                 document,
                 chats,
@@ -237,10 +238,9 @@ mod dom {
         Some(element)
     }
 
-    /// A chat link opens the chat in place, as a click on its row does: the address changes, and the app follows it as
-    /// it follows Back and Forward (`browser::on_history`).
-    fn follow_links(nav: &Element) {
-        let listener = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(|event: web_sys::MouseEvent| {
+    /// A chat link opens the chat in place, as a click on its row does: `open` gets its address.
+    fn follow_links(nav: &Element, open: impl Fn(String) + 'static) {
+        let listener = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
             let link = event
                 .target()
                 .and_then(|target| target.dyn_into::<Element>().ok())
@@ -252,10 +252,7 @@ mod dom {
                 return;
             }
             event.prevent_default();
-            crate::browser::push(&href);
-            if let (Some(window), Ok(event)) = (web_sys::window(), web_sys::Event::new("popstate")) {
-                window.dispatch_event(&event).ok();
-            }
+            open(href);
         });
         if nav
             .add_event_listener_with_callback("click", listener.as_ref().unchecked_ref())

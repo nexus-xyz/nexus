@@ -118,7 +118,7 @@ impl NexusWeb {
             list_open,
             history: History::new(place()),
             #[cfg(target_family = "wasm")]
-            mirror: crate::a11y::Mirror::new(),
+            mirror: Self::mirror(cx),
             error: None,
             composer,
             transcript: ScrollHandle::new(),
@@ -129,6 +129,21 @@ impl NexusWeb {
         this.follow_history(cx);
         this.start(route, cx);
         this
+    }
+
+    /// The page's accessibility copy. A chat link in it opens the chat as a press on its row does.
+    #[cfg(target_family = "wasm")]
+    fn mirror(cx: &mut Context<Self>) -> Option<crate::a11y::Mirror> {
+        let view = cx.entity().downgrade();
+        let cx = cx.to_async();
+        crate::a11y::Mirror::new(move |href| {
+            view.update(&mut cx.clone(), |this, cx| {
+                if let Some(id) = Route::parse(&this.base, &href).chat {
+                    this.open_chat(id, cx);
+                }
+            })
+            .ok();
+        })
     }
 
     /// Back and Forward reopen the chat their address names.
