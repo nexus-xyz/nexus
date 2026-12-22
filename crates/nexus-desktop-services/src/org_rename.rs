@@ -155,9 +155,10 @@ pub fn carry(dirs: &Dirs, rename: &Rename) -> Carried {
     match nexus_workbench::scope_rename::rename(&store, &format!("{gateway}|{from}"), &format!("{gateway}|{to}")) {
         Ok(moved) => {
             log::info!(
-                "org rename {from} -> {to}: {} stored rows moved, {} kept",
+                "org rename {from} -> {to}: {} stored rows moved, {} kept, {} old link rows deleted",
                 moved.rows,
-                moved.kept
+                moved.kept,
+                moved.links
             );
             shown |= moved.rows > 0;
         }

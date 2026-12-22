@@ -3,6 +3,11 @@
 //! Desktop keys its sessions by `<gateway>|<org handle>` ([`crate::session_scope`]). A handle can change. Without a
 //! move, the sessions of the old key stay on disk but no longer show. [`rename`] moves every row of the old key in one
 //! transaction, in every built-in table that has a `scope` column. Local ACP moves with its approvals.
+//!
+//! The project link rows and drops of the old key ([`crate::project_links`], keyed by `gateway`) are deleted in the
+//! same transaction, not moved. The window sends the new key's picks and drops again, and the store orders those by
+//! revision. A moved row would skip that order, and an old pick could take back a folder the new key dropped. A row
+//! left under the old key would still count for [`crate::project_links::own_copy`], which reads every key.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -13,12 +18,17 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 /// How long a move waits for another writer (a running session) before it gives up until the next sign-in.
 const BUSY: Duration = Duration::from_secs(10);
 
-/// How many rows moved, and how many stayed because the new key already had the same row.
+/// How many rows moved, how many stayed because the new key already had the same row, and how many project link rows
+/// and drops of the old key were deleted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Moved {
     pub rows: usize,
     pub kept: usize,
+    pub links: usize,
 }
+
+/// The tables keyed by `gateway` (the same `<gateway>|<org handle>` key) whose rows of the old key are deleted.
+const LINK_TABLES: [&str; 2] = ["project_links", "project_link_drops"];
 
 /// Move built-in rows of scope `from` to scope `to` in the store at `path`, in one transaction.
 ///
@@ -43,6 +53,11 @@ pub fn rename(path: &Path, from: &str, to: &str) -> rusqlite::Result<Moved> {
             [from],
             |row| row.get::<_, i64>(0),
         )? as usize;
+    }
+    for table in LINK_TABLES {
+        if has_table(&tx, table)? {
+            moved.links += tx.execute(&format!("delete from {table} where gateway = ?1"), [from])?;
+        }
     }
     tx.commit()?;
     Ok(moved)
@@ -69,6 +84,15 @@ pub fn scopes_with_prefix(path: &Path, prefix: &str) -> rusqlite::Result<BTreeSe
     let mut statement = db.prepare("select distinct scope from threads where substr(scope, 1, length(?1)) = ?1")?;
     let scopes = statement.query_map([prefix], |row| row.get::<_, String>(0))?;
     scopes.collect()
+}
+
+/// Whether the store has `table`: a store from before project links has none.
+fn has_table(db: &Connection, table: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "select exists(select 1 from sqlite_master where type = 'table' and name = ?1)",
+        [table],
+        |row| row.get(0),
+    )
 }
 
 /// The ordinary tables with a `scope` column.

@@ -57,7 +57,14 @@ fn a_rename_moves_every_session_and_scoped_row_and_leaves_other_orgs_alone() {
 
     let moved = rename(&path, OLD, NEW).expect("test setup");
 
-    assert_eq!(moved, Moved { rows: 4, kept: 0 });
+    assert_eq!(
+        moved,
+        Moved {
+            rows: 4,
+            kept: 0,
+            links: 0
+        }
+    );
     assert_eq!(scope_of(&db, "threads", "id", "t1"), [NEW]);
     assert_eq!(scope_of(&db, "threads", "id", "t2"), [NEW]);
     assert_eq!(scope_of(&db, "threads", "id", "t3"), [OTHER]);
@@ -81,8 +88,22 @@ fn a_second_run_moves_nothing_and_the_new_keys_rows_win_a_clash() {
     preference(&db, OLD, "worktree");
     preference(&db, NEW, "here");
 
-    assert_eq!(rename(&path, OLD, NEW).expect("test setup"), Moved { rows: 1, kept: 1 });
-    assert_eq!(rename(&path, OLD, NEW).expect("test setup"), Moved { rows: 0, kept: 1 });
+    assert_eq!(
+        rename(&path, OLD, NEW).expect("test setup"),
+        Moved {
+            rows: 1,
+            kept: 1,
+            links: 0
+        }
+    );
+    assert_eq!(
+        rename(&path, OLD, NEW).expect("test setup"),
+        Moved {
+            rows: 0,
+            kept: 1,
+            links: 0
+        }
+    );
 
     assert_eq!(scope_of(&db, "threads", "id", "t1"), [NEW]);
     assert_eq!(scope_of(&db, "threads", "id", "t2"), [NEW]);
@@ -94,6 +115,70 @@ fn a_second_run_moves_nothing_and_the_new_keys_rows_win_a_clash() {
         )
         .expect("test setup");
     assert_eq!(kept, "here");
+}
+
+fn pick(local: &str, project: &str, rev: i64) -> crate::project_links::ProjectLink {
+    crate::project_links::ProjectLink {
+        gateway_project_id: project.to_string(),
+        repo_key: "github.com/acme/web".to_string(),
+        local_project_id: local.to_string(),
+        manual: true,
+        linked_at: 10,
+        rev,
+    }
+}
+
+#[test]
+fn a_rename_deletes_the_old_keys_link_rows_so_a_folder_the_new_key_dropped_is_no_copy() {
+    use crate::project_links::{drop_manual, own_copy, put_manual, read};
+    let (_dir, path) = store();
+    let db = Connection::open(&path).expect("test setup");
+    // The old key put l1 in a project and dropped l2. The new key dropped l1 and put l3 in a project.
+    assert!(put_manual(&db, OLD, &pick("l1", "web", 1)).expect("test setup"));
+    assert!(drop_manual(&db, OLD, "l2", 2, 20).expect("test setup"));
+    assert!(drop_manual(&db, NEW, "l1", 3, 30).expect("test setup"));
+    assert!(put_manual(&db, NEW, &pick("l3", "web", 4)).expect("test setup"));
+    assert!(put_manual(&db, OTHER, &pick("l4", "api", 1)).expect("test setup"));
+    assert!(
+        own_copy(&db, "l1").expect("test setup"),
+        "the old key's row counts before the rename"
+    );
+
+    let moved = rename(&path, OLD, NEW).expect("test setup");
+
+    assert_eq!(
+        moved,
+        Moved {
+            rows: 0,
+            kept: 0,
+            links: 2
+        }
+    );
+    assert!(!own_copy(&db, "l1").expect("test setup"), "the new key dropped l1");
+    assert!(own_copy(&db, "l3").expect("test setup"));
+    assert!(
+        own_copy(&db, "l4").expect("test setup"),
+        "another organization keeps its links"
+    );
+    assert!(read(&db, OLD).expect("test setup").is_empty());
+    let drops: i64 = db
+        .query_row(
+            "select count(*) from project_link_drops where gateway = ?1",
+            [OLD],
+            |row| row.get(0),
+        )
+        .expect("test setup");
+    assert_eq!(drops, 0);
+    let new_drop: i64 = db
+        .query_row(
+            "select rev from project_link_drops where gateway = ?1 and local_project_id = 'l1'",
+            [NEW],
+            |row| row.get(0),
+        )
+        .expect("the new key keeps its drop");
+    assert_eq!(new_drop, 3);
+    assert_eq!(read(&db, NEW).expect("test setup"), [pick("l3", "web", 4)]);
+    assert_eq!(rename(&path, OLD, NEW).expect("test setup"), Moved::default());
 }
 
 #[test]
