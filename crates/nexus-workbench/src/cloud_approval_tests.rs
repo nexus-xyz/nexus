@@ -1,3 +1,5 @@
+// The streaming tests run on Unix only: their imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use futures::StreamExt;
 
 use super::*;

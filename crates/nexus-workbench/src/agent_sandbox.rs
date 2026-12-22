@@ -44,6 +44,7 @@ pub(crate) fn policy(agent: SessionAgent) -> Policy {
     HOOK.get().map_or(Policy::Exempt, |(_, classify)| classify(agent))
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<&str>) -> io::Result<Cow<'a, Spawn>> {
     wrap_launch(spawn, agent, thread, policy(agent), &mut None)
 }

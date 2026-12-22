@@ -3,6 +3,8 @@
 //! Only direct children whose agent supports `steers_mid_turn` accept a steer mid-turn.
 //! Every other target in a turn, or starting or stopping, gets the message in its inbox, delivered at its next idle
 //! point (`linked::inbox`).
+// Most of these tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 #[cfg(feature = "opencode")]
 #[path = "linked_steer/acp.rs"]
