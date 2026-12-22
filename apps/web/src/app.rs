@@ -22,7 +22,7 @@ use crate::browser;
 use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
 use crate::cloud::{Cloud, Listed, Unsent};
-use crate::code::{Asked, CodeSession};
+use crate::code::{Asked, CodeSession, Tab};
 use crate::composer::Drafts;
 use crate::conversation::{Conversation, State, Waiting};
 use crate::fonts;

@@ -1,7 +1,7 @@
 //! A Code session in the browser, on the protocol's fake server: what shows, what the agent asks, and what the app
 //! sends for each answer.
 
-use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::{ClipboardItem, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::code::Side;
@@ -539,7 +539,7 @@ fn a_long_file_is_read_in_ranges(cx: &mut TestAppContext) {
 }
 
 /// `cs_c` with a shell that has printed `output`, and the Terminal tab open on it.
-fn with_shell(cx: &mut TestAppContext, output: &str) -> (Entity<NexusWeb>, Server, &mut VisualTestContext) {
+fn with_shell<'a>(cx: &'a mut TestAppContext, output: &str) -> (Entity<NexusWeb>, Server, &'a mut VisualTestContext) {
     let mut setup = code_setup();
     if !output.is_empty() {
         let shell = json!({"id": "tm_1", "kind": "shell", "output": output});
