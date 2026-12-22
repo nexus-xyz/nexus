@@ -101,17 +101,18 @@ impl CloudEnv for TestEnv {
             self.gateway.host_online(&self.machine());
         }
         if self.marked_in_setup {
-            // Gateway says the host is not online yet, so the hand-over waits for it. Meanwhile a sync marks the
-            // machine, and its host comes online.
-            self.gateway.host_offline(&self.machine());
-            let (id, settings, gateway) = (self.machine(), self.settings.clone(), self.gateway.clone());
+            // A sync marks the machine while the SSH script runs, so every later step knows it is a bot's. Gateway
+            // says its host is not online yet, then online: a hand-over that does not ask again waits and sends.
+            let id = self.machine();
+            for machine in self.settings.lock().expect("settings").machines.iter_mut() {
+                if let Some(cloud) = machine.cloud.as_mut().filter(|_| machine.id == id) {
+                    cloud.managed_by = Some("bot_worker".into());
+                }
+            }
+            self.gateway.host_offline(&id);
+            let gateway = self.gateway.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
-                for machine in settings.lock().expect("settings").machines.iter_mut() {
-                    if let Some(cloud) = machine.cloud.as_mut().filter(|_| machine.id == id) {
-                        cloud.managed_by = Some("bot_worker".into());
-                    }
-                }
                 gateway.host_online(&id);
             });
         }
@@ -190,13 +191,11 @@ async fn connect_as(provisioned: &'static str, online: bool, late_host: bool, ma
             env.gateway.host_calls(&id).is_empty(),
             "the hand-over sent the setup to a bot's machine"
         );
-        // Then the open either refuses as every bot's machine does (`Inner::reach`), or, when the hand-over's wait for
-        // the host ended before the sync marked it (a slow machine), ends as an ordinary connect here does. Both send
-        // nothing.
+        // Nor does the open install and start an ordinary host on it.
+        assert_eq!(refused.message, managed::MANAGED);
         assert!(
-            refused.message == managed::MANAGED || refused.message.contains("no host in these tests"),
-            "{}",
-            refused.message
+            env.installed_after.lock().expect("install").is_none(),
+            "an ordinary host was installed on a bot's machine"
         );
     } else {
         assert!(
