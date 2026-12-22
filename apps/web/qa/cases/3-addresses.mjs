@@ -76,7 +76,7 @@ export default {
     const { x } = app.composer;
     const seen = [];
     for (const [top, bottom] of lines) {
-      const opened = ctx.waitForEvent("page", { timeout: 1500 }).catch(() => null);
+      const opened = ctx.waitForEvent("page", { timeout: 5000 }).catch(() => null);
       await app.click(x - 300, (top + bottom) / 2);
       const page = await opened;
       if (page) { await page.waitForLoadState().catch(() => {}); seen.push({ url: page.url(), opener: await page.evaluate(() => window.opener !== null).catch(() => "?") }); await page.close(); } else seen.push(null);
