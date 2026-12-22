@@ -101,7 +101,10 @@ impl Api {
     pub async fn send_session_message(&self, args: &SendSessionMessageArgs) -> Done<SendSessionMessageAnswer> {
         let session = &args.session;
         if args.turn.is_some() {
-            return Err(Refusal::Argument("turn", "Only Gateway gives a message its turn.".into()));
+            return Err(Refusal::Argument(
+                "turn",
+                "Only Gateway gives a message its turn.".into(),
+            ));
         }
         if args.text.trim().is_empty() && args.attachments.is_empty() {
             return Err(Refusal::Argument("text", "The message is empty.".into()));
