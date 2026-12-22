@@ -1967,6 +1967,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text",
     ),
     (
+        "sessions list --cloud",
+        "Your cloud sessions through Gateway, signed in, not those in Nexus for desktop",
+    ),
+    (
         "sessions start --cloud",
         "Start a headless cloud session through Gateway, signed in, not in Nexus for desktop",
     ),
