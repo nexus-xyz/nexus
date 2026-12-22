@@ -63,13 +63,15 @@ pub fn stdout_within(
     Some((status, String::from_utf8_lossy(&printed).into_owned()))
 }
 
-pub(crate) fn async_command(program: &std::path::Path) -> tokio::process::Command {
-    hide_console(tokio::process::Command::new(program))
-}
-
-/// The Node-aware agent command for a model-catalog probe.
-pub(crate) fn async_agent_command(program: &std::path::Path) -> tokio::process::Command {
-    hide_console(tokio::process::Command::from(crate::command(program)))
+/// Applies the host's sandbox before the async caller sets up its pipes.
+pub(crate) fn async_probe(
+    agent: crate::Agent,
+    command: std::process::Command,
+    inherit_env: bool,
+) -> std::io::Result<tokio::process::Command> {
+    crate::probe::command(agent, command, inherit_env)
+        .map(tokio::process::Command::from)
+        .map(hide_console)
 }
 
 fn hide_console(command: tokio::process::Command) -> tokio::process::Command {

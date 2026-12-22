@@ -7255,9 +7255,9 @@ impl Workbench {
         launch.spawn.env.insert(run_mark::RUN_VAR.into(), run.to_string());
         let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
-        // The app's sandbox, when it has one ([`agent_sandbox`]); the probes above ran on the plain spawn.
+        // The app's sandbox opens this session's secrets folder ([`agent_sandbox`]).
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
-        let spawned = agent_sandbox::wrapped(&launch.spawn, agent, &thread_id).and_then(|start| {
+        let spawned = agent_sandbox::wrapped(&launch.spawn, agent, Some(&thread_id)).and_then(|start| {
             if live.saved_provider {
                 local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
             } else {

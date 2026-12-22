@@ -296,7 +296,7 @@ impl UpdateCommand {
     fn commands(&self, path: &std::ffi::OsStr, tool: impl Fn(&str) -> Option<PathBuf>) -> Result<Commands, String> {
         Ok(match &self.action {
             Action::Native(argument) => {
-                let mut command = updater(&self.installation.launcher, path)?;
+                let mut command = updater(self.agent, &self.installation.launcher, path)?;
                 command.arg(argument);
                 Commands::Single(command)
             }
@@ -304,16 +304,16 @@ impl UpdateCommand {
                 let npm = tool(NPM_PROGRAM).ok_or_else(|| {
                     "npm was not found. Update Codex in a terminal where npm is available.".to_owned()
                 })?;
-                let mut command = updater(&npm, path)?;
+                let mut command = updater(self.agent, &npm, path)?;
                 command.args(NPM_ARGUMENTS).arg(prefix).arg(CODEX_NPM_PACKAGE);
                 Commands::Single(command)
             }
             Action::CodexInstaller(root) => {
                 let required =
                     |name| tool(name).ok_or_else(|| format!("The update could not run. {name} was not found on PATH."));
-                let mut download = updater(&required("curl")?, path)?;
+                let mut download = updater(self.agent, &required("curl")?, path)?;
                 download.args(["-fsSL", CODEX_INSTALLER]);
-                let shell = updater(&required("sh")?, path)?;
+                let shell = updater(self.agent, &required("sh")?, path)?;
                 Commands::Installer {
                     download,
                     shell: Box::new(shell),
@@ -348,21 +348,14 @@ fn is_elevator(program: &Path) -> bool {
     })
 }
 
-fn updater(program: &Path, path: &std::ffi::OsStr) -> Result<tokio::process::Command, String> {
+fn updater(agent: Agent, program: &Path, path: &std::ffi::OsStr) -> Result<tokio::process::Command, String> {
     if is_elevator(program) {
         return Err("Update the agent in your terminal.".into());
     }
-    let raw = crate::command(program);
-    #[cfg(windows)]
-    let raw = {
-        use std::os::windows::process::CommandExt;
-        let mut raw = raw;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        raw.creation_flags(CREATE_NO_WINDOW);
-        raw
-    };
-    let mut command = tokio::process::Command::from(raw);
-    command.env("PATH", path).stdin(Stdio::null()).kill_on_drop(true);
+    let mut raw = crate::command(program);
+    raw.env("PATH", path);
+    let mut command = crate::output::async_probe(agent, raw, true).map_err(|error| error.to_string())?;
+    command.stdin(Stdio::null()).kill_on_drop(true);
     Ok(command)
 }
 

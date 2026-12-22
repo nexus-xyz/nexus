@@ -7,7 +7,7 @@ use nexus_workbench::process;
 
 use super::sandbox_start_error;
 
-fn icacls() -> io::Result<PathBuf> {
+pub(super) fn icacls() -> io::Result<PathBuf> {
     std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
@@ -15,10 +15,10 @@ fn icacls() -> io::Result<PathBuf> {
         .ok_or_else(|| sandbox_start_error("Restore the path to the Windows system folder."))
 }
 
-pub(super) fn folder_dacl(dir: &Path) -> io::Result<String> {
+pub(super) fn folder_dacl(dir: &Path, icacls: &Path) -> io::Result<String> {
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("acl");
-    run_icacls(|command| command.arg(dir).arg("/save").arg(&file))?;
+    run_icacls(icacls, |command| command.arg(dir).arg("/save").arg(&file))?;
     let bytes = std::fs::read(file)?;
     if bytes.len() % 2 != 0 {
         return Err(io::Error::new(
@@ -44,8 +44,11 @@ pub(super) fn folder_dacl(dir: &Path) -> io::Result<String> {
         })
 }
 
-fn run_icacls(args: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command) -> io::Result<()> {
-    let output = args(&mut process::command(icacls()?)).stdin(Stdio::null()).output()?;
+fn run_icacls(
+    icacls: &Path,
+    args: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command,
+) -> io::Result<()> {
+    let output = args(&mut process::command(icacls)).stdin(Stdio::null()).output()?;
     if output.status.success() {
         return Ok(());
     }
@@ -60,6 +63,10 @@ fn run_icacls(args: impl FnOnce(&mut std::process::Command) -> &mut std::process
 
 /// Apply the access rules before starting the restricted process.
 pub fn close_folders(plan: &Plan) -> io::Result<()> {
+    close_folders_with(plan, &icacls()?)
+}
+
+pub(super) fn close_folders_with(plan: &Plan, icacls: &Path) -> io::Result<()> {
     use WindowsAccess::*;
 
     let dirs = plan
@@ -85,10 +92,10 @@ pub fn close_folders(plan: &Plan) -> io::Result<()> {
             Err(error) => return Err(with_folder(error)),
             _ => return Err(with_folder(io::Error::other("The path must be a folder"))),
         }
-        let dacl = folder_dacl(dir).map_err(with_folder)?;
+        let dacl = folder_dacl(dir, icacls).map_err(with_folder)?;
         for &entry in entries {
             if !icacls_has_entry(&dacl, entry) {
-                run_icacls(|command| command.args(icacls_args(dir, entry))).map_err(with_folder)?;
+                run_icacls(icacls, |command| command.args(icacls_args(dir, entry))).map_err(with_folder)?;
             }
         }
     }
