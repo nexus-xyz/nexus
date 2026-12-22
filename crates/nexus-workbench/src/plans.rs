@@ -217,7 +217,7 @@ pub(crate) async fn claude_with_tier(
         json!({"type": "control_request", "request_id": "usage", "request": {"subtype": "get_usage", "skip_behaviors": true}})
             .to_string(),
     ];
-    let mut usage = match ask(&spawn, &lines, &["init", "usage"], claude_answer).await {
+    let mut usage = match ask(SessionAgent::Claude, &spawn, &lines, &["init", "usage"], claude_answer).await {
         Ok(answers) => match answers.get("init") {
             Some(init) => read_claude(account, init, answers.get("usage")),
             None => PlanUsage::failed(SessionAgent::Claude, account, "Claude Code did not answer.".into()),
@@ -346,7 +346,7 @@ pub(crate) async fn codex_with_tier(
             json!({"id": 3, "method": "account/rateLimits/read"}),
         ],
     );
-    let usage = match ask(&spawn, &lines, &["2", "3"], codex_answer).await {
+    let usage = match ask(SessionAgent::Codex, &spawn, &lines, &["2", "3"], codex_answer).await {
         Ok(answers) => match answers.get("2") {
             Some(answer) => read_codex(account, answer, answers.get("3")),
             None => PlanUsage::failed(SessionAgent::Codex, account, "Codex did not answer.".into()),
@@ -373,7 +373,7 @@ pub async fn use_codex_reset(
         home.as_deref(),
         &[json!({"id": 2, "method": "account/rateLimitResetCredit/consume", "params": {"idempotencyKey": attempt}})],
     );
-    let answers = ask(&spawn, &lines, &["2"], codex_answer).await?;
+    let answers = ask(SessionAgent::Codex, &spawn, &lines, &["2"], codex_answer).await?;
     let answer = answers.get("2").ok_or("Codex did not answer.")?;
     if let Some(error) = error_text(answer) {
         return Err(format!("Codex could not use the reset ({error})."));
@@ -461,6 +461,7 @@ pub(crate) async fn antigravity_with_tier(
             )
         }
         Ok(Ok((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
+        Ok(Err(AntigravityUsageSkip::Sandbox(error))) => return usage.with_read_error(error),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
         Ok(Err(_)) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
         Ok(Err(AntigravityUsageSkip::Failed)) if tier == TierUpdate::Skip => usage.unavailable = true,
@@ -472,7 +473,7 @@ pub(crate) async fn antigravity_with_tier(
             );
             usage.no_reading = Some(match skip {
                 AntigravityUsageSkip::OlderBuild => NoReading::Unsupported,
-                AntigravityUsageSkip::Failed => NoReading::Failed,
+                AntigravityUsageSkip::Failed | AntigravityUsageSkip::Sandbox(_) => NoReading::Failed,
             });
         }
         Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
@@ -538,13 +539,14 @@ fn group_name(name: &str) -> &str {
 /// ends; then closes its stdin and lets it end by itself ([`process::retire`]): it may be saving a renewed sign-in.
 /// Fails when it cannot start or takes longer than [`PROBE_TIMEOUT`].
 pub(crate) async fn ask(
+    agent: SessionAgent,
     spawn: &Spawn,
     lines: &[String],
     ids: &[&str],
     answer: fn(&Value) -> Option<(String, Value)>,
 ) -> Result<HashMap<String, Value>, String> {
-    let mut child =
-        process::spawn(spawn).map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
+    let mut child = crate::agent_sandbox::spawn_probe(spawn, agent)
+        .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     let read = async move {
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
@@ -853,7 +855,13 @@ mod tests {
             .expect("runtime");
         let lines = ["{}".to_string(), "{}".to_string()];
         let answers = runtime
-            .block_on(ask(&spawn, &lines, &["init", "usage"], claude_answer))
+            .block_on(ask(
+                SessionAgent::Claude,
+                &spawn,
+                &lines,
+                &["init", "usage"],
+                claude_answer,
+            ))
             .expect("answers");
         assert_eq!(answers.len(), 2);
         // The answers come back at once; the probe goes on to save, with no runtime left to drive it.

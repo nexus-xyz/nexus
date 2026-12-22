@@ -324,6 +324,8 @@ pub async fn plan_reading(
         nexus_local_agents::agents::local(coding)
             .models(program, path_env, None, None)
             .await
+            .ok()
+            .flatten()
             .unwrap_or_default()
     } else {
         auto.installed
@@ -648,7 +650,7 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
 }
 
 /// Checks the local login using the same environment as the child. A check that gives no answer in time (a slow
-/// network, a busy computer) does not stop the start: the agent starts, and its own sign-in error says what is wrong.
+/// network, a busy computer) lets the agent start. A sandbox preparation error stops the start.
 pub(crate) async fn check_local_subscription(
     agent: SessionAgent,
     payer: Option<crate::computer::BillingPayer>,
@@ -670,7 +672,7 @@ pub(crate) async fn check_local_subscription(
         nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
-    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))?;
+    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))??;
     let login = match checked {
         Some(LoginCheck::NoAnswer) => return Ok(()),
         Some(LoginCheck::Read(login)) => Some(login),
