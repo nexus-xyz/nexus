@@ -3,6 +3,7 @@
 use super::CodeRunner;
 #[cfg(unix)]
 use super::{CodeEvent, GpuiHost, SessionScope};
+#[cfg(unix)]
 use nexus_task::SpawnBoxed;
 #[cfg(unix)]
 use std::sync::{

@@ -193,6 +193,8 @@ impl GpuiHost {
         ServiceDraftGeneration(self.draft_admission.service_generation.load(Ordering::SeqCst))
     }
 
+    // Only the background service's sink calls it, and that service runs on Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) fn disconnect_service_drafts(&self) {
         let Ok(_active) = self.scope.write() else { return };
         self.draft_admission.service_generation.fetch_add(1, Ordering::SeqCst);

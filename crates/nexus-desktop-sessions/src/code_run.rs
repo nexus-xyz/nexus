@@ -55,6 +55,7 @@ use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usa
 use nexus_workbench::owner::StoreOwner;
 use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
+#[cfg(any(unix, test, feature = "test-support"))]
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, GitState, Host, Launch, LaunchRequest, ProcessEnd, Workbench, accounts, nexus_runtime,
@@ -1223,16 +1224,16 @@ impl CodeRunner {
             if self.host.launch_client().1 {
                 self.retire_service_after_sign_out();
             }
-            return;
-        }
-        #[cfg(unix)]
-        if let (Some(remote), Some(local)) = (self.api.remote().cloned(), self.service.clone()) {
-            remote.drop_connection();
-            self.runtime.spawn_boxed(async move {
-                if let Err(error) = local.stop().await {
-                    log::warn!("background service: {error}");
-                }
-            });
+        } else {
+            #[cfg(unix)]
+            if let (Some(remote), Some(local)) = (self.api.remote().cloned(), self.service.clone()) {
+                remote.drop_connection();
+                self.runtime.spawn_boxed(async move {
+                    if let Err(error) = local.stop().await {
+                        log::warn!("background service: {error}");
+                    }
+                });
+            }
         }
     }
 
