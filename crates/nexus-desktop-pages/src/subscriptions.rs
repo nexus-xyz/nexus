@@ -32,6 +32,7 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{self, Limit, PlanUsage};
@@ -220,7 +221,7 @@ fn plan_env(agent: SessionAgent) -> HashMap<String, String> {
         .coding()
         .map_or(&[][..], |client| client.entry().billing.plan_overrides)
     {
-        env.remove(*name);
+        remove_env_var(&mut env, name);
     }
     env
 }

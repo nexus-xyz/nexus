@@ -543,6 +543,9 @@ These choices describe the current implementation and its remaining tradeoffs.
 - **One owner for the Code sessions.** This build, the background service and an older Nexus install share the
   store. Whichever starts first takes its lock and runs the agents. The others read the store every 2 seconds. With Keep agents running on, the
   background service holds the lock, and each app sends it the commands.
+- **The background service can sign itself in.** With no app connected, it reads the sign-in, the settings and the
+  keychain values this build saved, and asks Gateway for the organization. It writes none of them, and it opens no
+  keychain dialog. An app that connects hands over its own sign-in, which replaces it.
 
 ## Known gaps
 
