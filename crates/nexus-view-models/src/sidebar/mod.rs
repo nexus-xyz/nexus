@@ -85,6 +85,8 @@ pub struct Row {
     pub name: Option<String>,
     /// The server keeps a name for it. False, on an older server: do not offer one.
     pub keeps_name: bool,
+    /// The coding agent that works in it, as the server names it ("claude"). None: a chat.
+    pub agent: Option<String>,
     /// How far it is indented: 0 at the top, one more under each parent.
     pub depth: usize,
     pub mark: Mark,
@@ -344,6 +346,7 @@ impl<'a> Reading<'a> {
             title: title.to_owned(),
             name: row.name.clone().filter(|name| !name.is_empty()),
             keeps_name: row.name.is_some(),
+            agent: row.agent.clone(),
             depth,
             mark,
             state: State::of(row, attention, mark),

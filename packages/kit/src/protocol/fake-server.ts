@@ -83,6 +83,7 @@ const CHANGES_STATE = new Set([
 const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
+  watchAccount: [],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -191,6 +192,7 @@ interface Watch {
   /** What it follows: a session's events, its changed files (with the list sent last), a terminal, or the list. */
   follows:
     | { kind: "events" }
+    | { kind: "account" }
     | { kind: "changes"; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -259,6 +261,7 @@ export class FakeServer implements Target {
   private attachmentCounter = 100;
   private attachments = new Set<string>();
   private start: SetupStart = {};
+  private account: Pick<Setup, "orgs" | "projects"> = {};
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -273,6 +276,7 @@ export class FakeServer implements Target {
     this.queueLimit = setup.queue ?? QUEUE;
     this.limits = { ...LIMITS, ...setup.limits };
     this.start = setup.start ?? {};
+    this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     for (const session of setup.sessions ?? []) this.add(session);
   }
 
@@ -507,7 +511,7 @@ export class FakeServer implements Target {
     const watch = this.app.watches.get(sub);
     if (watch) {
       this.app.watches.delete(sub);
-      const lagged: JsonObject = watch.follows.kind === "sessions" ? {} : { session: watch.session };
+      const lagged: JsonObject = watch.session === "" ? {} : { session: watch.session };
       if (watch.follows.kind === "events") lagged.after = watch.read;
       if (watch.follows.kind === "terminal") lagged.terminal = watch.follows.terminal;
       this.push({ frame: { event: "lagged", sub, payload: lagged } });
@@ -560,6 +564,15 @@ export class FakeServer implements Target {
         return {};
       case "listSessions":
         return { rows: this.rows(args), next: null };
+      case "watchAccount": {
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "account" }, read: 0 });
+          const all = { reset: true, more: false, ...this.account, removedOrgs: [], removedProjects: [] };
+          this.sendTo(sub, "accountChanged", all);
+        });
+        return { sub };
+      }
       case "watchSessions": {
         const sub = this.newSub();
         after.push(() => {
