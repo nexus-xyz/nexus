@@ -27,6 +27,7 @@ A session's defaults are a code session at rest, in project `p`, with its id as 
 - a row's `kind` when it is `code`, its `mark` when it is `idle`, and its `depth` when it is 0;
 - a row's `title` when it is the session's own title;
 - a row's `keepsListing`, when its server does not keep a pin, a snooze or a settle, and its `from` when it has none;
+- a row's `keepsName`, when its server does not keep a name, and its `name` when it has none;
 - a group's `name`, except for the default section's;
 - an empty `snoozed`, `settled` or `archived` list, and `needsYou` when it is 0.
 
@@ -58,3 +59,11 @@ The rules for one reply are in `crates/nexus-session-types/fixtures/reply-reveal
 
 `settings.json` holds the agent's settings that a session's row says are in force.
 `null` in `expect` is the default. A field left out of `expect` is not known, so an app shows no choice as current.
+
+## `limit.json`
+
+The bar over the composer when the person's plan stopped the last turn at its usage limit.
+Each case gives fields of a session's `row`, over a session at rest.
+`expect` gives the bar's `text` at the time `now`, in UTC, or `null` when there is no bar.
+`atReset` is the second button: its label, and the `continueAtReset` that a press sends. "Continue now" is always there.
+`when` is the time of the reset in words, for a version that takes it from the app.

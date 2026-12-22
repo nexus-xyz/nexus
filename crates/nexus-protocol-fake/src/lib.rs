@@ -295,6 +295,7 @@ impl Target for FakeServer {
 
     fn advance(&mut self, ms: u64) {
         self.clock += ms;
+        self.continue_at_resets();
         if self.closing.is_some() {
             return;
         }

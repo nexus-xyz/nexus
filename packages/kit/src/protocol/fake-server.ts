@@ -58,6 +58,7 @@ const ERROR_TYPES: Record<string, string> = {
   seq_ahead: "invalid_request_error",
   subscription_limit: "rate_limit_error",
   prompt_not_open: "invalid_request_error",
+  name_taken: "invalid_request_error",
   turn_not_found: "not_found",
   invalid_token: "authentication_error",
   unknown_call: "invalid_request_error",
@@ -70,6 +71,12 @@ const ERROR_TYPES: Record<string, string> = {
 
 /** A time as the wire writes one: RFC 3339 in UTC. */
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d*)?Z$/;
+
+/** A session's name: the rule of `crates/nexus-session-types/src/session_name.rs`. */
+const NAME = /^(?!t_)[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+
+/** What a session set to continue gets when its plan's usage limit resets. */
+const CONTINUE = "Continue where you left off.";
 
 type Answer = { ok: JsonObject } | { error: JsonObject };
 
@@ -244,6 +251,7 @@ export class FakeServer implements Target {
 
   advance(ms: number): void {
     this.clock += ms;
+    this.continueAtResets();
     if (this.closing !== undefined) return;
     this.answerWaits((wait) => wait.deadline <= this.clock);
     if (!this.helloed && this.clock - this.openedAt >= HELLO_WITHIN_MS) this.closing = 1008;
@@ -431,6 +439,10 @@ export class FakeServer implements Target {
         return {};
       }
       case "configureSession":
+        if (typeof args.fast === "boolean") {
+          if (session.row.fast !== undefined) session.row.fast = args.fast;
+          else if (args.fast) throw new Refusal("invalid_request", "This session cannot have fast mode.", "fast");
+        }
         for (const field of ["agent", "model", "effort", "mode"]) {
           if (typeof args[field] === "string") session.row[field] = args[field];
         }
@@ -439,11 +451,22 @@ export class FakeServer implements Target {
         return { row: this.row(session) };
       case "updateSession": {
         const until = args.snoozedUntil;
+        const limited = session.row.limited as JsonObject | undefined;
+        if (typeof args.name === "string" && args.name !== "") this.checkName(args.name, sessionId);
+        if (args.continueAtReset === true && limited?.resetsAt === undefined) {
+          const message = "This session is not waiting for a plan's usage limit to reset.";
+          throw new Refusal("invalid_request", message, "continueAtReset");
+        }
         if (typeof until === "string" && !TIME.test(until)) {
           throw new Refusal("invalid_request", "snoozedUntil is a time, as RFC 3339 writes it.", "snoozedUntil");
         }
         if (typeof args.title === "string" && args.title.trim() !== "") session.row.title = args.title.trim();
         if (typeof args.archived === "boolean") session.row.archived = args.archived;
+        // A row with no name in it stands for an older server's, which ignores this.
+        if (typeof args.name === "string" && session.row.name !== undefined) session.row.name = args.name;
+        if (typeof args.continueAtReset === "boolean" && limited) {
+          session.row.limited = { ...limited, scheduled: args.continueAtReset };
+        }
         // It rests now, so it does not go on by itself when the limit resets.
         if (args.archived === true || args.settled === true) delete session.row.limited;
         if (typeof args.pinned === "boolean") relist(session, { pinned: args.pinned });
@@ -466,6 +489,30 @@ export class FakeServer implements Target {
         return {};
       default:
         throw new Refusal("unknown_call", `The fake server does not offer ${name}.`);
+    }
+  }
+
+  /** Refuses a name that is none, or that a session other than `own` has. */
+  private checkName(name: string, own: string): void {
+    if (!NAME.test(name)) throw new Refusal("invalid_request", `${name} is not a session name.`, "name");
+    for (const [id, { row }] of this.sessions) {
+      if (id === own || String(row.name ?? "").toLowerCase() !== name.toLowerCase()) continue;
+      throw new Refusal("name_taken", `${name} is another session's name.`, "name");
+    }
+  }
+
+  /**
+   * Continues each session whose plan's usage limit has reset, when it is set to: with the message a person would send.
+   * No person did, so `actedAt` stays.
+   */
+  private continueAtResets(): void {
+    for (const [id, session] of this.sessions) {
+      const limited = session.row.limited as JsonObject | undefined;
+      if (limited?.scheduled !== true || Date.parse(String(limited.resetsAt)) > START_MS + this.clock) continue;
+      delete session.row.limited;
+      const turn = `tu_${this.turnCounter++}`;
+      this.emit({ session: id, event: { kind: "user", text: CONTINUE } });
+      this.emit({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
     }
   }
 

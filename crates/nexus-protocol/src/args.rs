@@ -239,6 +239,9 @@ pub struct ConfigureSessionArgs {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Send this only when the row has `fast`: elsewhere `true` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
     pub idempotency_key: String,
 }
 
@@ -322,6 +325,12 @@ pub struct UpdateSessionArgs {
     /// A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snoozed_until: Option<Time>,
+    /// Go on by itself when the plan's usage limit resets, or not. `true` needs a row whose `limited` has `resetsAt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_at_reset: Option<bool>,
+    /// Empty: no name. Send this only when the row has `name`: an older server ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub idempotency_key: String,
 }
 

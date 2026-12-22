@@ -248,6 +248,8 @@ pub struct Settings<'a> {
     pub model: Setting<'a>,
     pub effort: Setting<'a>,
     pub mode: Setting<'a>,
+    /// Whether fast mode is on. None: the session cannot have it, so show no switch.
+    pub fast: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +273,7 @@ impl<'a> Settings<'a> {
             model: row.model.as_deref().map_or(Setting::Default, Setting::Is),
             effort: row.effort.as_deref().map_or(no_effort, Setting::Is),
             mode: row.mode.as_deref().map_or(Setting::Unknown, Setting::Is),
+            fast: row.fast,
         }
     }
 }

@@ -51,6 +51,14 @@ pub struct SessionRow {
     /// What the agent may do on its own, such as `plan` or `acceptEdits`. A server that knows it always sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Fast mode: faster answers at a higher price. `configureSession` changes it.
+    /// Absent: this session cannot have it, because of its agent, its model or who pays, or the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    /// A short name that no other session has, for people and agents to call it by. Empty: it has none.
+    /// A server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The person's plan refused the last turn at its usage limit. Absent once they send a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited: Option<Limited>,
@@ -85,7 +93,7 @@ pub struct Limited {
     /// When the limit resets. Absent: the agent did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<Time>,
-    /// The session goes on by itself at `resetsAt`.
+    /// The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`.
     pub scheduled: bool,
 }
 

@@ -6,19 +6,18 @@ mod state;
 
 use std::collections::{HashMap, HashSet};
 
-use nexus_protocol::rows::{Project, SessionKind, SessionRow, SessionState};
+use nexus_protocol::rows::{Project, SessionKind, SessionRow};
 use nexus_protocol::wire::Time;
 use nexus_session_types::attention::{self, Activity, Attention, Mark};
-use nexus_session_types::event::{LimitStop, ThreadStatus};
+use nexus_session_types::event::ThreadStatus;
 use nexus_session_types::session_tree::{Link, session_tree};
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 pub use arrangement::{Arrangement, DEFAULT_SECTION, DEFAULT_SECTION_NAME, Move, PutAside, Section};
 pub use state::State;
 
 use crate::families::{self, Family};
 use crate::lists;
+use crate::row::{self, millis};
 use crate::sections::section_of;
 
 /// What the sidebar is worked out from.
@@ -82,6 +81,10 @@ pub struct Row {
     pub id: String,
     pub kind: SessionKind,
     pub title: String,
+    /// Its name, as a small tag beside the title. None: it has none.
+    pub name: Option<String>,
+    /// The server keeps a name for it. False, on an older server: do not offer one.
+    pub keeps_name: bool,
     /// How far it is indented: 0 at the top, one more under each parent.
     pub depth: usize,
     pub mark: Mark,
@@ -339,6 +342,8 @@ impl<'a> Reading<'a> {
             id: row.id.clone(),
             kind: row.kind.clone(),
             title: title.to_owned(),
+            name: row.name.clone().filter(|name| !name.is_empty()),
+            keeps_name: row.name.is_some(),
             depth,
             mark,
             state: State::of(row, attention, mark),
@@ -381,17 +386,7 @@ impl<'a> Reading<'a> {
 
     /// What `row` tells the person, and its mark.
     fn state(&self, row: &SessionRow) -> (Option<Attention>, Mark) {
-        let status = if row.open_prompts > 0 {
-            ThreadStatus::Approval
-        } else if row.state == SessionState::Failed {
-            ThreadStatus::Error
-        } else if row.busy {
-            ThreadStatus::Running
-        } else if row.state == SessionState::Starting {
-            ThreadStatus::Starting
-        } else {
-            ThreadStatus::Idle
-        };
+        let status = row::status(row);
         let activity = Activity {
             status,
             updated_at: millis(&row.updated_at),
@@ -401,11 +396,12 @@ impl<'a> Reading<'a> {
         let attention = if self.is_open(row) && status == ThreadStatus::Idle {
             None
         } else {
-            let limited = row.limited.as_ref().map(|limited| LimitStop {
-                resets_at: limited.resets_at.as_ref().map(millis),
-                scheduled: limited.scheduled,
-            });
-            attention::attention_of(&activity, limited, self.input.arrangement.seen.get(&row.id), false)
+            attention::attention_of(
+                &activity,
+                row::limit(row),
+                self.input.arrangement.seen.get(&row.id),
+                false,
+            )
         };
         let waits = row.background.as_ref().is_some_and(|background| background.waits);
         let mark = attention::mark_of(Some(status), attention);
@@ -455,9 +451,4 @@ enum Aside {
 
 fn latest_first(at: &Time, row: &SessionRow) -> (std::cmp::Reverse<i64>, String) {
     (std::cmp::Reverse(millis(at)), row.id.clone())
-}
-
-/// A wire time in milliseconds since 1970. One that does not read counts as the oldest.
-fn millis(time: &Time) -> i64 {
-    OffsetDateTime::parse(&time.0, &Rfc3339).map_or(0, |time| (time.unix_timestamp_nanos() / 1_000_000) as i64)
 }

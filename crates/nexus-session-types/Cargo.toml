@@ -12,6 +12,8 @@ license = "MIT"
 
 # Portable only: no tokio, no file system, no processes. The browser app's wasm32 lint (`web.yml`) keeps it so.
 [dependencies]
+# The words for a limit's reset time. No `clock`: the caller gives the time and the zone.
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 nexus-agents.workspace = true
 nexus-providers.workspace = true
 serde.workspace = true

@@ -123,14 +123,17 @@ export interface SessionSettings {
   model: string | null;
   effort?: string | null;
   mode?: string;
+  /** Whether fast mode is on. Undefined: the session cannot have it, so show no switch. */
+  fast?: boolean;
 }
 
 /** The settings that a session's row says, for the pickers of the composer. `configureSession` changes them. */
-export function sessionSettings(row: Pick<SessionRow, "model" | "effort" | "mode">): SessionSettings {
+export function sessionSettings(row: Pick<SessionRow, "model" | "effort" | "mode" | "fast">): SessionSettings {
   const settings: SessionSettings = { model: row.model ?? null };
   // A server that says the mode also says the effort, so none is the model's default.
   if (row.effort || row.mode) settings.effort = row.effort ?? null;
   if (row.mode) settings.mode = row.mode;
+  if (typeof row.fast === "boolean") settings.fast = row.fast;
   return settings;
 }
 

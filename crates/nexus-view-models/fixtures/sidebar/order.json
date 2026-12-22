@@ -243,6 +243,20 @@
           {"key": "gw:p", "rows": []}
         ]
       }
+    },
+    {
+      "name": "a session's name shows beside its title, and an empty one says that it can have one",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "name": "Lead"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "name": ""},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c"}, {"id": "b", "keepsName": true}, {"id": "a", "name": "Lead", "keepsName": true}]}
+        ]
+      }
     }
   ]
 }

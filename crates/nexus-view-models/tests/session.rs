@@ -208,6 +208,9 @@ fn a_row_says_the_settings_in_force() {
                 Setting::Unknown => None,
             };
         }
+        if let Some(fast) = settings.fast {
+            said.insert("fast".into(), fast.into());
+        }
         assert_eq!(said, case.expect, "{}", case.name);
     }
 }
