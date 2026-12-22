@@ -462,11 +462,7 @@ impl Platform for WebPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        // Nexus: `noopener`. Without it the page a link opens gets `window.opener`, and can send this tab elsewhere.
-        if let Err(error) = self
-            .browser_window
-            .open_with_url_and_target_and_features(url, "_blank", "noopener")
-        {
+        if let Err(error) = self.browser_window.open_with_url(url) {
             log::warn!("Failed to open URL '{url}': {error:?}");
         }
     }

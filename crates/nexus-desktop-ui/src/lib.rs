@@ -10,6 +10,7 @@ pub mod assets;
 pub mod badge;
 pub mod bounds;
 pub mod buttons;
+#[cfg(not(target_family = "wasm"))]
 pub mod card_buttons;
 pub mod card_edge;
 pub mod chat_message;
@@ -40,7 +41,6 @@ pub mod glass;
 #[cfg(test)]
 mod gpui_view_reuse_tests;
 pub mod i18n;
-pub mod kit_theme;
 pub mod logo;
 #[cfg(not(target_family = "wasm"))]
 pub mod machine_view;
@@ -72,7 +72,6 @@ pub mod shortcut_label;
 pub mod snooze;
 pub mod source_selection;
 pub mod stash_parts;
-pub mod status_marks;
 // It runs `open`/`xdg-open` through the workbench's process helper; the browser opens links with `open_url`.
 #[cfg(not(target_family = "wasm"))]
 pub mod system_opener;
@@ -83,5 +82,4 @@ pub mod tokens;
 pub mod tooltip;
 pub mod usage_donut;
 pub mod where_fit;
-pub mod window_head;
 pub mod zoom;

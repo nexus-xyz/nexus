@@ -3,13 +3,11 @@
 //! uses it directly, over the browser's `fetch`. It builds for every target, `wasm32-unknown-unknown` included.
 //!
 //! - [`url`]: paths and query strings encoded as the browser encodes them.
-//! - [`account`]: who is signed in, and in which organization.
 //! - [`chat`]: Gateway's chat routes, each path named once, and the typed calls every client makes on them.
 //! - [`sse`]: the server-sent events decoder and the chat stream's outcome.
 //! - [`error`]: how a call fails ([`Error`]): Gateway's error ([`CoreError`]) or no answer ([`Transport`]).
 //! - [`http`]: the transport, as a trait ([`Http`]), and the JSON call every typed call is built on ([`http::call`]).
 
-pub mod account;
 pub mod chat;
 pub mod error;
 pub mod http;

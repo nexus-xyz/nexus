@@ -209,8 +209,7 @@ pub fn choose(frost: Frost) -> Result<(), String> {
     super::saved::saved().save_transparency(frost.key(), frost.see_through, frost.blur)
 }
 
-/// Whether the desktop blurs what is behind a see-through window. Known once the platform has started. A browser's
-/// page is never see-through.
+/// Whether the desktop blurs what is behind a see-through window. Known once the platform has started.
 pub fn can_blur() -> bool {
     if preview() {
         return true;
@@ -221,7 +220,7 @@ pub fn can_blur() -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        !cfg!(target_family = "wasm")
+        true
     }
 }
 

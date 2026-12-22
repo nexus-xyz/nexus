@@ -5,10 +5,10 @@
 //! did. A segment is encoded as the call site always encoded it: [`segment`] for the pages, [`enc`] for the gateway
 //! worker.
 
-pub use nexus_client_core::account::{TENANT, person_name};
-
 use crate::url::{enc, segment};
 
+/// `GET`: who this is, their role and permissions, and the organization they are in.
+pub const TENANT: &str = "/v1/tenants/me";
 /// `GET`: the organizations this person belongs to.
 pub const ORGS: &str = "/v1/orgs";
 /// `GET`, no credential: where old handle `handle` went (`{ "handle" }`, the organization's current one), for 90 days
@@ -29,6 +29,8 @@ pub const THEME: &str = "/v1/theme";
 pub const MODULES: &str = "/v1/modules";
 /// `GET`: this person's referrals.
 pub const REFERRALS: &str = "/v1/referrals";
+/// `GET`: this person's missions, and the discount they unlock when the person joined through a person's link.
+pub const MISSIONS: &str = "/v1/missions";
 /// `GET`: the person's cloud account. Its answers are never kept in the warm cache.
 pub const CLOUD_ACCOUNT: &str = "/v1/cloud/account";
 /// `GET`: the organization's members.

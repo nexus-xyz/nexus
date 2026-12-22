@@ -207,6 +207,9 @@ pub struct SendSessionMessageArgs {
     /// Attachments from `uploadAttachment`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
     pub idempotency_key: String,
 }
 

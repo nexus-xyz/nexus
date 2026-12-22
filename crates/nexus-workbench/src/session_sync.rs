@@ -12,14 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Result, Workbench};
 
-/// Whether sealed session sync, phone control and Remote control run in this build. They do not: a local session stays
-/// on its computer. Each host checks this before it starts the sync worker, the computer's link host or the "Enable
-/// Remote control" question, and the apps hide their settings. The engine stays in the code until a later change
-/// deletes it.
-pub const AVAILABLE: bool = false;
-/// What a command of these features says now, in one line.
-pub const REMOVED: &str =
-    "Session sync, phone control and Remote control were removed. Local sessions stay on this computer.";
+#[cfg(test)]
+pub(crate) mod test_backend;
 
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
@@ -201,6 +195,18 @@ impl Workbench {
         let backend = self.inner.host.session_sync()?;
         (self.persistent() && backend.identity().scope == scope && self.sync_current(backend.as_ref()))
             .then(|| backend.identity().clone())
+    }
+
+    /// Whether session `id` syncs for the account session sync is signed in to. None when sync says nothing about it:
+    /// the session is not bound to an account, or sync is off or signed out here.
+    pub(crate) fn synced_for_me(&self, id: &str) -> Result<Option<bool>> {
+        // Its own statement: `session_sync_identity` takes the store again, and std's Mutex does not re-enter.
+        let Some(target) = self.store().sync_target(id)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .session_sync_identity(&target.identity.scope)
+            .map(|me| me == target.identity))
     }
 
     pub(crate) fn inherited_sync_identity(&self, source: &crate::store::ThreadRecord) -> Option<Identity> {

@@ -153,9 +153,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    Its stand-ins for tests (folders, settings, keychain, vault) are behind its `test-support` feature, which the app
    turns on in its dev-dependencies: `cfg(test)` is set only for a crate's own tests.
 3. `nexus-desktop-models` (`crates/nexus-desktop-models`): done for `src/models`. No views; it uses only `services`.
-   `main.rs` names it `crate::models`. `PlainProject` moved with it, and `project_groups.rs` re-exports it.
-   The Code session data (`CodeProject`, `CodeSession`, `Status`) moved on down to `nexus-session-types`, which has no
-   I/O and builds for the browser too; `models::code_sessions` and `code.rs` re-export it at the old paths.
+   `main.rs` names it `crate::models`. The Code session data (`CodeProject`, `CodeSession`, `Status`) and
+   `PlainProject` moved with it, and `code.rs` and `project_groups.rs` re-export them.
    What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
    account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
    feature.

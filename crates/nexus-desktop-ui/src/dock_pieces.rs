@@ -26,19 +26,6 @@ pub fn queued_header(count: usize, when: &'static str, palette: Palette) -> Div 
         .child(div().text_color(palette.faint).child(when))
 }
 
-/// "Held · 2", then why they wait for the person: `error`, else that the last answer did not finish. Resume goes at its
-/// end.
-pub fn held_header(count: usize, error: Option<SharedString>, palette: Palette) -> Div {
-    let why = error.unwrap_or_else(|| "the last answer did not finish, so these wait for you".into());
-    h_flex()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .text_color(palette.muted)
-        .child(crate::buttons::glyph(Lucide::ListOrdered, palette.faint))
-        .child(div().flex_none().child(format!("Held · {count}")))
-        .child(div().flex_1().min_w_0().truncate().text_color(palette.faint).child(why))
-}
-
 /// A queued message's line height.
 pub const QUEUE_LINE: f32 = 20.;
 /// How many lines a queued message opens to under the pointer. The rest scrolls inside its row.

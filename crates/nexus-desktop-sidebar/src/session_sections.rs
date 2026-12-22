@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::project_groups::{Groups, Section};
-use nexus_session_types::code_sessions::{CodeProject, CodeSession};
+use nexus_desktop_sessions::code::{CodeProject, CodeSession};
 use nexus_view_models::sections::section_of;
 
 /// Each session's parent, by id, as the sidebar nests it (`session_tree::listed_parent`). Give it every session the

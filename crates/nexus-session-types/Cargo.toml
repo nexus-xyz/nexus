@@ -6,20 +6,18 @@ name = "nexus-session-types"
 description = "Nexus's Code session data: the workbench's events, summaries and the types they name, with no I/O."
 version = "0.1.0"
 edition = "2024"
-rust-version.workspace = true
+rust-version = "1.94"
 publish = false
 license = "MIT"
 
 # Portable only: no tokio, no file system, no processes. The browser app's wasm32 lint (`web.yml`) keeps it so.
 [dependencies]
+# The words for a limit's reset time. No `clock`: the caller gives the time and the zone.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 nexus-agents.workspace = true
 nexus-providers.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-# The key of an agent's artwork (`profile_image.rs`).
-sha2.workspace = true
-# A usage limit's reset time in the person's zone (`limit_stop.rs`). No clock: the caller passes the time and zone.
-chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
 
 [features]
 # The same optional agents as `nexus-workbench`, which turns these on with its own. Turn them on through workbench

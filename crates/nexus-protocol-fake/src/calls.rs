@@ -116,7 +116,11 @@ impl FakeServer {
                 format!("{name} is for Nexus apps only."),
             ));
         }
+        if let Some(session) = args.get("session").and_then(Value::as_str) {
+            self.shown(session)?;
+        }
         if !entry.info.changes_state {
+            self.needs_computer(name, args)?;
             return self.read(name, args, after);
         }
         let Some(key) = args.get("idempotencyKey").and_then(Value::as_str).map(str::to_owned) else {
@@ -135,6 +139,8 @@ impl FakeServer {
             let error = ErrorObject::new("idempotency_key_reused", "This key went with other arguments.");
             return Err(error.with_param("idempotencyKey"));
         }
+        // Not a first answer either: the person can do it again once the computer is back.
+        self.needs_computer(name, args)?;
         let answer = self.change(name, args, after);
         // An answer that names a missing argument is not a first answer: the app fixes the call and sends it again.
         if !matches!(&answer, Err(error) if error.code == "invalid_request") {
@@ -206,13 +212,14 @@ impl FakeServer {
         match name {
             "sendSessionMessage" => {
                 let args: SendSessionMessageArgs = parse(args)?;
-                let id = format!("tu_{}", self.turn_counter);
+                let given = self.given_turn(args.turn)?;
+                let id = given.unwrap_or_else(|| format!("tu_{}", self.turn_counter));
                 let now = self.now();
                 let session = self.session_mut(&args.session)?;
                 session.row.insert("actedAt".into(), now.into());
                 session.row.remove("limited");
                 session.unsettle();
-                let busy = session.running.is_some();
+                let busy = session.running.is_some() || session.offline();
                 session.turns.insert(id.clone(), json!({"id": id, "state": "queued"}));
                 self.turn_counter += 1;
                 if busy {
@@ -508,18 +515,8 @@ impl FakeServer {
             Effect::Delete { session } => {
                 self.sessions.remove(&session);
                 self.forget_requests(|of, _| of == session);
-                let subs: Vec<u32> = self
-                    .watches
-                    .iter()
-                    .filter(|(_, watch)| watch.session == session)
-                    .map(|(sub, _)| *sub)
-                    .collect();
-                for sub in subs {
-                    self.watches.remove(&sub);
-                    let error = ErrorObject::new("session_deleted", format!("Session {session} was deleted."));
-                    let frame = json!({"event": "subscriptionEnded", "sub": sub, "payload": {"error": error}});
-                    self.push(frame, None, None);
-                }
+                let error = ErrorObject::new("session_deleted", format!("Session {session} was deleted."));
+                self.end_watches(&session, |_| true, &error);
             }
             Effect::Store { session, event, turn } => {
                 let _ = self.store(&session, event, turn);

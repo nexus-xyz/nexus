@@ -5,6 +5,7 @@ use std::{collections::VecDeque, sync::Arc};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
+use sha2::{Digest, Sha256};
 use smallvec::smallvec;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -12,10 +13,27 @@ use crate::{palette::Palette, tokens::radius};
 
 const IMAGE_CACHE_CAPACITY: usize = 128;
 
-pub use nexus_session_types::profile_image::ProfileImage;
+#[derive(Clone, Debug)]
+pub struct ProfileImage {
+    key: [u8; 32],
+    pixels: Arc<RgbaImage>,
+}
+
+impl PartialEq for ProfileImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
 
 pub fn image(pixels: RgbaImage) -> ProfileImage {
-    ProfileImage::new(pixels.width(), pixels.height(), pixels.into_raw())
+    let mut hash = Sha256::new();
+    hash.update(pixels.width().to_le_bytes());
+    hash.update(pixels.height().to_le_bytes());
+    hash.update(pixels.as_raw());
+    ProfileImage {
+        key: hash.finalize().into(),
+        pixels: Arc::new(pixels),
+    }
 }
 
 #[derive(Default)]
@@ -25,21 +43,19 @@ impl Global for Images {}
 
 impl Images {
     fn get(&mut self, icon: &ProfileImage) -> (Arc<RenderImage>, Option<Arc<RenderImage>>) {
-        if let Some(index) = self.0.iter().position(|(key, _)| *key == icon.key()) {
+        if let Some(index) = self.0.iter().position(|(key, _)| *key == icon.key) {
             let entry = self.0.remove(index).expect("the cached image exists");
             let image = entry.1.clone();
             self.0.push_back(entry);
             return (image, None);
         }
 
-        let (width, height) = icon.size();
-        let mut pixels =
-            RgbaImage::from_raw(width, height, icon.rgba().to_vec()).expect("an image has four bytes for each pixel");
+        let mut pixels = icon.pixels.as_ref().clone();
         for pixel in pixels.pixels_mut() {
             pixel.0.swap(0, 2);
         }
         let image = Arc::new(RenderImage::new(smallvec![Frame::new(pixels)]));
-        self.0.push_back((icon.key(), image.clone()));
+        self.0.push_back((icon.key, image.clone()));
         let evicted = (self.0.len() > IMAGE_CACHE_CAPACITY).then(|| self.0.pop_front().expect("the cache is full").1);
         (image, evicted)
     }

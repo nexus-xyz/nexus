@@ -1,7 +1,9 @@
 //! Shared coding-agent lookup and Gateway model selection for desktop hosts.
 
 pub mod gateway;
+pub mod session_end;
 
+use crate::api::AgentInfo;
 use crate::driver::label;
 use crate::event::{SessionAgent, SessionKind, Via};
 use crate::harness::harness;
@@ -15,8 +17,10 @@ use nexus_client::{Client, agents, auto_route};
 use nexus_providers::{CatalogModelId, ModelOffer, Room};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 /// List prices per million tokens: (input, output), by the names the agents use.
 pub type Prices = HashMap<String, (f64, f64)>;
@@ -46,6 +50,35 @@ impl Catalog {
     pub fn id(&self, model: &str) -> Option<CatalogModelId> {
         self.ids.get(&model_key(model)).cloned()
     }
+
+    /// One call's list price in USD on `model`: its own prices, else those of the longest catalog id it starts with
+    /// (a dated release of a priced model). None when no price matches.
+    pub fn price(&self, model: &str, usage: &crate::event::Usage) -> Option<f64> {
+        let key = model_key(model);
+        let (input, output) = self.prices.get(&key).copied().or_else(|| {
+            self.prices
+                .iter()
+                .filter(|(id, _)| key.starts_with(id.as_str()))
+                .max_by_key(|(id, _)| id.len())
+                .map(|(_, price)| *price)
+        })?;
+        Some(list_price(input, output, usage))
+    }
+
+    /// One call's price at the highest input and the highest output price of any model: never below what the call
+    /// cost. None with an empty catalog.
+    pub fn top_price(&self, usage: &crate::event::Usage) -> Option<f64> {
+        let input = self.prices.values().map(|(input, _)| *input).reduce(f64::max)?;
+        let output = self.prices.values().map(|(_, output)| *output).reduce(f64::max)?;
+        Some(list_price(input, output, usage))
+    }
+}
+
+/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
+fn list_price(input: f64, output: f64, usage: &crate::event::Usage) -> f64 {
+    let input_tokens =
+        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
+    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
 }
 
 /// Loads the catalog's priced models from Gateway. A model with no list price is left out, as Auto does not offer it.
@@ -53,6 +86,16 @@ pub async fn load_catalog(client: &Client) -> Catalog {
     match client.get("/v1/models?status=all").await {
         Ok(models) => catalog_of(&models),
         Err(_) => Catalog::default(),
+    }
+}
+
+/// Replaces `known` with Gateway's catalog now. A failed or empty answer keeps the prices already known.
+pub async fn refresh_catalog(client: &Client, known: &RwLock<Catalog>) {
+    let catalog = load_catalog(client).await;
+    if !catalog.is_empty()
+        && let Ok(mut held) = known.write()
+    {
+        *held = catalog;
     }
 }
 
@@ -107,6 +150,66 @@ pub fn find(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> O
         SessionKind::Nexus => crate::nexus_runtime::select(env).ready().map(Path::to_path_buf),
         SessionKind::Acp => None,
     }
+}
+
+/// An agent on this computer: where it is and its version, its models not read yet.
+pub fn agent_info(agent: SessionAgent, env: &HashMap<String, String>, cwd: &Path) -> AgentInfo {
+    // Nexus's own agent is no coding agent: it is the nexus CLI.
+    if agent == SessionAgent::Nexus {
+        return crate::nexus_runtime::info(&crate::nexus_runtime::select(env));
+    }
+    let path = find(agent, env, cwd);
+    let search = env.get("PATH").map_or("", String::as_str);
+    let (version, problem) = match agent.coding().zip(path.as_deref()) {
+        Some((agent, path)) => match version(agent, path, search) {
+            Ok(version) => (version, None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        None => (None, None),
+    };
+    AgentInfo {
+        agent,
+        path: path.map(|path| path.to_string_lossy().to_string()),
+        version,
+        models: None,
+        problem,
+    }
+}
+
+/// `<path> --version`, once per agent and path, giving up after five seconds. An error preparing the sandbox is not
+/// kept, so the next call tries again.
+fn version(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
+    type Versions = HashMap<(nexus_agents::Agent, PathBuf), Option<String>>;
+    static VERSIONS: OnceLock<Mutex<Versions>> = OnceLock::new();
+    let versions = VERSIONS.get_or_init(Default::default);
+    let key = (agent, path.to_path_buf());
+    if let Some(known) = versions.lock().ok().and_then(|versions| versions.get(&key).cloned()) {
+        return Ok(known);
+    }
+    let found = version_of(agent, path, search)?;
+    if let Ok(mut versions) = versions.lock() {
+        versions.insert(key, found.clone());
+    }
+    Ok(found)
+}
+
+fn version_of(agent: nexus_agents::Agent, path: &Path, search: &str) -> io::Result<Option<String>> {
+    let mut version = crate::process::command(path);
+    version.arg("--version").env("PATH", search);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let version = nexus_local_agents::probe::command(agent, version, true, deadline)?;
+    let Some((status, stdout)) = crate::process::stdout_before(version, deadline) else {
+        return Ok(None);
+    };
+    if !status.success() {
+        return Ok(None);
+    }
+    // Only the first line: a leftover process may print into the output after the command exited.
+    Ok(stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned))
 }
 
 /// The model as the agent names it: Claude Code and Codex take their provider's own id; Nexus's agent takes the
@@ -324,6 +427,8 @@ pub async fn plan_reading(
         nexus_local_agents::agents::local(coding)
             .models(program, path_env, None, None)
             .await
+            .ok()
+            .flatten()
             .unwrap_or_default()
     } else {
         auto.installed
@@ -648,7 +753,7 @@ pub(crate) fn strip_gateway_env(env: &mut HashMap<String, String>) {
 }
 
 /// Checks the local login using the same environment as the child. A check that gives no answer in time (a slow
-/// network, a busy computer) does not stop the start: the agent starts, and its own sign-in error says what is wrong.
+/// network, a busy computer) lets the agent start. A sandbox preparation error stops the start.
 pub(crate) async fn check_local_subscription(
     agent: SessionAgent,
     payer: Option<crate::computer::BillingPayer>,
@@ -670,7 +775,7 @@ pub(crate) async fn check_local_subscription(
         nexus_local_agents::check_login(coding, &spawn.program, &spawn.env, &spawn.cwd)
     })
     .await
-    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))?;
+    .map_err(|_| format!("Could not verify the {} subscription sign-in.", label(agent)))??;
     let login = match checked {
         Some(LoginCheck::NoAnswer) => return Ok(()),
         Some(LoginCheck::Read(login)) => Some(login),
@@ -760,8 +865,12 @@ pub async fn open_session(
         Ok(key) => key,
         Err(error) => {
             // The agent never starts: the session closes, as one that could not start does.
-            let end = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&session_id));
-            let _ = client.post(&end, json!({ "exitCode": 1, "durationMs": 0 })).await;
+            let _ = client
+                .post(
+                    &session_end::path(&session_id),
+                    json!({ "exitCode": 1, "durationMs": 0 }),
+                )
+                .await;
             return Err(error);
         }
     };
@@ -930,6 +1039,10 @@ pub async fn launch(
 #[cfg(all(test, unix))]
 #[path = "agent_launch/tools_key_tests.rs"]
 mod tools_key_tests;
+
+#[cfg(test)]
+#[path = "agent_launch/price_tests.rs"]
+mod price_tests;
 
 #[cfg(test)]
 mod conversation_tests {

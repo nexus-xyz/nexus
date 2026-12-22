@@ -32,8 +32,9 @@ mod composer;
 mod fixture;
 pub(crate) mod model_panel;
 pub(crate) mod model_words;
+#[cfg(test)]
+mod open_tests;
 pub(crate) mod pay_strip;
-mod plan_claim;
 mod queue;
 mod run_blocks;
 mod stash;
@@ -74,7 +75,6 @@ pub struct BotPage {
     transcript: BotChat,
     /// The waiting message under the pointer, which shows whole.
     queue_hovered: Option<String>,
-    plan_asks: plan_claim::Asks,
     /// The usage gauge in the strip and who pays (`pay_strip.rs`).
     pay: pay_strip::PayState,
     /// The model chip's panel (`model_panel.rs`).
@@ -100,12 +100,13 @@ pub struct BotPage {
 impl BotPage {
     pub fn new(bots: Entity<Bots>, id: String, org_name: SharedString, cx: &mut Context<Self>) -> Self {
         let watch = cx.subscribe(&bots, |this: &mut Self, _, event: &BotsEvent, cx| match event {
+            // Opening the chat, or a change to it, only reads: it never starts a run. A run that waits for the
+            // person's plan starts from the app's own poll (`nexus_cloud`'s `claim_bot_runs`).
             BotsEvent::Chat(id) if *id == this.id => {
                 this.follow_send(cx);
                 // What each run did: the newest runs and the live ones, read while the page shows.
                 let id = id.clone();
                 this.bots.update(cx, |bots, cx| bots.follow_runs(&id, cx));
-                this.ask_for_plan_runs(cx);
                 cx.notify();
             }
             BotsEvent::TakenBack { id, text } if *id == this.id => {
@@ -131,7 +132,6 @@ impl BotPage {
             dock_height: DockHeight::default(),
             transcript: BotChat::default(),
             queue_hovered: None,
-            plan_asks: plan_claim::Asks::default(),
             pay: pay_strip::PayState::default(),
             models: model_panel::ModelPanel::default(),
             stash_open: false,

@@ -39,18 +39,6 @@ for entry in "${fonts[@]}"; do
   [[ -f "$work/$family.ttf" ]] || curl -sSfL -o "$work/$family.ttf" "$source/$family/unhinted/ttf/$family-Regular.ttf"
   "$python" -m fontTools.subset "$work/$family.ttf" --unicodes="$blocks" --layout-features='*' --no-hinting \
     --desubroutinize --name-IDs=0,1,2,3,4,5,6,13,14 --drop-tables+=DSIG --output-file="$work/$name.ttf"
-  # GPUI places a line by its tallest and deepest font. Noto's symbols are deeper than DM Sans, so a line with one, or a
-  # nested list's circle, sat 2 px high. These marks take DM Sans's line; a script keeps its own.
-  [[ "$name" != symbols ]] || "$python" - "$work/$name.ttf" "$here/../desktop/assets/fonts/DMSans-Regular.ttf" <<'EOF'
-import sys
-from fontTools.ttLib import TTFont
-font, text = TTFont(sys.argv[1], recalcTimestamp=False), TTFont(sys.argv[2])
-scale = font["head"].unitsPerEm / text["head"].unitsPerEm
-ascent, descent = round(text["hhea"].ascent * scale), round(text["hhea"].descent * scale)
-font["hhea"].ascent = font["OS/2"].sTypoAscender = ascent
-font["hhea"].descent = font["OS/2"].sTypoDescender = descent
-font.save(sys.argv[1])
-EOF
   sum=$(sha256sum "$work/$name.ttf")
   file="$name.${sum:0:16}.ttf"
   mv "$work/$name.ttf" "$here/fonts/$file"

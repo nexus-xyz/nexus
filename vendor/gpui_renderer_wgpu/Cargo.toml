@@ -180,8 +180,7 @@ version = "0.3"
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 version = "0.3"
-# Nexus: `Event`, `EventTarget` and `Window` for `gpui-graphics-lost` (`wgpu_context.rs`).
-features = ["Event", "EventTarget", "HtmlCanvasElement", "Window"]
+features = ["HtmlCanvasElement"]
 
 [target.'cfg(target_family = "wasm")'.dependencies.wgpu]
 version = "31.0.1"

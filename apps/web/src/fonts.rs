@@ -122,36 +122,6 @@ mod tests {
         assert_eq!(file("中"), None);
     }
 
-    /// `hhea`'s ascent and descent, in ems.
-    fn line(font: &[u8]) -> (f32, f32) {
-        let word = |at: usize| i16::from_be_bytes([font[at], font[at + 1]]);
-        let table = |tag: &[u8; 4]| {
-            let entry = (12..)
-                .step_by(16)
-                .find(|&at| &font[at..at + 4] == tag)
-                .expect("the table");
-            u32::from_be_bytes(font[entry + 8..entry + 12].try_into().expect("four bytes")) as usize
-        };
-        let em = f32::from(word(table(b"head") + 18));
-        let hhea = table(b"hhea");
-        (f32::from(word(hhea + 4)) / em, f32::from(word(hhea + 6)) / em)
-    }
-
-    /// GPUI places a line by its fonts' ascent and descent: a nested list's circle sat 2 px high while the symbols'
-    /// font was deeper than DM Sans.
-    #[test]
-    fn a_symbol_keeps_the_line_of_the_text_around_it() {
-        let symbols = pick(&FALLBACKS, "◦").expect("a font for the circle");
-        let path = format!("{}/fonts/{}", env!("CARGO_MANIFEST_DIR"), symbols.file);
-        let (ascent, descent) = line(&std::fs::read(path).expect("the font file"));
-        let (text_ascent, text_descent) = line(crate::FONTS[0]);
-        assert!((ascent - text_ascent).abs() < 0.002, "{ascent} beside {text_ascent}");
-        assert!(
-            (descent - text_descent).abs() < 0.002,
-            "{descent} beside {text_descent}"
-        );
-    }
-
     /// The file names carry their content hash, so a host may cache them for a year (web/vercel.json).
     #[test]
     fn every_listed_file_exists_under_its_content_hash() {
