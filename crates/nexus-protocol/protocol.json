@@ -632,6 +632,11 @@
       "meaning": "The caller may not use this value for a new session. `param` names the field."
     },
     {
+      "code": "name_taken",
+      "type": "invalid_request_error",
+      "meaning": "Another session has this name."
+    },
+    {
       "code": "engine_signed_out",
       "type": "authentication_error",
       "meaning": "The local engine has no sign-in."
@@ -1126,6 +1131,13 @@
             "null"
           ]
         },
+        "fast": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Send this only when the row has `fast`: elsewhere `true` is refused."
+        },
         "idempotencyKey": {
           "type": "string"
         }
@@ -1451,7 +1463,7 @@
         },
         "scheduled": {
           "type": "boolean",
-          "description": "The session goes on by itself at `resetsAt`."
+          "description": "The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`."
         }
       },
       "required": [
@@ -2581,6 +2593,20 @@
           ],
           "description": "What the agent may do on its own, such as `plan` or `acceptEdits`. A server that knows it always sends it."
         },
+        "fast": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Fast mode: faster answers at a higher price. `configureSession` changes it.\nAbsent: this session cannot have it, because of its agent, its model or who pays, or the server does not say."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A short name that no other session has, for people and agents to call it by. Empty: it has none.\nA server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here."
+        },
         "limited": {
           "anyOf": [
             {
@@ -2925,6 +2951,20 @@
             }
           ],
           "description": "A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session."
+        },
+        "continueAtReset": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Go on by itself when the plan's usage limit resets, or not. `true` needs a row whose `limited` has `resetsAt`."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Empty: no name. Send this only when the row has `name`: an older server ignores it."
         },
         "idempotencyKey": {
           "type": "string"

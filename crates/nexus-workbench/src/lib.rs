@@ -95,7 +95,7 @@ pub mod inline_media;
 mod input_receipts;
 pub mod interrupt;
 pub mod lease;
-pub mod limit_stop;
+pub use nexus_session_types::limit_stop;
 pub mod lines;
 pub mod link_menu;
 pub mod linked;
@@ -2263,8 +2263,7 @@ fn branch_for(prefix: &str, text: &str, id: &str) -> String {
     }
 }
 
-/// What "Continue" sends: after an interruption, and the plan limit stop's Continue now (`limit_stop.rs`).
-pub const CONTINUE: &str = "Continue where you left off.";
+pub use limit_stop::CONTINUE;
 
 /// A plan's limit counts as reset this long after the time its agent gave: the plan's clock and this computer's may
 /// differ.

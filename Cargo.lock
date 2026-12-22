@@ -6593,6 +6593,7 @@ name = "nexus-protocol-fake"
 version = "0.1.0"
 dependencies = [
  "nexus-protocol",
+ "nexus-session-types",
  "serde",
  "serde_json",
 ]
@@ -6664,6 +6665,7 @@ dependencies = [
 name = "nexus-session-types"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "nexus-agents",
  "nexus-providers",
  "serde",
@@ -6699,6 +6701,7 @@ dependencies = [
 name = "nexus-view-models"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "nexus-protocol",
  "nexus-session-types",
  "serde",

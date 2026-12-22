@@ -101,6 +101,8 @@ fn row(row: &Row) -> Value {
     let kind = serde_json::to_value(&row.kind).expect("a kind");
     put(&mut all, "kind", row.kind != SessionKind::Code, kind);
     put(&mut all, "title", row.title.starts_with("New "), row.title.clone());
+    put(&mut all, "name", row.name.is_some(), row.name.clone());
+    put(&mut all, "keepsName", row.keeps_name, true);
     put(&mut all, "depth", row.depth > 0, row.depth);
     put(&mut all, "mark", row.mark != Mark::Idle, mark(row.mark));
     let state = row.state.map(State::text);
