@@ -39,6 +39,7 @@ impl Render for ProjectPage {
             Tab::Setup => self.render_setup(palette, window, cx),
             Tab::Secrets => self.render_secrets(palette, cx),
             Tab::Instructions => self.render_instructions(palette, window, cx),
+            Tab::Servers => self.render_servers(palette, cx),
             Tab::Computer => self.render_computer(palette, cx),
         };
         let narrow = window.viewport_size().width / px(1.) < super::super::settings_results::NARROW_WIDTH;
@@ -220,8 +221,11 @@ impl ProjectPage {
                 "Instructions",
                 Tab::Instructions,
             ))
-            // This computer is the person's own, apart from the project's tabs.
+            // Servers and This computer are the person's own, apart from the project's tabs.
             .child(div().flex_1())
+            .when(self.gateway_id().is_some(), |tabs| {
+                tabs.child(tab("project-tab-servers", Lucide::Server, "Servers", Tab::Servers))
+            })
             .child(tab(
                 "project-tab-computer",
                 Lucide::Laptop,
