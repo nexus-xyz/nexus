@@ -126,8 +126,11 @@ mod tests {
     fn line(font: &[u8]) -> (f32, f32) {
         let word = |at: usize| i16::from_be_bytes([font[at], font[at + 1]]);
         let table = |tag: &[u8; 4]| {
-            let entry = (12..).step_by(16).find(|&at| &font[at..at + 4] == tag).unwrap();
-            u32::from_be_bytes(font[entry + 8..entry + 12].try_into().unwrap()) as usize
+            let entry = (12..)
+                .step_by(16)
+                .find(|&at| &font[at..at + 4] == tag)
+                .expect("the table");
+            u32::from_be_bytes(font[entry + 8..entry + 12].try_into().expect("four bytes")) as usize
         };
         let em = f32::from(word(table(b"head") + 18));
         let hhea = table(b"hhea");
@@ -138,9 +141,9 @@ mod tests {
     /// font was deeper than DM Sans.
     #[test]
     fn a_symbol_keeps_the_line_of_the_text_around_it() {
-        let symbols = pick(&FALLBACKS, "◦").unwrap();
+        let symbols = pick(&FALLBACKS, "◦").expect("a font for the circle");
         let path = format!("{}/fonts/{}", env!("CARGO_MANIFEST_DIR"), symbols.file);
-        let (ascent, descent) = line(&std::fs::read(path).unwrap());
+        let (ascent, descent) = line(&std::fs::read(path).expect("the font file"));
         let (text_ascent, text_descent) = line(crate::FONTS[0]);
         assert!((ascent - text_ascent).abs() < 0.002, "{ascent} beside {text_ascent}");
         assert!(
