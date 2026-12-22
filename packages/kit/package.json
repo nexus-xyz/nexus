@@ -33,6 +33,7 @@
     "./request-sites": "./src/request-sites.ts",
     "./theme-rules": "./src/theme-rules/index.ts",
     "./protocol": "./src/protocol/types.ts",
+    "./protocol/session": "./src/protocol/session.ts",
     "./protocol/client": "./src/protocol/client.ts",
     "./protocol/session-store": "./src/protocol/session-store.ts",
     "./protocol/conformance": "./src/protocol/conformance.ts",
