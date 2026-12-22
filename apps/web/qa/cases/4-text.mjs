@@ -45,6 +45,17 @@ export default {
     t.check(copied !== "(untouched)" && "copy these exact words of mine please".includes(copied), `a person can copy what they wrote, got "${copied}"`);
   },
 
+  /** A browser asks before a page may read the clipboard. A paste the person makes needs no such permission. */
+  async "paste without the clipboard permission"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.focusComposer(); await app.quiet();
+    await app.page.evaluate(() => navigator.clipboard.writeText("two\nlines"));
+    await app.page.context().clearPermissions();
+    await app.page.keyboard.press("Control+v"); await app.page.keyboard.type(" typed at once");
+    await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
+    t.check(t.gateway.sent[0] === "two\nlines typed at once", `the paste comes first, then the letters, got ${JSON.stringify(t.gateway.sent)}`);
+  },
+
   async "a large paste"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.focusComposer();
@@ -56,7 +67,7 @@ export default {
     const typed = Date.now();
     await app.page.keyboard.type(" end"); await app.quiet(200, 60_000);
     t.note({ typeAfterMs: Date.now() - typed });
-    await app.page.keyboard.press("Enter"); await app.wait(1500);
+    await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0]?.length === text.length + 4, `all of it is sent, ${t.gateway.sent[0]?.length} of ${text.length + 4}`);
     await app.quiet(); await t.shot("sent");
   },
@@ -101,7 +112,7 @@ export default {
     await cdp.send("Input.imeSetComposition", { text: "日本", selectionStart: 2, selectionEnd: 2 });
     await cdp.send("Input.insertText", { text: "日本語" });
     await app.wait(200); await t.shot("committed");
-    await app.page.keyboard.press("Enter"); await app.wait(400);
+    await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "日本語", `sends the accepted word, got ${JSON.stringify(t.gateway.sent)}`);
     // A composition given up leaves nothing behind.
     await cdp.send("Input.imeSetComposition", { text: "かな", selectionStart: 2, selectionEnd: 2 });

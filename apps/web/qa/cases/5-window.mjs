@@ -36,7 +36,7 @@ export default {
     const app = await t.open("/acme");
     await app.page.keyboard.type("no click first");
     await app.page.keyboard.press("Enter");
-    await app.wait(800);
+    await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "no click first", `a new chat takes typing at once, got ${JSON.stringify(t.gateway.sent)}`);
     const here = app.url;
     const sidebar = { x: 0, y: 0, width: 256, height: 800 };
@@ -87,7 +87,7 @@ export default {
       t.check(canvas[0] === width && canvas[1] === height, `the canvas is ${width}x${height}, got ${canvas}`);
       await t.shot(`${width}`);
     }
-    await app.send("still works"); await app.wait(600);
+    await app.send("still works"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "still works", "the composer works after resizing");
   },
 
@@ -114,7 +114,7 @@ export default {
     t.check(text.messages.length === 12, "a chat opens");
     t.check(await app.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page does not scroll sideways");
     await app.page.touchscreen.tap(195, 844 - 40); await app.wait(300);
-    await app.page.keyboard.type("from a phone"); await app.page.keyboard.press("Enter"); await app.wait(700);
+    await app.page.keyboard.type("from a phone"); await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "from a phone", `a tap opens the composer, got ${JSON.stringify(t.gateway.sent)}`);
     await t.shot("sent");
   },
