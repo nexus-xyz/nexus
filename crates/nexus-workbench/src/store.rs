@@ -83,6 +83,10 @@ mod reach;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 
+#[path = "store/bot_turns.rs"]
+mod bot_turns;
+pub(crate) use bot_turns::{Receipt, ReceiptState};
+
 #[path = "store/queued_turns.rs"]
 mod queued_turns;
 
@@ -916,6 +920,7 @@ impl Store {
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(bot_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
@@ -1826,6 +1831,10 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from sent_messages where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from message_receipts where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from thread_owner where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from queued_turns where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
@@ -2135,7 +2144,27 @@ impl Store {
 
     /// Appends an event under the session's next number.
     pub fn append(&self, thread_id: &str, at: i64, event: &WbEvent) -> Result<StoredEvent> {
-        let body = serde_json::to_string(event).map_err(sql)?;
+        self.append_marked(thread_id, at, event, &serde_json::Map::new())
+    }
+
+    /// [`Store::append`] with `marks` added to the stored body's top level: the input a Gateway-owned session's turn
+    /// carries (crate::bot_turns). Readers that parse a [`WbEvent`] ignore them; the history Gateway reads keeps them.
+    pub(crate) fn append_marked(
+        &self,
+        thread_id: &str,
+        at: i64,
+        event: &WbEvent,
+        marks: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<StoredEvent> {
+        let body = if marks.is_empty() {
+            serde_json::to_string(event).map_err(sql)?
+        } else {
+            let mut value = serde_json::to_value(event).map_err(sql)?;
+            if let Some(object) = value.as_object_mut() {
+                object.extend(marks.clone());
+            }
+            value.to_string()
+        };
         let seq: i64 = self
             .db
             .prepare_cached(APPEND_EVENT)

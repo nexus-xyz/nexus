@@ -30,12 +30,15 @@ impl Workbench {
         user: WbEvent,
     ) -> Result<Option<StoredEvent>> {
         self.append_atomic(|store| {
+            if let Some(id) = message_id {
+                crate::bot_turns::refuse_cancelled(store, thread_id, id)?;
+            }
             if let Some(id) = message_id
                 && store.sent_seq(thread_id, id)?.is_some()
             {
                 return Ok((None, Vec::new()));
             }
-            let row = store.append(thread_id, now_ms(), &user)?;
+            let row = crate::bot_turns::log_user(store, thread_id, message_id, &user)?;
             if let Some(id) = message_id {
                 store.keep_sent(thread_id, id, row.seq, row.at)?;
             }
@@ -55,16 +58,21 @@ impl Workbench {
         })
     }
 
-    /// Logs `QueueDropped` for each of `seqs` still owed: the agent will not be given it. How many it dropped.
+    /// Logs `QueueDropped` for each of `seqs` still owed: the agent will not be given it. How many it dropped. A
+    /// Gateway-owned session's dropped inputs get their last end too ([`crate::bot_turns`]).
     pub(crate) fn drop_owed(&self, thread_id: &str, seqs: &[i64]) -> Result<usize> {
         self.append_atomic(|store| {
             let mut rows = Vec::new();
+            let mut dropped = Vec::new();
             for &seq in seqs {
                 if store.settle_turn(thread_id, seq)? {
                     rows.push(store.append(thread_id, now_ms(), &WbEvent::QueueDropped { seq })?);
+                    dropped.push(seq);
                 }
             }
-            Ok((rows.len(), rows))
+            let count = rows.len();
+            rows.extend(crate::bot_turns::settle_dropped(store, thread_id, &dropped, now_ms())?);
+            Ok((count, rows))
         })
     }
 

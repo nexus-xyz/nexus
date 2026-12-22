@@ -9,6 +9,7 @@
 
 use std::time::Instant;
 
+use crate::bot_turns::TurnHint;
 use crate::event::WbEvent;
 use crate::{Live, LiveState, Result, Workbench};
 
@@ -55,7 +56,7 @@ impl Workbench {
     /// person sent the first one now). With nothing left in it, the run is idle.
     pub(crate) fn resume_queue(&self, thread_id: &str, live: &Live, force: bool) -> Result<()> {
         let turn_order = live.turn_order();
-        let (turn_id, first, cleared_halt, released) = {
+        let (turn_id, seq, first, cleared_halt, released) = {
             let mut state = live.state();
             if !state.paused || !state.can_send_input() || state.steered_notices.holds() {
                 return Ok(());
@@ -80,14 +81,19 @@ impl Workbench {
             }
             let cleared_halt = person && self.person_turn_begins(thread_id);
             let first = held.is_some_and(|say| state.line_up(seq, say));
-            (turn_id, first, cleared_halt, released)
+            (turn_id, seq, first, cleared_halt, released)
         };
         // Sent even when the log write fails: left at the front of the line, it would hold every later message back.
         let started = (|| -> Result<_> {
             if let Some(seq) = released {
                 self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: false })?;
             }
-            self.append_from(thread_id, live, WbEvent::TurnStart { turn_id })
+            self.append_turn(
+                thread_id,
+                Some(live),
+                WbEvent::TurnStart { turn_id },
+                TurnHint::Start { seq },
+            )
         })();
         drop(turn_order);
         if cleared_halt {

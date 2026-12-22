@@ -21,6 +21,7 @@ use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use crate::bot_turns::NOT_RESUMED;
 use crate::event::notice::legacy;
 use crate::event::{Cut, Decision, NoticeKind, Resumed, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
 use crate::{ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, now_ms};
@@ -215,6 +216,17 @@ impl Workbench {
     /// was owed ([`crate::queued_turns`]) follow the resumed turn, or start one, under the same rule
     /// ([`requeues_owed`]). Otherwise they are dropped, and the session says so.
     pub(crate) fn resume_cut_turns(&self) {
+        // A Gateway-owned session's cut turn that this start does not resume gets its input's last end
+        // (`bot_turns`); one that resumes is taken over by the resumed turn.
+        let mut unresumed: HashSet<String> = self.threads_with_cut_turns().into_iter().collect();
+        self.resume_cut_turns_but(&mut unresumed);
+        for id in unresumed {
+            self.settle_cut(&id, NOT_RESUMED);
+        }
+    }
+
+    /// [`Workbench::resume_cut_turns`], taking each session whose cut turn resumes out of `unresumed`.
+    fn resume_cut_turns_but(&self, unresumed: &mut HashSet<String>) {
         let config = self.config();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
@@ -275,7 +287,10 @@ impl Workbench {
             // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
             let notice = if cut {
                 match self.append(&id, resume_notice(&events)) {
-                    Ok(notice) => Some(notice.seq),
+                    Ok(notice) => {
+                        unresumed.remove(&id);
+                        Some(notice.seq)
+                    }
                     Err(error) => {
                         eprintln!("nexus-workbench: {id}: {error}");
                         continue;
@@ -292,6 +307,7 @@ impl Workbench {
                 };
                 if let Err(error) = sent {
                     eprintln!("nexus-workbench: {id}: the cut turn could not resume: {error}");
+                    this.settle_cut(&id, NOT_RESUMED);
                     let _ = this.append(
                         &id,
                         WbEvent::Error {
@@ -372,6 +388,7 @@ impl Workbench {
                 }
             };
             if halted(&this) {
+                this.settle_cut(&id, NOT_RESUMED);
                 held(&this, &unread);
                 return;
             }
@@ -394,6 +411,7 @@ impl Workbench {
             }
             if let Err(error) = sent {
                 eprintln!("nexus-workbench: {id}: the crashed turn could not resume: {error}");
+                this.settle_cut(&id, NOT_RESUMED);
                 let shown = this.append(
                     &id,
                     WbEvent::Error {

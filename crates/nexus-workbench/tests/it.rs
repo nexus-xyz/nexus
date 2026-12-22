@@ -8,6 +8,7 @@ mod agent_switch;
 mod antigravity_app_tools;
 mod antigravity_session;
 mod api;
+mod bot_turns;
 #[cfg(unix)]
 mod checkpoint_revert;
 mod claude_session;

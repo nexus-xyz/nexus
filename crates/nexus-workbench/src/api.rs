@@ -313,6 +313,7 @@ pub const COMMANDS: &[&str] = &[
     crate::session_results::snapshot::CALL,
     "wb_search",
     "wb_send",
+    "wb_message_status",
     "wb_attachment_chunk",
     "wb_attachment_cancel",
     "wb_approve",
@@ -1426,6 +1427,21 @@ impl Api {
                 json(self.search(a.query).await)
             }
             "wb_send" | "wb_send_files" => json(self.send_once(args_of(name, args)?).await),
+            "wb_message_status" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    thread_id: String,
+                    message_id: String,
+                    #[serde(default)]
+                    cancel_if_unknown: bool,
+                }
+                let a: Args = args_of(name, args)?;
+                json(
+                    self.wb
+                        .input_status(&a.thread_id, a.message_id.trim(), a.cancel_if_unknown),
+                )
+            }
             "wb_send_as_session" => json(self.send_as_session(args_of(name, args)?).await),
             "wb_session_reach" => json(Ok(self.session_reach(args_of(name, args)?))),
             "wb_attachment_chunk" => json(self.attachment_chunk(args_of(name, args)?).await),
@@ -2938,7 +2954,9 @@ impl Api {
         }
         let answer = serde_json::json!({ "messageId": id });
         // Checked first, so a repeat neither takes the uploaded files nor waits for the session; the transaction that
-        // logs the message checks again, for a repeat that comes while the first is under way.
+        // logs the message checks again, for a repeat that comes while the first is under way. A cancelled input is
+        // refused, not answered as sent (bot_turns.rs).
+        self.wb.refuse_cancelled(&a.thread_id, id)?;
         if self.wb.sent_before(&a.thread_id, id)? {
             return Ok(answer);
         }
