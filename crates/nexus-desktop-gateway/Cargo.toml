@@ -18,6 +18,8 @@ test-support = []
 nexus-task = { path = "../nexus-task" }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-remote = { path = "../nexus-remote" }
+nexus-protocol-client.workspace = true
+nexus-desktop-protocol = { path = "../nexus-desktop-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
@@ -36,5 +38,6 @@ url = "=2.5.9"
 log = { version = "=0.4.35", features = ["std"] }
 
 [dev-dependencies]
+nexus-protocol-fake = { path = "../nexus-protocol-fake" }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }
