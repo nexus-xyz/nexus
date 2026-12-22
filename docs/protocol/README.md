@@ -424,6 +424,11 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - A server that keeps the words of waiting messages lists them in `sessionLive`: `queue` holds `{turn, text, held}`, the next one first.
   After each change it sends the whole list again, in a `sessionQueue` push: `{session, queue}`.
   Without `queue`, the server does not say which messages wait. The row's `queued` still counts them.
+- In a chat, a stopped or failed answer holds what waits: each message is then `held` until a person lets it go.
+  `hold` with `held: false` lets one go. `sendNow` lets them all go, its own message first.
+  A message that a person held keeps its hold. A new message does not wait for the held ones.
+  In a code session the next message starts, however the turn ended.
+- When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.
 - Every event inside a turn carries `turn`. `turnStart` and `turnEnd` events open and close it.
