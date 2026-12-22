@@ -25,20 +25,26 @@ const LIST_WAITS: [Duration; 4] = [
 ];
 
 /// None when OpenCode is too old to have `api`, its server does not answer in time, or it prints no model list.
-pub(crate) async fn discover(program: &Path, path: &str, env: Option<&HashMap<String, String>>) -> Option<Vec<Model>> {
+pub(crate) async fn discover(
+    program: &Path,
+    path: &str,
+    env: Option<&HashMap<String, String>>,
+) -> std::io::Result<Option<Vec<Model>>> {
     let mut listed = None;
     for wait in LIST_WAITS {
         tokio::time::sleep(wait).await;
         listed = api(program, path, env, "/api/model")
-            .await
+            .await?
             .and_then(|text| parse(&text));
         if listed.as_ref().is_some_and(|models| !models.is_empty()) {
             break;
         }
     }
-    let mut models = listed?;
+    let Some(mut models) = listed else {
+        return Ok(None);
+    };
     let default = api(program, path, env, "/api/model/default")
-        .await
+        .await?
         .and_then(|text| default_id(&text));
     if let Some(id) = default {
         let efforts = models
@@ -58,26 +64,33 @@ pub(crate) async fn discover(program: &Path, path: &str, env: Option<&HashMap<St
             },
         );
     }
-    Some(models)
+    Ok(Some(models))
 }
 
-async fn api(program: &Path, path: &str, env: Option<&HashMap<String, String>>, route: &str) -> Option<String> {
-    let mut command = output::async_command(program);
+async fn api(
+    program: &Path,
+    path: &str,
+    env: Option<&HashMap<String, String>>,
+    route: &str,
+) -> std::io::Result<Option<String>> {
+    let mut command = std::process::Command::new(program);
     if let Some(env) = env {
         command.env_clear().envs(env);
     }
+    command.args(["api", "GET", route]).env("PATH", path);
+    let mut command = output::async_probe(crate::Agent::Opencode, command, env.is_none())?;
     let output = command
-        .args(["api", "GET", route])
-        .env("PATH", path)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
-    let output = tokio::time::timeout(Duration::from_secs(10), output).await.ok()?.ok()?;
-    output
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(10), output).await else {
+        return Ok(None);
+    };
+    Ok(output
         .status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
 /// `<provider>/<model>` of one model of the server's answer.
@@ -246,7 +259,10 @@ case "$3" in
 esac
 "#,
         );
-        let models = discover(&program, "", None).await.expect("models");
+        let models = discover(&program, "", None)
+            .await
+            .expect("sandbox available")
+            .expect("models");
         assert_eq!(models[0].id, DEFAULT_ENTRY);
         assert_eq!(models[0].resolved_id.as_deref(), Some("zen/sol"));
         assert_eq!(models[0].efforts, [Effort::Low, Effort::Max]);
@@ -279,7 +295,10 @@ esac
                 calls = calls.display()
             ),
         );
-        let models = discover(&program, "", None).await.expect("models");
+        let models = discover(&program, "", None)
+            .await
+            .expect("sandbox available")
+            .expect("models");
         assert_eq!(
             models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
             [DEFAULT_ENTRY, "nexus/sol"]
@@ -310,7 +329,10 @@ esac
                 calls = calls.display()
             ),
         );
-        assert_eq!(discover(&program, "", None).await, Some(vec![]));
+        assert_eq!(
+            discover(&program, "", None).await.expect("sandbox available"),
+            Some(vec![])
+        );
         let asked = std::fs::read_to_string(&calls).expect("calls");
         assert_eq!(asked.lines().count(), LIST_WAITS.len());
         std::fs::remove_dir_all(dir).expect("cleanup");

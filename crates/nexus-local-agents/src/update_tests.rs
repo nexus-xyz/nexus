@@ -308,7 +308,7 @@ fn rejects_a_changed_installation_even_when_the_binary_did_not_move() {
 #[test]
 fn rejects_elevation_at_command_construction() {
     for tool in ["sudo", "doas", "pkexec", "sudo.exe"] {
-        assert!(updater(&Path::new("/tools").join(tool), "".as_ref()).is_err());
+        assert!(updater(Agent::Claude, &Path::new("/tools").join(tool), "".as_ref()).is_err());
     }
 }
 
