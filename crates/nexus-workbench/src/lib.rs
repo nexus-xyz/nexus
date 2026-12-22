@@ -1328,7 +1328,7 @@ struct LiveState {
     interrupt_after_release: Option<DeferredInterrupt>,
     /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
     settling_turn: bool,
-    /// An inbox turn went last, so a waiting child result gets the next automatic turn.
+    /// A waiting child result goes next after an inbox turn or when the inbox took no turn after results yielded.
     results_next: bool,
     /// Include the cap interrupt in the next model prompt without starting another turn.
     spend_notice_pending: bool,
@@ -6156,9 +6156,7 @@ impl Workbench {
                     if first {
                         match cause {
                             TurnCause::Message(StartKind::Inbox, _) => state.results_next = true,
-                            TurnCause::Message(StartKind::ChildResult | StartKind::IdleResult, _) => {
-                                state.results_next = false;
-                            }
+                            TurnCause::Message(StartKind::ChildResult, _) => state.results_next = false,
                             _ => {}
                         }
                         state.paused = false;

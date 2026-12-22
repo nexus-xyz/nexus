@@ -1553,6 +1553,7 @@ impl Workbench {
                 && self.reader().inbox_waiting(id).unwrap_or(false)
             {
                 // The pump cannot go while the turn settles. The turn's end offers both again.
+                // If recording the end fails, the next sweep offers the results.
                 if !settling {
                     self.spawn_inbox_pump(runtime, id, Some(live));
                 }
