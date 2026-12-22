@@ -225,6 +225,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_same_network_set",
     "wb_remote_control_answer",
     "wb_controller_answer",
+    "wb_remote_control_ask_dismiss",
     "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
@@ -410,7 +411,7 @@ impl<'a> Push<'a> {
 /// The workbench and its machine, answering the `wb_*` commands.
 #[derive(Clone)]
 pub struct Api {
-    wb: Workbench,
+    pub(crate) wb: Workbench,
     machine: Arc<dyn Machine>,
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
@@ -1084,6 +1085,15 @@ impl Api {
                 }
                 let a: A = args_of(name, args)?;
                 json(self.answer_controller(a.device_id, a.answer).await)
+            }
+            "wb_remote_control_ask_dismiss" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    device_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.dismiss_turn_on_ask(a.device_id).await)
             }
             "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
@@ -2883,7 +2893,7 @@ impl Api {
     }
 
     /// Where attached files are kept: the workbench's folder for them, else `~/.nexus/attachments` on this machine.
-    fn attachments_root(&self) -> Result<PathBuf> {
+    pub(crate) fn attachments_root(&self) -> Result<PathBuf> {
         match self.wb.attachments_root() {
             Some(root) => Ok(root),
             None => Ok(self.machine.home()?.join(".nexus/attachments")),
@@ -2967,7 +2977,7 @@ impl Api {
     }
 
     /// [`Api::send_files_as`], logged once per `message_id` ([`Workbench::send_message_once`]).
-    async fn send_files_once(
+    pub(crate) async fn send_files_once(
         &self,
         thread_id: &str,
         text: &str,
@@ -3062,6 +3072,12 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_controller(&device_id, answer)).await
+    }
+
+    /// "Not now" on a phone's ask to turn Remote control on ([`crate::device_link::turn_on`]).
+    pub async fn dismiss_turn_on_ask(&self, device_id: String) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.dismiss_turn_on_ask(&device_id)).await
     }
 
     /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes

@@ -392,7 +392,7 @@ async fn the_webhook_starts_a_run_only_with_its_schedules_token() {
     let events = wait_for(&s.workbench, &thread_id, |e| !users(e).is_empty()).await;
     let first = &users(&events)[0].0;
     assert!(
-        first.contains("<webhook-payload>\n{\"ref\": \"main\"}\n</webhook-payload>"),
+        first.contains("<webhook-payload-") && first.contains(">\n{\"ref\": \"main\"}\n</webhook-payload-"),
         "{first}"
     );
     // Past the daily cap: refused, and in the schedule's runs.
