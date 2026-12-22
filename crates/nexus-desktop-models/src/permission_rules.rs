@@ -181,7 +181,6 @@ fn tidy_path(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn suggestions_read_in_plain_words() {

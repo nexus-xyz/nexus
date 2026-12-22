@@ -5,12 +5,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nexus_protocol::rows::{Project, SessionRow};
-use nexus_view_models::sidebar::{Arrangement, Input, Row, Sidebar};
+use nexus_view_models::sidebar::{Arrangement, Input, Sidebar};
 
 /// Every session of `sidebar` in one list, the last used first. The browser has no place of its own yet for the ones
 /// put aside on Desktop: they come last.
 #[cfg(any(target_family = "wasm", test))]
-pub fn listed(sidebar: &Sidebar) -> impl Iterator<Item = &Row> {
+pub fn listed(sidebar: &Sidebar) -> impl Iterator<Item = &nexus_view_models::sidebar::Row> {
     let groups = sidebar.groups.iter().flat_map(|group| &group.rows);
     groups.chain(&sidebar.snoozed).chain(&sidebar.settled)
 }
