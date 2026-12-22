@@ -71,7 +71,7 @@
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
 //! Agent checks, sign-in, sign-out and updates follow the same platform and agent exceptions as sessions.
 //! On Linux and macOS, every session's secrets folder stays closed during probes.
-//! Cloud account approval is unavailable on Windows while the agent sandbox is on.
+//! Desktop blocks cloud account approval on Windows while the agent sandbox is on.
 //!
 //! On Linux and macOS, agent-written commands and agent-opened shells use the session's Desktop sandbox.
 //! On Windows, sandboxed agents run commands with their own tools inside the sandbox.

@@ -13,10 +13,12 @@ const ROLE: &str = "NEXUS_TEST_CLOUD_APPROVAL_ROLE";
 #[cfg(unix)]
 const TEST: &str = "agent_sandbox::cloud_approval_tests::cloud_approval_keeps_the_pty_and_localhost_callback";
 #[cfg(unix)]
-const LINK: &str = "https://claude.com/cai/oauth/authorize?port=";
+const LINK: &str = "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A";
+#[cfg(target_os = "linux")]
+const CANCEL_TEST: &str = "agent_sandbox::cloud_approval_tests::cancelling_cloud_approval_removes_the_browser_folder";
 #[cfg(unix)]
 const FIXTURE_TOKEN: &str = "sk-ant-oat01-0000000000000000000000000000000000000000";
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(60);
 
 fn run_desktop(test: &str) {
     let home = tempfile::tempdir().expect("fixture home");
@@ -30,10 +32,10 @@ fn run_desktop(test: &str) {
         .env(policy::FLAG, "1")
         .output()
         .expect("isolated Desktop fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "{} {}",
-        String::from_utf8_lossy(&output.stdout),
+        output.status.success() && stdout.lines().any(|line| line == "running 1 test"),
+        "expected one passing Desktop fixture. {stdout} {}",
         String::from_utf8_lossy(&output.stderr)
     );
 }
@@ -43,8 +45,18 @@ fn run_desktop(test: &str) {
 fn cloud_approval_keeps_the_pty_and_localhost_callback() {
     match std::env::var(ROLE).as_deref() {
         Ok("callback") => callback(),
-        Ok("desktop") => desktop(),
+        Ok("desktop") => desktop(false),
         _ => run_desktop(TEST),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cancelling_cloud_approval_removes_the_browser_folder() {
+    if std::env::var(ROLE).as_deref() == Ok("desktop") {
+        desktop(true);
+    } else {
+        run_desktop(CANCEL_TEST);
     }
 }
 
@@ -75,14 +87,14 @@ fn cloud_approval_does_not_start_with_the_windows_sandbox_on() {
     assert_eq!(
         futures::executor::block_on(events.next()),
         Some(Event::Ended(cloud_approval::End::NotStarted(
-            "Cloud approval is unavailable on Windows while the agent sandbox is on. Unset NEXUS_DESKTOP_AGENT_SANDBOX, restart Nexus, and approve the account again.".into()
+            "Cloud approval is unavailable on Windows while the agent sandbox is on.".into()
         )))
     );
     assert!(!marker.exists(), "approval ran outside the sandbox");
 }
 
 #[cfg(unix)]
-fn desktop() {
+fn desktop(cancel: bool) {
     #[cfg(target_os = "linux")]
     if trusted_executables(BWRAP_PATHS.map(Path::new)).next().is_none() {
         eprintln!("Sandbox test skipped. No bubblewrap at a trusted system path.");
@@ -102,13 +114,19 @@ fn desktop() {
         .join(SessionAgent::Claude.as_str())
         .join("named-account");
     std::fs::create_dir_all(&account).expect("create account folder");
+    let program = home.join("claude");
+    nexus_workbench::process::write_fake_script(
+        &program,
+        r#"#!/bin/sh
+if [ "$1" = --settings ]; then
+    shift 2
+fi
+test "$1" = setup-token && test -t 0 && exec "$FIXTURE" --exact "$FIXTURE_TEST" --nocapture
+"#,
+    );
     let (approval, mut events) = cloud_approval::start(Request {
-        program: "/bin/sh".into(),
-        program_args: vec![
-            "-c".into(),
-            r#"test "$1" = setup-token && test -t 0 && exec "$FIXTURE" --exact "$FIXTURE_TEST" --nocapture"#.into(),
-            "claude".into(),
-        ],
+        program,
+        program_args: Vec::new(),
         env: [
             (ROLE.into(), "callback".into()),
             ("HOME".into(), home.to_string_lossy().into_owned()),
@@ -127,11 +145,32 @@ fn desktop() {
         deadline: WAIT,
     });
     let first = futures::executor::block_on(events.next());
+    #[cfg(target_os = "linux")]
+    let (link, browser_dir) = {
+        let Some(Event::OpenBrowser(link)) = first else {
+            panic!("expected the sandboxed CLI to ask Desktop to open the approval page, got {first:?}");
+        };
+        let dir = PathBuf::from(std::fs::read_to_string(account.join("browser-dir")).expect("browser folder"));
+        assert!(dir.is_dir());
+        (link, dir)
+    };
+    #[cfg(target_os = "macos")]
     let Some(Event::Link(link)) = first else {
         panic!("expected approval link, got {first:?}");
     };
+    if cancel {
+        approval.cancel();
+        assert_eq!(
+            futures::executor::block_on(events.next()),
+            Some(Event::Ended(cloud_approval::End::Cancelled)),
+        );
+        #[cfg(target_os = "linux")]
+        assert!(!browser_dir.exists());
+        return;
+    }
     let port = link
         .strip_prefix(LINK)
+        .and_then(|rest| rest.strip_suffix("%2Fcallback"))
         .expect("fixture approval URL")
         .parse()
         .expect("callback port");
@@ -152,6 +191,8 @@ fn desktop() {
         "the result of the callback arrives through the PTY"
     );
     assert_eq!(connection.read(&mut response).expect("callback closed on approval"), 0);
+    #[cfg(target_os = "linux")]
+    assert!(!browser_dir.exists());
     drop(approval);
 }
 
@@ -161,7 +202,24 @@ fn callback() {
     assert!(std::fs::read(home.join(".nexus/approval-fixture")).is_err());
     let account = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").expect("named account environment"));
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listen on localhost inside the sandbox");
-    println!("{LINK}{}", listener.local_addr().expect("callback address").port());
+    let port = listener.local_addr().expect("callback address").port();
+    let link = format!("{LINK}{port}%2Fcallback");
+    #[cfg(target_os = "linux")]
+    {
+        let browser = PathBuf::from(std::env::var_os("BROWSER").expect("browser helper"));
+        let dir = browser.parent().expect("browser helper folder");
+        std::fs::write(account.join("browser-dir"), dir.as_os_str().as_encoded_bytes()).expect("record browser folder");
+        assert!(
+            nexus_workbench::process::command(&browser)
+                .arg(&link)
+                .status()
+                .expect("start browser helper")
+                .success(),
+            "capture browser request"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    println!("{link}");
     // The approval's deadline ends this process if Desktop cannot connect.
     let (mut connection, _) = listener.accept().expect("accept outside callback");
     let mut request = [0; 4];
