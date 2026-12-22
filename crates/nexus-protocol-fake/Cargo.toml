@@ -11,6 +11,7 @@ license = "MIT"
 
 [dependencies]
 nexus-protocol.workspace = true
+nexus-session-types.workspace = true
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 

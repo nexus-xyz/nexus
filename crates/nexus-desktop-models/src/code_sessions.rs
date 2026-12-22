@@ -1,6 +1,7 @@
 //! A Code session and its project as the sidebar and the Workbench read them: the data the Code store builds from
 //! the workbench's thread summaries (`code.rs`), with no view. The app's `crate::code` re-exports these at their old paths.
 
+use nexus_workbench::attention::Mark;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, ThreadStatus};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -334,6 +335,34 @@ impl Status {
             ThreadStatus::Approval => Status::NeedsYou,
             ThreadStatus::Error => Status::Failed,
             ThreadStatus::Idle | ThreadStatus::Interrupted => Status::Idle,
+        }
+    }
+
+    pub fn mark(self) -> Mark {
+        match self {
+            Status::Running => Mark::Running,
+            Status::NeedsYou => Mark::You,
+            Status::Failed => Mark::Failed,
+            Status::Idle => Mark::Idle,
+            Status::Background => Mark::Background,
+            Status::BackgroundUnread => Mark::BackgroundUnread,
+            Status::Scheduled => Mark::Scheduled,
+            Status::ScheduledUnread => Mark::ScheduledUnread,
+        }
+    }
+}
+
+impl From<Mark> for Status {
+    fn from(mark: Mark) -> Status {
+        match mark {
+            Mark::Running => Status::Running,
+            Mark::You => Status::NeedsYou,
+            Mark::Failed => Status::Failed,
+            Mark::Idle => Status::Idle,
+            Mark::Background => Status::Background,
+            Mark::BackgroundUnread => Status::BackgroundUnread,
+            Mark::Scheduled => Status::Scheduled,
+            Mark::ScheduledUnread => Status::ScheduledUnread,
         }
     }
 }

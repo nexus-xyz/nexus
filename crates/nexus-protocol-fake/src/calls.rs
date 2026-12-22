@@ -7,6 +7,8 @@ use nexus_protocol::args::{
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops;
+use nexus_session_types::limit_stop::CONTINUE;
+use nexus_session_types::session_name;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -192,6 +194,14 @@ impl FakeServer {
             "configureSession" => {
                 let args: ConfigureSessionArgs = parse(args)?;
                 let session = self.session_mut(&args.session)?;
+                if let Some(fast) = args.fast {
+                    if session.row.contains_key("fast") {
+                        session.row.insert("fast".into(), fast.into());
+                    } else if fast {
+                        let error = ErrorObject::new("invalid_request", "This session cannot have fast mode.");
+                        return Err(error.with_param("fast"));
+                    }
+                }
                 if let Some(model) = args.model {
                     let model = Some(model).filter(|model| !model.is_empty());
                     session.row.insert("model".into(), model.into());
@@ -209,7 +219,19 @@ impl FakeServer {
             "updateSession" => {
                 let args: UpdateSessionArgs = parse(args)?;
                 let now = self.now();
+                if let Some(name) = args.name.as_deref().filter(|name| !name.is_empty()) {
+                    self.check_name(name, &args.session)?;
+                }
                 let session = self.session_mut(&args.session)?;
+                if args.continue_at_reset == Some(true)
+                    && session
+                        .row
+                        .get("limited")
+                        .is_none_or(|limited| limited["resetsAt"].is_null())
+                {
+                    let message = "This session is not waiting for a plan's usage limit to reset.";
+                    return Err(ErrorObject::new("invalid_request", message).with_param("continueAtReset"));
+                }
                 if args
                     .snoozed_until
                     .as_ref()
@@ -223,6 +245,13 @@ impl FakeServer {
                 }
                 if let Some(archived) = args.archived {
                     session.row.insert("archived".into(), archived.into());
+                }
+                // A row with no name in it stands for an older server's, which ignores this.
+                if let Some(name) = args.name.filter(|_| session.row.contains_key("name")) {
+                    session.row.insert("name".into(), name.into());
+                }
+                if let (Some(on), Some(limited)) = (args.continue_at_reset, session.row.get_mut("limited")) {
+                    limited["scheduled"] = on.into();
                 }
                 // It rests now, so it does not go on by itself when the limit resets.
                 if args.archived == Some(true) || args.settled == Some(true) {
@@ -253,6 +282,43 @@ impl FakeServer {
                 Ok(json!({}))
             }
             _ => Err(unknown(name)),
+        }
+    }
+
+    /// Refuses a name that is none, or that a session other than `own` has.
+    fn check_name(&self, name: &str, own: &str) -> Result<(), ErrorObject> {
+        session_name::check(name).map_err(|message| ErrorObject::new("invalid_request", message).with_param("name"))?;
+        let holds = |row: &Value| row["name"].as_str().is_some_and(|held| held.eq_ignore_ascii_case(name));
+        let taken = self
+            .sessions
+            .iter()
+            .any(|(id, session)| id != own && holds(&session.row()));
+        if taken {
+            return Err(
+                ErrorObject::new("name_taken", format!("{name} is another session's name.")).with_param("name"),
+            );
+        }
+        Ok(())
+    }
+
+    /// Continues each session whose plan's usage limit has reset, when it is set to: with the message a person would
+    /// send. No person did, so `actedAt` stays.
+    pub(crate) fn continue_at_resets(&mut self) {
+        let now = self.now();
+        // Both are UTC, so the text up to the second compares as the times do.
+        let due = |row: &Value| {
+            let at = row["limited"]["resetsAt"].as_str().and_then(|at| at.get(..19));
+            row["limited"]["scheduled"] == true && at.is_some_and(|at| at <= &now[..19])
+        };
+        let sessions = self.sessions.iter().filter(|(_, session)| due(&session.row()));
+        for id in sessions.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            let turn = format!("tu_{}", self.turn_counter);
+            self.turn_counter += 1;
+            if let Ok(session) = self.session_mut(&id) {
+                session.row.remove("limited");
+            }
+            let _ = self.store(&id, json!({"kind": "user", "text": CONTINUE}), None);
+            let _ = self.store(&id, json!({"kind": "turnStart", "turnId": turn}), Some(turn));
         }
     }
 

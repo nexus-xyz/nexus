@@ -15,6 +15,8 @@ use nexus_workbench::session_tree::{Link, session_tree};
 use nexus_desktop_sessions::code::CodeSession;
 use nexus_desktop_ui::palette::Palette;
 
+pub use nexus_view_models::families::{Family, families, family_summaries, unfolded};
+
 /// The subsessions the person moved to the top level with "Detach to top level" (canon `session_row` menu, nav.yaml).
 /// Only the row moves: the session keeps its parent in the core, so it still reports to it, a stop of its parent still
 /// stops it, and its top bar still names it. Kept in the app's settings (`paths::detached_sessions`), so a detached row
@@ -110,79 +112,9 @@ pub fn handoff_line(session: &CodeSession) -> Option<String> {
     ))
 }
 
-/// For each row of `rows` (ids in tree order, with their depths), its family: the top-level session it hangs under
-/// (itself at the top level) and the family's last row. A session dropped on a family lands before its top or after
-/// its last row, never inside it (`session_drag.rs`).
-pub fn families<'a>(rows: &[(&'a str, usize)]) -> Vec<(&'a str, &'a str)> {
-    let mut families = Vec::with_capacity(rows.len());
-    let mut start = 0;
-    while start < rows.len() {
-        let end = rows[start + 1..]
-            .iter()
-            .position(|(_, depth)| *depth == 0)
-            .map_or(rows.len(), |next| start + 1 + next);
-        let (top, last) = (rows[start].0, rows[end - 1].0);
-        families.extend(std::iter::repeat_n((top, last), end - start));
-        start = end;
-    }
-    families
-}
-
-/// What a parent's row says about the subsessions under it (board P2's "⌄ Refactor checkout totals ? 3").
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Family {
-    /// Its subsessions listed under it, one level down: every one not archived and not put aside, finished or not.
-    pub children: usize,
-    /// A subsession anywhere under it (a child, a grandchild…) waits on the person: an approval or a question.
-    pub needs_you_below: bool,
-}
-
 /// Whether `session` waits on the person for an approval or a question: what rolls up to its parents' rows.
 pub fn waits_on_person(session: &CodeSession) -> bool {
     session.activity.status == ThreadStatus::Approval
-}
-
-/// For each row of a tree (its depth, in tree order, and whether it waits on the person), what its row says of the
-/// rows under it: how many are its own children, and whether any of them or theirs waits on the person.
-pub fn family_summaries(rows: &[(usize, bool)]) -> Vec<Family> {
-    let mut summaries = vec![Family::default(); rows.len()];
-    // The rows above the current one that it sits under, nearest last.
-    let mut above: Vec<usize> = Vec::new();
-    for (at, (depth, waits)) in rows.iter().enumerate() {
-        while above.last().is_some_and(|parent| rows[*parent].0 >= *depth) {
-            above.pop();
-        }
-        if let Some(parent) = above.last() {
-            summaries[*parent].children += 1;
-        }
-        if *waits {
-            for parent in &above {
-                summaries[*parent].needs_you_below = true;
-            }
-        }
-        above.push(at);
-    }
-    summaries
-}
-
-/// For each row of a tree (its depth, in tree order, and whether the person folded it), whether it is drawn: nothing
-/// under a folded row is, however deep. The folded row itself stays.
-pub fn unfolded(rows: &[(usize, bool)]) -> Vec<bool> {
-    let mut hidden_under: Option<usize> = None;
-    rows.iter()
-        .map(|(depth, folded)| {
-            if let Some(top) = hidden_under {
-                if *depth > top {
-                    return false;
-                }
-                hidden_under = None;
-            }
-            if *folded {
-                hidden_under = Some(*depth);
-            }
-            true
-        })
-        .collect()
 }
 
 /// `tree` as the sidebar draws it: without the rows under a parent the person folded (`folded`, by session id; a row
@@ -192,17 +124,10 @@ pub fn drawn<'a>(
     tree: &[(&'a CodeSession, usize)],
     folded: &HashSet<String>,
 ) -> (Vec<(&'a CodeSession, usize)>, Vec<Family>) {
-    let summaries = family_summaries(
+    let (shown, summaries) = nexus_view_models::families::drawn(
         &tree
             .iter()
-            .map(|(session, depth)| (*depth, waits_on_person(session)))
-            .collect::<Vec<_>>(),
-    );
-    let shown = unfolded(
-        &tree
-            .iter()
-            .zip(&summaries)
-            .map(|((session, depth), family)| (*depth, family.children > 0 && folded.contains(&session.id)))
+            .map(|(session, depth)| (*depth, waits_on_person(session), folded.contains(&session.id)))
             .collect::<Vec<_>>(),
     );
     tree.iter()

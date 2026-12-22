@@ -114,6 +114,7 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The caller may not use this value for a new session. `param` names the field.",
     ),
+    code("name_taken", "invalid_request_error", "Another session has this name."),
     code(
         "engine_signed_out",
         "authentication_error",

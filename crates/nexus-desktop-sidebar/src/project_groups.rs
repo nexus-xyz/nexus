@@ -617,31 +617,7 @@ fn drop_other_copies(
     });
 }
 
-/// The new design's one list: `sections` and `projects` (keys, each in its own order) in the `saved` mixed order. With
-/// none saved, the sections come first and then the projects, as the old sidebar drew them. A key saved but gone (a
-/// deleted section or project) drops out; one not saved yet (a new one) goes to the end, sections before projects.
-pub fn mixed(saved: &[String], sections: &[String], projects: &[String]) -> Vec<String> {
-    let all = || sections.iter().chain(projects);
-    if saved.is_empty() {
-        return all().cloned().collect();
-    }
-    let here: std::collections::HashSet<&str> = all().map(String::as_str).collect();
-    let mut seen = std::collections::HashSet::new();
-    let kept = saved
-        .iter()
-        .filter(|key| here.contains(key.as_str()) && seen.insert(key.as_str()));
-    let kept: Vec<String> = kept.cloned().collect();
-    let new = all()
-        .filter(|key| !seen.contains(key.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    kept.into_iter().chain(new).collect()
-}
-
-/// The key a section's sessions keep their order under, beside the projects' (`Groups::session_order`).
-pub fn section_key(id: &str) -> String {
-    format!("section:{id}")
-}
+pub use nexus_view_models::lists::{mixed, section_key};
 
 fn file() -> Option<PathBuf> {
     nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join("project-groups.json"))

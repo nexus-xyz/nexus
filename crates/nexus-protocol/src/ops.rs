@@ -199,7 +199,7 @@ operations! {
     InterruptSession = "interruptSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Changes the agent, the model, the effort or the mode.
+    /// Changes the agent, the model, the effort, the mode or fast mode.
     ConfigureSession = "configureSession" (ConfigureSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -221,7 +221,7 @@ operations! {
     StopSession = "stopSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Renames, archives, pins, settles or snoozes a session, and undoes each.
+    /// Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset.
     UpdateSession = "updateSession" (UpdateSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }

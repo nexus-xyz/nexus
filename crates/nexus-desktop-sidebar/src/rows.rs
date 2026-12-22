@@ -306,23 +306,7 @@ pub fn state_text(status: Status, waiting: usize) -> Option<SharedString> {
 /// working, working outranks work left in the background, and that outranks a wake-up. None when none of them works,
 /// waits or is scheduled.
 pub fn loudest(statuses: impl IntoIterator<Item = Status>) -> Option<Status> {
-    let rank = |status: Status| match status {
-        Status::NeedsYou => 4,
-        Status::Running => 3,
-        Status::Background | Status::BackgroundUnread => 2,
-        Status::Scheduled | Status::ScheduledUnread => 1,
-        Status::Failed | Status::Idle => 0,
-    };
-    statuses
-        .into_iter()
-        .filter(|status| rank(*status) > 0)
-        .max_by_key(|status| rank(*status))
-        // A folded group says only that something runs behind it, not that a reply waits in one of its sessions.
-        .map(|status| match status {
-            Status::BackgroundUnread => Status::Background,
-            Status::ScheduledUnread => Status::Scheduled,
-            status => status,
-        })
+    nexus_workbench::attention::loudest(statuses.into_iter().map(Status::mark)).map(Status::from)
 }
 
 /// A place's shortcut at its row's end (canon `.nx-navrow .end`): one run of mono text, 12px, faint, with no space

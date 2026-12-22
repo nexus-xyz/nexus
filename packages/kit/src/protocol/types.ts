@@ -136,6 +136,8 @@ export type ConfigureSessionArgs = {
   /** Empty: back to the model's default. */
   effort?: string | null;
   mode?: string | null;
+  /** Send this only when the row has `fast`: elsewhere `true` is refused. */
+  fast?: boolean | null;
   idempotencyKey: string;
 };
 
@@ -238,7 +240,7 @@ export type Lagged = {
 export type Limited = {
   /** When the limit resets. Absent: the agent did not say. */
   resetsAt?: Time | null;
-  /** The session goes on by itself at `resetsAt`. */
+  /** The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`. */
   scheduled: boolean;
 };
 
@@ -591,6 +593,16 @@ export type SessionRow = {
   effort?: string | null;
   /** What the agent may do on its own, such as `plan` or `acceptEdits`. A server that knows it always sends it. */
   mode?: string | null;
+  /**
+   * Fast mode: faster answers at a higher price. `configureSession` changes it.
+   * Absent: this session cannot have it, because of its agent, its model or who pays, or the server does not say.
+   */
+  fast?: boolean | null;
+  /**
+   * A short name that no other session has, for people and agents to call it by. Empty: it has none.
+   * A server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here.
+   */
+  name?: string | null;
   /** The person's plan refused the last turn at its usage limit. Absent once they send a message. */
   limited?: Limited | null;
   /** What still runs after the turn ended. Absent while a turn runs, and when nothing does. */
@@ -691,6 +703,10 @@ export type UpdateSessionArgs = {
   settled?: boolean | null;
   /** A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session. */
   snoozedUntil?: Time | null;
+  /** Go on by itself when the plan's usage limit resets, or not. `true` needs a row whose `limited` has `resetsAt`. */
+  continueAtReset?: boolean | null;
+  /** Empty: no name. Send this only when the row has `name`: an older server ignores it. */
+  name?: string | null;
   idempotencyKey: string;
 };
 
@@ -1245,6 +1261,11 @@ export const ERROR_CODES = [
     "code": "start_refused",
     "type": "invalid_request_error",
     "meaning": "The caller may not use this value for a new session. `param` names the field."
+  },
+  {
+    "code": "name_taken",
+    "type": "invalid_request_error",
+    "meaning": "Another session has this name."
   },
   {
     "code": "engine_signed_out",
