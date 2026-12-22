@@ -318,7 +318,7 @@ pub fn loudest(statuses: impl IntoIterator<Item = Status>) -> Option<Status> {
 pub fn shortcut_hint(keys: &str, palette: Palette) -> impl IntoElement {
     div()
         .flex_none()
-        .font_family("monospace")
+        .font_family(nexus_desktop_ui::tokens::FIGURE_FONT)
         .text_size(px(12.))
         .text_color(palette.faint)
         .child(compact_keys(keys))
@@ -340,7 +340,7 @@ pub fn compact_keys(keys: &str) -> String {
 pub fn hint(text: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
     div()
         .flex_none()
-        .font_family("monospace")
+        .font_family(nexus_desktop_ui::tokens::FIGURE_FONT)
         .text_size(px(11.))
         .text_color(palette.faint)
         .child(text.into())
@@ -371,7 +371,7 @@ pub fn count(count: usize, palette: Palette) -> impl IntoElement {
         } else {
             gpui_kit::black().opacity(0.07)
         })
-        .font_family("monospace")
+        .font_family(nexus_desktop_ui::tokens::FIGURE_FONT)
         .text_size(px(11.5))
         .text_color(palette.foreground)
         .child(if count >= 50 {

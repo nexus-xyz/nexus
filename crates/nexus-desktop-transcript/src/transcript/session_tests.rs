@@ -2,7 +2,6 @@
 
 use core::prelude::v1::test;
 
-use gpui_kit::base::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast as mdast};
 use gpui_kit::component::text::TextViewState;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 use nexus_session_types::event::{SessionAgent, WbEvent};
@@ -13,20 +12,9 @@ use crate::read;
 
 struct Page {
     blocks: Vec<Block>,
+    starts: Vec<i64>,
     state: RowState,
     list: TranscriptList,
-}
-
-#[derive(Clone, PartialEq)]
-struct NoFiles;
-impl MarkdownPlugin for NoFiles {
-    fn name(&self) -> &str {
-        "no-files"
-    }
-
-    fn parse(&self, _: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        None
-    }
 }
 
 impl TranscriptHost for Page {
@@ -48,6 +36,9 @@ impl TranscriptHost for Page {
     }
     fn text(&self, _: usize) -> Option<Entity<TextViewState>> {
         None
+    }
+    fn key(&self, ix: usize) -> i64 {
+        self.starts[ix]
     }
     fn files(&self, _: Palette) -> Option<NoFiles> {
         None
@@ -74,7 +65,7 @@ impl Render for Page {
     }
 }
 
-fn events(events: Vec<serde_json::Value>) -> Vec<Block> {
+fn events(events: Vec<serde_json::Value>) -> (Vec<Block>, Vec<i64>) {
     let events = events
         .into_iter()
         .enumerate()
@@ -83,20 +74,25 @@ fn events(events: Vec<serde_json::Value>) -> Vec<Block> {
             (ix as i64 + 1, 1_000 * (ix as i64 + 1), event)
         })
         .collect::<Vec<_>>();
-    read::blocks_at(events)
+    read::blocks_and_starts(events)
 }
 
-fn page(blocks: Vec<Block>, cx: &mut TestAppContext) -> &mut VisualTestContext {
+fn page(read: (Vec<Block>, Vec<i64>), cx: &mut TestAppContext) -> &mut VisualTestContext {
+    show(read, cx).1
+}
+
+fn show((blocks, starts): (Vec<Block>, Vec<i64>), cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     // A body takes its whole height at once, so a click lands where the row was drawn.
     cx.update(|cx| cx.set_reduce_motion(true));
-    let (_, cx) = cx.add_window_view(|_, _| Page {
+    let (page, cx) = cx.add_window_view(|_, _| Page {
         blocks,
+        starts,
         state: RowState::default(),
         list: TranscriptList::default(),
     });
     draw(cx);
-    cx
+    (page, cx)
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -141,13 +137,14 @@ fn what_a_sub_agent_did_shows_only_once_its_row_is_open(cx: &mut TestAppContext)
         "input": { "description": "Read the routes", "prompt": "List every route" },
     })];
     log.extend(shell("c1", Some("a1")));
-    let blocks = events(log);
-    let step = blocks
+    let read = events(log);
+    let step = read
+        .0
         .iter()
         .position(|block| matches!(block.inner(), Block::Tool { .. }))
         .expect("the sub-agent's step");
     let selector: &'static str = Box::leak(format!("tool-row-{step}").into_boxed_str());
-    let cx = page(blocks, cx);
+    let cx = page(read, cx);
     assert!(
         cx.debug_bounds(selector).is_none(),
         "a closed sub-agent hides its steps"
@@ -156,4 +153,52 @@ fn what_a_sub_agent_did_shows_only_once_its_row_is_open(cx: &mut TestAppContext)
     assert!(cx.debug_bounds(selector).is_some(), "an open one shows them");
     click("agent-a1", cx);
     assert!(cx.debug_bounds(selector).is_none());
+}
+
+/// A step of a sub-agent that ran beside the lead's work lands above it, so every row under it moves down one.
+#[gpui_kit::test]
+fn what_is_open_stays_open_when_a_step_lands_above_it(cx: &mut TestAppContext) {
+    let thought = |text: &str| json!({ "kind": "thinking", "id": text, "text": text });
+    let mut log = vec![
+        json!({
+            "kind": "tool", "id": "a1", "name": "Task", "summary": "Read the routes",
+            "input": { "description": "Read the routes", "prompt": "List every route" },
+        }),
+        json!({ "kind": "text", "id": "t1", "text": "Meanwhile, the tests." }),
+        thought("The tests need a server."),
+        json!({ "kind": "text", "id": "t2", "text": "They need a server." }),
+        thought("It starts slowly."),
+    ];
+    let (page, cx) = show(events(log.clone()), cx);
+    let opened = |page: &Page| {
+        let thoughts = page.blocks.iter().enumerate();
+        thoughts
+            .filter(|(ix, block)| {
+                matches!(block.inner(), Block::Thinking(..))
+                    && page.state.open.contains(&super::rows::thought_key(page.key(*ix)))
+            })
+            .map(|(_, block)| match block.inner() {
+                Block::Thinking(text, _) => text.clone(),
+                _ => unreachable!("only thoughts are here"),
+            })
+            .collect::<Vec<_>>()
+    };
+    page.update(cx, |page, cx| {
+        let first = page
+            .blocks
+            .iter()
+            .position(|block| matches!(block.inner(), Block::Thinking(..)))
+            .expect("the first thought");
+        let key = super::rows::thought_key(page.key(first));
+        super::rows::toggle(page, &key, cx);
+    });
+    page.read_with(cx, |page, _| assert_eq!(opened(page), ["The tests need a server."]));
+    log.extend(shell("c1", Some("a1")));
+    let (blocks, starts) = events(log);
+    page.update(cx, |page, cx| {
+        (page.blocks, page.starts) = (blocks, starts);
+        cx.notify();
+    });
+    draw(cx);
+    page.read_with(cx, |page, _| assert_eq!(opened(page), ["The tests need a server."]));
 }

@@ -6,6 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tokens::FIGURE_FONT;
 use nexus_session_types::{event::SetupStatus, setup_timeline::SetupRow};
 
 use crate::rows::Click;
@@ -50,7 +51,7 @@ pub fn setup_row(
             div()
                 .flex_1()
                 .truncate()
-                .font_family("monospace")
+                .font_family(FIGURE_FONT)
                 .text_size(px(12.))
                 .text_color(palette.muted)
                 .child(row.command.clone()),
@@ -95,7 +96,7 @@ pub fn setup_row(
                 .py(px(8.))
                 .rounded(px(8.))
                 .bg(palette.raised)
-                .font_family("monospace")
+                .font_family(FIGURE_FONT)
                 .text_size(px(12.))
                 .text_color(color)
                 .child(output),

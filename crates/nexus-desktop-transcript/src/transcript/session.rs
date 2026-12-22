@@ -134,6 +134,8 @@ pub(super) fn draw<H: TranscriptHost>(
             )
         }
         Block::Turn { .. } => turn(host, ix, block, palette, cx)?,
+        // The agent's to-do list and the messages that wait are in the dock.
+        Block::Plan(_) | Block::Queued { .. } => div().into_any_element(),
         _ => return None,
     };
     Some(row)

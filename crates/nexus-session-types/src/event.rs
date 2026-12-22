@@ -65,6 +65,14 @@ impl SessionAgent {
         }
     }
 
+    /// The agent's name on the cards that ask for it: "Claude has 2 questions".
+    pub fn short_label(self) -> &'static str {
+        match self {
+            SessionAgent::Claude => "Claude",
+            agent => agent.label(),
+        }
+    }
+
     /// The maker's key in the brand marks, such as `anthropic`.
     pub fn maker(self) -> &'static str {
         match self {

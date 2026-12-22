@@ -26,6 +26,8 @@ pub mod crew_route;
 pub mod dock_pieces;
 pub mod external_link;
 pub mod facet;
+// About 900 KB of drawings: the browser app draws one plain icon for every file.
+#[cfg(not(target_family = "wasm"))]
 pub mod file_icons;
 pub mod find_bar;
 pub mod floating_dock;

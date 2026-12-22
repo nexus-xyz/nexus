@@ -229,6 +229,7 @@ fn draw<H: TranscriptHost>(host: &H, ix: usize, block: &Block, palette: Palette,
             .children(end.outcome.clone())
             .into_any_element(),
         Block::Plan(todos) => v_flex()
+            .debug_selector(|| "plan-steps".into())
             .gap(px(4.))
             .text_size(px(13.))
             .children(todos.iter().map(|todo| {
@@ -264,7 +265,7 @@ fn thought<H: TranscriptHost>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     let ids = H::IDS;
-    let key = format!("thought-{ix}");
+    let key = thought_key(host.key(ix));
     let open = host.state().open.contains(&key);
     v_flex()
         .w_full()
@@ -278,6 +279,11 @@ fn thought<H: TranscriptHost>(
             Some(fold_rows::thought_body(text, palette).into_any_element()),
         ))
         .into_any_element()
+}
+
+/// The key a thought opens by, in `RowState::open`.
+pub(super) fn thought_key(key: i64) -> String {
+    format!("thought-{key}")
 }
 
 /// Open the row `key` names, or close it.
