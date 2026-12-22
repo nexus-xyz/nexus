@@ -190,6 +190,7 @@ pub mod setup_timeline;
 #[cfg(target_os = "linux")]
 pub mod setup_user;
 pub mod shell_pty;
+pub mod shown_turns;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;

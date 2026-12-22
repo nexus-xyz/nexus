@@ -378,6 +378,9 @@ pub fn mint_result_for(
     }
 }
 
+/// The core protocol's WebSocket (`docs/protocol`). A Gateway without it answers 404, or 503 `core_socket_off`.
+pub const CORE: &str = "/v1/core";
+
 /// `POST`: starts a cloud session. `GET`: the person's cloud sessions.
 pub const CLOUD_SESSIONS: &str = "/v1/sessions";
 
