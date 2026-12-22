@@ -101,7 +101,9 @@ impl CloudEnv for TestEnv {
             self.gateway.host_online(&self.machine());
         }
         if self.marked_in_setup {
-            // Later, while the hand-over waits for the host: a sync marks the machine, and its host comes online.
+            // Gateway says the host is not online yet, so the hand-over waits for it. Meanwhile a sync marks the
+            // machine, and its host comes online.
+            self.gateway.host_offline(&self.machine());
             let (id, settings, gateway) = (self.machine(), self.settings.clone(), self.gateway.clone());
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
@@ -182,11 +184,27 @@ async fn connect_as(provisioned: &'static str, online: bool, late_host: bool, ma
     let Err(refused) = cloud.inner.reach(owner, &id).await else {
         panic!("no host to open");
     };
-    assert!(
-        refused.message.contains("no host in these tests"),
-        "{}",
-        refused.message
-    );
+    if marked_in_setup {
+        // What the fix is for: the person's setup never went through Gateway.
+        assert!(
+            env.gateway.host_calls(&id).is_empty(),
+            "the hand-over sent the setup to a bot's machine"
+        );
+        // Then the open either refuses as every bot's machine does (`Inner::reach`), or, when the hand-over's wait for
+        // the host ended before the sync marked it (a slow machine), ends as an ordinary connect here does. Both send
+        // nothing.
+        assert!(
+            refused.message == managed::MANAGED || refused.message.contains("no host in these tests"),
+            "{}",
+            refused.message
+        );
+    } else {
+        assert!(
+            refused.message.contains("no host in these tests"),
+            "{}",
+            refused.message
+        );
+    }
     let _ = std::fs::remove_dir_all(data);
     env
 }
