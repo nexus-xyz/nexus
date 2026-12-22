@@ -67,12 +67,42 @@ pub(crate) fn way(
     binary.map_or(Way::NotInstalled, Way::Start)
 }
 
+/// The app's config folder (nexus-desktop-core's `settings::config_dir`, the OS's config folder): its data folder on
+/// macOS and Windows; elsewhere `$XDG_CONFIG_HOME` (absolute) or `~/.config`, then the app's identifier.
+fn settings_dir(data: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    if cfg!(any(target_os = "macos", windows)) {
+        return Some(data.to_path_buf());
+    }
+    let base = env("XDG_CONFIG_HOME")
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home.map(|home| home.join(".config")))?;
+    Some(base.join(APP_ID))
+}
+
+/// The worktree and review folders the person chose in the app's Settings, as flags for the service: what the app
+/// passes it (nexus-desktop-sessions' `worktree_roots`, from `worktreesDir` and `reviewsDir` in `settings`). A folder
+/// left unset, or settings that do not read, keep the service's own default (`~/nexus-worktrees`, `~/nexus-reviews`).
+pub(crate) fn folder_flags(settings: &str) -> Vec<(&'static str, String)> {
+    let Ok(settings) = serde_json::from_str::<Value>(settings) else {
+        return Vec::new();
+    };
+    [("--worktrees", "worktreesDir"), ("--reviews", "reviewsDir")]
+        .into_iter()
+        .filter_map(|(flag, key)| {
+            let dir = settings[key].as_str().filter(|dir| !dir.trim().is_empty())?;
+            Some((flag, dir.to_string()))
+        })
+        .collect()
+}
+
 /// The service's files, in the app's data folder (nexus-host's `files.rs` layout).
 #[derive(Debug, Clone)]
 pub(crate) struct Place {
     pub data: PathBuf,
     /// Its Unix socket: in the runtime folder when there is one, else the data folder. Unused on Windows.
     pub socket: PathBuf,
+    /// The app's `settings.json`, whose worktree folders a service the CLI starts gets ([`folder_flags`]).
+    pub settings: Option<PathBuf>,
 }
 
 impl Place {
@@ -85,7 +115,8 @@ impl Place {
             Some(dir) => dir.join(APP_ID).join("service.sock"),
             None => data.join("run").join("service.sock"),
         };
-        Some(Place { data, socket })
+        let settings = settings_dir(&data, home.as_deref(), &env).map(|dir| dir.join("settings.json"));
+        Some(Place { data, socket, settings })
     }
 
     fn run(&self, name: &str) -> PathBuf {
@@ -132,14 +163,14 @@ impl Place {
     }
 
     #[cfg(unix)]
-    fn connect(&self) -> std::io::Result<Stream> {
+    pub(crate) fn connect(&self) -> std::io::Result<Stream> {
         Stream::connect(&self.socket)
     }
 
     /// Its named pipe, opened as a file: identification only, so the service cannot act as this person. An older
     /// service wrote only its loopback port.
     #[cfg(not(unix))]
-    fn connect(&self) -> std::io::Result<Stream> {
+    pub(crate) fn connect(&self) -> std::io::Result<Stream> {
         use std::os::windows::fs::OpenOptionsExt as _;
         const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
         const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
@@ -184,7 +215,15 @@ impl Place {
             .arg(&self.socket)
             .args(["--idle-exit", &IDLE_EXIT_SECS.to_string()])
             .arg("--app-program")
-            .arg(program)
+            .arg(program);
+        let settings = self
+            .settings
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        for (flag, dir) in folder_flags(&settings.unwrap_or_default()) {
+            command.arg(flag).arg(dir);
+        }
+        command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(log);
@@ -213,13 +252,8 @@ impl Place {
     #[cfg(not(unix))]
     pub fn call(&self, name: &str, arguments: &Value, wait: Duration) -> Result<Value, String> {
         let (place, name, arguments) = (self.clone(), name.to_string(), arguments.clone());
-        let (answer, answered) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = answer.send(place.call_on(&name, &arguments, wait));
-        });
-        answered
-            .recv_timeout(wait)
-            .unwrap_or_else(|_| Err("Nexus for desktop's background service did not answer in time.".into()))
+        within(wait, move || place.call_on(&name, &arguments, wait))
+            .unwrap_or_else(|| Err("Nexus for desktop's background service did not answer in time.".into()))
     }
 
     fn call_on(&self, name: &str, arguments: &Value, wait: Duration) -> Result<Value, String> {
@@ -256,6 +290,16 @@ impl Place {
             None => Ok(reply["ok"].clone()),
         }
     }
+}
+
+/// `work`'s answer, run on a thread of its own and given up on after `wait`: a [`Stream`] here takes no timeouts.
+#[cfg(not(unix))]
+pub(crate) fn within<T: Send + 'static>(wait: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (answer, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = answer.send(work());
+    });
+    answered.recv_timeout(wait).ok()
 }
 
 fn send(socket: &mut tungstenite::WebSocket<Stream>, message: &Value) -> Result<(), String> {

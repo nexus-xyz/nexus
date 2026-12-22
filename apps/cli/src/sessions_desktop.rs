@@ -16,11 +16,28 @@ use super::{
 
 /// One request line to the app and its one reply line.
 pub fn exchange(path: &Path, request: &Value, wait: Duration) -> Result<Value> {
-    exchange_with(path, request, wait, false, || {})
+    exchange_with(path, request, wait, false, &Cell::new(false), || {})
 }
 
+/// Whether a failed exchange with the app means nobody listens on its socket, so the background service may answer
+/// instead: the connect itself found nothing there (a socket left by an app that died). A failure once the request
+/// may have gone out never does: the app may have acted on it.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn nobody_listening(connecting: bool, kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind;
+    connecting && matches!(kind, ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+}
+
+/// `gone` is set when [`nobody_listening`].
 #[cfg(unix)]
-fn exchange_with(path: &Path, request: &Value, wait: Duration, limited: bool, sent: impl FnOnce()) -> Result<Value> {
+fn exchange_with(
+    path: &Path,
+    request: &Value,
+    wait: Duration,
+    limited: bool,
+    gone: &Cell<bool>,
+    sent: impl FnOnce(),
+) -> Result<Value> {
     use super::{NOT_RUNNING, NOT_RUNNING_HINT};
     use std::io::{BufRead, BufReader, ErrorKind, Write};
 
@@ -33,7 +50,10 @@ fn exchange_with(path: &Path, request: &Value, wait: Duration, limited: bool, se
             failure
         }
     };
-    let mut stream = std::os::unix::net::UnixStream::connect(path).map_err(socket_error)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(path).map_err(|error| {
+        gone.set(nobody_listening(true, error.kind()));
+        socket_error(error)
+    })?;
     let left = || {
         if limited {
             wait.saturating_sub(start.elapsed())
@@ -60,13 +80,13 @@ fn exchange_with(path: &Path, request: &Value, wait: Duration, limited: bool, se
 }
 
 #[cfg(not(unix))]
-fn exchange_with(_: &Path, _: &Value, _: Duration, _: bool, _: impl FnOnce()) -> Result<Value> {
+fn exchange_with(_: &Path, _: &Value, _: Duration, _: bool, _: &Cell<bool>, _: impl FnOnce()) -> Result<Value> {
     Err(no_app_endpoint().into())
 }
 
 /// Whether the app's socket is there. No test connection: each one would be an empty request the app has to read, and
-/// a one-answer listener would spend its answer on it. A socket left by an app that died still counts, which keeps
-/// today's error for it.
+/// a one-answer listener would spend its answer on it. A socket left by an app that died still counts: the call finds
+/// nobody listening there and turns to the service then ([`Desktop::call`]).
 #[cfg(unix)]
 fn app_answers(path: &Path) -> bool {
     path.exists()
@@ -111,6 +131,10 @@ pub struct Desktop<'a> {
     access_requested: Cell<bool>,
     /// The background service the calls go to, once chosen; None: the app.
     service: OnceCell<Option<Place>>,
+    /// Nobody listened on the app's socket ([`nobody_listening`]).
+    app_gone: Cell<bool>,
+    /// The service the calls turned to once the app's socket was found stale.
+    fallback: OnceCell<Place>,
 }
 
 impl<'a> Desktop<'a> {
@@ -123,6 +147,8 @@ impl<'a> Desktop<'a> {
             final_read: None,
             access_requested: Cell::new(false),
             service: OnceCell::new(),
+            app_gone: Cell::new(false),
+            fallback: OnceCell::new(),
         })
     }
 
@@ -132,13 +158,22 @@ impl<'a> Desktop<'a> {
 
     /// The background service to call, chosen once ([`way`]): None while the app answers.
     fn service(&self) -> Result<Option<&Place>> {
+        if let Some(place) = self.fallback.get() {
+            return Ok(Some(place));
+        }
         if let Some(chosen) = self.service.get() {
             return Ok(chosen.as_ref());
         }
+        let chosen = self.choose(self.path.as_deref().is_some_and(app_answers))?;
+        Ok(self.service.get_or_init(|| chosen).as_ref())
+    }
+
+    /// [`way`] for this computer, starting the service when it says so.
+    fn choose(&self, app_answers: bool) -> Result<Option<Place>> {
         let place = Place::here(self.ctx);
         let running = place.as_ref().is_some_and(Place::running);
         let chosen = match way(
-            self.path.as_deref().is_some_and(app_answers),
+            app_answers,
             place.is_some(),
             running,
             place.as_ref().is_some_and(Place::store_held),
@@ -161,7 +196,7 @@ impl<'a> Desktop<'a> {
                 .into());
             }
         };
-        Ok(self.service.get_or_init(|| chosen).as_ref())
+        Ok(chosen)
     }
 
     /// Calls tool `name` on the background service, which needs no grant: this person can read its token.
@@ -215,7 +250,7 @@ impl<'a> Desktop<'a> {
 
     fn exchange(&self, request: &Value, timeout: Duration) -> Result<Value> {
         let (wait, limited) = self.wait(timeout)?;
-        exchange_with(self.app_path()?, request, wait, limited, || {})
+        exchange_with(self.app_path()?, request, wait, limited, &self.app_gone, || {})
     }
 
     /// Asks for access and saves the token if the person approves in the app.
@@ -235,7 +270,7 @@ impl<'a> Desktop<'a> {
             if wait.is_zero() {
                 return Err(CliError::new(NO_ANSWER).into());
             }
-            exchange_with(self.app_path()?, &request, wait, true, || {
+            exchange_with(self.app_path()?, &request, wait, true, &self.app_gone, || {
                 self.access_requested.set(true);
                 prompt();
             })
@@ -247,9 +282,8 @@ impl<'a> Desktop<'a> {
                 }
             })?
         } else {
-            let path = self.app_path()?;
-            prompt();
-            exchange(path, &request, CONNECT_WAIT)?
+            // The prompt once the request is out: a stale socket asks nobody.
+            exchange_with(self.app_path()?, &request, CONNECT_WAIT, false, &self.app_gone, prompt)?
         };
         let (Some(token), Some(granted)) = (reply["token"].as_str(), reply["scope"].as_str()) else {
             let why = reply["error"]["message"].as_str().unwrap_or("no answer");
@@ -305,14 +339,24 @@ impl<'a> Desktop<'a> {
         self.exchange(&json!({"token": token, "message": message}), CALL_WAIT)
     }
 
-    /// Calls tool `name`: its structured answer, or its error as the CLI's.
+    /// Calls tool `name`: its structured answer, or its error as the CLI's. When nobody listens on the app's socket (an
+    /// app that died left it), the call goes to the service instead, as if the socket were not there.
     pub fn call(&self, name: &str, arguments: Value) -> Result<Value> {
         if let Some(place) = self.service()? {
             return self.call_service(place, name, arguments);
         }
-        let reply = self.send(&json!({
+        let reply = match self.send(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}
-        }))?;
+        })) {
+            Err(error) if self.app_gone.get() => {
+                let Some(place) = self.choose(false)? else {
+                    return Err(error);
+                };
+                let place = self.fallback.get_or_init(|| place);
+                return self.call_service(place, name, arguments);
+            }
+            reply => reply?,
+        };
         if let Some(message) = reply["error"]["message"].as_str() {
             let error = if reply["error"]["code"].as_i64() == Some(NO_ACCESS) {
                 self.cli_error(message, ACCESS_REFUSED)
@@ -334,5 +378,22 @@ impl<'a> Desktop<'a> {
             return Err(error.into());
         }
         Ok(result["structuredContent"].clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+
+    use super::nobody_listening;
+
+    #[test]
+    fn only_a_connect_that_finds_nobody_turns_to_the_service() {
+        assert!(nobody_listening(true, ErrorKind::ConnectionRefused));
+        assert!(nobody_listening(true, ErrorKind::NotFound));
+        // The socket is there but refuses this person, or the app may have read the request: its error stands.
+        assert!(!nobody_listening(true, ErrorKind::PermissionDenied));
+        assert!(!nobody_listening(false, ErrorKind::ConnectionRefused));
+        assert!(!nobody_listening(false, ErrorKind::NotFound));
     }
 }
