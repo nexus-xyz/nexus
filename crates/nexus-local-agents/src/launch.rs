@@ -210,10 +210,8 @@ impl CredentialEnv<'_> {
             remove_env_var(env, name);
         }
         for (name, value) in self.set {
-            if cfg!(windows) {
-                // The child sees one name when the map holds several spellings.
-                remove_env_var(env, name);
-            }
+            // On Windows the child sees one name even when the map holds several spellings.
+            remove_env_var(env, name);
             env.insert(name.to_string(), value.into_owned());
         }
         self.args

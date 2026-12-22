@@ -13,6 +13,7 @@ use futures::future::BoxFuture;
 use nexus_client::agent_setup::subscriptions_allowed;
 use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
+use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
@@ -223,7 +224,7 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
                     .coding()
                     .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
                 {
-                    env.remove(*name);
+                    remove_env_var(&mut env, name);
                 }
                 nexus_workbench::harness::harness(agent).read_plan(
                     nexus_workbench::harness::PlanProbe {
