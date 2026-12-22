@@ -304,6 +304,21 @@ fn task_control_hints(agent: SessionAgent) -> TaskControlHints {
             "Grok does not offer task stop in Nexus.",
             "Grok does not offer background controls in Nexus.",
         ),
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => (
+            "This agent does not offer task controls.",
+            "This agent does not offer background tasks.",
+        ),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => (
+            "This agent does not offer task controls.",
+            "This agent does not offer background tasks.",
+        ),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => (
+            "This agent does not offer task controls.",
+            "This agent does not offer background tasks.",
+        ),
     };
     TaskControlHints {
         update_to_stop,
