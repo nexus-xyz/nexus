@@ -359,7 +359,8 @@ impl Workbench {
         }
     }
 
-    /// The links to the claimed bot's projects on `gateway` whose folder is on this computer, for [`bot_project`].
+    /// The links to the claimed bot's projects on `gateway` whose folder is on this computer, for [`bot_project`]: the
+    /// project is open here and its folder still exists.
     fn bot_project_links(&self, gateway: &nexus_client::Client, claim: &Value) -> Vec<ProjectLink> {
         let projects = bot_projects(claim);
         if projects.is_empty() {
@@ -372,7 +373,10 @@ impl Workbench {
         });
         links
             .into_iter()
-            .filter(|link| self.project(&link.local_project_id).is_ok())
+            .filter(|link| {
+                let project = self.project(&link.local_project_id);
+                project.is_ok_and(|project| std::path::Path::new(&project.path).is_dir())
+            })
             .collect()
     }
 
