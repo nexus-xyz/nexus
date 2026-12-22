@@ -1,5 +1,6 @@
 //! The native Channels workspace. Its navigation, timeline and composer share
 //! the same account-scoped entity, including when a thread replaces a narrow pane.
+mod chat_tab;
 mod display;
 mod group_view;
 mod header;
@@ -39,7 +40,7 @@ pub(super) fn action(id: impl Into<SharedString>, text: impl Into<SharedString>,
     button(id, text)
         .text_color(p.secondary)
         .hover(move |s| s.bg(p.hover))
-        .focus_visible(move |s| s.shadow(vec![p.focus_ring()]))
+        .focus_visible(move |s| s.shadow(vec![p.focus_ring_inside()]))
 }
 
 pub(super) fn title(text: impl Into<SharedString>, p: Palette) -> Div {
