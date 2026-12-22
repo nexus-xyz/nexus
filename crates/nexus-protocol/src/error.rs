@@ -110,6 +110,11 @@ pub const CODES: &[CodeInfo] = &[
         "No app can take the request, and the engine has no fallback.",
     ),
     code(
+        "feature_required",
+        "permission_error",
+        "Only the owner's Nexus app that offers the prompt's feature may answer it.",
+    ),
+    code(
         "start_refused",
         "invalid_request_error",
         "The caller may not use this value for a new session. `param` names the field.",
@@ -122,12 +127,60 @@ pub const CODES: &[CodeInfo] = &[
     code(
         "access_revoked",
         "permission_error",
-        "The person lost access to the session. It ends a subscription.",
+        "The person lost access to the session, or remote control went off. It ends a subscription.",
     ),
     code(
         "session_deleted",
         "not_found",
         "The session was deleted. It ends a subscription.",
+    ),
+    code(
+        "path_outside_session",
+        "invalid_request_error",
+        "The path leaves the session's folder.",
+    ),
+    code("path_protected", "invalid_request_error", "The path is inside `.git`."),
+    code(
+        "path_private",
+        "permission_error",
+        "The file is git-ignored, or the folder has no git repository. Only the owner reads such files.",
+    ),
+    code("file_not_found", "not_found", "No such file or folder in the session."),
+    code(
+        "file_changed",
+        "invalid_request_error",
+        "The file changed after the app read it.",
+    ),
+    code(
+        "file_too_large",
+        "invalid_request_error",
+        "The write is over the limit.",
+    ),
+    code(
+        "diff_too_large",
+        "invalid_request_error",
+        "The diff is over the limit. The answer still carries its line counts, as `nexus.added` and `nexus.removed`.",
+    ),
+    code(
+        "git_failed",
+        "invalid_request_error",
+        "Git refused the action. `nexus.output` holds its message.",
+    ),
+    code("terminal_not_found", "not_found", "No such terminal in the session."),
+    code(
+        "terminal_limit",
+        "rate_limit_error",
+        "The session has too many open terminals. Close one first.",
+    ),
+    code(
+        "terminal_wrong_state",
+        "invalid_request_error",
+        "The terminal's state does not allow this, such as keys after it ended.",
+    ),
+    code(
+        "owner_only",
+        "permission_error",
+        "Only the session's owner may do this.",
     ),
     code(
         "invalid_token",
@@ -148,7 +201,7 @@ pub const CODES: &[CodeInfo] = &[
     code(
         "session_local",
         "invalid_request_error",
-        "The session lives on a person's computer. Gateway does not serve it.",
+        "The session lives on a person's computer, and Gateway does not serve it: remote control does not include it.",
     ),
     code(
         "session_ended",
@@ -159,6 +212,11 @@ pub const CODES: &[CodeInfo] = &[
         "host_offline",
         "server_error",
         "Gateway cannot reach the session's machine now.",
+    ),
+    code(
+        "computer_offline",
+        "invalid_request_error",
+        "The session's computer is offline, and this call does not wait for it.",
     ),
     code(
         "idempotency_key_required",

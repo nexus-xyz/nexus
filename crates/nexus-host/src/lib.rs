@@ -35,6 +35,8 @@ pub mod local;
 pub mod local_sync;
 pub mod mcp;
 pub mod memory_queue;
+#[cfg(target_os = "linux")]
+pub mod one_host;
 pub mod outputs;
 mod owner_key;
 pub mod personal_files;
@@ -307,8 +309,24 @@ pub async fn serve_as(
     shell: Shell,
     ready: impl FnOnce(&Listening),
 ) -> Result<()> {
+    serve_locked(mode, paths, home, listen, stop, shell, || {}, ready).await
+}
+
+/// [`serve_as`], with `locked` run once the host holds its lock, before it touches anything else in its folder.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_locked(
+    mode: Mode,
+    paths: Paths,
+    home: PathBuf,
+    listen: Listen,
+    stop: watch::Receiver<bool>,
+    shell: Shell,
+    locked: impl FnOnce(),
+    ready: impl FnOnce(&Listening),
+) -> Result<()> {
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
+    locked();
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
@@ -732,9 +750,7 @@ pub async fn serve_as(
 
     // Session sync, on a server behind its switch. The app's own service syncs as the app's computer, with the device
     // key the app hands it while the app's own sync would run ([`local_sync`]): the worker asks for it on each pass.
-    // Off in this build (`nexus_workbench::session_sync::AVAILABLE`): no sync worker, link host or `serve` socket.
     let syncing = match (&local, session_sync::enabled(), host.client()) {
-        _ if !nexus_workbench::session_sync::AVAILABLE => None,
         (Some(_), _, _) => {
             host.local_sync().keys_at(paths.session_sync_keys());
             Some((None, workbench.clone()))

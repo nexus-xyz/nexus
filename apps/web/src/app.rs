@@ -12,7 +12,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, px,
+    TaskExt as _, Window, div, px,
 };
 
 #[cfg(target_family = "wasm")]
@@ -1101,9 +1101,10 @@ pub fn open(cx: &mut App) {
         titlebar: None,
         ..Default::default()
     };
+    // The window opens on the next tick. Nothing here needs its handle.
     cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| NexusWeb::new(window, cx));
         cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
     })
-    .ok();
+    .detach_and_log_err(cx);
 }

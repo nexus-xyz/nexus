@@ -1,5 +1,6 @@
 //! The first frame each way. The app sends [`ClientHello`] within 10 seconds; the server answers [`ServerHello`], or
 //! an error with code `protocol_unsupported` that carries its own hello under `nexus.hello`, then closes.
+//! On a connection that a computer's engine opened to Gateway, Gateway is the app: it sends the first hello.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,8 @@ pub const PROTOCOL_VERSION: u32 = 2;
 pub struct ClientHello {
     /// The message format the app speaks: 2.
     pub protocol: u32,
-    /// A Gateway token, or the engine's token from its token file. Never in the URL.
+    /// A Gateway token, or the engine's token from its token file. Never in the URL. Gateway sends none to an engine that
+    /// connected to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Token>,
     /// Who the app is, for the server's logs and for consent on an engine.
@@ -114,6 +116,36 @@ pub struct Limits {
     /// The most UTF-16 units of `result.text` in one `getTurn` answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_text_units: Option<u32>,
+    /// The most tools in one `listSessionTools` page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<u32>,
+    /// The most bytes of a file in one `readSessionFile` or `writeSessionFile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_bytes: Option<u32>,
+    /// A larger diff gets `diff_too_large`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_bytes: Option<u32>,
+    /// The most entries in one `listSessionFiles` page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_entries: Option<u32>,
+    /// The most matches in one `searchSessionFiles` page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_matches: Option<u32>,
+    /// The most files in one page of a session's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<u32>,
+    /// More open terminals in a session get `terminal_limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminals: Option<u32>,
+    /// The most bytes in one `terminalOutput`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_output_bytes: Option<u32>,
+    /// The most bytes in one `writeTerminal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_write_bytes: Option<u32>,
+    /// The bytes of output the server keeps for each terminal. A watch cannot start before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_kept_bytes: Option<u32>,
 }
 
 impl Default for Limits {
@@ -129,6 +161,16 @@ impl Default for Limits {
             subscriptions: Some(200),
             turn_wait_ms: Some(60_000),
             turn_text_units: Some(100_000),
+            tools: Some(200),
+            file_bytes: Some(512 * 1024),
+            diff_bytes: Some(512 * 1024),
+            folder_entries: Some(1_000),
+            search_matches: Some(200),
+            changed_files: Some(1_000),
+            terminals: Some(16),
+            terminal_output_bytes: Some(64 * 1024),
+            terminal_write_bytes: Some(64 * 1024),
+            terminal_kept_bytes: Some(1 << 20),
         }
     }
 }

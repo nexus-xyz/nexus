@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::envelope::SubId;
+use crate::hello::Feature;
 use crate::open_enum;
 use crate::rows::{AgentModels, Org, Person, Project, SessionRow, SessionState};
 use crate::session::StoredEvent;
@@ -150,11 +151,47 @@ pub struct GetTurnArgs {
     pub session: String,
     pub turn: String,
     /// Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0.
+    /// Past the text's end, or inside a character: `invalid_request`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
     /// Answer when the turn ends or this time passes, up to `limits.turnWaitMs`. Absent: answer now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionToolsArgs {
+    pub session: String,
+    /// The `next` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// At most `limits.tools`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionToolsAnswer {
+    pub tools: Vec<SessionTool>,
+    /// The cursor of the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// One tool the session's agent can call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionTool {
+    pub name: String,
+    /// What it does, in the tool's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The MCP server it comes from. Absent: Nexus's own tool, or the agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The app features it needs. Empty: it runs with no app.
+    pub requires: Vec<Feature>,
+    /// Every feature it needs is there now: a connected app offers it.
+    pub available: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -170,6 +207,9 @@ pub struct SendSessionMessageArgs {
     /// Attachments from `uploadAttachment`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
     pub idempotency_key: String,
 }
 
@@ -258,7 +298,9 @@ pub struct RewindSessionArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadAttachmentArgs {
-    pub session: String,
+    /// The session the message goes to. Absent: for a session that does not exist yet (`createSession`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// The app's name for this upload: the same on each chunk.
     pub upload: String,
     pub name: String,
@@ -272,35 +314,8 @@ pub struct UploadAttachmentArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UploadAttachmentAnswer {
-    /// The attachment's id for `sendSessionMessage`, after the last chunk.
+    /// The attachment's id for `sendSessionMessage` or `createSession`, after the last chunk.
     pub attachment: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateSessionArgs {
-    /// Where to run it. Absent: the server's default (Gateway: a cloud machine; an engine: itself).
-    #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
-    pub place: Option<crate::rows::Place>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    /// A repository to work in, such as `github.com/acme/app`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repository: Option<String>,
-    pub agent: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// The first message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    pub idempotency_key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct CreateSessionAnswer {
-    pub row: SessionRow,
-    /// The first message's turn, when there was one.
-    pub turn: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -371,7 +386,7 @@ pub struct UndoAppActionArgs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AnswerUiRequestArgs {
-    /// The `uiRequest`'s `id`.
+    /// The `uiRequest`'s `id`. Closed since: `prompt_not_open`.
     pub request: String,
     #[serde(default)]
     pub answer: Value,
