@@ -33,9 +33,9 @@
 //! - Windows: a restricted token (`nexus_process_tree::restricted`) and access rules for `NT AUTHORITY\RESTRICTED`
 //!   ([`icacls_args`]). The person's own processes never carry that SID.
 //!
-//! On Linux and macOS, the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`) is closed too, and only
-//! the launching session's folder in it is open. It is a folder of its own in the home folder: a closed folder is a
-//! mount point that the agent cannot rename, and its parent is the home folder, which the agent cannot rename either.
+//! Linux and macOS close the requested-secrets folder ([`secrets_base`], `~/.nexus-secrets`).
+//! Only the launching session's folder stays open.
+//! On Linux, a mount point covers this folder directly under the home folder.
 //! On Windows, requested-secret folders stay open because all sandboxed agents share the RESTRICTED SID.
 //!
 //! The custom ACP profile registry lives in the closed path `~/.nexus/local-acp`.
@@ -96,7 +96,7 @@
 //! On macOS, Codex keeps its own sandbox ([`left_out`]).
 //! On macOS, Desktop launch settings turn off Claude Code's Bash sandbox unless managed policy requires it.
 //! When Claude Code's sandbox is off, its own network and file rules do not apply.
-//! Desktop refuses the launch when local managed settings require Claude Code's sandbox.
+//! Desktop refuses Claude Code sessions when local managed settings require its Bash sandbox.
 //! Shell commands may fail when Claude Code requires its sandbox through remote settings Desktop cannot read.
 //! Desktop checks recognized cached policy and does not evaluate Claude Code's managed policy helper.
 //! Shared terminals and orchestration for the macOS Codex exception run without the Desktop sandbox.
