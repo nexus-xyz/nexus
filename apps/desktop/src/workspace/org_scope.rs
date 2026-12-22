@@ -330,6 +330,7 @@ impl Workspace {
             return;
         };
         let account = self.org_scope.account(cx);
+        let conversation = account.as_ref().is_some_and(|account| account.bot_conversation);
         let org = account
             .filter(|account| {
                 crate::models::bots_rows::shown(true, crate::services::config::bots_override(), account.bots_served)
@@ -338,7 +339,10 @@ impl Workspace {
         match (org, self.account_gateway()) {
             (Some(org), Some(gateway)) => {
                 let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
-                bots.update(cx, |bots, cx| bots.enter(org, gateway, cx));
+                bots.update(cx, |bots, cx| {
+                    bots.enter(org, gateway, cx);
+                    bots.set_conversation_served(conversation, cx);
+                });
             }
             _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
             _ => {}
