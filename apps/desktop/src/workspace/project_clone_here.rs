@@ -26,6 +26,7 @@ use super::new_project_clone::{Seen, run_clones};
 use super::new_project_view::{dialog_reveal, dialog_shell, label, line, title_row};
 use super::project_clone_here_folder::{entries_on_disk, free_folder, repo_dirs};
 use super::project_clone_here_setup::{SetupStep, setup_failed, setup_row, spinner};
+use super::project_clone_server::{OnServer, server_setup, shown_on};
 use super::project_dialog::view::project_button;
 use crate::models::local_clone::{CloneState, Cloner, LocalClones};
 use crate::palette::Palette;
@@ -82,6 +83,12 @@ pub(super) struct CloneHereDialog {
     pub show_log: bool,
     /// When it left the window for the sidebar chip; None while it shows.
     pub minimized: Option<Instant>,
+    /// The server it sets up on (`project_clone_server.rs`); None: this computer.
+    pub server: Option<OnServer>,
+    /// A session waits on it: the dialog says it starts there once the repositories are in.
+    pub session_waits: bool,
+    /// Finding the folder on the server, before the clones.
+    pub(super) finding: Option<Task<()>>,
     seen: Seen,
     clone_task: Option<Task<()>>,
     setup_task: Option<Task<()>>,
@@ -109,6 +116,9 @@ impl CloneHereDialog {
             keep: None,
             show_log: false,
             minimized: None,
+            server: None,
+            session_waits: false,
+            finding: None,
             seen: Arc::default(),
             clone_task: None,
             setup_task: None,
@@ -119,6 +129,9 @@ impl CloneHereDialog {
     pub fn phase(&self) -> Phase {
         if self.folder_error.is_some() {
             return Phase::Failed;
+        }
+        if self.finding.is_some() {
+            return Phase::Cloning;
         }
         match &self.clones {
             None => Phase::Idle,
@@ -136,7 +149,11 @@ impl CloneHereDialog {
 
     /// Make the folder and clone each repository into it in turn. A project with no repository is only its folder.
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        if self.clones.is_some() {
+        if self.clones.is_some() || self.finding.is_some() {
+            return;
+        }
+        if let Some(server) = self.server.clone() {
+            self.start_on_server(server, cx);
             return;
         }
         let Some(folder) = self.folder.clone() else {
@@ -176,7 +193,7 @@ impl CloneHereDialog {
     }
 
     /// Every repository is in: the setup runs in the folder, then Ready, however the setup ended.
-    fn open(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self
             .clones
             .as_ref()
@@ -191,6 +208,23 @@ impl CloneHereDialog {
             return;
         }
         if self.setup == SetupStep::Running {
+            return;
+        }
+        if let Some(server) = self.server.clone() {
+            self.setup = SetupStep::Running;
+            let step = cx.background_spawn({
+                let folder = folder.clone();
+                async move { server_setup(&server.call, server.runs_setup, &folder) }
+            });
+            self.setup_task = Some(cx.spawn(async move |this, cx| {
+                let step = step.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.setup = step;
+                    cx.emit(CloneHereEvent::Ready(folder));
+                    cx.notify();
+                });
+            }));
+            cx.notify();
             return;
         }
         let Some(script) = script_for(&folder) else {
@@ -220,6 +254,7 @@ impl CloneHereDialog {
 
     /// Cancel: stop cloning and close. A setup already running finishes in its folder.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.finding = None;
         self.clone_task = None;
         self.setup_task = None;
         cx.emit(CloneHereEvent::Closed);
@@ -279,6 +314,10 @@ impl CloneHereDialog {
             _ if self.setup == SetupStep::Running => "Running its setup".to_string(),
             _ => "Setting up".to_string(),
         };
+        let now = match &self.server {
+            Some(server) => format!("{now} on {}", server.name),
+            None => now,
+        };
         (now.into(), done, total)
     }
 
@@ -288,7 +327,7 @@ impl CloneHereDialog {
         cx.notify();
     }
 
-    fn run(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn run(&mut self, cx: &mut Context<Self>) {
         self.clone_task = Some(run_clones(
             self.cloner.clone(),
             self.seen.clone(),
@@ -342,9 +381,21 @@ impl Render for CloneHereDialog {
             None => dialog_reveal(self.opened, now),
         };
         let busy = self.cloning();
-        let mut body = v_flex().child(div().text_color(palette.muted).child(
-            "Its repos are cloned into one folder for this project. Your session starts here once they are in.",
-        ));
+        let intro: SharedString = match &self.server {
+            None => "Its repos are cloned into one folder for this project. Your session starts here once they are in."
+                .into(),
+            Some(server) if self.session_waits => format!(
+                "Its repos are cloned into one folder on {0}. Your session starts on {0} once they are in.",
+                server.name
+            )
+            .into(),
+            Some(server) => format!(
+                "Its repos are cloned into one folder on {}. You can keep working while they come in.",
+                server.name
+            )
+            .into(),
+        };
+        let mut body = v_flex().child(div().text_color(palette.muted).child(intro));
         {
             let rows = self.repos.iter().enumerate().map(|(at, (key, full_name))| {
                 let state = self.clones.as_ref().and_then(|clones| clones.state(key));
@@ -380,15 +431,26 @@ impl Render for CloneHereDialog {
                     .border_1()
                     .border_color(palette.border)
                     .children(rows)
-                    .child(setup_row(&self.setup, palette).when(self.repos.is_empty(), |row| row.border_t_0())),
+                    .child(
+                        setup_row(&self.setup, self.setup_label(), palette)
+                            .when(self.repos.is_empty(), |row| row.border_t_0()),
+                    ),
             );
         }
-        let shown: SharedString = self
-            .folder
-            .as_ref()
-            .map(|folder| crate::paths::shown(folder))
-            .unwrap_or_default()
-            .into();
+        let shown: SharedString = match &self.server {
+            Some(server) => shown_on(server, self.folder.as_deref(), &self.name),
+            None => self
+                .folder
+                .as_ref()
+                .map(|folder| crate::paths::shown(folder))
+                .unwrap_or_default(),
+        }
+        .into();
+        let later = if self.server.is_some() {
+            "Change the folder later in Project settings › Servers."
+        } else {
+            "Change the folder later in Project settings › This computer."
+        };
         body = body
             .child(label("Folder", None, palette))
             .child(
@@ -413,13 +475,11 @@ impl Render for CloneHereDialog {
                             .child(shown),
                     ),
             )
-            .child(div().mt(px(12.)).child(line(
-                "clone-here-later",
-                Lucide::Info,
-                palette.icon,
-                "Change the folder later in Project settings › This computer.",
-                palette,
-            )));
+            .child(
+                div()
+                    .mt(px(12.))
+                    .child(line("clone-here-later", Lucide::Info, palette.icon, later, palette)),
+            );
         if let Some(why) = self.folder_error.clone() {
             body = body.child(
                 div().mt(px(12.)).child(
@@ -465,7 +525,7 @@ impl Render for CloneHereDialog {
         let content = [
             title_row(
                 "clone-here-close",
-                format!("Setting up {} on this computer", self.name),
+                format!("Setting up {} on {}", self.name, self.place_name()),
                 !busy,
                 palette,
                 cx.listener(|this, _, _, cx| this.close(cx)),
@@ -496,6 +556,14 @@ impl Render for CloneHereDialog {
 }
 
 impl CloneHereDialog {
+    /// The setup step's words: "Setting up" here, "Running its setup on {server}" on a server (board S3).
+    fn setup_label(&self) -> SharedString {
+        match &self.server {
+            Some(server) => format!("Running its setup on {}", server.name).into(),
+            None => "Setting up".into(),
+        }
+    }
+
     /// Cancel, and Try again once something failed. Once a failed setup let the session start: Close. While it clones,
     /// Cancel moves to the left and Minimize takes the right, with "Esc minimizes" beside it (board C1).
     fn render_footer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -568,13 +636,14 @@ pub(super) struct CloneHere {
 const READY_STAYS: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl CloneHere {
-    /// A Gateway project's session on this computer with no folder of its own here: set it up at once (board TC1).
-    /// `from_new_session`: opened from New session's "+", so a session waits on it.
+    /// A Gateway project's session on this computer, or on `server`, with no folder of its own there: set it up at once
+    /// (board TC1; on a server, board S3). `from_new_session`: opened from New session's "+", so a session waits on it.
     pub(super) fn open(
         workspace: &mut Workspace,
         project: &crate::models::project_store::ProjectSummary,
         name: String,
         from_new_session: bool,
+        server: Option<OnServer>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
@@ -584,7 +653,15 @@ impl CloneHere {
             .map(|repo| (repo.key.clone(), repo.full_name.clone()))
             .collect();
         let id = project.id.clone();
-        let dialog = cx.new(|cx| CloneHereDialog::new(id, name, repos, cx));
+        let dialog = cx.new(|cx| {
+            let dialog = CloneHereDialog::new(id, name, repos, cx);
+            let mut dialog = match server {
+                Some(server) => dialog.on_server(server),
+                None => dialog,
+            };
+            dialog.session_waits = from_new_session;
+            dialog
+        });
         CloneHere::show(workspace, dialog, false, from_new_session, window, cx);
     }
 
@@ -622,7 +699,7 @@ impl CloneHere {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let events = cx.subscribe_in(&dialog, window, |this, dialog, event: &CloneHereEvent, _, cx| {
+        let events = cx.subscribe_in(&dialog, window, |this, dialog, event: &CloneHereEvent, window, cx| {
             // A failed setup keeps the dialog open to say so; the session starts behind it all the same.
             let stays = dialog.read(cx).setup_failed();
             let minimized = dialog.read(cx).minimized.is_some();
@@ -635,6 +712,9 @@ impl CloneHere {
                     } else if !stays {
                         this.groups.clone_here = None;
                     }
+                }
+                CloneHereEvent::Ready(folder) if dialog.read(cx).server.is_some() => {
+                    CloneHere::add_on_server(dialog, folder, stays, window, cx)
                 }
                 CloneHereEvent::Ready(folder) => CloneHere::add_cloned(this, dialog, folder, stays, cx),
             }
@@ -718,7 +798,7 @@ impl CloneHere {
 
     /// Ready while minimized: the chip turns to Ready. With no session waiting and nothing to show, it leaves after
     /// `READY_STAYS`.
-    fn mark_ready(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    pub(super) fn mark_ready(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         let Some(here) = workspace.groups.clone_here.as_mut() else {
             return;
         };
