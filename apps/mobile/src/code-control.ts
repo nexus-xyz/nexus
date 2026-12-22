@@ -188,7 +188,14 @@ export class CodeControlSession {
     this.unlinks.push(links.watch(computerId, this.threadId, Number.MAX_SAFE_INTEGER, { control: (control) => this.showLinkControl(control) }));
     let live = links.live(computerId);
     this.unlinks.push(links.subscribe(computerId, () => {
-      if (signal.aborted || live === links.live(computerId)) return;
+      if (signal.aborted) return;
+      if (live === links.live(computerId)) {
+        // The computer went away before it said its control state.
+        const { kind } = this.value.control;
+        const known = kind === "ready" || kind === "disabled" ? undefined : links.control(computerId, this.threadId);
+        if (known) this.showLinkControl(known);
+        return;
+      }
       live = links.live(computerId);
       if (live) {
         const known = links.control(computerId, this.threadId);

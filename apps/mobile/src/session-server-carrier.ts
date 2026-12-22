@@ -58,6 +58,8 @@ export function serverCarrier(connection: SessionServerClient, allowed: () => bo
     control(computerId, threadId) {
       if (cloud(computerId)) return { threadId, enabled: true };
       const control = connection.control(computerId, threadId);
+      // The computer sends its control state, so one that is away sends none. Gateway still takes a message for it.
+      if (!control && serves(computerId) && !connection.computer(computerId)?.online) return { threadId, enabled: true };
       return control ? { threadId, enabled: control.enabled, ...(control.reason ? { reason: control.reason } : {}) } : undefined;
     },
     holds: (computerId, threadId) => serves(computerId) && !!connection.thread(computerId, threadId),

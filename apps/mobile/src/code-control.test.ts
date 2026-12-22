@@ -734,6 +734,23 @@ describe("over a live device link", () => {
     session.attachLink(undefined, undefined);
   });
 
+  it("takes a message for a computer that went away before it said its control state", async () => {
+    const { session } = await setup();
+    const fake = fakeLinks(async () => ({ state: "completed" }));
+    let away = false;
+    const links = Object.assign(Object.create(null) as object, fake.links, {
+      live: () => true,
+      control: () => away ? { threadId: FIXTURE.threadId, enabled: true } : undefined,
+    }) as unknown as ComputerLinks;
+    session.attachLink(links, "computer-1");
+    expect(session.snapshot().control.kind).not.toBe("ready");
+    away = true;
+    fake.drop();
+    expect(session.snapshot().control.kind).toBe("ready");
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
   it("leaves a command unconfirmed when the link drops after the computer claimed it", async () => {
     const { session, posts } = await setup();
     const fake = fakeLinks(async () => { throw new LinkError("closed"); });
