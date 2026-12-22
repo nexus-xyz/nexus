@@ -245,9 +245,12 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
+import { newIdempotencyKey } from "./idempotency-key";
 import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
+
+export { newIdempotencyKey } from "./idempotency-key";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -1627,12 +1630,6 @@ async function* chatEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Cha
     }
     if (done) break;
   }
-}
-
-/** A fresh idempotency key: a UUID where the runtime has `crypto.randomUUID`, else time and randomness (React Native). */
-export function newIdempotencyKey(): string {
-  const random = globalThis.crypto?.randomUUID?.();
-  return random ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
 /**
