@@ -409,9 +409,17 @@ impl Session {
         };
         let before = notice(cache.as_ref(), local);
         let answer = self.call_here(name, args, before.as_deref(), cache.as_mut());
-        // The switch may have turned off after the read above: the store's refusal says it did.
-        let local = local && !matches!(&answer, Err(error) if error == crate::STORE_OFF);
-        let Some(notice) = notice(cache.as_ref(), local).or(before) else {
+        // The switch may have turned off after the read above: the store's refusal says it did, and the notice is
+        // written again for no local notes. Otherwise the notice the call was given stays, so a refusal that is that
+        // notice is still recognized as it.
+        let turned_off = local && matches!(&answer, Err(error) if error == crate::STORE_OFF);
+        let local = local && !turned_off;
+        let notice = if turned_off {
+            notice(cache.as_ref(), local).or(before)
+        } else {
+            before.or_else(|| notice(cache.as_ref(), local))
+        };
+        let Some(notice) = notice else {
             return answer;
         };
         // A session that can't reach the project's notes says why, rather than seem to have none.
