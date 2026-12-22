@@ -180,6 +180,7 @@ async fn unsupported_agents_omit_watch_and_refuse_watch_calls() {
 async fn opencode_watch_requires_the_live_steering_advertisement() {
     for supported in [true, false] {
         let s = setup_terminal(&format!("watch-opencode-{supported}"));
+        *s.host.opencode_program.lock().expect("fixture program") = Some(support::fake_acp_install(&s.root));
         {
             let mut env = s.host.extra.lock().expect("fixture environment");
             env.insert("FAKE_AGY_RECORD_APP_ENDPOINT".into(), "1".into());

@@ -18,6 +18,7 @@ use crate::json::{a, n, s, s_nonempty};
 use crate::style::{Style, col, list, right, rows_of};
 
 const ROUTE: &str = "/v1/analytics/artifacts";
+pub(super) const EXPORT: &str = "/v1/analytics/artifacts/authors/export";
 /// How many authors the tab names (the route's own default).
 const TOP_AUTHORS: usize = 10;
 

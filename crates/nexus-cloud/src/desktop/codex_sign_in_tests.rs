@@ -130,6 +130,35 @@ async fn a_failed_sign_in_says_why() {
     assert_eq!(seen.last().map(|last| &last["state"]), Some(&json!("failed")));
 }
 
+/// What Codex ends with when the person denies the ChatGPT device code. A stand-in written for this test, not
+/// recorded from Codex: a denial exits non-zero, which is what the code reads.
+const DENIED: &str = "Error: device authorization was denied by the user\n";
+
+/// Today: a denied ChatGPT code shows as a failure with Codex's raw last line. When the open bug below is fixed this
+/// test fails: delete it, and drop the `#[ignore]` of the next one.
+#[tokio::test]
+async fn today_a_denied_chatgpt_code_shows_codexs_raw_line() {
+    let (_dir, target) = machine(DENIED, 1);
+    let (done, seen) = sign_in(&target).await;
+    assert_eq!(
+        done,
+        Err("The ChatGPT sign-in did not finish: Error: device authorization was denied by the user".into())
+    );
+    assert_eq!(seen.last().map(|last| &last["state"]), Some(&json!("failed")));
+}
+
+/// Connect spec CN-declined-not-failed and CN-names-the-connection, journey `codex-plan-on-cloud`: a denial says, in
+/// Nexus's own words, that ChatGPT was not connected.
+#[tokio::test]
+#[ignore = "open bug: a denied ChatGPT device code reads as a failure with Codex's raw last line (codex_sign_in.rs follow)"]
+async fn a_denied_chatgpt_code_says_so_in_plain_words() {
+    let (_dir, target) = machine(DENIED, 1);
+    let (done, _) = sign_in(&target).await;
+    let said = done.expect_err("a denial does not sign in");
+    assert!(said.contains("ChatGPT"), "{said}");
+    assert!(!said.contains("Error:"), "Codex's raw line: {said}");
+}
+
 /// The person ended the session: the sign-in stops at once.
 #[tokio::test]
 async fn an_ended_session_stops_the_sign_in() {
