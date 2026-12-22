@@ -152,28 +152,63 @@ pub enum RunSource {
 
 /// A run as a chat shows it, and as the bot's runs list it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "CardWire")]
 pub struct RunCard {
-    #[serde(flatten)]
     pub run: BotRun,
     /// What woke it. None from a Gateway that does not say, or a value that does not read.
-    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub source: Option<RunSource>,
-    #[serde(default)]
     pub message: Option<String>,
-    #[serde(default)]
     pub bot_session_id: Option<String>,
-    #[serde(default, deserialize_with = "objects")]
     pub sessions: Vec<CardSession>,
     /// Why the run waits or stopped. A reason that does not read is dropped.
-    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
     pub reason: Option<RunReason>,
     /// The conversation's turn this run stands for. None for a run that ran on its own session.
-    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
     pub turn: Option<crate::bot_conversation::Turn>,
     /// Why a conversation bot's run ran on its own session. None for a turn, and for a bot with no conversation.
-    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub legacy_reason: Option<crate::bot_conversation::LegacyReason>,
+}
+
+/// A card as Gateway sends it. A run that runs on its own session has a `turn` too, in state `per_run`, with its
+/// `legacyReason`: [`RunCard`] keeps that reason and no turn.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardWire {
+    #[serde(flatten)]
+    run: BotRun,
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    source: Option<RunSource>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    bot_session_id: Option<String>,
+    #[serde(default, deserialize_with = "objects")]
+    sessions: Vec<CardSession>,
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    reason: Option<RunReason>,
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    turn: Option<crate::bot_conversation::Turn>,
+}
+
+impl From<CardWire> for RunCard {
+    fn from(wire: CardWire) -> Self {
+        use crate::bot_conversation::{LegacyReason, TurnState};
+        let (turn, legacy_reason) = match wire.turn {
+            Some(turn) if turn.state == TurnState::PerRun => {
+                (None, Some(turn.legacy_reason.unwrap_or(LegacyReason::Other)))
+            }
+            turn => (turn, None),
+        };
+        RunCard {
+            run: wire.run,
+            source: wire.source,
+            message: wire.message,
+            bot_session_id: wire.bot_session_id,
+            sessions: wire.sessions,
+            reason: wire.reason,
+            turn,
+            legacy_reason,
+        }
+    }
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

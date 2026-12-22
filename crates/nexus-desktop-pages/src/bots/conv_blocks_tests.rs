@@ -235,7 +235,7 @@ fn a_run_that_left_the_conversation_draws_on_its_own_and_says_why() {
     let legacy = |id: &str, at: &str, reason: &str| {
         read_card(&json!({
             "id": id, "botId": "bot_a", "status": "done", "queuedAt": format!("2026-12-12T{at}:00Z"), "message": "hi",
-            "botSessionId": "bss_1", "sessions": [], "legacyReason": reason
+            "botSessionId": "bss_1", "sessions": [], "turn": { "state": "per_run", "legacyReason": reason }
         }))
         .expect("a card")
     };
@@ -249,7 +249,7 @@ fn a_run_that_left_the_conversation_draws_on_its_own_and_says_why() {
     let reasons: Vec<Option<LegacyReason>> = chat.segments.iter().map(|segment| segment.legacy).collect();
     assert_eq!(
         reasons,
-        [None, Some(LegacyReason::GenerationChurn), Some(LegacyReason::Unknown)]
+        [None, Some(LegacyReason::GenerationChurn), Some(LegacyReason::Other)]
     );
     assert_eq!(
         heads(&chat),

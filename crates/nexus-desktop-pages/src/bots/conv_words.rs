@@ -42,9 +42,10 @@ pub fn fold_title(fold: &Fold) -> &'static str {
 /// Why a conversation bot's run ran on its own session, in English for `tr`.
 pub fn legacy_words(reason: LegacyReason) -> &'static str {
     match reason {
+        LegacyReason::Image => "This ran on its own: the bot's conversation can't take images.",
         LegacyReason::StartFailed => "This ran on its own: the bot's conversation could not start.",
         LegacyReason::GenerationChurn => "This ran on its own: the bot's machine kept failing.",
-        LegacyReason::Unknown => "This ran on its own, outside the bot's conversation.",
+        LegacyReason::Other => "This ran on its own, outside the bot's conversation.",
     }
 }
 
