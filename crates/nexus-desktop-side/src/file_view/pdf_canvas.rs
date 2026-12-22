@@ -8,7 +8,9 @@
 //! and copies once every page of it (and the pages around, for their running headers and footers) has its text, with
 //! its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
 //! was on (`pdf_history.rs`). Resting the pointer on a link previews where it goes (`pdf_preview.rs`). Find tints its
-//! matches on the pages in view and brings the one it goes to into view (`pdf_find.rs`).
+//! matches on the pages in view and brings the one it goes to into view (`pdf_find.rs`). The pages, their ground, the
+//! selection's and find's tints and the link preview take the page theme (`pdf_theme.rs`); a drawing is kept per
+//! theme, and a change of theme lets the others go and draws the pages in view again.
 
 use std::collections::HashMap;
 
@@ -171,6 +173,26 @@ impl Canvas {
     #[cfg(test)]
     pub(super) fn drawings_of(&self, page: usize) -> usize {
         self.drawings.keys().filter(|key| key.page == page).count()
+    }
+
+    /// The drawings kept.
+    #[cfg(test)]
+    pub(super) fn drawn_keys(&self) -> Vec<Key> {
+        self.drawings.keys().copied().collect()
+    }
+
+    /// The pages are coloured as `theme` now: let go of the drawings in any other, their GPU textures freed, so the
+    /// next frame asks for the pages in view again in it. Meanwhile each shows its bare paper.
+    pub(super) fn retheme(&mut self, theme: Theme, cx: &mut App) {
+        self.shown.clear();
+        self.preview = None;
+        let old: Vec<Key> = self.drawings.keys().filter(|key| key.theme != theme).copied().collect();
+        for key in old {
+            if let Some((image, _)) = self.drawings.remove(&key) {
+                self.engine.settle(key);
+                cx.drop_image(image, None);
+            }
+        }
     }
 
     /// The page (from 0) a shown preview crops, for a link to a page.
@@ -509,7 +531,7 @@ impl FileView {
         else {
             return;
         };
-        let zoom = pdf.zoom;
+        let (zoom, theme) = (pdf.zoom, pdf.theme);
         let Some(canvas) = pdf.canvas.as_mut() else {
             self.open_canvas(cx);
             return;
@@ -559,6 +581,7 @@ impl FileView {
             .map(|&page| Key {
                 page,
                 bucket: capped_bucket(canvas.sizes[page], scale * ratio),
+                theme,
             })
             .collect();
         // Only what is not drawn yet: an answered page is settled in the engine, so asking for it again would draw it
@@ -579,10 +602,14 @@ impl FileView {
             let sharp = canvas
                 .drawings
                 .keys()
-                .any(|key| key.page == page && key.bucket >= wanted);
+                .any(|key| key.page == page && key.bucket >= wanted && key.theme == theme);
             let view_drawn = !missing.iter().any(|key| in_view.contains(&key.page));
             if !sharp && view_drawn {
-                missing.push(Key { page, bucket: wanted });
+                missing.push(Key {
+                    page,
+                    bucket: wanted,
+                    theme,
+                });
             }
         }
         canvas.engine.want(&missing);
@@ -597,11 +624,20 @@ impl FileView {
                 (
                     page,
                     placed.pages[page],
-                    nearest(&mut canvas.drawings, page, wanted, frame),
+                    nearest(
+                        &mut canvas.drawings,
+                        Key {
+                            page,
+                            bucket: wanted,
+                            theme,
+                        },
+                        frame,
+                    ),
                 )
             })
             .collect();
-        canvas.preview = preview.and_then(|(page, wanted)| nearest(&mut canvas.drawings, page, wanted, frame));
+        canvas.preview =
+            preview.and_then(|(page, bucket)| nearest(&mut canvas.drawings, Key { page, bucket, theme }, frame));
         // Let go of the least recently shown drawings past the budget.
         let bytes = |image: &RenderImage| {
             let size = image.size(0);
@@ -934,17 +970,13 @@ impl FileView {
     }
 }
 
-/// The drawing of page `page` nearest bucket `wanted`, a sharper one before a softer one, marked shown at `frame`.
-fn nearest(
-    drawings: &mut HashMap<Key, (Arc<RenderImage>, u64)>,
-    page: usize,
-    wanted: i32,
-    frame: u64,
-) -> Option<Arc<RenderImage>> {
+/// The drawing of `wanted`'s page in its theme nearest its bucket, a sharper one before a softer one, marked shown at
+/// `frame`.
+fn nearest(drawings: &mut HashMap<Key, (Arc<RenderImage>, u64)>, wanted: Key, frame: u64) -> Option<Arc<RenderImage>> {
     drawings
         .iter_mut()
-        .filter(|(key, _)| key.page == page)
-        .min_by_key(|(key, _)| (key.bucket - wanted).abs() * 2 + i32::from(key.bucket < wanted))
+        .filter(|(key, _)| key.page == wanted.page && key.theme == wanted.theme)
+        .min_by_key(|(key, _)| (key.bucket - wanted.bucket).abs() * 2 + i32::from(key.bucket < wanted.bucket))
         .map(|(_, (image, used))| {
             *used = frame;
             image.clone()
@@ -1019,6 +1051,19 @@ pub(super) fn mode_tools(mode: ReadMode, palette: Palette, cx: &mut Context<File
         .child(choice("pdf-one-page", Lucide::File, "One page", ReadMode::OnePage))
 }
 
+/// The page theme: one button that shows the theme the pages are in and turns to the next (Light, Sepia, Dark), in
+/// every layout. It calls `FileView::set_page_theme`, which a menu can call as well.
+pub(super) fn theme_button(theme: Theme, palette: Palette, cx: &mut Context<FileView>) -> Stateful<Div> {
+    let icon = match theme {
+        Theme::Light => Lucide::Sun,
+        Theme::Sepia => Lucide::SunDim,
+        Theme::Dark => Lucide::Moon,
+    };
+    icon_button("pdf-theme", icon, palette)
+        .tip_icon(format!("Page theme: {}", theme.name()))
+        .on_click(cx.listener(move |this, _, _, cx| this.set_page_theme(theme.next(), cx)))
+}
+
 /// The canvas: a scroller over the laid-out document, painting the pages near the view.
 pub(super) fn element(
     pdf: &PdfPages,
@@ -1039,6 +1084,8 @@ pub(super) fn element(
             .into_any_element();
     };
     let scale = placed.scale;
+    let theme = pdf.theme;
+    let paper: Hsla = rgb(theme.paper()).into();
     let pages = canvas.shown.iter().map(|(page, [left, top, right, bottom], image)| {
         div()
             .absolute()
@@ -1046,10 +1093,12 @@ pub(super) fn element(
             .top(px(*top))
             .w(px(right - left))
             .h(px(bottom - top))
-            .bg(gpui_kit::white())
+            .bg(paper)
             .when_some(image.clone(), |sheet, image| {
                 sheet.child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Fill))
             })
+            // Over the drawing, so it takes no room from it.
+            .children(page_edge(theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
             .id(("pdf-canvas-page", *page))
     });
     // The selection's lines, and the links' pointing hand, on their page.
@@ -1068,16 +1117,19 @@ pub(super) fn element(
         .iter()
         .filter_map(|(page, ..)| Some((*page, &canvas.texts.get(page)?.glyphs)))
         .flat_map(|(page, glyphs)| {
-            pdf.find.tints_on(page, glyphs).into_iter().map(move |(line, colour)| {
-                let [left, top, right, bottom] = on_page(page, line);
-                div()
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(right - left))
-                    .h(px(bottom - top))
-                    .bg(colour)
-            })
+            pdf.find
+                .tints_on(page, glyphs, theme)
+                .into_iter()
+                .map(move |(line, colour)| {
+                    let [left, top, right, bottom] = on_page(page, line);
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(right - left))
+                        .h(px(bottom - top))
+                        .bg(colour)
+                })
         })
         .collect();
     // Each page shown tints its share of the selection.
@@ -1101,7 +1153,7 @@ pub(super) fn element(
                             .top(px(top))
                             .w(px(right - left))
                             .h(px(bottom - top))
-                            .bg(selection_tint())
+                            .bg(theme.selection())
                     })
                 })
                 .collect()
@@ -1236,7 +1288,7 @@ pub(super) fn element(
         .flex_1()
         .min_w(px(0.))
         .min_h(px(0.))
-        .bg(palette.menu_hover)
+        .bg(page_ground(theme, palette))
         .child(measure)
         .child(
             gpui_kit::canvas(
@@ -1315,7 +1367,8 @@ fn link_preview(pdf: &PdfPages, canvas: &Canvas, palette: Palette, cx: &mut Cont
                 .w(px(inner))
                 .h(px(band_high))
                 .overflow_hidden()
-                .bg(gpui_kit::white())
+                // The page's own theme: its drawing is one of the canvas's.
+                .bg(rgb(pdf.theme.paper()))
                 .when_some(canvas.preview.clone(), |band, image| {
                     band.child(
                         img(ImageSource::Render(image))

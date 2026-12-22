@@ -108,13 +108,13 @@ impl PdfFind {
         [wide - EDGE - bar_width(wide), EDGE, wide - EDGE, EDGE + tall]
     }
 
-    /// The tints of the matches on page `page` (from 0), whose glyphs are `glyphs`: a box per line of each, the one
-    /// shown in the stronger colour. None while the bar is closed.
-    pub(super) fn tints_on(&self, page: usize, glyphs: &[PageGlyph]) -> Vec<([f32; 4], Hsla)> {
+    /// The tints of the matches on page `page` (from 0), whose glyphs are `glyphs`, for pages in `theme`: a box per
+    /// line of each, the one shown in the stronger colour. None while the bar is closed.
+    pub(super) fn tints_on(&self, page: usize, glyphs: &[PageGlyph], theme: Theme) -> Vec<([f32; 4], Hsla)> {
         let Some(matches) = self.find.matches().filter(|_| self.open) else {
             return Vec::new();
         };
-        let (all, current) = crate::ui::find_bar::mark_colors();
+        let (all, current) = theme.find();
         let (start, hits) = matches.on_page(page);
         hits.iter()
             .enumerate()

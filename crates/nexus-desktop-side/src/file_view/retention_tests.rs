@@ -1,6 +1,6 @@
 //! Per-instance deferred reads and real FileView continuations, without a user store or editor process.
 use super::{Body, Clip, FileView, FileViewState, State, VideoFile};
-use crate::{Place, file_lifetime::Guard, palette::Palette, web::WebView};
+use crate::{Place, file_lifetime::Guard, palette::Palette, pdf_theme::Theme, web::WebView};
 use futures::channel::oneshot;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{AppContext, Context, IntoElement, Render, TestAppContext, Window, WindowAppearance, div};
@@ -394,6 +394,104 @@ fn the_canvas_opens_the_pdf_lays_out_every_page_and_draws_the_ones_in_view(cx: &
         cx.run_until_parked();
     }
     assert_eq!(view.read_with(cx, |view, _| rendered(view)), settled);
+}
+
+/// Draw until every page the canvas shows has its drawing.
+fn all_shown_drawn(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext) {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        let done = view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            !canvas.shown.is_empty() && canvas.shown.iter().all(|(_, _, image)| image.is_some())
+        });
+        if done {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the pages in view never drew");
+}
+
+#[gpui_kit::test]
+fn a_page_theme_draws_the_pages_in_view_again_in_it_lets_the_others_go_and_comes_back_with_the_file(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(3)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    all_shown_drawn(&view, cx);
+    let (pages, rendered) = view.update(cx, |view, cx| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let keys = canvas.drawn_keys();
+        assert!(keys.iter().all(|key| key.theme == Theme::Light), "{keys:?}");
+        let mut pages: Vec<usize> = keys.iter().map(|key| key.page).collect();
+        pages.sort();
+        let rendered = canvas.rendered;
+        view.set_page_theme(Theme::Dark, cx);
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.drawn_keys().is_empty(), "the Light drawings are let go");
+        assert!(canvas.shown.is_empty());
+        (pages, rendered)
+    });
+    all_shown_drawn(&view, cx);
+    let state = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let keys = canvas.drawn_keys();
+        assert!(keys.iter().all(|key| key.theme == Theme::Dark), "{keys:?}");
+        let mut again: Vec<usize> = keys.iter().map(|key| key.page).collect();
+        again.sort();
+        assert_eq!(again, pages, "the same pages, drawn again");
+        assert_eq!(canvas.rendered, rendered + pages.len());
+        let state = view.snapshot();
+        assert_eq!(state.pdf.unwrap().theme, Theme::Dark);
+        state
+    });
+    // The same theme again draws nothing more.
+    view.update(cx, |view, cx| view.set_page_theme(Theme::Dark, cx));
+    all_shown_drawn(&view, cx);
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().rendered),
+        rendered + pages.len()
+    );
+    // Opened again from its state, the file is on Dark pages; one page at a time draws them so too.
+    let again = open_laid_out(&host, dir.path(), state, cx);
+    again.update(cx, |view, cx| {
+        assert_eq!(pdf_of(view).theme, Theme::Dark);
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.set_page_theme(Theme::Sepia, cx);
+    });
+    let mut drawn = None;
+    for _ in 0..400 {
+        again.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        drawn = again.update(cx, |view, _| pdf_of(view).drawn.clone());
+        if drawn.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (sheets, _) = drawn.expect("the page drew one page at a time");
+    assert_eq!(
+        again.update(cx, |view, _| pdf_of(view).asked.map(|asked| asked.4)),
+        Some(Theme::Sepia)
+    );
+    let png = ::image::load_from_memory(&sheets[0].image.bytes)
+        .expect("a PNG")
+        .to_rgba8();
+    let paper = Theme::Sepia.paper();
+    let expected = [(paper >> 16) as u8, (paper >> 8) as u8, paper as u8];
+    let margin = png.get_pixel(4, 4).0;
+    assert!(
+        margin[..3].iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+        "{margin:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -1469,9 +1567,12 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
         assert_eq!(pdf.back_label().as_deref(), Some("Back to page 1"));
         let canvas = pdf.canvas.as_ref().unwrap();
         assert_eq!(canvas.selection, selection);
-        let tints = pdf.find.tints_on(1, &canvas.texts[&1].glyphs);
+        let tints = pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Light);
         assert_eq!(tints.len(), 1);
         assert_eq!(tints[0].1, colours.1, "the match shown, in the stronger colour");
+        // On Dark pages the same match takes Dark's stronger tint.
+        let dark = pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Dark);
+        assert_eq!(dark[0].1, Theme::Dark.find().1);
     });
     // Next and previous go round at the ends; only the first jump was recorded.
     view.update(cx, |view, cx| {
@@ -1490,7 +1591,7 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
     view.update(cx, |view, _| {
         let pdf = pdf_of(view);
         let canvas = pdf.canvas.as_ref().unwrap();
-        let tints = pdf.find.tints_on(2, &canvas.texts[&2].glyphs);
+        let tints = pdf.find.tints_on(2, &canvas.texts[&2].glyphs, Theme::Light);
         // "loss" and "function" on two lines, then the last match on one, the stronger.
         assert_eq!(
             tints.iter().map(|(_, colour)| *colour).collect::<Vec<_>>(),
@@ -1517,7 +1618,7 @@ fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_cl
         assert!(!pdf.find.open && !pdf.find.list);
         assert!(pdf.find.find.matches().is_none());
         let canvas = pdf.canvas.as_ref().unwrap();
-        assert!(pdf.find.tints_on(1, &canvas.texts[&1].glyphs).is_empty());
+        assert!(pdf.find.tints_on(1, &canvas.texts[&1].glyphs, Theme::Light).is_empty());
         view.open_find(window, cx);
     });
     cx.run_until_parked();

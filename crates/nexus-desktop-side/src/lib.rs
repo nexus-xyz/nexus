@@ -57,6 +57,7 @@ pub mod pdf_layout;
 mod pdf_outline;
 mod pdf_preview;
 pub mod pdf_reading;
+pub mod pdf_theme;
 pub mod reader;
 pub use crate::code_media::server;
 pub mod shared_terminals;
