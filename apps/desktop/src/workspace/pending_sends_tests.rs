@@ -48,9 +48,9 @@ fn send(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str, tex
             unreachable!()
         };
         let after = last_logged(view.loaded, &view.blocks);
-        let place = workspace.cloud_ui.outgoing.place_for("t_1", workspace.code_running());
-        let outgoing = &mut workspace.cloud_ui.outgoing;
-        outgoing.sent("t_1", id.into(), text.into(), after, place);
+        let running = workspace.code_running();
+        let place = workspace.cloud_ui.sessions.outgoing().place_for("t_1", running);
+        workspace.sending("t_1", id.into(), text.into(), after, place, cx);
         workspace.start_send_clock();
         cx.notify();
     });
@@ -101,7 +101,8 @@ fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppC
 
     // The send ended with no turn running (a native command, say): the line leaves with it.
     workspace.update(cx, |workspace, cx| {
-        workspace.cloud_ui.outgoing.answered("t_1", "m_1");
+        let (session, id) = ("t_1".to_string(), "m_1".to_string());
+        workspace.cloud_event(crate::session_model::Event::Taken { session, id }, cx);
         workspace.sync_working();
         cx.notify();
     });
@@ -112,7 +113,6 @@ fn a_sent_message_shows_with_the_now_line_until_the_log_has_it(cx: &mut TestAppC
 fn a_message_waiting_for_a_cloud_machine_shows_once_where_it_was_placed(cx: &mut TestAppContext) {
     let machine = tests::machine("cm_1", "t_1", CloudState::Starting);
     let (workspace, cx) = open_session(cx, vec![machine]);
-    workspace.update(cx, |workspace, cx| workspace.sending_to_cloud("t_1", cx));
     send(&workspace, cx, "m_1", "Pick this up after the restart");
     // It starts the next turn: in the transcript with one check (`outgoing.rs`), not on the queue as well.
     assert!(

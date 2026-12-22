@@ -27,12 +27,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_cloud::link::WAKE_DEADLINE;
 use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::settings::Settings;
 use nexus_remote::install::{Fetch, Source};
 use nexus_remote::machine::{Sink, Status};
+use nexus_workbench::linked::cloud::{CloudArchive, CloudRefusal, CloudSession, CloudSessions, GatewaySessions};
 use serde_json::{Value, json};
 
 pub use nexus_cloud::desktop::{
@@ -462,6 +464,90 @@ pub async fn end_session(
     machines.forget(machine);
     machines.run_hooks(archived);
     Ok(Ended::Gone)
+}
+
+/// Gateway's session routes for the workbench's cloud children, with the person's Archive ([`end_session`]) behind
+/// [`CloudSessions::archive`], so an agent's `archive_session` ends a cloud subsession as the sidebar does.
+pub struct AppCloudSessions {
+    gateway: GatewaySessions,
+}
+
+impl AppCloudSessions {
+    pub fn new(client: Client) -> AppCloudSessions {
+        AppCloudSessions {
+            gateway: GatewaySessions::new(client),
+        }
+    }
+}
+
+/// Why an agent can't archive a cloud session here: this build doesn't run the cloud machines.
+const NO_MACHINES: &str = "This window doesn't run the cloud machines, so it can't archive a cloud session: ask the \
+                           person to archive it from the sidebar.";
+
+impl CloudSessions for AppCloudSessions {
+    fn start(
+        &self,
+        start: nexus_workbench::linked::cloud::CloudStart,
+    ) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        self.gateway.start(start)
+    }
+
+    fn read(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        self.gateway.read(id)
+    }
+
+    fn message(&self, id: String, text: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        self.gateway.message(id, text)
+    }
+
+    fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        self.gateway.stop(id)
+    }
+
+    fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>> {
+        self.gateway.history(machine, thread)
+    }
+
+    /// Finds the session's machine, by the session this computer lists on it or else by the one Gateway names, and
+    /// ends it as Archive does. With no machine left, stopping the session is all there is to do.
+    fn archive(&self, id: String) -> BoxFuture<'static, Result<CloudArchive, CloudRefusal>> {
+        let read = self.gateway.read(id.clone());
+        let stop = self.gateway.stop(id.clone());
+        Box::pin(async move {
+            let refusal = |message: String| CloudRefusal {
+                status: 0,
+                code: None,
+                message,
+            };
+            let cloud = get().ok_or_else(|| refusal(NO_MACHINES.into()))?;
+            let machines = crate::machines::get();
+            let listed = |machine: &str| machines.cloud().iter().any(|view| view.id == machine);
+            let mut machine = machines
+                .cloud()
+                .into_iter()
+                .find(|view| view.info.session_id.as_deref() == Some(id.as_str()))
+                .map(|view| view.id);
+            if machine.is_none() {
+                machine = read
+                    .await?
+                    .machine_id()
+                    .map(str::to_string)
+                    .filter(|machine| listed(machine));
+            }
+            if let Some(machine) = machine {
+                match end_session(&machines, &cloud, &machine, words::End::Archive, false)
+                    .await
+                    .map_err(refusal)?
+                {
+                    Ended::Gone => {}
+                    Ended::Unpushed(worktrees) => return Ok(CloudArchive::Unpushed(worktrees)),
+                }
+            }
+            // `end_session` stops only a session its machine names; a stop of an ended session changes nothing.
+            stop.await?;
+            Ok(CloudArchive::Archived)
+        })
+    }
 }
 
 #[cfg(test)]

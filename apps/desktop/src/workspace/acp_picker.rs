@@ -199,13 +199,12 @@ pub(super) fn render_custom_session_picker(
     palette: crate::palette::Palette,
     cx: &mut Context<Workspace>,
 ) -> gpui_kit::AnyElement {
-    use super::model_menu::{harness_mark, maker_mark};
     use nexus_desktop_new_session::{
         model_panel::render_profile_panel, model_rows::render_current_profile, unavailable::profile_unswitchable_agents,
     };
 
     let name = super::session_peek::session_agent_label(session, nexus_workbench::driver::label);
-    let row = render_current_profile(name, maker_mark(harness_mark(SessionAgent::Acp), 13., palette), palette);
+    let row = render_current_profile(name, super::model_menu::session_mark(session, 13., palette), palette);
     let fixer = workspace.fixer(cx);
     let unavailable = profile_unswitchable_agents(name, &workspace.session_offered_agents())
         .map(|row| super::blocked_models::render_unavailable(&row, None, "", &fixer, palette, cx))
