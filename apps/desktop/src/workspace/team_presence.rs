@@ -1,7 +1,7 @@
 //! The sidebar team and online privacy preference use fresh, visible-window presence calls. The section is Nexus UI's
 //! `SidebarTeam` (`team-presence.tsx` and `.css`): its rows, its fade as it opens and shuts, the info icon whose
 //! popover says what teammates see, "Manage" to the preference's own row, and the team's sessions while
-//! `multiplayerSessions` is on.
+//! `multiplayerSessions` is on and this build can open them.
 use super::code_dock::menu_box;
 use super::folder_motion::Transition;
 use super::overlay::{Overlay, OverlaySlot};
@@ -297,6 +297,10 @@ impl Workspace {
         if self.org_scope.team_presence.sharing_focus.is_none() {
             self.org_scope.team_presence.sharing_focus = Some(cx.focus_handle());
         }
+        // The rail marks a waiting direct message on every tab, so its channels are read with the account.
+        if crate::paths::new_design() {
+            super::channels::ChannelsOpen::prepare(self, window, cx);
+        }
         self.sync_team_sessions(window, cx);
         if scope.is_none() || !window.is_visible() || self.org_scope.team_presence.disabled {
             self.org_scope.team_presence.poll = None;
@@ -427,7 +431,7 @@ impl Workspace {
                         }
                         let team = &mut this.org_scope.team_presence;
                         match org {
-                            Some(Ok(value)) => team.sessions = super::team_following::sessions_on(&value),
+                            Some(Ok(value)) => team.sessions = super::team_following::sessions_shown(&value),
                             // A member who cannot read the settings, or a Gateway without them: no team sessions.
                             Some(Err(error)) if unsupported(&error) => team.sessions = false,
                             _ => {}

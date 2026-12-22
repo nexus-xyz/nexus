@@ -1,6 +1,9 @@
 //! Deletes Gateway's copy of a session the person deleted here. Sessions stay on this computer now, but an earlier
 //! version stored copies in Gateway. This sends each waiting deletion ([`crate::store::deleted_copies`]) at start and
 //! after a delete, then forgets it. It uploads nothing and needs no key: the person's sign-in alone asks.
+//!
+//! To send only the person's own, it learns whose each sign-in is, once per sign-in. `linked::messages` reads that too:
+//! a stopped session stays reachable after the same person signs in again.
 
 use std::time::Duration;
 
@@ -9,8 +12,8 @@ use nexus_client::{Client, Error};
 use crate::store::deleted_copies::{Copy, Waiting};
 use crate::{Result, Workbench};
 
-/// How often the store is read for a deletion no one announced: a sign-in or an organization that changed. With none
-/// waiting, Gateway is not asked.
+/// How often the store is read for a deletion or a sign-in no one announced. With none waiting and the sign-in known,
+/// Gateway is not asked.
 const CHECK: Duration = Duration::from_secs(60);
 /// The wait after a pass that left a deletion unsent. Each one doubles it, up to [`LONGEST_WAIT`].
 const FIRST_WAIT: Duration = Duration::from_secs(5);
@@ -111,13 +114,30 @@ impl Workbench {
             .is_some_and(|(now, now_scope)| now.options().api_key == client.options().api_key && now_scope == scope)
     }
 
-    /// One pass: each waiting deletion of the signed-in person is sent once.
+    /// The person `client` signs in, asked of Gateway once per sign-in and kept.
+    async fn sign_in_person(&self, client: &Client) -> Result<Option<String>> {
+        let Some(token) = client.options().api_key.as_deref() else {
+            return Ok(None);
+        };
+        let identity = crate::session_choice::sign_in_identity(token);
+        if let Some(known) = self.reader().sign_in_person(&identity)? {
+            return Ok(known);
+        }
+        let person = person(client).await?;
+        self.store().set_sign_in_person(&identity, person.as_deref())?;
+        Ok(person)
+    }
+
+    /// One pass: learns whose the sign-in is, then sends each waiting deletion of that person once.
     async fn delete_copies_once(&self) -> Left {
         if !self.persistent() {
             return Left::Nothing;
         }
         let Some((client, scope)) = self.copies_account() else {
             return Left::Nothing;
+        };
+        let Ok(person) = self.sign_in_person(&client).await else {
+            return Left::Waiting;
         };
         let waiting = match self.store().deleted_copies(&scope) {
             Ok(waiting) if waiting.is_empty() => return Left::Nothing,
@@ -128,7 +148,7 @@ impl Workbench {
             }
         };
         tokio::time::sleep(SETTLED).await;
-        let Ok(Some(person)) = person(&client).await else {
+        let Some(person) = person else {
             return Left::Waiting;
         };
         let mut left = Left::Nothing;

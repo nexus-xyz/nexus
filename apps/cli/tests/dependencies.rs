@@ -20,6 +20,8 @@ const ALLOWED: &[&str] = &[
     "nexus-local-agents",
     // Finds the processes an agent run left behind by the mark in their environment: client code, MIT, only libc.
     "nexus-process-tree",
+    // The core protocol's wire types, which the workbench's turn results answer in: client code, MIT, no I/O.
+    "nexus-protocol",
     "nexus-providers",
     // Reads this computer's processes and disk use (the workbench's Resources actions): client code, MIT.
     "nexus-resources",

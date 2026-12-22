@@ -17,6 +17,7 @@ pub mod linked;
 mod pass;
 mod removal;
 mod send;
+mod sweep;
 
 use futures::future::BoxFuture;
 use serde_json::Value;

@@ -1,0 +1,390 @@
+//! Each operation's arguments and answer. A call that changes state carries `idempotencyKey`: a string the app
+//! makes, unique per person for 24 hours. The same key with the same arguments gets the first answer again.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::envelope::SubId;
+use crate::hello::Feature;
+use crate::open_enum;
+use crate::rows::{AgentModels, Org, Person, Project, SessionRow, SessionState};
+use crate::session::StoredEvent;
+use crate::turns::{Decision, OpenPrompt, Turn};
+use crate::wire::{Seq, Time, Token};
+
+/// No fields: `{}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Empty {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PingAnswer {
+    pub now: Time,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefreshAuthArgs {
+    pub token: Token,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshAuthAnswer {
+    pub expires_at: Option<Time>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnwatchArgs {
+    pub sub: SubId,
+}
+
+/// The answer to every `watch…` call: the new subscription's number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WatchAnswer {
+    pub sub: SubId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WhoamiAnswer {
+    pub person: Person,
+    pub org: Option<Org>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListOrgsAnswer {
+    pub orgs: Vec<Org>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListProjectsArgs {
+    /// Only this organization's projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListProjectsAnswer {
+    pub projects: Vec<Project>,
+}
+
+/// Which rows a list or a watch covers. Every filter is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WatchSessionsArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Only rows in these states.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state: Vec<SessionState>,
+    /// `true`: only archived rows. `false`: only rows not archived. Absent: both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionsArgs {
+    #[serde(flatten)]
+    pub filter: WatchSessionsArgs,
+    /// The `next` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// At most 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionsAnswer {
+    pub rows: Vec<SessionRow>,
+    /// The cursor of the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionArgs {
+    pub session: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GetSessionAnswer {
+    pub row: SessionRow,
+    pub prompts: Vec<OpenPrompt>,
+    pub turn: Option<Turn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionEventsArgs {
+    pub session: String,
+    /// The last `seq` the app has, or 0 for none.
+    #[serde(default)]
+    pub after: Seq,
+    /// At most 100 events, and at most 512 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionEventsAnswer {
+    pub events: Vec<StoredEvent>,
+    /// The session's last stored `seq`.
+    pub head: Seq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WatchSessionArgs {
+    pub session: String,
+    /// The last `seq` the app has, or 0 for none. Above the session's last `seq`: `seq_ahead`.
+    #[serde(default)]
+    pub after: Seq,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WatchSessionAnswer {
+    pub sub: SubId,
+    /// The session's last stored `seq` when the watch began.
+    pub head: Seq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetTurnArgs {
+    pub session: String,
+    pub turn: String,
+    /// Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0.
+    /// Past the text's end, or inside a character: `invalid_request`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Answer when the turn ends or this time passes, up to `limits.turnWaitMs`. Absent: answer now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionToolsArgs {
+    pub session: String,
+    /// The `next` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// At most `limits.tools`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionToolsAnswer {
+    pub tools: Vec<SessionTool>,
+    /// The cursor of the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// One tool the session's agent can call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionTool {
+    pub name: String,
+    /// What it does, in the tool's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The MCP server it comes from. Absent: Nexus's own tool, or the agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The app features it needs. Empty: it runs with no app.
+    pub requires: Vec<Feature>,
+    /// Every feature it needs is there now: a connected app offers it.
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListModelsAnswer {
+    pub agents: Vec<AgentModels>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SendSessionMessageArgs {
+    pub session: String,
+    pub text: String,
+    /// Attachments from `uploadAttachment`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SendSessionMessageAnswer {
+    /// The id the message's turn has, or will have.
+    pub turn: String,
+    /// The message waits in the queue.
+    pub queued: bool,
+    /// Its place in the queue, from 1, when it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeQueuedMessageArgs {
+    pub session: String,
+    /// The queued message: its `turn` from `sendSessionMessage`.
+    pub message: String,
+    pub change: QueueChange,
+    pub idempotency_key: String,
+}
+
+/// What to do to a queued message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum QueueChange {
+    Edit { text: String },
+    Move { position: u32 },
+    Hold { held: bool },
+    SendNow,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerSessionPromptArgs {
+    pub session: String,
+    pub request_id: String,
+    pub decision: Decision,
+    /// Words for the agent, such as why the person said no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub idempotency_key: String,
+}
+
+/// A command on one session, with no other argument.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCommandArgs {
+    pub session: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigureSessionArgs {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    pub idempotency_key: String,
+}
+
+/// The answer that gives the session's row after the change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RowAnswer {
+    pub row: SessionRow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindSessionArgs {
+    pub session: String,
+    /// The `user` event to go back to: its `seq`.
+    pub to: Seq,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadAttachmentArgs {
+    /// The session the message goes to. Absent: for a session that does not exist yet (`createSession`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The app's name for this upload: the same on each chunk.
+    pub upload: String,
+    pub name: String,
+    pub media_type: String,
+    /// The chunk's bytes, in base64. At most 512 KiB before encoding.
+    pub data: String,
+    /// The last chunk.
+    pub done: bool,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UploadAttachmentAnswer {
+    /// The attachment's id for `sendSessionMessage` or `createSession`, after the last chunk.
+    pub attachment: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSessionArgs {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListAppActionsAnswer {
+    pub actions: Vec<AppAction>,
+}
+
+/// One action of the shared catalog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AppAction {
+    pub id: String,
+    pub title: String,
+    /// A JSON Schema of its arguments.
+    pub args: Value,
+    pub tier: ActionTier,
+    /// Display hints, such as a shortcut or a group.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub hints: Map<String, Value>,
+}
+
+open_enum! {
+    /// `read` changes nothing. `reversible` can be undone. `confirm` needs the person to agree first.
+    pub enum ActionTier {
+        Read = "read",
+        Reversible = "reversible",
+        Confirm = "confirm",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAppActionArgs {
+    pub action: String,
+    #[serde(default)]
+    pub args: Map<String, Value>,
+    /// The `nexus.confirmToken` of a `confirmation_required` error, once the person agrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RunAppActionAnswer {
+    /// The run's id, for `undoAppAction`. Absent when the action cannot be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default)]
+    pub result: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoAppActionArgs {
+    pub run: String,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AnswerUiRequestArgs {
+    /// The `uiRequest`'s `id`. Closed since: `prompt_not_open`.
+    pub request: String,
+    #[serde(default)]
+    pub answer: Value,
+}
