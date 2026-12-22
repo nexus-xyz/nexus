@@ -17,6 +17,19 @@ fn presence_wait(refused: u32) -> Duration {
     PRESENCE_EVERY * (1 << refused.min(2))
 }
 
+/// The generation of `computer`'s presence in a listing of the person's computers (`ClientTransport::computers`): 0 when
+/// it is not listed.
+fn listed_generation(list: &serde_json::Value, computer: &str) -> i64 {
+    list["computers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["computerId"].as_str() == Some(computer))
+        .filter_map(|c| c["generation"].as_i64())
+        .max()
+        .unwrap_or(0)
+}
+
 pub(super) async fn bounded<T>(f: BoxFuture<'_, Result<T>>) -> Result<T> {
     tokio::time::timeout(Duration::from_secs(5), f)
         .await
@@ -160,7 +173,7 @@ impl Api {
                         && let Ok(mut info) = self.computer_info().await
                     {
                         info.generation = generation;
-                        let record = (
+                        let mut record = (
                             identity.scope.clone(),
                             identity.user.clone(),
                             enabled,
@@ -183,7 +196,29 @@ impl Api {
                                      publishes under a new id"
                                 );
                                 info.computer_id = id;
-                                sent = bounded(transport.presence(info, enabled)).await;
+                                sent = bounded(transport.presence(info.clone(), enabled)).await;
+                            }
+                            // Gateway holds a later generation of this computer than this store: the same presence
+                            // would be refused for good, so it goes again past Gateway's generation.
+                            if sent.as_ref().is_err_and(|e| e == PRESENCE_STALE) {
+                                let listed = bounded(transport.computers())
+                                    .await
+                                    .map_or(0, |list| listed_generation(&list, &info.computer_id));
+                                // Its own statement: the store's guard is let go before the presence is awaited.
+                                let past = self.workbench().store().computer_generation_past(
+                                    &identity.scope,
+                                    &identity.user,
+                                    listed,
+                                );
+                                if let Ok(generation) = past {
+                                    eprintln!(
+                                        "nexus-workbench: Gateway holds a newer presence of this computer; it now \
+                                         publishes generation {generation}"
+                                    );
+                                    info.generation = generation;
+                                    record.4 = generation;
+                                    sent = bounded(transport.presence(info, enabled)).await;
+                                }
                             }
                             if sent.is_ok() {
                                 listed = serving;
@@ -802,6 +837,18 @@ mod tests {
     fn a_refused_presence_waits_longer_up_to_a_minute() {
         let waits: Vec<u64> = (0..6).map(|refused| presence_wait(refused).as_secs()).collect();
         assert_eq!(waits, [15, 30, 60, 60, 60, 60]);
+    }
+
+    #[test]
+    fn a_stale_presence_reads_gateways_generation_of_this_computer_only() {
+        let list = serde_json::json!({"computers": [
+            {"computerId": "other", "generation": 40},
+            {"computerId": "mine", "generation": 12},
+        ]});
+        assert_eq!(listed_generation(&list, "mine"), 12);
+        // Not listed, or no listing: Gateway's generation is unknown.
+        assert_eq!(listed_generation(&list, "gone"), 0);
+        assert_eq!(listed_generation(&serde_json::json!({}), "mine"), 0);
     }
 
     fn git(repo: &Path, args: &[&str]) {
