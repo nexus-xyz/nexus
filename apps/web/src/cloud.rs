@@ -340,7 +340,7 @@ impl Cloud {
     }
 
     /// Changes a chat. The list follows with the server's own push, so a refusal leaves nothing to take back.
-    fn change<O: Operation>(&mut self, args: O::Args, cx: &mut Context<Self>)
+    fn change<O: Operation + 'static>(&mut self, args: O::Args, cx: &mut Context<Self>)
     where
         O::Args: 'static,
         O::Answer: 'static,
