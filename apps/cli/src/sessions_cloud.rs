@@ -18,7 +18,7 @@ use nexus_protocol::ops::{GetSession, InterruptSession, ListSessionEvents, ListS
 use nexus_protocol::rows::{PlaceKind, SessionKind, SessionRow, SessionState};
 use nexus_protocol::session::{EventBody, SessionPush, StoredEvent};
 use nexus_protocol::wire::Seq;
-use nexus_protocol_client::transport::TokioTransport;
+use nexus_protocol_client::transport::{TokioTransport, Transport};
 use nexus_protocol_client::{CallError, Client as Core, Config as CoreConfig, Status, TokioRuntime, Watch, WatchItem};
 use nexus_task::SpawnBoxed as _;
 use nexus_workbench::event::WbEvent;
@@ -67,18 +67,35 @@ pub fn cloud_command(
     let Some(id) = words.get(1).filter(|word| rest::valid_id(word)) else {
         return Ok(None);
     };
+    on_one(words, ctx, args, json, style, || Ok((Cloud::open(config)?, id.clone())))
+}
+
+/// `show`, `wait`, `send` and `stop` on the session `open` gives, which it opens once the command's own words are
+/// checked. None: another command.
+pub(super) fn on_one(
+    words: &[String],
+    ctx: &Context,
+    args: &Args,
+    json: bool,
+    style: &Style,
+    open: impl FnOnce() -> Result<(Cloud, String)>,
+) -> Result<Option<i32>> {
     let print = |value: &Value| ctx.io.out(&pretty(value));
-    match action {
+    match words.first().map_or("list", String::as_str) {
         "show" => {
             let turns = number(args, "turns")?.unwrap_or(3).clamp(1, 20);
-            let shown = Cloud::open(config)?.show(id, turns as usize)?;
+            let (mut sessions, id) = open()?;
+            let shown = sessions.show(&id, turns as usize)?;
             if json {
                 print(&shown);
             } else {
                 print_shown(ctx, style, &shown);
             }
         }
-        "wait" => return sessions_wait::cloud_command(ctx, style, id, args, Cloud::open(config)?).map(Some),
+        "wait" => {
+            let (sessions, id) = open()?;
+            return sessions_wait::cloud_command(ctx, style, &id, args, sessions).map(Some);
+        }
         "send" => {
             const USAGE: &str = "nexus sessions send <id> \"<message>\"";
             let text = text_of(ctx, words.get(2), "message", USAGE)?;
@@ -89,7 +106,8 @@ pub fn cloud_command(
                 );
             }
             person_only(ctx, "send")?;
-            Cloud::open(config)?.send(id, &text)?;
+            let (sessions, id) = open()?;
+            sessions.send(&id, &text)?;
             if json {
                 print(&json!({"sent": true, "sessionId": id}));
             } else {
@@ -98,7 +116,8 @@ pub fn cloud_command(
         }
         "stop" => {
             person_only(ctx, "stop")?;
-            Cloud::open(config)?.stop_turn(id)?;
+            let (sessions, id) = open()?;
+            sessions.stop_turn(&id)?;
             if json {
                 print(&json!({"stopped": true, "sessionId": id}));
             } else {
@@ -133,7 +152,7 @@ fn list(ctx: &Context, config: &Config, args: &Args, json: bool, style: &Style) 
 }
 
 /// The core protocol's connection, on a runtime of its own: the CLI is not async.
-struct Link {
+pub(super) struct Link {
     /// The session's events while a wait pauses. `Some(None)`: the server ended the watch.
     watch: Option<Option<Watch<SessionPush>>>,
     core: Core,
@@ -145,6 +164,10 @@ impl Link {
     fn open(base: &str, token: &str, within: Duration) -> Option<Link> {
         let base = base.trim_end_matches('/').replacen("http", "ws", 1);
         let transport = TokioTransport::new(format!("{base}{}", agent_routes::CORE)).ok()?;
+        Link::over(transport, token, within)
+    }
+
+    pub(super) fn over(transport: impl Transport, token: &str, within: Duration) -> Option<Link> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -174,7 +197,11 @@ impl Link {
         })
     }
 
-    fn call<O: Operation>(&self, args: &O::Args, within: Duration) -> std::result::Result<O::Answer, CallError> {
+    pub(super) fn call<O: Operation>(
+        &self,
+        args: &O::Args,
+        within: Duration,
+    ) -> std::result::Result<O::Answer, CallError> {
         let answer = self.core.call::<O>(args);
         self.runtime
             .block_on(async { tokio::time::timeout(within, answer).await })
@@ -194,7 +221,7 @@ fn read<T>(answer: std::result::Result<T, CallError>) -> Result<Option<T>> {
 
 /// A change's answer over the socket. None: it did not happen, and REST can do it. With no answer it may have happened,
 /// so it never goes out a second time.
-fn changed<T>(answer: std::result::Result<T, CallError>) -> Result<Option<T>> {
+pub(super) fn changed<T>(answer: std::result::Result<T, CallError>) -> Result<Option<T>> {
     match answer {
         Ok(answer) => Ok(Some(answer)),
         Err(CallError::NotConnected) => Ok(None),
@@ -269,9 +296,9 @@ fn matters(stored: &StoredEvent) -> bool {
 }
 
 /// A row in the shape of the app's own sessions, without its status.
-fn summary_of_row(row: &SessionRow) -> Value {
+pub(super) fn summary_of_row(row: &SessionRow) -> Value {
     json!({
-        "id": row.id, "title": row.title, "cloud": true, "agent": row.agent, "model": row.model,
+        "id": row.id, "title": row.title, "cloud": row.place.kind == PlaceKind::Cloud, "agent": row.agent, "model": row.model,
         "project": row.project.as_ref().map(|id| json!({"id": id})), "parentId": row.parent,
         "name": row.name.as_deref().filter(|name| !name.is_empty()), "permissionMode": row.mode,
         "archived": row.archived, "createdAt": row.created_at, "updatedAt": row.updated_at,
@@ -301,7 +328,7 @@ fn state_status(state: &str) -> &str {
 }
 
 /// A listed session's status, by its row alone.
-fn row_status(row: &SessionRow) -> &str {
+pub(super) fn row_status(row: &SessionRow) -> &str {
     match row.state {
         SessionState::Running if row.open_prompts > 0 => "approval",
         SessionState::Running if !row.busy && row.queued == 0 => "idle",
@@ -327,7 +354,11 @@ fn sessions_off(error: Error) -> Error {
     }
 }
 
+/// Sessions behind the core protocol: the person's cloud sessions, or this computer's own engine's
+/// ([`Cloud::on_engine`]).
 pub struct Cloud {
+    /// Which sessions these are. Only Gateway has REST to go on over.
+    place: PlaceKind,
     url: String,
     token: String,
     /// The host's folder, on a machine whose host redacts what the agent sends.
@@ -352,6 +383,7 @@ impl Cloud {
             .into());
         };
         Ok(Cloud {
+            place: PlaceKind::Cloud,
             url: config.url.clone(),
             token,
             redaction: crate::host_redaction::host_dir(config),
@@ -360,6 +392,20 @@ impl Cloud {
             tail: None,
             settling: false,
         })
+    }
+
+    /// This computer's engine, over the connection `link`.
+    pub(super) fn on_engine(link: Link) -> Cloud {
+        Cloud {
+            place: PlaceKind::Local,
+            url: String::new(),
+            token: String::new(),
+            redaction: None,
+            link: OnceCell::from(Some(link)),
+            until: None,
+            tail: None,
+            settling: false,
+        }
     }
 
     /// Bounds every request by a wait's deadline and the time its last read may take.
@@ -378,13 +424,18 @@ impl Cloud {
         self.link.get_or_init(open).as_ref()
     }
 
-    fn rest(&self) -> Client {
+    fn rest(&self) -> Result<Client> {
+        if self.place == PlaceKind::Local {
+            return Err(
+                CliError::new("The sessions on this computer stopped answering. Run the command again.").into(),
+            );
+        }
         let within = self.within(ANSWER).max(Duration::from_millis(1));
-        cli_client_with_timeout(&self.url, Some(&self.token), within)
+        Ok(cli_client_with_timeout(&self.url, Some(&self.token), within))
     }
 
-    /// The person's cloud sessions, newest first.
-    fn list(&self, archived: bool, limit: usize) -> Result<Vec<Value>> {
+    /// The sessions, newest first.
+    pub(super) fn list(&self, archived: bool, limit: usize) -> Result<Vec<Value>> {
         let mut listed = Vec::new();
         let mut cursor = None;
         while let Some(link) = self.link() {
@@ -400,8 +451,8 @@ impl Cloud {
             let Some(page) = read(link.call::<ListSessions>(&args, self.within(ANSWER)))? else {
                 break;
             };
-            let cloud = |row: &&SessionRow| row.kind == SessionKind::Code && row.place.kind == PlaceKind::Cloud;
-            listed.extend(page.rows.iter().filter(cloud).map(|row| {
+            let ours = |row: &&SessionRow| row.kind == SessionKind::Code && row.place.kind == self.place;
+            listed.extend(page.rows.iter().filter(ours).map(|row| {
                 let mut summary = summary_of_row(row);
                 summary["status"] = json!(row_status(row));
                 summary
@@ -412,7 +463,7 @@ impl Cloud {
                 return Ok(listed);
             }
         }
-        let answer = self.rest().get(agent_routes::CLOUD_SESSIONS).map_err(sessions_off)?;
+        let answer = self.rest()?.get(agent_routes::CLOUD_SESSIONS).map_err(sessions_off)?;
         Ok(rest::rows(&answer)
             .iter()
             .filter(|session| session.location != Some(Location::Local))
@@ -474,7 +525,7 @@ impl Cloud {
             }
         }
         let answer = self
-            .rest()
+            .rest()?
             .get(&agent_routes::session(id))
             .map_err(|error| not_found(error, id))?;
         let session = rest::session_of(answer)?;
@@ -566,7 +617,7 @@ impl Cloud {
             });
         };
         let path = agent_routes::cloud_history_events(machine, thread);
-        let answer = match self.rest().get(&format!("{path}?after={after}&limit={limit}")) {
+        let answer = match self.rest()?.get(&format!("{path}?after={after}&limit={limit}")) {
             Ok(answer) => answer,
             // Gateway has no event of this thread yet.
             Err(Error::Core(error)) if error.status == 404 => return Ok(Page::default()),
@@ -647,7 +698,7 @@ impl Cloud {
                 return Ok(());
             }
         }
-        self.rest()
+        self.rest()?
             .post(&agent_routes::session_messages(id), body)
             .map(drop)
             .map_err(|error| not_found(error, id))
@@ -665,6 +716,7 @@ impl Cloud {
                 return Ok(());
             }
         }
+        self.rest()?;
         Err(CliError::hint(
             "This Gateway cannot stop one turn of a cloud session. Nothing was stopped.",
             "Open the session in Nexus to stop it.",
