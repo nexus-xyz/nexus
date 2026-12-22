@@ -735,7 +735,7 @@ impl Workbench {
                 let tool = self
                     .live(local)
                     .and_then(|live| live.state().pending.get(&request_id).map(|asked| asked.tool.clone()))
-                    .ok_or("That request was already answered, or the agent withdrew it.")?;
+                    .ok_or(crate::REQUEST_GONE)?;
                 let remember = match decision {
                     Decision::AllowSession => answer::session_rule(&self.approval_suggestions(local, &request_id)?),
                     _ => None,

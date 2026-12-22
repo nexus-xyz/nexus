@@ -30,6 +30,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
         tx,
         exited,
         state: Mutex::new(LiveState {
+            sandbox: None,
             pid: None,
             pending: HashMap::new(),
             terminal_review_due: HashMap::new(),
