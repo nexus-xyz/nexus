@@ -3,8 +3,7 @@
 //! - `token`: the second lock on the socket, made on first start. The app
 //!   reads it over SSH each time it connects.
 //! - `credentials`: the host's own Gateway sign-in ([`Credentials`], section 4).
-//! - `device-key` and `session-sync-keys.sqlite3`: the server's device key and the content keys it holds, for session
-//!   sync ([`crate::session_sync`]).
+//! - `device-key` and `session-sync-keys.sqlite3`: from versions with session sync. Nothing reads or deletes them now.
 //! - `workbench.sqlite3`: the sessions and their event logs.
 //! - `mcp-servers.json`: on a server or a cloud machine, Settings' MCP servers as the app last handed them
 //!   ([`crate::saved_mcp`]).
@@ -53,16 +52,6 @@ impl Paths {
 
     pub fn credentials(&self) -> PathBuf {
         self.dir.join(CREDENTIALS_FILE)
-    }
-
-    /// The server's device key for session sync ([`crate::session_sync`]), beside the token.
-    pub fn device_key(&self) -> PathBuf {
-        self.dir.join("device-key")
-    }
-
-    /// Session sync's key store: the content keys locked to the device key, and the device directory's memory.
-    pub fn session_sync_keys(&self) -> PathBuf {
-        self.dir.join("session-sync-keys.sqlite3")
     }
 
     /// On a cloud machine only: its id and Gateway, written by Gateway at create ([`crate::cloud`]).

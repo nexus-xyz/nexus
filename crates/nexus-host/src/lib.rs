@@ -13,8 +13,6 @@
 //! - [`outputs`]: a cloud machine's outputs folder, copied to Nexus's storage so its files outlive the machine.
 //! - [`relay`]: a cloud machine's line out to Gateway, which the desktop app reaches it through (no SSH).
 //!   [`provision`]: the app's setup of the machine on each connection (`host_provision`).
-//! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
-//!   [`local_sync`]: the desktop app's service syncs as the app's computer.
 //! - [`local`]: the same host as the desktop app's own background service on this computer, so its agents keep
 //!   running when the app quits. [`app_relay`]: its agents' built-in Nexus server and the app's socket.
 
@@ -32,7 +30,6 @@ pub mod gateway;
 pub mod git_push;
 pub mod keep_awake;
 pub mod local;
-pub mod local_sync;
 pub mod mcp;
 pub mod memory_queue;
 pub mod outputs;
@@ -43,7 +40,6 @@ mod project_memory;
 pub mod project_secrets;
 pub mod provision;
 pub mod relay;
-pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
@@ -51,7 +47,6 @@ pub mod server;
 #[cfg(unix)]
 pub mod service;
 pub mod session_runner;
-pub mod session_sync;
 pub mod setup_check;
 mod subsession_settings;
 #[cfg(test)]
@@ -380,12 +375,6 @@ pub async fn serve_as(
         // the commands and sends the person's actions (`host_terminal`). On a cloud machine they come through Gateway's
         // relay, which joins only the machine owner's app.
         terminal: true,
-        // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
-        // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
-        control_records: local
-            .as_ref()
-            .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
-            .unwrap_or_default(),
         // Every host resumes a turn its restart cut, within `restart_resume`'s limits: a cloud machine's reboot, and the
         // app's service after a quit, a crash or an update. A turn the person stopped never resumes.
         resume_cut_turns: true,
@@ -730,43 +719,6 @@ pub async fn serve_as(
         nexus_task::spawn(relay::run(server.clone(), sources, stop.clone()))
     });
 
-    // Session sync, on a server behind its switch. The app's own service syncs as the app's computer, with the device
-    // key the app hands it while the app's own sync would run ([`local_sync`]): the worker asks for it on each pass.
-    // Off in this build (`nexus_workbench::session_sync::AVAILABLE`): no sync worker, link host or `serve` socket.
-    let syncing = match (&local, session_sync::enabled(), host.client()) {
-        _ if !nexus_workbench::session_sync::AVAILABLE => None,
-        (Some(_), _, _) => {
-            host.local_sync().keys_at(paths.session_sync_keys());
-            Some((None, workbench.clone()))
-        }
-        (None, false, _) => None,
-        (None, true, None) => {
-            eprintln!("{}", session_sync::NOT_SIGNED_IN);
-            None
-        }
-        (None, true, Some(_)) => {
-            // A wake writes a fresh token: each pass takes the host's sign-in again, so sync follows it.
-            let fresh_host = host.clone();
-            let watcher = nexus_task::spawn(host.sync().watch(
-                move || fresh_host.client(),
-                paths.clone(),
-                host.scope(),
-                stop.clone(),
-            ));
-            Some((Some(watcher), workbench.clone()))
-        }
-    }
-    .map(|(watcher, worker)| {
-        let computer = server.clone();
-        let worker = nexus_task::spawn(async move {
-            tokio::join!(
-                worker.run_session_sync_until_shutdown(),
-                computer.api.run_computer_control_until_shutdown()
-            );
-        });
-        (watcher, worker)
-    });
-
     let idle =
         local.map(|options| nexus_task::spawn(local::exit_when_idle(server.clone(), options.idle_exit, quit.clone())));
 
@@ -812,13 +764,6 @@ pub async fn serve_as(
     }
     if let Some(relay) = relay {
         relay.close();
-    }
-    if let Some((watcher, worker)) = syncing {
-        if let Some(watcher) = watcher {
-            watcher.abort();
-        }
-        // The workbench's shutdown stopped the worker; an upload in flight stays staged for the next start.
-        let _ = worker.await;
     }
     match listening {
         Listening::Socket(socket) => {

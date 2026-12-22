@@ -29,9 +29,8 @@
 //!
 //! The desktop app's own service ([`crate::local`]) also takes the app's Gateway sign-in: in the hello
 //! (`{ "hello": { "token", "protocol", "signIn": { "gateway", "token", "scope" } } }`), so nothing starts before it,
-//! and again with `host_sign_in` when the person signs in to another organization. With the app's session sync on, the
-//! sign-in also carries this computer's device key (`deviceKey`), so the service syncs as the app would. A server refuses both: it signs in
-//! with its own device token. The service also says where a session's folder
+//! and again with `host_sign_in` when the person signs in to another organization. A server refuses both:
+//! it signs in with its own device token. The service also says where a session's folder
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
 //! app as `host:app_call` pushes, which the app answers with `host_app_reply` ([`crate::app_relay`]).
 
@@ -394,10 +393,6 @@ pub struct SignInBody {
     pub token: String,
     /// The sessions' scope, as the app scopes them (`<gateway>|<org>`).
     pub scope: String,
-    /// This computer's device key, while the app's session sync would run: the service syncs as the app's computer
-    /// ([`crate::local_sync`]). Absent: it syncs nothing.
-    #[serde(default, rename = "deviceKey")]
-    pub device_key: Option<String>,
     /// Settings' MCP servers and their keychain values, for the service's agents ([`crate::app_relay::AppTools`]).
     /// Absent: none. Settings' later saves come as `host_mcp_servers` (`nexus_workbench::mcp_servers::SERVICE_CALL`).
     #[serde(default)]
@@ -773,7 +768,6 @@ impl Server {
         if changed {
             self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
         }
-        host.local_sync().set_device(body.device_key.as_deref());
         if let Some(tools) = host.app_tools() {
             tools.set_servers(body.mcp.clone().unwrap_or_default());
         }
@@ -1856,6 +1850,11 @@ mod tests {
         let older: SignInBody = serde_json::from_value(json!({ "gateway": "https://gw", "token": "t", "scope": "s" }))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(older.accounts, None);
+        // An app from before session sync was removed also sends its device key: the service ignores it.
+        let syncing: SignInBody =
+            serde_json::from_value(json!({ "gateway": "https://gw", "token": "t", "scope": "s", "deviceKey": "k" }))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(syncing.scope, "s");
         assert!(parse_choices(json!({ "agent": "claude" })).is_err());
     }
 

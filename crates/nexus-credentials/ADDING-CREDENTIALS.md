@@ -143,5 +143,4 @@ On macOS the sign-in stays in the Keychain, where macOS asks the person before a
 - The local payer keys in `apply_local_mcp` stay outside this list.
 
 - Desktop only deletes the old `cloud-stop-<machine-id>` keychain entry. No current path hands out that stop key.
-- `device-key` belongs to a trusted server. It decrypts session content and does not authenticate cloud launches.
-- `session-sync-keys.sqlite3` holds content keys locked to that device key. Session sync uses them when `NEXUS_HOST_SESSION_SYNC=1`.
+- `device-key` and `session-sync-keys.sqlite3` come from versions with session sync. Nothing reads or deletes them now.

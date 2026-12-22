@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 /// Where `login` signs in when no Gateway is named and none was used before: the desktop app's default.
 const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";
 
-/// Whether session sync and Remote control run in this build: `pair` and `remote-control` only say they were removed.
-const SYNC: bool = nexus_workbench::session_sync::AVAILABLE;
+/// What the removed `pair` and `remote-control` commands say.
+const REMOVED: &str =
+    "Session sync, phone control and Remote control were removed. Local sessions stay on this computer.";
 
 const USAGE: &str = "Usage: nexus-host <command>
 
@@ -75,11 +76,9 @@ fn main() {
     let result = match command {
         "serve" => runtime.block_on(serve(&args)),
         "login" => runtime.block_on(login(&args)),
-        "pair" if SYNC => runtime.block_on(pair(&args)),
-        "remote-control" if SYNC => runtime.block_on(nexus_host::remote_control::command(&args)),
         // Removed: one line, and success, so a script that still runs them goes on.
         "pair" | "remote-control" => {
-            println!("{}", nexus_workbench::session_sync::REMOVED);
+            println!("{REMOVED}");
             Ok(())
         }
         "status" => runtime.block_on(status(&args)),
@@ -221,10 +220,6 @@ async fn login(args: &[String]) -> Result<(), String> {
     let grant = nexus_client::device::wait(&client, &code, || false)
         .await
         .map_err(|e| e.to_string())?;
-    // Signing in again signs the last account out of Remote control, while its token still works.
-    if SYNC && let Some(old) = &saved {
-        nexus_host::remote_control::sign_out(&paths, old).await;
-    }
     let credentials = Credentials {
         gateway,
         token: grant.token.clone(),
@@ -232,7 +227,6 @@ async fn login(args: &[String]) -> Result<(), String> {
         label,
     };
     credentials.save(&paths.credentials())?;
-    nexus_host::remote_control::mark_signed_in(&paths, nexus_workbench::now_ms())?;
     println!(
         "Signed in to {}.",
         credentials.org.as_deref().unwrap_or("your organization")
@@ -256,63 +250,6 @@ async fn login(args: &[String]) -> Result<(), String> {
     }
     if Lock::held(&paths.lock()) {
         println!("Restart the Nexus host for it to use this sign-in.");
-    }
-    Ok(())
-}
-
-/// Pairs this machine's device key (`nexus_host::session_sync::pair`) on the Gateway it is signed in to. The approver's
-/// code is confirmed by `--approver-code`, else by a yes on a terminal. `--org-key-fingerprint` confirms the org's
-/// recovery key (`session_sync::confirm_org_key`).
-async fn pair(args: &[String]) -> Result<(), String> {
-    use nexus_host::session_sync::{self, SWITCH};
-    use std::io::{BufRead as _, IsTerminal as _, Write as _};
-    let paths = Paths::from_env(&home());
-    paths.create()?;
-    let credentials = Credentials::load(&paths.credentials())
-        .ok_or("This machine is not signed in to Nexus: run `nexus-host login` first.")?;
-    let client = Client::new(client_options(&credentials.gateway, Some(credentials.token.clone())));
-    let name = session_sync::device_name(&machine_name());
-    let poll = std::time::Duration::from_secs(3);
-    let typed = flag(args, "--approver-code");
-    let mut confirm = move |shown: &nexus_workbench::session_sync::approver::Approver| match &typed {
-        Some(typed) => session_sync::same_code(typed, &shown.code),
-        None if std::io::stdin().is_terminal() => {
-            print!("Does \"{}\" show this code? [y/N] ", shown.name);
-            let _ = std::io::stdout().flush();
-            let mut answer = String::new();
-            let _ = std::io::stdin().lock().read_line(&mut answer);
-            matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
-        }
-        None => {
-            println!("Run `nexus-host pair --approver-code <the code it shows>` to confirm it.");
-            false
-        }
-    };
-    session_sync::pair(
-        &client,
-        &paths,
-        &name,
-        poll,
-        &mut |line: &str| println!("{line}"),
-        &mut confirm,
-    )
-    .await?;
-    // The org's recovery key: pinned only by the flag, on a server with no screen to confirm on.
-    session_sync::confirm_org_key(
-        &client,
-        &paths,
-        flag(args, session_sync::ORG_KEY_FLAG).as_deref(),
-        &mut |line: &str| println!("{line}"),
-    )
-    .await?;
-    nexus_host::remote_control::after_pair(&paths).await;
-    if !session_sync::enabled() {
-        println!("Session sync starts when the host runs with {SWITCH}=1.");
-    } else if Lock::held(&paths.lock()) {
-        println!(
-            "The running host starts syncing within {} seconds.",
-            session_sync::WATCH.as_secs()
-        );
     }
     Ok(())
 }
