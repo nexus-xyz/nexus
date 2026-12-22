@@ -2650,6 +2650,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn org_limits(&self) -> nexus_workbench::org_limits::OrgLimits {
+        crate::managed::policy().org_limits()
+    }
+
     fn skill_environment(&self) -> HashMap<String, String> {
         agent_env()
     }

@@ -22,7 +22,7 @@ use super::*;
 use crate::{
     Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Store,
     acp_profile::{LocalProfile, LocalScope, Profile, ProfileId},
-    event::{Decision, ThreadStatus, TurnStatus},
+    event::{Decision, PermissionMode, ThreadStatus, TurnStatus},
     local_acp::SessionIdentity,
     store::custom::{CustomEventBody, CustomThreadStatus},
 };
@@ -63,6 +63,7 @@ struct FakeDesktop(
     Mutex<Option<OwnerGate>>,
     Mutex<Option<OwnerGate>>,
     Mutex<&'static str>,
+    Mutex<crate::org_limits::OrgLimits>,
 );
 
 struct OwnerGate {
@@ -96,6 +97,10 @@ impl FakeDesktop {
 }
 
 impl Host for FakeDesktop {
+    fn org_limits(&self) -> crate::org_limits::OrgLimits {
+        *self.4.lock().expect("fake organization limits")
+    }
+
     fn with_local_acp_owner(&self, f: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
         self.with_owner_after(&self.1, f)
     }
@@ -157,6 +162,7 @@ impl Fixture {
                 Mutex::new(None),
                 Mutex::new(None),
                 Mutex::new(SCOPE),
+                Mutex::default(),
             )),
             owner,
             id: ProfileId::generate(),
@@ -787,6 +793,46 @@ pub async fn runtime_prompt_admission_reports_saturation_without_losing_queued_t
         })
         .collect();
     assert_eq!(actual, expected);
+}
+
+/// A custom agent asks by its own settings, so under an organization's limit it neither starts nor resumes.
+#[runtime_test(flavor = "current_thread")]
+pub async fn runtime_starts_and_resumes_no_custom_agent_under_an_organization_limit() {
+    let fixture = Fixture::new();
+    fixture.approve(true);
+    let wb = fixture.workbench();
+    let limit = |mode| fixture.host.4.lock().expect("set the limit").max_mode = mode;
+
+    limit(Some(PermissionMode::Default));
+    let refused = fixture.try_fresh(&wb).await.err().expect("refuse a fresh start");
+    assert!(
+        refused.contains("Your organization limits permission modes"),
+        "{refused}"
+    );
+    let only_codex = crate::org_limits::OrgLimits::from_agents(["codex"]).0;
+    let limits = std::mem::replace(&mut *fixture.host.4.lock().expect("allow one agent"), only_codex);
+    let not_allowed = fixture.try_fresh(&wb).await.err().expect("refuse another agent");
+    assert!(not_allowed.contains("It allows: Codex."), "{not_allowed}");
+    *fixture.host.4.lock().expect("restore the limit") = limits;
+    assert!(fixture.trace().is_empty(), "no process started");
+    assert!(wb.custom_acp_history().threads().expect("read history").is_empty());
+
+    limit(None);
+    let process = fixture.fresh(&wb).await;
+    let id = process.id().to_owned();
+    process.stop().await.expect("stop the peer");
+    let launched = fixture.trace().len();
+
+    limit(Some(PermissionMode::Default));
+    let resumed = wb
+        .start_local_acp_fixture(
+            StartLocal::Resume { id: &id },
+            &mut fixture.registry(),
+            fixture.dir.path(),
+        )
+        .await;
+    assert_eq!(resumed.err().expect("refuse a resume"), refused);
+    assert_eq!(fixture.trace().len(), launched, "no process started");
 }
 
 #[runtime_test(flavor = "current_thread")]
@@ -1687,6 +1733,7 @@ macro_rules! local_acp_runtime_tests {
             runtime_reopens_partial_text_after_stop_exit_or_oversized_input,
             runtime_prompt_admission_reports_saturation_without_losing_queued_turns,
             runtime_reports_startup_exit_without_child_stderr,
+            runtime_starts_and_resumes_no_custom_agent_under_an_organization_limit,
             runtime_reopens_expired_approvals_after_signout_or_shutdown,
             runtime_rejects_approval_when_stdout_closes_before_the_peer_exits,
             runtime_stops_when_late_output_meets_a_withdrawn_owner,

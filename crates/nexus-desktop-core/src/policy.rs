@@ -7,13 +7,16 @@
 //! - **Windows Group Policy**, `HKLM\Software\Policies\Nexus` (then `HKCU\…`), the same keys as registry values
 //!   (`REG_SZ` for text, `REG_DWORD` 0/1 for switches). Every value there is forced: only administrators write it.
 //! - **The managed JSON file** every native client reads (`nexus_client::config::ManagedConfig`): `url`, `org`,
-//!   `uiUrl`, `lockUrl`.
+//!   `uiUrl`, `lockUrl`, and the limits `maxPermissionMode`
+//!   and `allowedAgents` (`nexus_workbench::org_limits`).
 //!
 //! For the Gateway, Nexus UI and the organization, a forced preference wins, then the JSON file, then a preference the
 //! person set. Switches apply whoever set them; a forced one is shown as managed and cannot be changed in the app.
 //! No secret is ever read from any of them: people sign in as themselves.
 
 use nexus_client::config::ManagedConfig;
+use nexus_workbench::event::PermissionMode;
+use nexus_workbench::org_limits::{AllowedAgents, OrgLimits};
 use serde::Serialize;
 
 /// The macOS preference domain (the Swift app's bundle identifier, kept so existing profiles keep working).
@@ -44,7 +47,17 @@ pub mod key {
     /// runs. A policy never adds a hook.
     pub const HOOKS_ENABLED: &str = "HooksEnabled";
 
-    pub const ALL: [&str; 9] = [
+    /// Text (a mode's id: `plan`, `default`, `acceptEdits`, `auto`, `bypassPermissions`): the highest permission mode a
+    /// Code session may run in. Unset, there is no limit. The managed JSON file sets it too (`maxPermissionMode`), and
+    /// the lower of the two holds.
+    pub const MAX_PERMISSION_MODE: &str = nexus_workbench::org_limits::MAX_PERMISSION_MODE;
+
+    /// Text (agent ids with commas between them: `claude`, `codex`, `nexus`, `antigravity`, `opencode`, `grok`, and `acp`
+    /// for a person's own ACP agents): the agents that may run. Unset, every agent may. The managed JSON file sets it
+    /// too (`allowedAgents`, a list), and only an agent in both may run.
+    pub const ALLOWED_AGENTS: &str = nexus_workbench::org_limits::ALLOWED_AGENTS;
+
+    pub const ALL: [&str; 11] = [
         GATEWAY_URL,
         NEXUS_UI_URL,
         ORGANIZATION,
@@ -54,6 +67,8 @@ pub mod key {
         LAUNCH_AT_LOGIN,
         SCREEN_CAPTURE_ENABLED,
         HOOKS_ENABLED,
+        MAX_PERMISSION_MODE,
+        ALLOWED_AGENTS,
     ];
 }
 
@@ -89,11 +104,16 @@ pub struct Policy {
     pub launch_at_login: Option<bool>,
     pub screen_capture_enabled: bool,
     pub hooks_enabled: bool,
+    /// The highest permission mode a Code session may run in. None: no limit.
+    pub max_permission_mode: Option<PermissionMode>,
+    /// The agents that may run. None: every agent.
+    pub allowed_agents: Option<AllowedAgents>,
     /// The keys an administrator forced (shown as "Managed by your organization").
     pub forced: Vec<String>,
     /// Where the preferences were read (domain, registry key), and the JSON file's path.
     pub sources: Vec<String>,
-    /// Forced values the app could not read, one line each. Each such switch takes its restrictive value (off).
+    /// Forced values the app could not read, one line each. Each takes its restrictive value: a switch is off, the
+    /// highest permission mode is Plan only, and no agent may run.
     pub errors: Vec<String>,
 }
 
@@ -108,6 +128,8 @@ impl Default for Policy {
             launch_at_login: None,
             screen_capture_enabled: true,
             hooks_enabled: true,
+            max_permission_mode: None,
+            allowed_agents: None,
             forced: Vec::new(),
             sources: Vec::new(),
             errors: Vec::new(),
@@ -145,6 +167,37 @@ fn forced_switch(source: &dyn Source, key: &str, errors: &mut Vec<String>) -> Op
         return Some(false);
     }
     value
+}
+
+/// `MaxPermissionMode`, when it is set. A forced value that names no mode is Plan only and is recorded in `errors`.
+fn forced_mode(source: &dyn Source, errors: &mut Vec<String>) -> Option<PermissionMode> {
+    let text = match source.value(key::MAX_PERMISSION_MODE)? {
+        Value::Text(text) => text,
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+    };
+    match OrgLimits::from_mode(&text) {
+        Ok(limits) => limits.max_mode,
+        Err(why) if source.is_forced(key::MAX_PERMISSION_MODE) => {
+            errors.push(why);
+            OrgLimits::STRICTEST.max_mode
+        }
+        Err(_) => None,
+    }
+}
+
+/// `AllowedAgents`, when it is set. A forced value that names no agent allows none.
+fn forced_agents(source: &dyn Source, errors: &mut Vec<String>) -> Option<AllowedAgents> {
+    let text = match source.value(key::ALLOWED_AGENTS)? {
+        Value::Text(text) => text,
+        Value::Bool(_) | Value::Number(_) => String::new(),
+    };
+    let (limits, error) = OrgLimits::from_agents(text.split(','));
+    if source.is_forced(key::ALLOWED_AGENTS) {
+        errors.extend(error);
+        return limits.agents;
+    }
+    limits.agents.filter(|agents| *agents != AllowedAgents::NONE)
 }
 
 fn url(text: String) -> Option<String> {
@@ -189,6 +242,8 @@ impl Policy {
         let hooks_enabled = on_unless_off(key::HOOKS_ENABLED);
         let launch_at_login =
             forced_switch(source, key::LAUNCH_AT_LOGIN, &mut errors).filter(|_| forced(key::LAUNCH_AT_LOGIN));
+        let max_permission_mode = forced_mode(source, &mut errors);
+        let allowed_agents = forced_agents(source, &mut errors);
         Policy {
             organization: managed.org.clone(),
             managed: any.then_some(managed),
@@ -198,6 +253,8 @@ impl Policy {
             launch_at_login,
             screen_capture_enabled,
             hooks_enabled,
+            max_permission_mode,
+            allowed_agents,
             forced: key::ALL
                 .iter()
                 .filter(|key| forced(key) && source.value(key).is_some())
@@ -205,6 +262,31 @@ impl Policy {
                 .collect(),
             sources,
             errors,
+        }
+    }
+
+    /// Adds the managed JSON files' limits ([`OrgLimits::from_managed_files`]): the lower one holds.
+    pub fn with_limits(mut self, (limits, errors): (OrgLimits, Vec<String>)) -> Policy {
+        for (key, set) in [
+            (key::MAX_PERMISSION_MODE, limits.max_mode.is_some()),
+            (key::ALLOWED_AGENTS, limits.agents.is_some()),
+        ] {
+            if set && !self.is_forced(key) {
+                self.forced.push(key.to_string());
+            }
+        }
+        let limits = self.org_limits().and(limits);
+        self.max_permission_mode = limits.max_mode;
+        self.allowed_agents = limits.agents;
+        self.errors.extend(errors);
+        self
+    }
+
+    /// What the policy lets agents do, for the workbench.
+    pub fn org_limits(&self) -> OrgLimits {
+        OrgLimits {
+            max_mode: self.max_permission_mode,
+            agents: self.allowed_agents,
         }
     }
 
@@ -499,6 +581,73 @@ pub mod tests {
         let own = Map::default().with(key::HOOKS_ENABLED, Value::Text("nope".into()), false);
         let policy = Policy::merge(&own, None, "");
         assert!(policy.hooks_enabled && policy.errors.is_empty());
+    }
+
+    #[test]
+    fn the_highest_mode_fails_closed_and_the_lower_source_holds() {
+        use PermissionMode::{Auto, Default as Ask, Plan};
+        let set = |value: Value, forced| Map::default().with(key::MAX_PERMISSION_MODE, value, forced);
+        let merged = |source: &Map| Policy::merge(source, None, "");
+        assert_eq!(merged(&Map::default()).max_permission_mode, None);
+        let auto = merged(&set(Value::Text(" auto ".into()), true));
+        assert_eq!(auto.max_permission_mode, Some(Auto));
+        assert!(auto.is_forced(key::MAX_PERMISSION_MODE) && auto.errors.is_empty());
+        // Forced and unreadable: the least, and said. The person's own unreadable value is no limit.
+        for value in [
+            Value::Text("Ask".into()),
+            Value::Text("".into()),
+            Value::Number(3),
+            Value::Bool(true),
+        ] {
+            let policy = merged(&set(value.clone(), true));
+            assert_eq!(policy.max_permission_mode, Some(Plan), "{value:?}");
+            assert!(policy.errors[0].starts_with(key::MAX_PERMISSION_MODE));
+            assert_eq!(merged(&set(value, false)).max_permission_mode, None);
+        }
+        let file = |mode| {
+            let limits = OrgLimits {
+                max_mode: Some(mode),
+                agents: None,
+            };
+            (limits, Vec::new())
+        };
+        assert_eq!(auto.clone().with_limits(file(Ask)).max_permission_mode, Some(Ask));
+        let from_file = Policy::default().with_limits(file(Ask));
+        assert!(from_file.is_forced(key::MAX_PERMISSION_MODE));
+        assert_eq!(
+            merged(&set(Value::Text("plan".into()), true))
+                .with_limits(file(Auto))
+                .max_permission_mode,
+            Some(Plan)
+        );
+        assert_eq!(auto.with_limits(Default::default()).max_permission_mode, Some(Auto));
+    }
+
+    #[test]
+    fn the_allowed_agents_fail_closed_and_both_sources_must_allow_one() {
+        use nexus_workbench::event::SessionAgent::{Claude, Codex, Nexus};
+        let set = |value: Value, forced| {
+            let source = Map::default().with(key::ALLOWED_AGENTS, value, forced);
+            Policy::merge(&source, None, "")
+        };
+        let ids = |policy: &Policy| policy.allowed_agents.map(|agents| agents.agents().collect::<Vec<_>>());
+        assert_eq!(ids(&Policy::default()), None);
+        let two = set(Value::Text("codex, claude".into()), true);
+        assert_eq!(ids(&two), Some(vec![Claude, Codex]));
+        assert!(two.is_forced(key::ALLOWED_AGENTS) && two.errors.is_empty());
+        let typo = set(Value::Text("claude, cursor".into()), true);
+        assert_eq!(ids(&typo), Some(vec![Claude]));
+        assert!(typo.errors[0].contains("cursor"), "{:?}", typo.errors);
+        for value in [Value::Text("cursor".into()), Value::Text("".into()), Value::Bool(true)] {
+            let policy = set(value.clone(), true);
+            assert_eq!(ids(&policy), Some(vec![]), "{value:?}");
+            assert_eq!(policy.errors.len(), 1);
+            assert_eq!(ids(&set(value, false)), None);
+        }
+        let file = OrgLimits::from_agents(["codex", "nexus"]).0;
+        assert_eq!(ids(&two.with_limits((file, vec![]))), Some(vec![Codex]));
+        let from_file = Policy::default().with_limits((file, vec![]));
+        assert_eq!(ids(&from_file), Some(vec![Codex, Nexus]));
     }
 
     #[test]

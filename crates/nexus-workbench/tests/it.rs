@@ -65,6 +65,7 @@ mod offline_acp;
 mod opencode_session;
 mod orchestra;
 mod orchestra_review;
+mod org_limits;
 mod plan_no_reading;
 mod project_place;
 #[cfg(unix)]

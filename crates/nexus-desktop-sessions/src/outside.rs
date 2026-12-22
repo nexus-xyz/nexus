@@ -418,6 +418,10 @@ impl GpuiOutside {
             access.as_ref(),
             self.local_plans.enabled(),
         );
+        // Nobody is there to pick again, so a start above the organization's limit is lowered to it, as a schedule's is.
+        let start_mode = crate::managed::policy()
+            .org_limits()
+            .lowered(choice.agent, choice.mode)?;
         // Over the service, a new worktree's branch takes the person's prefix, as New session's does.
         let prefix = self
             .api
@@ -429,7 +433,7 @@ impl GpuiOutside {
                 project_id: project.id.clone(),
                 agent: choice.agent.as_str().to_string(),
                 model: choice.model,
-                permission_mode: choice.mode.as_str().to_string(),
+                permission_mode: start_mode.as_str().to_string(),
                 effort: None,
                 via: choice.via.as_str().to_string(),
                 provider: None,

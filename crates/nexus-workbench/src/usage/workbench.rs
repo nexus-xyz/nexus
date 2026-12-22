@@ -199,7 +199,7 @@ impl Workbench {
                 agent,
                 model,
                 via,
-                subsessions: config.subsession_agents,
+                subsessions: self.subsession_agents(),
                 inventory: None,
                 stops: &stops,
             },

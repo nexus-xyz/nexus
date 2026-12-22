@@ -7,6 +7,8 @@
 //! - `Organization` with `AllowOrganizationSwitching` off: only that organization is listed, and the app moves to it
 //!   after sign-in.
 //! - `AllowLocalCache` off: the web pages' profile stays in memory, and Keep agents running stays off.
+//! - `MaxPermissionMode`: no Code session runs above it (`nexus_workbench::org_limits`).
+//! - `AllowedAgents`: no Code session runs another agent.
 //! - `LaunchAtLogin` and `GlobalShortcutEnabled`: shown as set by the organization on Settings › App.
 //!
 //! `ScreenCaptureEnabled` has nothing to act on here: this build has no screen recording.
@@ -103,6 +105,8 @@ pub fn forced_names(policy: &Policy) -> Vec<&'static str> {
         key::GLOBAL_SHORTCUT_ENABLED => Some("Global shortcut"),
         key::LAUNCH_AT_LOGIN => Some("Open at login"),
         key::SCREEN_CAPTURE_ENABLED => Some("Screen recordings"),
+        key::MAX_PERMISSION_MODE => Some("Highest permission mode"),
+        key::ALLOWED_AGENTS => Some("Allowed agents"),
         _ => None,
     };
     let mut names: Vec<&'static str> = policy.forced.iter().filter_map(|forced| name(forced)).collect();

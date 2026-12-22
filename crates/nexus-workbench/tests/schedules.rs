@@ -127,6 +127,40 @@ async fn a_due_run_starts_a_session_the_way_a_person_does_and_only_once() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Nobody is there to pick another mode when a schedule is due: the run starts within the organization's limit, and the
+/// schedule keeps the mode the person chose.
+#[tokio::test]
+async fn a_due_run_starts_within_the_organizations_limit() {
+    let s = setup("schedule-org-limit", bounded());
+    let mut wanted = input(&s.project, When::Interval { minutes: 60 });
+    wanted.permission_mode = PermissionMode::BypassPermissions;
+    let view = s
+        .workbench
+        .save_schedule(None, wanted, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    s.host.org_limits.lock().unwrap_or_else(|p| p.into_inner()).max_mode = Some(PermissionMode::Default);
+    let due = view.schedule.next_run_at.unwrap_or_else(|| panic!("no next run"));
+    s.workbench.run_schedules(due + 1_000).await;
+
+    let after = saved(&s, &view.schedule.id).schedule;
+    assert_eq!(after.permission_mode, PermissionMode::BypassPermissions);
+    let run = after.runs.first().cloned().unwrap_or_else(|| panic!("no run"));
+    assert_eq!(run.status, RunStatus::Started, "{run:?}");
+    let thread_id = run.thread_id.unwrap_or_default();
+    wait_for(&s.workbench, &thread_id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(
+        thread(&s.workbench, &thread_id).permission_mode,
+        PermissionMode::Default
+    );
+    let launches = launches_of(&s, &thread_id);
+    let mode = launches[0]
+        .args
+        .iter()
+        .skip_while(|arg| *arg != "--permission-mode")
+        .nth(1);
+    assert_eq!(mode.map(String::as_str), Some("default"));
+}
+
 #[tokio::test]
 async fn a_run_nexus_missed_runs_once_or_is_skipped_as_the_schedule_says() {
     let s = setup("schedule-missed", bounded());
