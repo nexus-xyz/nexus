@@ -40,6 +40,13 @@ pub struct CloudNotes {
 pub struct CopyMark {
     #[serde(default)]
     pub left_out: usize,
+    /// Which copy from the app this is: the host numbers them, so a mark it left about an older copy never applies
+    /// to a newer one. 0 for a copy written before copies were numbered.
+    #[serde(default)]
+    pub generation: u64,
+    /// The copy is the app's notes alone: the changes that wait on the host are not on top of it yet.
+    #[serde(default)]
+    pub app_only: bool,
 }
 
 impl Store {
@@ -74,7 +81,15 @@ impl Store {
 
     /// Make this folder the read-only copy `copy` (a cloud machine's host, `host_memory`). The notes it held go, and
     /// the store reads as on. An empty copy removes it. A personal note is never kept, whatever the app sent.
+    /// It keeps the copy's generation ([`CopyMark::generation`]).
     pub fn install_copy(&self, copy: &CloudNotes) -> io::Result<()> {
+        let generation = self.copy_mark().map_or(0, |mark| mark.generation);
+        self.install_copy_as(copy, generation, false)
+    }
+
+    /// [`Self::install_copy`], as the copy numbered `generation`. `app_only`: it is the app's notes alone
+    /// ([`CopyMark::app_only`]).
+    pub fn install_copy_as(&self, copy: &CloudNotes, generation: u64, app_only: bool) -> io::Result<()> {
         if copy.notes.is_empty() {
             return self.remove_copy();
         }
@@ -88,6 +103,8 @@ impl Store {
         // The mark goes before `enabled`: a reader that finds the store on also finds it read-only.
         let mark = CopyMark {
             left_out: copy.left_out,
+            generation,
+            app_only,
         };
         write_atomic(&self.root.join(COPY_FILE), &serde_json::to_vec(&mark)?)?;
         write_atomic(&self.root.join("enabled"), b"")

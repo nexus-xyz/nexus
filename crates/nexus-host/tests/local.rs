@@ -8,7 +8,8 @@
 //! - Stopping the service ends its agents and their children: nothing is left running.
 //! - The socket is private, a wrong token is refused, and a server's host refuses the app's sign-in.
 //! - The service says where a session's folder is, for the app's "Open in".
-//! - An idle service of another version is replaced, and a service with no app stops by itself.
+//! - An idle service of another version is replaced, and a service with no app stops by itself, once its turn, its
+//!   queued message and its waiting question are done.
 //! - Its agents get the built-in Nexus server, and their calls of the app's tools reach the app and come back.
 //! - Given the app's device key, it syncs as the app's computer; without one, it syncs nothing.
 
@@ -643,6 +644,146 @@ async fn an_idle_older_service_is_replaced_and_one_with_no_app_stops_by_itself()
     })
     .await;
     assert!(stopped.is_ok(), "the idle service kept running");
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The app, connected to its service.
+async fn connected(local: &LocalService) -> (Remote, mpsc::UnboundedReceiver<Heard>, View) {
+    let (tx, mut heard) = mpsc::unbounded_channel();
+    let app = Remote::start(Arc::new(local.clone()), Arc::new(Channel(tx)), fast());
+    let mut view = View::default();
+    until(&mut heard, &mut view, |v| v.connected() == 1).await;
+    (app, heard, view)
+}
+
+/// Starts a session with `text` and reads its log up to the first event of `kind`.
+async fn started(
+    root: &Path,
+    app: &Remote,
+    heard: &mut mpsc::UnboundedReceiver<Heard>,
+    view: &mut View,
+    text: &str,
+    kind: &str,
+) {
+    let repo = root.join("repo");
+    let _ = std::fs::create_dir_all(&repo);
+    let project = call(app, "wb_project_add", json!({ "path": repo })).await;
+    let created = call(
+        app,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": text, "images": [], "worktree": null,
+        }),
+    )
+    .await;
+    view.thread = created["id"].as_str().unwrap_or_default().to_string();
+    read_log(app, view).await;
+    until(heard, view, |v| v.kinds().contains(&kind)).await;
+}
+
+/// The session's log so far.
+async fn read_log(app: &Remote, view: &mut View) {
+    let args = json!({ "threadId": view.thread, "afterSeq": view.last() });
+    for event in call(app, "wb_thread_events", args)
+        .await
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        view.add(event);
+    }
+}
+
+/// How each turn of the session ended.
+fn ends(view: &View) -> Vec<&str> {
+    view.events
+        .values()
+        .filter(|e| e["event"]["kind"] == "turnEnd")
+        .filter_map(|e| e["event"]["status"].as_str())
+        .collect()
+}
+
+/// Waits for the service to stop by itself.
+async fn stops_alone(local: &LocalService) {
+    let stopped = tokio::time::timeout(Duration::from_secs(30), async {
+        while local.running().is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(stopped.is_ok(), "the idle service kept running");
+}
+
+/// The app quits for good, with the service's idle time much shorter than the work: a running turn and the message
+/// queued behind it both finish before the service stops by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_with_no_app_finishes_its_turn_and_the_queued_message_before_it_stops() {
+    let root = common::root("svc-queue");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_millis(1500), None);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+    started(&root, &app, &mut heard, &mut view, "slow work", "text").await;
+    call(
+        &app,
+        "wb_send",
+        json!({ "threadId": view.thread, "text": "slow again", "images": [], "queued": true }),
+    )
+    .await;
+    assert_eq!(view.turn_ends(), 0, "the turn ended before the app quit");
+    app.close();
+
+    stops_alone(&local).await;
+
+    // The next launch finds both turns done, none cut by the stop.
+    let (app, _heard, mut after) = connected(&local).await;
+    after.thread = view.thread.clone();
+    read_log(&app, &mut after).await;
+    assert_eq!(ends(&after), ["completed", "completed"], "{:?}", after.kinds());
+    app.close();
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A question that waits for the person holds the service well past its idle time, and the answer still reaches the
+/// agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_with_no_app_keeps_a_waiting_question() {
+    let root = common::root("svc-ask");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_millis(1500), None);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+    started(&root, &app, &mut heard, &mut view, "use a tool", "approval").await;
+    let pid = local.running().unwrap_or_else(|| panic!("no service runs"));
+    app.close();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(local.running(), Some(pid), "the service stopped over a question");
+
+    let (app, mut heard, mut again) = connected(&local).await;
+    again.thread = view.thread.clone();
+    read_log(&app, &mut again).await;
+    let asked = again
+        .events
+        .values()
+        .find(|e| e["event"]["kind"] == "approval")
+        .cloned()
+        .unwrap_or_default();
+    call(
+        &app,
+        "wb_approve",
+        json!({ "threadId": again.thread, "requestId": asked["event"]["requestId"], "decision": "allow",
+                "message": null, "suggestion": null, "answers": null }),
+    )
+    .await;
+    until(&mut heard, &mut again, |v| v.turn_ends() == 1).await;
+    assert_eq!(ends(&again), ["completed"]);
+
+    // Answered: nothing holds it any more.
+    app.close();
+    stops_alone(&local).await;
     drop(_stop);
     let _ = std::fs::remove_dir_all(&root);
 }
