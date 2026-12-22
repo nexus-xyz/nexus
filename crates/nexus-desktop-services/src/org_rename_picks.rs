@@ -2,13 +2,14 @@
 //!
 //! A pick puts a folder in a Gateway project (`gateway_links`); a drop takes it out (`gateway_drops`). Each has a
 //! revision (`gateway_link_revs`, `gateway_drops`) from its handle's counter (`pick_rev`). The window sends picks and
-//! drops at those revisions, and the Code store keeps the higher one per folder. The sessions move to the new handle
-//! with the store rows the old handle's picks made, at the old handle's revisions.
+//! drops at those revisions, and the Code store keeps the higher one per folder. The store's link rows are keyed by
+//! the handle and don't move with the rename's scope move: the old handle's stay under it (#2381).
 //!
 //! The merge, under the groups file's lock:
-//! - a folder the new handle has no pick or drop for takes the old handle's, at its revision, which matches its row;
+//! - a folder the new handle has no pick or drop for takes the old handle's, at its revision; the new handle has no
+//!   row for it, so the window's send writes one;
 //! - the new handle's own picks and drops win, and take new revisions above both counters, so the window sends them
-//!   again and they replace the rows the old handle's picks made;
+//!   again and they replace the new handle's older rows;
 //! - the picks leave the old handle, so a later sign-in has nothing to merge again.
 
 use serde_json::{Map, Value};

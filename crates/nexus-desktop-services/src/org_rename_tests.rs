@@ -148,7 +148,7 @@ fn the_new_handles_own_sections_stay_but_a_first_reads_empty_ones_give_way() {
 
 /// #2099 step 4: when both handles have groups, the old handle's folder picks join the new handle's. A folder the new
 /// handle has a pick for keeps it, at a revision above every old one, so the window sends it again and it replaces the
-/// store's row from the old pick. A later sign-in merges nothing again.
+/// new handle's older row. A later sign-in merges nothing again.
 #[test]
 fn the_old_handles_folder_picks_join_the_new_handles_groups() {
     let (_temp, dirs) = dirs();
