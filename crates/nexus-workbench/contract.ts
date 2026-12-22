@@ -1775,6 +1775,21 @@ export interface Commands {
    */
   wb_send: { args: { threadId: string; text: string; images: WbImage[]; files?: SentFile[]; queued?: boolean }; result: null };
   /**
+   * What happened to the input Gateway sent with this message id, in a session Gateway owns. `unknown`: the core never
+   * logged it. With `cancelIfUnknown`, an unknown id is recorded as cancelled, so a later delivery of it is refused.
+   * A session Gateway does not own refuses the call.
+   */
+  wb_message_status: {
+    args: { threadId: string; messageId: string; cancelIfUnknown?: boolean };
+    result: {
+      state: "unknown" | "queued" | "accepted" | "ended" | "cancelled";
+      turnId?: string;
+      status?: string;
+      reason?: string;
+      cut?: boolean;
+    };
+  };
+  /**
    * One piece (about 4 MB, `CHUNK_BYTES`) of a file attached in pieces. Pieces go in order, the first at `offset` 0. They are kept
    * in a temporary file; when all `size` bytes are there (and match `sha256`, the whole file's hash in hex, when given) the
    * file is complete and a message names it as `{ name, upload: uploadId }`. A wrong or out-of-order piece deletes the
