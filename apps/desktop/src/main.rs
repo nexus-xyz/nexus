@@ -246,6 +246,10 @@ fn main() {
     // Before anything prints: a print to a stderr whose reader is gone panics the app (`services/stdio.rs`).
     #[cfg(unix)]
     stdio::guard();
+    // The app's own process keeps its log lines in a file too: a GUI build's stderr goes nowhere (`services/logging.rs`).
+    if let Some(dir) = services::paths::own_data_dir() {
+        logging::to_file(&dir.join("logs"));
+    }
     // First in the app's own process: the version the core reports, and a panic anywhere after is kept for the next
     // start's crash prompt (`crash.rs`).
     crash::install();
