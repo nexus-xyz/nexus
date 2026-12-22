@@ -1,7 +1,7 @@
 //! The sidebar team and online privacy preference use fresh, visible-window presence calls. The section is Nexus UI's
 //! `SidebarTeam` (`team-presence.tsx` and `.css`): its rows, its fade as it opens and shuts, the info icon whose
 //! popover says what teammates see, "Manage" to the preference's own row, and the team's sessions while
-//! `multiplayerSessions` is on.
+//! `multiplayerSessions` is on and this build can open them.
 use super::code_dock::menu_box;
 use super::folder_motion::Transition;
 use super::overlay::{Overlay, OverlaySlot};
@@ -427,7 +427,7 @@ impl Workspace {
                         }
                         let team = &mut this.org_scope.team_presence;
                         match org {
-                            Some(Ok(value)) => team.sessions = super::team_following::sessions_on(&value),
+                            Some(Ok(value)) => team.sessions = super::team_following::sessions_shown(&value),
                             // A member who cannot read the settings, or a Gateway without them: no team sessions.
                             Some(Err(error)) if unsupported(&error) => team.sessions = false,
                             _ => {}
