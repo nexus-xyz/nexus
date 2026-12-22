@@ -213,16 +213,22 @@ impl CodeSession {
         self.chat.read(cx).state(cx) == State::Loading
     }
 
-    /// The messages that wait for the turn that runs: the ones the log holds, whichever app sent them, then this
-    /// page's own that are not in it yet. Only this page's own can be changed: the log does not name the others' turns.
+    /// The messages that wait for the turn that runs: the server's list. A server that gives none leaves the ones the
+    /// log holds, whichever app sent them, then this page's own that are not in it yet. Only this page's own can be
+    /// changed then: the log does not name the others' turns.
     pub fn waiting(&self, cx: &App) -> Vec<Waiting> {
         let chat = self.chat.read(cx);
+        if chat.is_waiting_listed() {
+            return chat.waiting();
+        }
         let logged = self.log.queued.iter().map(|(seq, text)| {
             let key = chat.key_of(*seq);
             Waiting {
                 taken: key.is_some(),
                 key: key.unwrap_or_default().to_owned(),
                 text: text.clone().into(),
+                held: false,
+                error: None,
             }
         });
         logged.chain(chat.waiting()).collect()

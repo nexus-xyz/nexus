@@ -199,6 +199,26 @@ fn an_enter_meant_for_the_composer_allows_nothing(cx: &mut TestAppContext) {
     assert_eq!(waiting(&app, cx), ["and add a test"]);
 }
 
+/// The log has a message from the moment it waits, and so has the server's list, which also names its turn.
+#[gpui_kit::test]
+fn another_apps_waiting_message_shows_once_and_can_be_taken_back(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(cx);
+    server.emit_in("cs_c", json!({"kind": "user", "text": "Then the docs"}), cx);
+    let args = json!({"session": "cs_c", "text": "Then the docs", "idempotencyKey": "k_other"});
+    server
+        .fake
+        .send(json!({"id": 9001, "call": "sendSessionMessage", "args": args}));
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), ["Then the docs"]);
+    app.update(cx, |app, cx| {
+        let key = app.open().waiting[0].key.clone();
+        app.chat()
+            .update(cx, |chat, cx| chat.change_waiting(&key, QueueChange::Cancel, cx));
+    });
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), Vec::<String>::new());
+}
+
 #[gpui_kit::test]
 fn escape_stops_the_turn_but_not_while_a_permission_waits(cx: &mut TestAppContext) {
     let (app, mut server, cx) = open(cx);

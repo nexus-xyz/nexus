@@ -180,7 +180,12 @@ impl Outbox {
         let queued = queue.find(|message| message.turn == key);
         queued
             .map(|message| message.turn.clone())
-            .or_else(|| self.sent.iter().find(|sent| sent.key == key)?.turn.clone())
+            .or_else(|| self.get(key)?.turn.clone())
+    }
+
+    /// Whether the server says what waits. If not, a Code session's log does.
+    pub fn is_listed(&self) -> bool {
+        self.queue.is_some()
     }
 
     /// The messages that wait, in order: the server's, then the ones it has not listed yet.
@@ -248,11 +253,12 @@ mod tests {
         outbox.push("k1".into(), "Then the docs".into(), true);
         let mut events = vec![event(1, json!({"kind": "user", "text": "Then the docs"}))];
         outbox.settle(&events);
-        assert_eq!(outbox.waiting().count(), 0, "the log shows it now");
+        assert_eq!(outbox.waiting().len(), 0, "the log shows it now");
         assert_eq!(outbox.logged(1).map(|sent| sent.key.as_str()), Some("k1"));
         outbox.accepted("k1", "tu_2".into(), true);
         let turn = outbox.get("k1").and_then(|sent| sent.turn.as_deref());
         assert_eq!(turn, Some("tu_2"), "its answer came after its event");
+        assert_eq!(outbox.turn("k1").as_deref(), Some("tu_2"), "so it can change");
         events.push(event(2, json!({"kind": "turnStart", "turnId": "tu_2"})));
         outbox.settle(&events);
         assert!(outbox.logged(1).is_none(), "its turn started");

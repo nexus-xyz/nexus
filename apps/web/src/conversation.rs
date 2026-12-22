@@ -362,6 +362,11 @@ impl Conversation {
         self.outbox.waiting()
     }
 
+    /// Whether [`waiting`](Self::waiting) is the server's own list, with every app's messages.
+    pub fn is_waiting_listed(&self) -> bool {
+        self.outbox.is_listed()
+    }
+
     /// Sends a message that waits now, or takes it back.
     pub fn change_waiting(&mut self, key: &str, what: QueueChange, cx: &mut Context<Self>) {
         let Source::Live { client, feed, .. } = &self.source else {
