@@ -244,6 +244,7 @@ mod tests {
             turn: turn.into(),
             text: text.into(),
             held: false,
+            error: None,
         }
     }
 
