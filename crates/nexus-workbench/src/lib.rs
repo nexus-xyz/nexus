@@ -6743,7 +6743,7 @@ impl Workbench {
         let protocol = if !resumed && record.automatic_title {
             title::wrap(protocol, &short_id())
         } else {
-            protocol
+            title::hide(protocol)
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
