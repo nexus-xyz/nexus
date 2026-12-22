@@ -4,6 +4,7 @@
 //! - A schedule that is on keeps it up, and its run starts, works and ends.
 //! - A client that says nothing of a sign-in, as the CLI does, starts a session on the saved sign-in, with the MCP
 //!   servers from Settings, and answers its question.
+//! - The service and an older app take turns, and what the app saved stays as it was.
 //!
 //! Its agents are the stand-in `claude`, and Gateway a stand-in on a loopback port. No network.
 
@@ -31,23 +32,31 @@ const SAVED_TOKEN: &str = "nxc_saved_by_the_app";
 const FLAGS: &str = "NEXUS_TEST_SERVICE_FLAGS";
 const GATEWAY: &str = "NEXUS_TEST_SAVED_GATEWAY";
 
+/// The folder with what the app saved: its credential store as a file, and its settings.
+const SAVED_IN: &str = "NEXUS_TEST_SAVED_IN";
+
 /// What the desktop binary reads from the app's settings and credential store.
-struct SavedByApp(String);
+struct SavedByApp {
+    gateway: String,
+    folder: PathBuf,
+}
 
 impl Source for SavedByApp {
     fn saved(&self) -> Option<Saved> {
+        let vault = nexus_desktop_core::secrets::Vault::File(self.folder.join("vault.json"));
         Some(Saved {
-            gateway: self.0.clone(),
-            token: SAVED_TOKEN.to_string().into(),
+            gateway: self.gateway.clone(),
+            token: vault.get_own(&self.gateway)?.into(),
         })
     }
 
     fn sign_in(&self, saved: &Saved, org: &Org) -> Option<SignInBody> {
+        let settings = nexus_desktop_core::settings::load(&self.folder.join("settings.json"));
         serde_json::from_value(json!({
             "gateway": saved.gateway,
             "token": saved.token.as_str(),
             "scope": org.scope(&saved.gateway),
-            "mcp": { "servers": [{ "name": "tracker", "url": "https://tracker.test/mcp" }] },
+            "mcp": { "servers": settings.mcp_servers },
         }))
         .ok()
     }
@@ -56,22 +65,34 @@ impl Source for SavedByApp {
 /// Not a test of its own: [`service`] starts this binary with it, as the service's process.
 #[test]
 fn the_service_process() {
-    let (Ok(flags), Ok(gateway)) = (std::env::var(FLAGS), std::env::var(GATEWAY)) else {
+    let read = |name| std::env::var(name).ok();
+    let (Some(flags), Some(gateway), Some(folder)) = (read(FLAGS), read(GATEWAY), read(SAVED_IN)) else {
         return;
     };
-    nexus_host::local::set_own_account(Arc::new(SavedByApp(gateway)));
+    nexus_host::local::set_own_account(Arc::new(SavedByApp {
+        gateway,
+        folder: folder.into(),
+    }));
     nexus_host::lifetime::set_keep_running(Arc::new(|| true));
     let flags: Vec<String> = flags.split_whitespace().map(String::from).collect();
     std::process::exit(nexus_host::local::main(&flags));
 }
 
 fn service(root: &Path, gateway: &str, idle_exit: Duration) -> LocalService {
-    for folder in ["home", "memory", "repo"] {
+    for folder in ["home", "memory", "repo", "saved"] {
         std::fs::create_dir_all(root.join(folder)).expect("fixture folder");
+    }
+    // A newer app wrote the settings: the service does not know one of them.
+    let vault = json!({ gateway: SAVED_TOKEN, "https://other.test": "nxc_another" });
+    let settings =
+        json!({ "mcpServers": [{ "name": "tracker", "url": "https://tracker.test/mcp" }], "aNewerSetting": 1 });
+    for (file, saved) in [("vault.json", vault), ("settings.json", settings)] {
+        std::fs::write(root.join("saved").join(file), saved.to_string()).expect("what the app saved");
     }
     let this = std::env::current_exe().expect("test binary");
     let env = [
         (GATEWAY, gateway.to_string()),
+        (SAVED_IN, root.join("saved").display().to_string()),
         ("HOME", root.join("home").display().to_string()),
         // No login shell to ask for `PATH`.
         ("SHELL", String::new()),
@@ -210,9 +231,13 @@ async fn eventually<T>(what: &str, within: Duration, mut look: impl AsyncFnMut()
 
 /// A client as the CLI is: this person's token, and no word of a sign-in.
 async fn plain_client(local: &LocalService) -> Connection {
+    connect(local, None).await
+}
+
+async fn connect(local: &LocalService, sign_in: Option<&Value>) -> Connection {
     let token = std::fs::read_to_string(local.data.join("token")).expect("the service's token");
     let stream = tokio::net::UnixStream::connect(&local.socket).await.expect("socket");
-    let opened = client::open(Box::new(stream), token.trim(), None).await;
+    let opened = client::open(Box::new(stream), token.trim(), sign_in).await;
     opened.unwrap_or_else(|error| panic!("{error:?}")).0
 }
 
@@ -341,4 +366,82 @@ async fn a_plain_client_works_with_the_desktop_closed() {
     .await;
     assert_eq!(end["event"]["status"], "completed");
     cli.close();
+}
+
+/// Every file under `folder` that holds `text`.
+fn files_with(folder: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_with(&path, text));
+        } else if path.is_file()
+            && std::fs::read(&path).is_ok_and(|bytes| bytes.windows(text.len()).any(|part| part == text.as_bytes()))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The service signs itself in, an older app takes over with its own hello, and the service signs itself in again.
+/// What the app saved is the same bytes after each, and no credential is in the service's own folder, its log too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_app_and_the_service_take_turns_and_the_saved_sign_in_stays() {
+    const OLDER_APPS_TOKEN: &str = "nxc_handed_over_by_an_older_app";
+    let root = common::root("closed-turns");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_secs(600));
+    let _ends = Ends(local.clone(), root.clone());
+    let saved =
+        || ["vault.json", "settings.json"].map(|file| std::fs::read(root.join("saved").join(file)).expect("saved"));
+    let before = saved();
+    let start = async |client: &Connection| {
+        let path = json!({ "path": root.join("repo") });
+        let project = client.call("wb_project_add", path).await.expect("project");
+        let session = json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "hello", "images": [], "worktree": null,
+        });
+        eventually("a session", Duration::from_secs(20), async || {
+            client.call("wb_thread_create", session.clone()).await.ok()
+        })
+        .await;
+    };
+    let last_open = async |count: usize| {
+        eventually("the session's sign-in", Duration::from_secs(20), async || {
+            let opens = gateway.session_opens();
+            (opens.len() == count).then(|| opens.last().cloned()).flatten()
+        })
+        .await
+    };
+
+    local.start().await.expect("the service starts");
+    let cli = plain_client(&local).await;
+    start(&cli).await;
+    assert_eq!(last_open(1).await, format!("Bearer {SAVED_TOKEN}"));
+    cli.close();
+    assert_eq!(saved(), before);
+
+    // An older app's hello has these three fields alone.
+    let sign_in = json!({
+        "gateway": gateway.url, "token": OLDER_APPS_TOKEN, "scope": format!("{}|acme", gateway.url),
+    });
+    let app = connect(&local, Some(&sign_in)).await;
+    start(&app).await;
+    assert_eq!(last_open(2).await, format!("Bearer {OLDER_APPS_TOKEN}"));
+    app.close();
+    assert_eq!(local.stop().await, Ok(true));
+    assert_eq!(saved(), before);
+
+    local.start().await.expect("the service starts again");
+    let cli = plain_client(&local).await;
+    start(&cli).await;
+    assert_eq!(last_open(3).await, format!("Bearer {SAVED_TOKEN}"));
+    cli.close();
+    assert_eq!(local.stop().await, Ok(true));
+    assert_eq!(saved(), before);
+    for token in [SAVED_TOKEN, OLDER_APPS_TOKEN] {
+        assert_eq!(files_with(&local.data, token), Vec::<PathBuf>::new());
+    }
 }
