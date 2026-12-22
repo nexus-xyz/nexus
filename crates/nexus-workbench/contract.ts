@@ -1489,6 +1489,11 @@ export interface Commands {
   wb_project_setup_set: { args: { projectId: string; script: string | null }; result: string | null };
   /** Keeps how a Gateway project's folder setup last ran on this computer: once after its repos are cloned, and on Run again. */
   wb_folder_setup_run_set: { args: { folder: string; run: FolderRun }; result: null };
+  /**
+   * Runs a Gateway project's folder setup on this machine and keeps its run: the saved script of the project open on
+   * the folder, else the Nexus default. Null: nothing runs. Offered when the core's features have "folder-setup-run".
+   */
+  wb_folder_setup_run: { args: { folder: string }; result: FolderRun | null };
   /** The project's commands, in the person's order. Empty: none. */
   wb_project_scripts: { args: { projectId: string }; result: ProjectScript[] };
   /**
