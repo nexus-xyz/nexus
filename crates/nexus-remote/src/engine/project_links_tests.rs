@@ -33,7 +33,9 @@ async fn a_links_write_whose_authority_ends_while_it_waits_writes_nothing() {
     let counted = asked.clone();
     // Valid when the engine first asks; ended by the time the worker asks.
     let left = Arc::new(move || counted.fetch_add(1, Ordering::SeqCst) == 0);
-    let written = engine.project_links_set("https://gw.test".into(), link(), left).await;
+    let written = engine
+        .project_links_set("https://gw.test".into(), link(), Vec::new(), left)
+        .await;
     assert!(written.is_err(), "the write ran under the account the window left");
     assert_eq!(
         asked.load(Ordering::SeqCst),
@@ -42,7 +44,7 @@ async fn a_links_write_whose_authority_ends_while_it_waits_writes_nothing() {
     );
 
     let written = engine
-        .project_links_set("https://gw.test".into(), link(), Arc::new(|| true))
+        .project_links_set("https://gw.test".into(), link(), Vec::new(), Arc::new(|| true))
         .await;
     assert_eq!(written, Ok(()), "a write whose authority holds goes through");
 }
