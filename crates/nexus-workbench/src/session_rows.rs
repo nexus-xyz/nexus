@@ -83,6 +83,18 @@ fn row(record: ThreadRecord, open_prompts: usize, queued: usize, place: &Place) 
         archived: summary.archived,
         created_at: wire_time(summary.created_at),
         updated_at: wire_time(summary.updated_at),
+        // note: this host does not say these yet. An app then offers none of them, or uses the older fields.
+        acted_at: None,
+        attention_at: None,
+        listing: None,
+        effort: None,
+        mode: None,
+        fast: None,
+        name: None,
+        limited: None,
+        background: None,
+        wake: None,
+        handoff_from: None,
     }
 }
 

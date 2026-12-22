@@ -107,6 +107,38 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("asking a computer to turn Remote control on", () => {
+  const off = (detail: ConstructorParameters<typeof LinkError>[3]) => () => new LinkError("closed", undefined, undefined, detail);
+
+  it("sends the ask in auth on one relay link, and reads the computer's answer from its bye", async () => {
+    const asked = harness({ succeed: off({ bye: "remote_control_off", code: 4003, asked: true }) });
+    await expect(asked.manager.askTurnOn("c1")).resolves.toBe("asked");
+    expect(asked.open).toHaveBeenCalledTimes(1);
+    expect(asked.open.mock.calls[0]![0]).toMatchObject({ ask: "remote_control", offerResume: false });
+    expect(asked.sockets).toEqual(["relay:c1"]);
+    // A computer that took the ask and shows nothing, and an older computer that only closes.
+    await expect(harness({ succeed: off({ bye: "remote_control_off", code: 4003 }) }).manager.askTurnOn("c1")).resolves.toBe("off");
+    await expect(harness({ succeed: off({ code: 4003 }) }).manager.askTurnOn("c1")).resolves.toBe("off");
+    await expect(harness({ succeed: off({ bye: "policy", code: 4004 }) }).manager.askTurnOn("c1")).resolves.toBe("policy");
+    await expect(harness({ succeed: () => new LinkError("dead") }).manager.askTurnOn("c1")).resolves.toBe("unreachable");
+    // Remote control is on already: the link opened, and closes at once.
+    const on = harness();
+    await expect(on.manager.askTurnOn("c1")).resolves.toBe("on");
+    expect(on.transports[0]!.closed).toBe(true);
+  });
+
+  it("opens a link that ended for Remote control off again once the computer turned it on", async () => {
+    let controlOff = true;
+    const h = harness({ succeed: () => (controlOff ? new LinkError("closed", undefined, undefined, { bye: "remote_control_off", code: 4003 }) : true) });
+    const release = h.manager.acquire("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toMatchObject({ kind: "error", reason: "remote_control_off" }));
+    controlOff = false;
+    h.manager.reconnect("c1");
+    await vi.waitFor(() => expect(h.manager.state("c1")).toEqual({ kind: "relay" }));
+    release();
+  });
+});
+
 describe("ComputerLinks", () => {
   it("opens through the relay, then moves to a direct address the hello names, resuming the session there", async () => {
     // iOS (the `ws` path, the default): `hello.direct`'s ws:// addresses; `directTls` is not for it.

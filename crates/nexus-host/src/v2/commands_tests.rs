@@ -192,3 +192,16 @@ fn an_interrupt_does_not_wait_behind_a_pull() {
     assert!(write.comes().now_or_never().is_none(), "one folder has one order");
     drop(pull);
 }
+
+#[test]
+fn a_setting_that_no_row_shows_is_refused() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let fast = command(&mut host, "configureSession", json!({"session": "a", "fast": true})).await;
+        assert_eq!(fast["error"]["code"], "invalid_request", "{fast}");
+        assert_eq!(fast["error"]["param"], "fast");
+        let later = json!({"session": "a", "continueAtReset": true});
+        let later = command(&mut host, "updateSession", later).await;
+        assert_eq!(later["error"]["param"], "continueAtReset", "{later}");
+    });
+}

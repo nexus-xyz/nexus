@@ -36,9 +36,19 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-shared-repository", GUEST),
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
+    ("acted-at", NOT_SAID),
+    ("attention-at", NOT_SAID),
+    ("listing", NOT_SAID),
+    ("agent-settings", NOT_SAID),
+    ("rest-facts", NOT_SAID),
+    ("continue-after-limit", NOT_SAID),
+    ("fast-mode", NOT_SAID),
+    ("session-name", NOT_SAID),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
+
+const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
 
 /// The folders of scenarios for operations this host does not offer.
 const NOT_OFFERED: &[&str] = &["computer", "start", "terminals", "tools"];
