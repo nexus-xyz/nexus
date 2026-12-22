@@ -32,6 +32,8 @@ async fn check_within(program: &Path, cwd: &Path, mut env: HashMap<String, Strin
             .iter()
             .any(|&key| name == key || cfg!(windows) && name.eq_ignore_ascii_case(key))
     });
+    // The probe stops the whole process group, which would also kill the launcher's background update.
+    env.insert("MUSE_NO_AUTO_UPDATE".into(), "1".into());
     let spawn = Spawn {
         program: program.into(),
         args: vec!["serve".into()],

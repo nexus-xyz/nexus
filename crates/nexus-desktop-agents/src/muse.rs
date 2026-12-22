@@ -102,10 +102,13 @@ impl AgentUi for Muse {
 
     fn signs_in_itself(&self, api_key: bool, _name: &str, _plan: &str) -> Option<(String, String)> {
         if api_key {
+            let sign_in = &Agent::Muse.entry().sign_in;
             return Some((
                 "Muse Code has a saved API key".into(),
-                "Muse Code bills runs to the saved key. A subscription pays only for runs that use your browser sign-in."
-                    .into(),
+                format!(
+                    "Muse Code bills runs to the saved key. Run `{}`, then `{}` to use your subscription.",
+                    sign_in.logout, sign_in.login
+                ),
             ));
         }
         Some((

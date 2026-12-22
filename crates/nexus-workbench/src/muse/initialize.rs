@@ -25,11 +25,8 @@ pub async fn initialize<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     check_version(&info["serverInfo"]["version"])?;
     let schema = &info["schema"];
     check_schema("schema version", SCHEMA_VERSION, schema.get("version"))?;
-    if let Some(epoch) = schema.get("compatibilityEpoch") {
+    if let Some(epoch) = schema.get("compatibilityEpoch").filter(|epoch| !epoch.is_null()) {
         check_schema("compatibility epoch", COMPATIBILITY_EPOCH, Some(epoch))?;
-    }
-    if info["experimentalApi"].as_bool() != Some(true) {
-        return Err("Muse Code did not confirm experimentalApi in its initialize response.".into());
     }
     connection
         .notify("initialized", None)

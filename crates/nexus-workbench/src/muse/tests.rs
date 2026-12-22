@@ -22,7 +22,7 @@ impl Fake {
         crate::process::write_fake_script(
             &program,
             &format!(
-                "#!/bin/sh\n[ \"$#:$1\" = 1:serve ] || exit 2\n[ -z \"${{META_API_KEY+x}}\" ] || exit 3\n[ \"$MUSE_TEST_SETTING\" = kept ] || exit 4\n{script}"
+                "#!/bin/sh\n[ \"$#:$1\" = 1:serve ] || exit 2\n[ -z \"${{META_API_KEY+x}}\" ] || exit 3\n[ \"$MUSE_TEST_SETTING\" = kept ] || exit 4\n[ \"$MUSE_NO_AUTO_UPDATE\" = 1 ] || exit 9\n{script}"
             ),
         );
         Self { dir, program }
@@ -64,10 +64,13 @@ fn initialization() -> Value {
     })
 }
 
-fn script(init: Value, account: Value, usage: Option<Value>) -> String {
+fn script(init: Value, account: Value, usage: Option<Result<Value, i64>>) -> String {
     let init = json!({"jsonrpc": "2.0", "id": 1, "result": init});
     let rest = if let Some(usage) = usage {
-        let usage = json!({"jsonrpc": "2.0", "id": 3, "result": usage});
+        let usage = match usage {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": 3, "result": result}),
+            Err(code) => json!({"jsonrpc": "2.0", "id": 3, "error": {"code": code, "message": "Usage unavailable"}}),
+        };
         format!("expect usage/refresh\nprintf '%s\\n' '{usage}'")
     } else {
         "".into()
@@ -109,7 +112,7 @@ async fn checks_the_credential_and_subscription_on_one_connection() {
         (
             "accountLogin",
             true,
-            Some(active),
+            Some(Ok(active.clone())),
             Account::Subscription {
                 tier_name: "Muse Code Everyday Usage".into(),
             },
@@ -117,12 +120,13 @@ async fn checks_the_credential_and_subscription_on_one_connection() {
         (
             "accountLogin",
             true,
-            Some(json!({"subscriptionActive": false})),
+            Some(Ok(json!({"subscriptionActive": false}))),
             Account::NoActivePlan,
         ),
         ("apiKey", true, None, Account::ApiKey(ApiKey::Saved)),
         ("envKey", true, None, Account::ApiKey(ApiKey::Environment)),
         ("loggedOut", false, None, Account::CloudProvider),
+        ("accountLogin", false, Some(Ok(active)), Account::CloudProvider),
         ("loggedOut", true, None, Account::SignedOut),
     ] {
         let fake = Fake::new(&script(initialization(), answer(state, required), usage));
@@ -141,10 +145,22 @@ async fn accepts_additive_updates_and_an_absent_epoch() {
         .as_object_mut()
         .expect("schema object")
         .remove("compatibilityEpoch");
-    for info in [newer, no_epoch] {
+    let mut null_epoch = initialization();
+    null_epoch["schema"]["compatibilityEpoch"] = Value::Null;
+    for info in [newer, no_epoch, null_epoch] {
         let fake = Fake::new(&script(info, answer("loggedOut", true), None));
         assert_eq!(fake.check().await, Account::SignedOut);
     }
+}
+
+#[tokio::test]
+async fn checks_the_account_without_an_experimental_api_echo() {
+    let mut info = initialization();
+    info.as_object_mut()
+        .expect("initialize result")
+        .remove("experimentalApi");
+    let fake = Fake::new(&script(info, answer("loggedOut", true), None));
+    assert_eq!(fake.check().await, Account::SignedOut);
 }
 
 #[tokio::test]
@@ -191,11 +207,16 @@ async fn a_missing_or_unknown_account_answer_is_inconclusive() {
             None,
             "does not support the account/read method",
         ),
-        (answer("accountLogin", true), Some(json!({})), "subscriptionActive"),
+        (answer("accountLogin", true), Some(Ok(json!({}))), "subscriptionActive"),
         (
             answer("accountLogin", true),
-            Some(json!({"subscriptionActive": true})),
+            Some(Ok(json!({"subscriptionActive": true}))),
             "tierName",
+        ),
+        (
+            answer("accountLogin", true),
+            Some(Err(-32080)),
+            "-32080 for usage/refresh",
         ),
     ] {
         let fake = Fake::new(&script(initialization(), account, usage));
@@ -251,7 +272,7 @@ async fn success_reaps_the_leader_and_ends_its_children() {
 #[tokio::test]
 async fn deadline_and_drop_end_the_process_tree() {
     let fake = Fake::new(&format!("{TRACK_PROCESSES}\nwait"));
-    let deadline = Duration::from_millis(750);
+    let deadline = Duration::from_secs(3);
     let answer = check_within(&fake.program, fake.dir.path(), Fake::env(), deadline).await;
     not_checked(answer, "timed out");
     assert_stopped(&fake).await;

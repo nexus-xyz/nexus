@@ -39,7 +39,7 @@ impl LocalAgentT for Muse {
     }
 
     fn read_status(&self, stdout: &str, stderr: &str) -> (Login, Option<String>) {
-        // The CLI reports its Meta login. It does not distinguish a keyless cloud endpoint here.
+        // A subscription needs a Meta login. Only the MSP check can identify a keyless cloud endpoint.
         if stdout.trim().is_empty() && stderr.trim() == "muse usage: not logged in: run `muse login` first" {
             return (Login::SignedOut, None);
         }
@@ -51,6 +51,7 @@ impl LocalAgentT for Muse {
         }
         match (reply.get("allowance"), reply.get("reason")) {
             (Some(Value::Null), Some(reason)) if reason == "api_key" => (Login::ApiKey, None),
+            // Muse can report no allowance before first use. MSP checks whether the login has an active plan.
             (Some(Value::Null), Some(reason)) if reason.is_null() || reason == "no_allowance" => (Login::Plan, None),
             (Some(allowance), Some(Value::Null)) if allowance.is_object() => {
                 let tier = allowance["tier"]
@@ -67,9 +68,12 @@ impl LocalAgentT for Muse {
     }
 
     fn launch(&self, mut options: LaunchOptions) -> (Vec<String>, HashMap<String, String>) {
-        for name in Agent::Muse.entry().billing.plan_overrides {
-            options.env.remove(*name);
-        }
+        let overrides = Agent::Muse.entry().billing.plan_overrides;
+        options.env.retain(|name, _| {
+            !overrides
+                .iter()
+                .any(|&key| name == key || cfg!(windows) && name.eq_ignore_ascii_case(key))
+        });
         (options.args, options.env)
     }
 
@@ -191,13 +195,16 @@ mod tests {
             &bin,
             r#"#!/bin/sh
 case "$*" in
-  --version) printf 'Muse Code %s\n' "$VERSION" ;;
+  --version) printf '%s\n' "$VERSION" ;;
   'usage --json') printf '%s\n' '{"schemaVersion":1,"allowance":null,"reason":"api_key","hint":null}' ;;
   *) exit 2 ;;
 esac
 "#,
         );
-        for (version, expected) in [("1.5.0", None), ("1.5.1", Some((Login::ApiKey, None, None)))] {
+        for (version, expected) in [
+            ("Muse Code 1.5.0", None),
+            ("Muse Code 1.5.1 (1.5.1-R11278.1)", Some((Login::ApiKey, None, None))),
+        ] {
             let env = HashMap::from([("VERSION".into(), version.into())]);
             assert_eq!(crate::login_with(Agent::Muse, &bin, &env, dir.path()), expected);
         }
