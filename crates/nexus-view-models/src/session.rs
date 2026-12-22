@@ -4,6 +4,7 @@
 //! [`SessionView`] follows a session store. Call [`SessionView::update`] after each change, draw, then draw again at
 //! [`Streaming::wake_at`]. Every [`Input`] comes from the store, so an app with its own store can use the same rules.
 
+use nexus_protocol::rows::SessionRow;
 use nexus_protocol::session::{EventBody, StoredEvent};
 use nexus_protocol::turns::TurnState;
 use nexus_protocol::wire::Seq;
@@ -237,6 +238,39 @@ impl<'a> Status<'a> {
             Status::Ended(why) => Some(why),
             Status::Failed(why) => why,
             Status::NeedsYou | Status::Working | Status::Stopped | Status::Idle => None,
+        }
+    }
+}
+
+/// The agent's settings in force, for the pickers of the composer. `configureSession` changes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings<'a> {
+    pub model: Setting<'a>,
+    pub effort: Setting<'a>,
+    pub mode: Setting<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting<'a> {
+    Is(&'a str),
+    /// The agent's own default, or the model's.
+    Default,
+    /// An older server does not say. Show no choice as the current one.
+    Unknown,
+}
+
+impl<'a> Settings<'a> {
+    pub fn of(row: &'a SessionRow) -> Settings<'a> {
+        // A server that says the mode also says the effort, so none is the model's default.
+        let no_effort = if row.mode.is_some() {
+            Setting::Default
+        } else {
+            Setting::Unknown
+        };
+        Settings {
+            model: row.model.as_deref().map_or(Setting::Default, Setting::Is),
+            effort: row.effort.as_deref().map_or(no_effort, Setting::Is),
+            mode: row.mode.as_deref().map_or(Setting::Unknown, Setting::Is),
         }
     }
 }

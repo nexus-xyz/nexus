@@ -1,0 +1,8 @@
+{
+  "cases": [
+    {"name": "each value the row says", "row": {"model": "opus", "effort": "high", "mode": "plan"}, "expect": {"model": "opus", "effort": "high", "mode": "plan"}},
+    {"name": "a mode and no effort is the model's default", "row": {"model": null, "mode": "default"}, "expect": {"model": null, "effort": null, "mode": "default"}},
+    {"name": "an older server says neither", "row": {"model": "opus"}, "expect": {"model": "opus"}},
+    {"name": "a value this build does not know still shows", "row": {"model": "opus", "effort": "cosmic", "mode": "hologram"}, "expect": {"model": "opus", "effort": "cosmic", "mode": "hologram"}}
+  ]
+}

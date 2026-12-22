@@ -3,9 +3,10 @@
 import { describe, expect, test } from "vitest";
 
 import streaming from "../../../../crates/nexus-view-models/fixtures/session/streaming.json";
+import settings from "../../../../crates/nexus-view-models/fixtures/session/settings.json";
 import words from "../../../../crates/nexus-view-models/fixtures/session/words.json";
 import { parseReplyStreaming } from "./reply-reveal";
-import { type Draft, eventNote, type SessionInput, sessionStatus, SessionView, type StoredEvent } from "./session";
+import { type Draft, eventNote, type SessionInput, sessionSettings, sessionStatus, SessionView, type StoredEvent } from "./session";
 
 interface Step {
   at: number;
@@ -37,6 +38,14 @@ describe("a session's state in words", () => {
     test(name, () => {
       const input = { events: [], partials: [], prompts: 0, ...given } as SessionInput;
       expect(sessionStatus(input) ?? null).toEqual(wanted);
+    });
+  }
+});
+
+describe("a session's settings", () => {
+  for (const { name, row, expect: wanted } of settings.cases) {
+    test(name, () => {
+      expect(sessionSettings(row)).toEqual(wanted);
     });
   }
 });

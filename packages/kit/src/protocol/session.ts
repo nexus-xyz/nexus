@@ -5,6 +5,7 @@
  */
 
 import { Reveal, type ReplyStreaming } from "./reply-reveal";
+import type { SessionRow } from "./types";
 
 /** An event as the wire carries it. Its `event.kind` names it. */
 export interface StoredEvent {
@@ -115,6 +116,22 @@ export function sessionStatus(input: SessionInput): { label: string; detail?: st
     default:
       return undefined;
   }
+}
+
+/** The agent's settings in force. Null is the default. Undefined: an older server does not say. */
+export interface SessionSettings {
+  model: string | null;
+  effort?: string | null;
+  mode?: string;
+}
+
+/** The settings that a session's row says, for the pickers of the composer. `configureSession` changes them. */
+export function sessionSettings(row: Pick<SessionRow, "model" | "effort" | "mode">): SessionSettings {
+  const settings: SessionSettings = { model: row.model ?? null };
+  // A server that says the mode also says the effort, so none is the model's default.
+  if (row.effort || row.mode) settings.effort = row.effort ?? null;
+  if (row.mode) settings.mode = row.mode;
+  return settings;
 }
 
 /**

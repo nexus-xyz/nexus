@@ -1,13 +1,14 @@
 //! Plays `fixtures/session/*.json`, which the TypeScript copy plays too, and follows a real session store once.
 
+use nexus_protocol::rows::SessionRow;
 use nexus_protocol::session::{Delta, EventBody, SessionEvents, SessionLive, SessionPush, StoredEvent};
 use nexus_protocol::turns::TurnState;
 use nexus_protocol::wire::{Seq, Time};
 use nexus_session_store::SessionStore;
 use nexus_session_types::reply_reveal::ReplyStreaming;
-use nexus_view_models::session::{Draft, Input, Row, SessionView, Status};
+use nexus_view_models::session::{Draft, Input, Row, SessionView, Setting, Settings, Status};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 #[derive(Deserialize)]
 struct Streams {
@@ -168,6 +169,46 @@ fn a_session_and_its_events_read_in_words() {
             Row::Note(note) => Some(note),
         };
         assert_eq!(note, case.note, "{}", case.name);
+    }
+}
+
+#[derive(Deserialize)]
+struct SettingsCase {
+    name: String,
+    row: Map<String, Value>,
+    expect: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+struct SettingsFile {
+    cases: Vec<SettingsCase>,
+}
+
+#[test]
+fn a_row_says_the_settings_in_force() {
+    let file: SettingsFile = serde_json::from_str(include_str!("../fixtures/session/settings.json")).expect("a file");
+    for case in file.cases {
+        let mut row = json!({
+            "id": "s", "kind": "code", "title": "", "state": "running", "busy": false, "openPrompts": 0, "queued": 0,
+            "where": {"kind": "cloud"}, "archived": false,
+            "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+        });
+        row.as_object_mut().expect("an object").extend(case.row);
+        let row: SessionRow = serde_json::from_value(row).expect("a session row");
+        let settings = Settings::of(&row);
+        let mut said = Map::new();
+        for (name, setting) in [
+            ("model", settings.model),
+            ("effort", settings.effort),
+            ("mode", settings.mode),
+        ] {
+            match setting {
+                Setting::Is(value) => said.insert(name.into(), value.into()),
+                Setting::Default => said.insert(name.into(), Value::Null),
+                Setting::Unknown => None,
+            };
+        }
+        assert_eq!(said, case.expect, "{}", case.name);
     }
 }
 

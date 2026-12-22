@@ -55,3 +55,6 @@ The rules for one reply are in `crates/nexus-session-types/fixtures/reply-reveal
 
 `words.json` holds the words.
 `status` gives a session's state in its header, and `events` gives the note for an event that cannot show.
+
+`settings.json` holds the agent's settings that a session's row says are in force.
+`null` in `expect` is the default. A field left out of `expect` is not known, so an app shows no choice as current.
