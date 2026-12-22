@@ -2290,6 +2290,7 @@ impl Workspace {
             fast: None,
             owner: None,
             message_id: None,
+            turn_token: None,
         };
         serde_json::to_value(args).ok()
     }
