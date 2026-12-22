@@ -13,6 +13,7 @@ use futures::future::BoxFuture;
 use nexus_client::agent_setup::subscriptions_allowed;
 use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
+use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
@@ -223,7 +224,7 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
                     .coding()
                     .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
                 {
-                    env.remove(*name);
+                    remove_env_var(&mut env, name);
                 }
                 nexus_workbench::harness::harness(agent).read_plan(
                     nexus_workbench::harness::PlanProbe {
@@ -255,6 +256,7 @@ pub struct HeadlessHost {
     credentials: RwLock<Option<PathBuf>>,
     /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
     local_sync: crate::local_sync::LocalSync,
+    own_account: crate::own_account::OwnAccount,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -388,6 +390,7 @@ impl HeadlessHost {
             ))),
             credentials: RwLock::new(None),
             local_sync: Default::default(),
+            own_account: Default::default(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -523,6 +526,17 @@ impl HeadlessHost {
     /// Session sync in the desktop app's service, with the device key of the app's sign-in.
     pub fn local_sync(&self) -> &crate::local_sync::LocalSync {
         &self.local_sync
+    }
+
+    /// Who signed the desktop app's service in: an app, or the service itself ([`crate::own_account`]).
+    pub(crate) fn own_account(&self) -> &crate::own_account::OwnAccount {
+        &self.own_account
+    }
+
+    /// Ends the sign-in, back to the local workspace: agents started from now on have none.
+    pub(crate) fn sign_out(&self) {
+        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            SignIn::new("", None, SessionScope::Local);
     }
 
     /// Session sync's slot, which `serve` fills once this server's device is trusted.

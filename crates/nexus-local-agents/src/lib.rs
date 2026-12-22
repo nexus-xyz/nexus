@@ -27,6 +27,7 @@ pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
+mod environment;
 pub mod grok;
 mod grok_models;
 pub mod install_method;
@@ -38,6 +39,7 @@ pub mod opencode_models;
 mod output;
 pub mod probe;
 mod status_group;
+pub use environment::remove_env_var;
 pub use output::{stdout_before, stdout_within};
 mod shell;
 pub mod update;
@@ -836,7 +838,7 @@ fn status_output_with_skip(
     entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     if browser == BrowserPolicy::NoLookup {
         block_browser_lookup(bin, &mut clean)?;
@@ -972,7 +974,7 @@ fn try_antigravity_models(
     let entry = Agent::Antigravity.entry();
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     let path = clean
         .get("PATH")

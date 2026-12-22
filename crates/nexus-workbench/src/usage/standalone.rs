@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use futures::StreamExt;
+use nexus_local_agents::remove_env_var;
 use tokio::time::Instant;
 
 use super::cache::{self, Round};
@@ -156,11 +157,11 @@ fn subscription_env(agent: SessionAgent, env: &HashMap<String, String>) -> HashM
     if let Some(coding) = agent.coding() {
         let entry = coding.entry();
         for name in entry.billing.plan_overrides {
-            env.remove(*name);
+            remove_env_var(&mut env, name);
         }
         // A launch token would replace the saved login, including for extra profiles.
         if let Some(token) = entry.sign_in.token_var {
-            env.remove(token);
+            remove_env_var(&mut env, token);
         }
     }
     env
