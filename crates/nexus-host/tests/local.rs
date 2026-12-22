@@ -584,9 +584,14 @@ async fn only_this_person_with_the_token_gets_in() {
     let _ = server.stop.send(true);
     let _ = std::fs::remove_dir_all(&server.root);
 
+    let home = tempfile::Builder::new()
+        .prefix("nx")
+        .tempdir_in("/tmp")
+        .expect("short home");
     let mut blocked = local.clone();
     blocked.protected_credentials = Some(nexus_remote::local::ProtectedCredentials {
-        paths: nexus_workbench::desktop_service::ProtectedPaths::new(&root, &local.data).expect("protected paths"),
+        paths: nexus_workbench::desktop_service::ProtectedPaths::new(home.path(), &local.data)
+            .expect("protected paths"),
         wanted: true,
     });
     assert_eq!(
