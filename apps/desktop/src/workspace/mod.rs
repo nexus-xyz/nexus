@@ -2645,7 +2645,13 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.outside_prompt_key(keystroke, cx) {
+        let outside = self.runner.as_ref().map(|runner| runner.outside());
+        if self
+            .prompts
+            .outside_prompt
+            .update(cx, |prompt, cx| prompt.key(keystroke, outside.as_deref(), cx))
+        {
+            cx.stop_propagation();
             return;
         }
         if self.update_restart_key(keystroke, window, cx) {

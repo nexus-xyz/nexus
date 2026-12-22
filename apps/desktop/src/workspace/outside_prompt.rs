@@ -19,6 +19,7 @@ use nexus_desktop_mcp::outside::grants::Scope;
 use nexus_desktop_mcp::outside::{ALLOW_DELAY, ConsentRequest};
 
 use super::Workspace;
+use nexus_desktop_sessions::outside::OutsideAccess;
 
 /// The prompt's title and what it says under it. A confirmation's title holds nothing the client sent.
 fn words(request: &ConsentRequest) -> (String, &'static str) {
@@ -103,22 +104,20 @@ impl OutsidePrompt {
         });
         cx.notify();
     }
-}
 
-impl Workspace {
-    /// While an outside prompt shows, it takes every key. Enter, Space and Escape deny it; no key allows it.
-    pub(super) fn outside_prompt_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let Some(runner) = self.runner.as_ref() else {
+    /// While a prompt of `outside` shows, it takes every key: true. Enter, Space and Escape deny it; no key allows it.
+    /// The window passes its runner's outside access, because this view cannot read the window while it handles a key.
+    pub(super) fn key(&mut self, key: &Keystroke, outside: Option<&OutsideAccess>, cx: &mut Context<Self>) -> bool {
+        let Some(outside) = outside else {
             return false;
         };
-        let Some(request) = runner.outside().pending().into_iter().next() else {
+        let Some(request) = outside.pending().into_iter().next() else {
             return false;
         };
         if denies(&key.key) {
-            runner.outside().answer(&request.id, None);
-            self.prompts.outside_prompt.update(cx, |_, cx| cx.notify());
+            outside.answer(&request.id, None);
+            cx.notify();
         }
-        cx.stop_propagation();
         true
     }
 }
