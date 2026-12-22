@@ -2363,3 +2363,6 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use tests::{mode_option::ready as test_mode_option_driver, test_context_usage_driver};
+
+#[cfg(all(test, feature = "vibe"))]
+pub(crate) use tests::vibe::bypass as test_vibe_driver;

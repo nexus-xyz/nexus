@@ -52,6 +52,20 @@ fn open(driver: &mut Driver) {
     );
 }
 
+pub(crate) fn bypass() -> Driver {
+    let mut driver = Driver::new(
+        &Start {
+            mode: PermissionMode::BypassPermissions,
+            ..start()
+        },
+        vibe::profile(),
+    );
+    let opening = session_request(&mut driver);
+    reply(&mut driver, &opening, config("auto-approve", "fake", "max", &["max"]));
+    prompt(&mut driver);
+    driver
+}
+
 fn prompt(driver: &mut Driver) -> Vec<Out> {
     driver.say(Say::User {
         text: "hello".into(),
@@ -166,12 +180,24 @@ fn pending_prompt_waits_for_the_requested_opening_mode() {
         assert_eq!(change["params"]["modeId"], native);
         assert_eq!(methods(&reply(&mut driver, &change, json!({}))), ["session/prompt"]);
     }
-    let mut driver = Driver::new(&start(), vibe::profile());
-    let opening = session_request(&mut driver);
-    prompt(&mut driver);
-    let out = reply(&mut driver, &opening, config("unknown", "fake", "max", &["max"]));
-    assert!(out.contains(&Out::Close));
-    assert!(methods(&out).is_empty());
+    for reported in ["unknown", "smart-approve"] {
+        let mut driver = Driver::new(&start(), vibe::profile());
+        let opening = session_request(&mut driver);
+        prompt(&mut driver);
+        let mut out = reply(&mut driver, &opening, config(reported, "fake", "max", &["max"]));
+        if reported == "smart-approve" {
+            assert_eq!(methods(&out), ["session/set_mode"]);
+            let change = request(&out, "session/set_mode");
+            out = driver.read(
+                &json!({
+                    "jsonrpc":"2.0","id":change["id"],"error":{"code":-32602,"message":"mode refused"}
+                })
+                .to_string(),
+            );
+        }
+        assert!(out.contains(&Out::Close));
+        assert!(methods(&out).is_empty());
+    }
 }
 
 #[test]

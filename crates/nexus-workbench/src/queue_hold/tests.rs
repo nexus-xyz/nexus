@@ -616,6 +616,68 @@ async fn an_idle_context_reading_does_not_resurface_the_session() {
     assert!(live.state().turns.is_empty());
 }
 
+#[cfg(feature = "vibe")]
+#[tokio::test]
+async fn a_vibe_mode_refusal_keeps_the_sessions_mode_and_reports_it() {
+    use crate::event::{PermissionMode, SessionAgent, Via};
+
+    let (workbench, _) = fixture();
+    workbench
+        .change("t", |record| {
+            record.summary.agent = SessionAgent::Vibe;
+            record.summary.via = Via::Subscription;
+            record.summary.permission_mode = PermissionMode::BypassPermissions;
+        })
+        .expect("set up Vibe session");
+    let (mut live, mut input) = test_live(crate::acp::test_vibe_driver());
+    let run = Arc::get_mut(&mut live).expect("new live run");
+    run.agent = SessionAgent::Vibe;
+    run.started_mode = PermissionMode::BypassPermissions;
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+
+    let pending = workbench
+        .update(
+            "t",
+            crate::ThreadPatch {
+                permission_mode: Some(PermissionMode::Default),
+                ..Default::default()
+            },
+        )
+        .expect("request Default mode");
+    assert_eq!(pending.permission_mode, PermissionMode::BypassPermissions);
+    let crate::Input::Line(set) = input.try_recv().expect("mode request") else {
+        panic!("expected an ACP request")
+    };
+    let set: serde_json::Value = serde_json::from_str(&set).expect("ACP request");
+    assert_eq!(set["params"]["modeId"], "ask");
+    let reply = json!({"jsonrpc":"2.0","id":set["id"],"error":{"code":-32602,"message":"mode refused"}});
+    let out = live.read_output(Some(&reply.to_string()));
+    assert!(matches!(&out[..], [Out::Ack { error: Some(error), .. }] if error == "mode refused"));
+    workbench.outs("t", &live, out).expect("handle refusal");
+
+    let summary = workbench
+        .threads()
+        .expect("session summaries")
+        .pop()
+        .expect("Vibe session");
+    assert_eq!(summary.permission_mode, PermissionMode::BypassPermissions);
+    assert!(summary.pending.is_none());
+    assert!(
+        workbench
+            .events("t", 0)
+            .expect("session events")
+            .iter()
+            .any(|row| matches!(&row.event,
+        WbEvent::Notice { text, .. }
+            if text == "Mistral Vibe did not take the new permission mode and keeps its current one."))
+    );
+}
+
 #[tokio::test]
 async fn a_reaped_run_leaves_model_changes_for_the_next_launch() {
     let (workbench, live) = fixture();
