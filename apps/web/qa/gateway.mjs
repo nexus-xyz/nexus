@@ -32,7 +32,7 @@ export function turns(id, count) {
 export class Gateway {
   constructor(dist) {
     this.dist = path.resolve(dist);
-    this.log = [];
+    this.log = []; this.files = [];
     this.faults = [];
     /** How the next answers stream: `end` is finish, drop, stall, malformed, error or early. */
     this.stream = { words: WORDS, gapMs: 25, end: "finish", at: 10 };
@@ -150,6 +150,7 @@ export class Gateway {
   }
 
   file(req, res, route) {
+    this.files.push(route);
     if (route === "/favicon.ico") { res.writeHead(204); return res.end(); }
     let file = path.join(this.dist, route);
     const page = !path.extname(route);
