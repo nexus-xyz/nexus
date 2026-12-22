@@ -246,6 +246,7 @@ impl Conversation {
             session: feed.read(cx).store().session().to_owned(),
             text: sent.text.to_string(),
             attachments: Vec::new(),
+            turn: None,
             idempotency_key: key.clone(),
         };
         let answer = change::<SendSessionMessage>(client, args);
