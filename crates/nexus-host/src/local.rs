@@ -168,7 +168,7 @@ pub async fn exit_when_idle(server: Arc<Server>, limit: Duration, quit: watch::S
     let mut idle_since = tokio::time::Instant::now();
     loop {
         tokio::time::sleep(tick).await;
-        if server.hub.clients() > 0 || busy(&server) {
+        if server.hub.clients() + server.hub.v2.connected() > 0 || busy(&server) {
             idle_since = tokio::time::Instant::now();
         } else if idle_since.elapsed() >= limit {
             eprintln!(

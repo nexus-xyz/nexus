@@ -1,0 +1,329 @@
+//! The core protocol, version 2 (docs/protocol/README.md), on the host's socket beside version 1.
+//!
+//! The first frame decides: [`speaks`] sends a hello of a later version than 1 here. The handlers are the workbench's own,
+//! as for version 1, and a version 1 client sees no difference. The messages and the types are the crate
+//! `nexus-protocol`'s, and its scenarios run against this module (`conformance_tests.rs`).
+//!
+//! The host trusts the computer's own user, as in version 1: a client that has the host's token gets full access. A
+//! hello never signs the host in, and changes none of its settings.
+#![expect(
+    clippy::result_large_err,
+    reason = "an error is what the client is told, built once for its call and sent at once"
+)]
+
+mod calls;
+#[cfg(test)]
+mod conformance_tests;
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures::stream::Peekable;
+use futures::{Sink, SinkExt, Stream, StreamExt};
+use nexus_protocol::envelope::{Call, ServerFrame};
+use nexus_protocol::error::ErrorObject;
+use nexus_protocol::hello::{Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
+use nexus_protocol::rows::{Place, PlaceKind};
+use nexus_protocol::wire::Time;
+use serde_json::Value;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::{self, Message};
+
+use crate::server::{HELLO_TIMEOUT, Peer, Server};
+
+/// Frames that wait for a client to read. A task with one more waits for room, so a slow client holds back its own
+/// answers and nothing else.
+const OUTBOX: usize = 64;
+
+/// More calls than this in a minute come from an app gone wrong: this host serves the computer's own user.
+const CALLS_PER_MINUTE: u32 = 3_000;
+
+/// What this host applies to a connection.
+pub(crate) fn limits() -> Limits {
+    Limits {
+        calls_per_minute: Some(CALLS_PER_MINUTE),
+        // Of operations it does not offer yet.
+        tools: None,
+        file_bytes: None,
+        diff_bytes: None,
+        folder_entries: None,
+        search_matches: None,
+        changed_files: None,
+        terminals: None,
+        terminal_output_bytes: None,
+        terminal_write_bytes: None,
+        terminal_kept_bytes: None,
+        ..Limits::default()
+    }
+}
+
+/// How many version 2 clients are connected. They keep the app's service up as version 1's do, and are not in the
+/// [`Hub`](crate::server::Hub)'s own count: that one says whether an app is there to answer an agent's tool call.
+#[derive(Clone, Default)]
+pub(crate) struct Clients(Arc<AtomicUsize>);
+
+impl Clients {
+    pub(crate) fn connected(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn joins(&self) -> Joined {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Joined(self.0.clone())
+    }
+}
+
+/// A client that is connected until this is dropped.
+struct Joined(Arc<AtomicUsize>);
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+type Frame = Result<Message, tungstenite::Error>;
+
+/// Waits for a connection's first frame, and says whether its client speaks this protocol: its hello names a later
+/// version than 1. The frame stays in `source` for whoever serves the client. `Err`: no frame came in time.
+pub(crate) async fn speaks<St>(source: &mut Peekable<St>) -> Result<bool, tokio::time::error::Elapsed>
+where
+    St: Stream<Item = Frame> + Unpin,
+{
+    let first = tokio::time::timeout(HELLO_TIMEOUT, Pin::new(source).peek()).await?;
+    let Some(Ok(Message::Text(text))) = first else {
+        return Ok(false);
+    };
+    let version = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|frame| frame.pointer("/hello/protocol").and_then(Value::as_u64));
+    Ok(version.is_some_and(|version| version > u64::from(crate::server::PROTOCOL)))
+}
+
+/// Where this host's sessions run.
+fn place(server: &Server) -> Place {
+    let machine = || Some(server.info.machine.clone());
+    let (kind, machine) = if server.local.is_some() {
+        (PlaceKind::Local, None)
+    } else if server.on_cloud() {
+        (PlaceKind::Cloud, machine())
+    } else {
+        (PlaceKind::Server, machine())
+    };
+    Place {
+        kind,
+        machine,
+        // Gateway adds these to a session it serves for a person's computer.
+        name: None,
+        online: None,
+    }
+}
+
+fn now() -> Time {
+    Time(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+fn server_hello(server: &Server, limits: Limits) -> ServerHello {
+    static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
+    let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+    ServerHello {
+        protocol: PROTOCOL_VERSION,
+        server: ServerInfo {
+            kind: ServerKind::Engine,
+            version: server.info.version.clone(),
+            connection: format!("co_{}_{number}", std::process::id()),
+            machine: Some(server.info.machine.clone()),
+        },
+        features: vec![Feature::Sessions],
+        limits,
+        auth: None,
+        now: now(),
+    }
+}
+
+/// Reads the client's hello, and answers this host's. `Err`: what the client is told before it is let go.
+fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> Result<ServerHello, ErrorObject> {
+    let not_a_hello = || ErrorObject::new("invalid_request", "The first message is a hello.").with_param("hello");
+    let Some(Ok(Message::Text(text))) = first else {
+        return Err(not_a_hello());
+    };
+    let frame: Value = serde_json::from_str(&text).map_err(|_| not_a_hello())?;
+    let token = frame
+        .pointer("/hello/token")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // Gateway checked who a relayed client is.
+    let trusted = peer == Peer::Relayed || crate::files::same_token(token, &server.token);
+    let mut ours = server_hello(server, limits);
+    if frame.pointer("/hello/protocol").and_then(Value::as_u64) != Some(u64::from(PROTOCOL_VERSION)) {
+        if !trusted {
+            ours.server.machine = None;
+        }
+        let message = format!("This Nexus host speaks protocol {PROTOCOL_VERSION}.");
+        return Err(ErrorObject::new("protocol_unsupported", message)
+            .with_param("protocol")
+            .with_detail("hello", serde_json::to_value(ours).unwrap_or_default()));
+    }
+    if !trusted {
+        return Err(ErrorObject::new("invalid_token", "The token is not this Nexus host's.").with_param("token"));
+    }
+    Ok(ours)
+}
+
+fn text(frame: &ServerFrame) -> Message {
+    Message::text(serde_json::to_string(frame).unwrap_or_default())
+}
+
+fn close(code: CloseCode, reason: &'static str) -> Message {
+    Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }))
+}
+
+/// A frame that is not a call: why, as the client is told, and whether its call can still be answered.
+fn call(body: &str) -> Result<Call, ServerFrame> {
+    let refused = |id, error| ServerFrame::Error { id, error };
+    let not_a_call = |id| {
+        refused(
+            id,
+            ErrorObject::new("invalid_request", "A message after the hello is a call."),
+        )
+    };
+    let frame: Value = serde_json::from_str(body).map_err(|_| not_a_call(None))?;
+    let id = frame.get("id").and_then(Value::as_u64);
+    if frame.get("args").is_some_and(|args| !args.is_object()) {
+        let error = ErrorObject::new("invalid_request", "args is an object.").with_param("args");
+        return Err(refused(id, error));
+    }
+    serde_json::from_value(frame).map_err(|_| not_a_call(id))
+}
+
+/// Counts the calls of each minute.
+struct Pace {
+    limit: u32,
+    since: Instant,
+    calls: u32,
+}
+
+impl Pace {
+    /// How long to wait, when the call is one too many.
+    fn over(&mut self, now: Instant) -> Option<Duration> {
+        const MINUTE: Duration = Duration::from_secs(60);
+        if now - self.since >= MINUTE {
+            (self.since, self.calls) = (now, 0);
+        }
+        self.calls = self.calls.saturating_add(1);
+        (self.calls > self.limit).then(|| MINUTE - (now - self.since))
+    }
+}
+
+/// One version 2 client, from its hello until it leaves or the host stops.
+pub(crate) async fn serve<Si, St>(
+    mut sink: Si,
+    mut source: St,
+    server: Arc<Server>,
+    mut stop: watch::Receiver<bool>,
+    peer: Peer,
+    limits: Limits,
+) where
+    Si: Sink<Message> + Unpin,
+    St: Stream<Item = Frame> + Unpin,
+{
+    let hello = match hello(source.next().await, &server, peer, limits) {
+        Ok(hello) => hello,
+        Err(error) => {
+            let _ = sink.send(text(&ServerFrame::Error { id: None, error })).await;
+            let _ = sink.send(close(CloseCode::Policy, "The hello was refused.")).await;
+            return;
+        }
+    };
+    let _joined = server.hub.v2.joins();
+    if sink.send(text(&ServerFrame::Hello { hello })).await.is_err() {
+        return;
+    }
+    let (outbox, mut waiting) = mpsc::channel::<ServerFrame>(OUTBOX);
+    let client = Arc::new(calls::Client {
+        place: place(&server),
+        server,
+        peer,
+        limits,
+    });
+    let mut pace = Pace {
+        limit: limits.calls_per_minute.unwrap_or(u32::MAX),
+        since: Instant::now(),
+        calls: 0,
+    };
+    let every = Duration::from_millis(limits.ping_interval_ms.into());
+    let mut pings = tokio::time::interval_at(Instant::now() + every, every);
+    let quiet = Duration::from_millis(limits.quiet_timeout_ms.into());
+    let silence = tokio::time::sleep(quiet);
+    tokio::pin!(silence);
+    loop {
+        let message = tokio::select! {
+            _ = crate::server::stopped(&mut stop) => {
+                let _ = sink.send(close(CloseCode::Away, "The Nexus host is stopping.")).await;
+                return;
+            }
+            _ = pings.tick() => Message::Ping(Vec::new().into()),
+            () = &mut silence => return,
+            Some(frame) = waiting.recv() => text(&frame),
+            message = source.next() => {
+                silence.as_mut().reset(Instant::now() + quiet);
+                let body = match message {
+                    Some(Ok(Message::Text(body))) => body,
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    Some(Ok(_)) => continue,
+                };
+                if body.len() > limits.frame_bytes as usize {
+                    let _ = sink.send(close(CloseCode::Size, "The message is over limits.frameBytes.")).await;
+                    return;
+                }
+                match call(&body) {
+                    Ok(call) => match pace.over(Instant::now()) {
+                        None => {
+                            let (client, outbox) = (client.clone(), outbox.clone());
+                            // Each call runs on its own, so one that waits holds back no other.
+                            nexus_task::spawn(async move {
+                                let id = call.id;
+                                let frame = match client.answer(call).await {
+                                    Ok(ok) => ServerFrame::Ok { id, ok },
+                                    Err(error) => ServerFrame::Error { id: Some(id), error },
+                                };
+                                let _ = outbox.send(frame).await;
+                            });
+                            continue;
+                        }
+                        Some(wait) => {
+                            let wait = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+                            let error = ErrorObject::new("rate_limited", "Too many calls in a minute.")
+                                .with_detail("retryAfterMs", wait.into());
+                            text(&ServerFrame::Error { id: Some(call.id), error })
+                        }
+                    },
+                    // The app can tell which call it was, so the connection goes on.
+                    Err(frame @ ServerFrame::Error { id: Some(_), .. }) => text(&frame),
+                    Err(frame) => {
+                        let _ = sink.send(text(&frame)).await;
+                        let _ = sink.send(close(CloseCode::Policy, "That message is not a call.")).await;
+                        return;
+                    }
+                }
+            }
+        };
+        // A client that reads nothing for this long sends no pong either.
+        let sent = tokio::select! {
+            sent = sink.send(message) => sent.is_ok(),
+            _ = crate::server::stopped(&mut stop) => false,
+            () = tokio::time::sleep(quiet) => false,
+        };
+        if !sent {
+            return;
+        }
+    }
+}

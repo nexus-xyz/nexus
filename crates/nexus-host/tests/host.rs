@@ -256,7 +256,7 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
     let wrong = connect(stream, "not-the-token").await.err();
     assert_eq!(wrong.as_deref(), Some("Wrong token."));
 
-    // Another protocol: refused, but told which host this is.
+    // An older protocol: refused, but told which host this is.
     let stream = UnixStream::connect(&host.socket)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
@@ -264,7 +264,7 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     use futures::SinkExt as _;
-    let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL + 1 } });
+    let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL - 1 } });
     let _ = ws
         .send(tokio_tungstenite::tungstenite::Message::text(hello.to_string()))
         .await;

@@ -67,6 +67,8 @@ pub mod computer;
 pub mod connection;
 pub mod connection_view;
 pub mod context_breakdown;
+#[cfg(feature = "core-test-support")]
+pub mod core_test;
 pub mod created_pulls;
 pub mod credential_env;
 pub mod crew_chips;
@@ -180,6 +182,7 @@ pub use nexus_session_types::session_name;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
+pub mod session_rows;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
@@ -10127,7 +10130,7 @@ mod saved_provider_tests;
 #[cfg(test)]
 mod project_links_while_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "core-test-support"))]
 mod test_live;
 
 #[cfg(test)]
