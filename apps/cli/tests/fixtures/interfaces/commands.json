@@ -600,15 +600,159 @@
     },
     {
       "name": "analytics",
-      "usage": "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F] | nexus analytics coding-agents|cloud|artifacts|adoption [--days N] [--from D] [--to D]",
-      "description": "Usage by team, person, model, provider, key, product or day, with a daily series; coding-agents, cloud, artifacts and adoption read Usage's tabs of the same names",
+      "usage": "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
+      "description": "Show daily usage by team, person, model, provider, key, product or day. Use a subcommand to read another Usage tab.",
       "examples": [
         "nexus analytics --by team --days 7",
         "nexus analytics coding-agents --days 30",
         "nexus analytics adoption --from 2026-12-01 --json",
         "nexus analytics --by model --json",
         "nexus analytics --csv --days 30 > usage.csv",
-        "nexus analytics --jsonl --team web --out usage.jsonl"
+        "nexus analytics --jsonl --team web --out usage.jsonl",
+        "nexus analytics cloud --jsonl --out cloud.jsonl",
+        "nexus analytics artifacts --csv --out authors.csv"
+      ],
+      "subcommands": [
+        {
+          "name": "analytics coding-agents",
+          "usage": "nexus analytics coding-agents [--days N] [--from D] [--to D]",
+          "description": "Coding agent sessions, outcomes, pull requests and own-plan usage",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "analytics cloud",
+          "usage": "nexus analytics cloud [--days N] [--from D] [--to D]",
+          "description": "Show cloud spend, sessions started and machine hours. The file has one row per day and user ID",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            },
+            {
+              "name": "--csv",
+              "description": "Write the Cloud file as CSV. Find its manifest in the audit log"
+            },
+            {
+              "name": "--jsonl",
+              "description": "Write the Cloud file as JSON Lines. Its last line is the manifest"
+            },
+            {
+              "name": "--cursor",
+              "value": "<C>",
+              "description": "With --csv or --jsonl: continue a file the row limit stopped, from its manifest's nextCursor"
+            },
+            {
+              "name": "--out",
+              "value": "<F>",
+              "description": "With --csv or --jsonl: write the file here instead of stdout"
+            }
+          ],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus analytics cloud (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+              "description": "Export cloud sessions and machine and plan time by day and user ID"
+            }
+          ]
+        },
+        {
+          "name": "analytics artifacts",
+          "usage": "nexus analytics artifacts [--days N] [--from D] [--to D]",
+          "description": "Show artifact shares and their reach outside the organization. The file lists every author by user ID",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            },
+            {
+              "name": "--csv",
+              "description": "Write the authors file as CSV. Find its manifest in the audit log"
+            },
+            {
+              "name": "--jsonl",
+              "description": "Write the authors file as JSON Lines. Its last line is the manifest"
+            },
+            {
+              "name": "--cursor",
+              "value": "<C>",
+              "description": "With --csv or --jsonl: continue a file the row limit stopped, from its manifest's nextCursor"
+            },
+            {
+              "name": "--out",
+              "value": "<F>",
+              "description": "With --csv or --jsonl: write the file here instead of stdout"
+            }
+          ],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus analytics artifacts (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+              "description": "Export every author by user ID, with their rank and share count"
+            }
+          ]
+        },
+        {
+          "name": "analytics adoption",
+          "usage": "nexus analytics adoption [--days N] [--from D] [--to D]",
+          "description": "Active engineers per day, by product",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            }
+          ],
+          "examples": []
+        }
       ],
       "flags": [
         {

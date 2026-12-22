@@ -54,6 +54,10 @@ pub fn place_row_with(
     h_flex()
         .id(id)
         .debug_selector(|| id.into())
+        // A screen reader, and the QA driver, find the row by its name.
+        .role(gpui_kit::accesskit::Role::Button)
+        .aria_label(label.clone())
+        .aria_selected(selected)
         .h(px(ROW))
         .px(px(8.))
         .gap(px(8.))
