@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::queue::Message;
-use crate::{FakeServer, Follows, Remembered, Waiting, Watch, clock};
+use crate::{FakeServer, Follows, Remembered, Session, Waiting, Watch, clock};
 
 /// The operations the fake offers. Every other name gets `unknown_call` before any other check.
 const OFFERED: &[&str] = &[
@@ -221,6 +221,7 @@ impl FakeServer {
                         id: id.clone(),
                         text: args.text,
                         held: false,
+                        by_end: false,
                     });
                     return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
                 }
@@ -465,11 +466,12 @@ impl FakeServer {
     pub(crate) fn run(&mut self, effect: Effect) {
         match effect {
             Effect::CatchUp { sub, session, after } => {
+                let queue = self.session(&session).map_or(Value::Null, Session::queue);
                 self.watches.insert(
                     sub,
                     Watch {
                         session: session.clone(),
-                        follows: Follows::Events,
+                        follows: Follows::Events(queue.clone()),
                         read: after,
                     },
                 );
@@ -486,6 +488,7 @@ impl FakeServer {
                     "partials": state.partials(),
                     "prompts": state.prompts(),
                     "turn": state.current(),
+                    "queue": queue,
                 });
                 for page in pages {
                     let seq = page.last().and_then(|event| event.get("seq")).and_then(Value::as_u64);

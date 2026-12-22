@@ -15,7 +15,7 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
-mod acp_http;
+pub(crate) mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
@@ -23,6 +23,7 @@ pub(crate) mod grok;
 pub(crate) mod local_acp;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+#[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
 

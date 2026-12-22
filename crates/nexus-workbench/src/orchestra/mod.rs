@@ -525,7 +525,11 @@ impl Workbench {
         let toolsets = access.restrict(Toolsets {
             crew: self.crew_enabled(summary),
             report: summary.parent_thread_id.is_some(),
-            terminal: self.config().terminal,
+            terminal: self.config().terminal
+                && crate::agent_sandbox::shared_terminal_available(
+                    std::env::consts::OS,
+                    self.sandbox_policy(&summary.id, summary.agent),
+                ),
             app: if !summary.orchestration || !grants_app_actions(&tools) {
                 AppActions::None
             } else if summary.parent_thread_id.is_none() {
@@ -1109,11 +1113,33 @@ mod terminal_routing_tests {
     use super::*;
     use std::{collections::HashMap, path::PathBuf};
     #[test]
+    fn a_windows_sandbox_launch_omits_shared_terminal_instructions() {
+        let terminal =
+            crate::agent_sandbox::shared_terminal_available("windows", crate::agent_sandbox::Policy::Desktop);
+        let channel = crate::harness::Instructions::All { file: true };
+        let prompt = crate::startup_memory::inline_prompt(channel, None, None, terminal)
+            .expect("explicit instructions even without extra project text");
+        assert!(!prompt.contains(crate::driver::TERMINAL_GUIDANCE));
+        assert!(prompt.contains(crate::driver::SESSIONS_GUIDANCE));
+    }
+
+    #[test]
     fn native_command_tools_are_removed_only_when_the_shared_tools_are_attached() {
-        for terminal in [false, true] {
+        use crate::agent_sandbox::{Policy, shared_terminal_available};
+        for (platform, policy, terminal) in [
+            ("windows", Policy::Desktop, false),
+            ("windows", Policy::Exempt, true),
+            ("linux", Policy::Desktop, true),
+            ("macos", Policy::Desktop, true),
+        ] {
+            assert_eq!(shared_terminal_available(platform, policy), terminal);
             let mut grant = Grant::new();
             grant.toolsets.crew = true;
-            grant.toolsets.terminal = terminal;
+            grant.toolsets.terminal = shared_terminal_available(platform, policy);
+            let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+            assert_eq!(listed.iter().any(|tool| tool["name"] == "terminal_run"), terminal);
+            let prompt = crate::driver::instructions_with_terminal(terminal);
+            assert_eq!(prompt.contains(crate::driver::TERMINAL_GUIDANCE), terminal);
             let mut claude = Spawn {
                 program: "claude".into(),
                 args: vec!["-p".into()],

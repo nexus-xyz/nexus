@@ -10,7 +10,7 @@ use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_sidebar::rows::{HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, small_button};
 use nexus_desktop_sidebar::view::Sidebar;
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
-use nexus_desktop_ui::buttons::{focusable_inside, glyph};
+use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_divider, menu_item_hover};
 use nexus_desktop_ui::palette::Palette;
@@ -51,8 +51,9 @@ impl NexusWeb {
     /// "Show N more".
     fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let folded = sb.folded_sections.contains(SECTION);
-        let (chats, hidden) = self.listed(sb.section_show_all.contains(SECTION), cx);
-        let head = focusable_inside(chat_rows::section_head(SECTION, palette), palette)
+        let kept = self.chats(sb.section_show_all.contains(SECTION), cx);
+        let (chats, hidden) = (&kept.listed, kept.hidden);
+        let head = focusable(chat_rows::section_head(SECTION, palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
                 let folded = sb.folded_sections.contains(SECTION);
@@ -66,7 +67,7 @@ impl NexusWeb {
             .map(|chat| self.render_row(sb, chat, false, palette, cx))
             .collect::<Vec<_>>();
         let more = (hidden > 0 && !folded).then(|| {
-            focusable_inside(
+            focusable(
                 chat_rows::show_more_link("section-show-more-general".into(), palette),
                 palette,
             )
@@ -96,11 +97,12 @@ impl NexusWeb {
 
     /// The archived chats, folded, at the end: the way to one put away by mistake. Nothing when there are none.
     fn render_archived(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let archived = self.archived(cx);
+        let kept = self.chats(sb.section_show_all.contains(SECTION), cx);
+        let archived = &kept.archived;
         if archived.is_empty() {
             return None;
         }
-        let head = focusable_inside(chat_rows::section_head("archived", palette), palette)
+        let head = focusable(chat_rows::section_head("archived", palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
                 sb.archived_open = !sb.archived_open;
@@ -156,7 +158,7 @@ impl NexusWeb {
         });
         let row = chat_rows::chat_row(sb, &summary, chat.open, answering, menu.is_some(), more, true, palette);
         let (opens, tab, asks) = (id.clone(), id.clone(), id.clone());
-        focusable_inside(row, palette)
+        focusable(row, palette)
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 if modifiers.control || modifiers.platform {
@@ -337,7 +339,7 @@ fn item(id: &'static str, icon: Lucide, label: &'static str, danger: bool, palet
         .hover(|style| menu_item_hover(style, palette))
         .child(glyph(icon, if danger { palette.destructive } else { palette.icon }).size(px(16.)))
         .child(tr(label));
-    focusable_inside(row, palette)
+    focusable(row, palette)
 }
 
 /// The kit's field starts its text this far in, with no frame too.

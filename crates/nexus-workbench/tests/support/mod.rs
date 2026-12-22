@@ -62,6 +62,7 @@ pub struct TestHost {
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
+    pub nexus_state_home: Mutex<Option<PathBuf>>,
     #[cfg(feature = "opencode")]
     pub opencode_program: Mutex<Option<PathBuf>>,
     pub antigravity_program: Mutex<Option<PathBuf>>,
@@ -104,6 +105,18 @@ pub fn fake_acp_install(root: &Path) -> PathBuf {
 }
 
 impl Host for TestHost {
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let home = self.nexus_state_home.lock().expect("fixture home").clone();
+        Box::pin(async move {
+            let Some(home) = home else { return Ok(None) };
+            let data = home.join("desktop-data");
+            nexus_workbench::agent_cli_config::desktop::prepare_launch(spawn, home, data, false).await
+        })
+    }
+
     fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
         nexus_workbench::opencode_config::Roots {
             system: Some(self.memory.join("system-opencode")),
@@ -348,6 +361,18 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
+#[test]
+fn fixtures_with_the_same_name_keep_separate_stores() {
+    let first = setup_with("shared-name", Limits::default(), false, |config| config);
+    let second = setup_with("shared-name", Limits::default(), false, |config| config);
+    assert_ne!(first.root, second.root);
+    for fixture in [first, second] {
+        let root = fixture.root.clone();
+        drop(fixture);
+        std::fs::remove_dir_all(root).expect("remove fixture folder");
+    }
+}
+
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
     setup_with_workbench(name, limits, repository, config, open)
 }
@@ -370,8 +395,11 @@ fn build(
     open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
     trusted: bool,
 ) -> Setup {
-    let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = tempfile::Builder::new()
+        .prefix(&format!("nexus-workbench-linked-{name}-"))
+        .tempdir()
+        .expect("create fixture folder")
+        .keep();
     let (repo, memory) = (root.join("repo"), root.join("memory"));
     let _ = std::fs::create_dir_all(&repo);
     let _ = std::fs::create_dir_all(&memory);
