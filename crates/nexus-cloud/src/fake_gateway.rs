@@ -132,6 +132,8 @@ struct Shared {
     own_repos: Mutex<Vec<Vec<Value>>>,
     /// The machines whose host is online here.
     hosts_online: Mutex<HashSet<String>>,
+    /// The machines a bot runs on, and their `managedBy` ([`FakeGateway::manage`]).
+    managed: Mutex<HashMap<String, String>>,
     /// Each call a host took through `/connect`: the machine, the call and its arguments.
     host_calls: Mutex<Vec<(String, String, Value)>>,
     /// What a host answers to every call.
@@ -219,6 +221,7 @@ impl FakeGateway {
             connections: Mutex::new(Vec::new()),
             own_repos: Mutex::new(Vec::new()),
             hosts_online: Mutex::new(HashSet::new()),
+            managed: Mutex::new(HashMap::new()),
             host_calls: Mutex::new(Vec::new()),
             host_answer: Mutex::new(json!({})),
             plan_runs: Mutex::new(None),
@@ -359,6 +362,13 @@ impl FakeGateway {
             .ok()?
             .get(session)
             .and_then(|record| record.thread.clone())
+    }
+
+    /// A bot runs on machine `id`: Gateway lists it with `managedBy: by`.
+    pub fn manage(&self, id: &str, by: &str) {
+        if let Ok(mut managed) = self.shared.managed.lock() {
+            managed.insert(id.to_string(), by.to_string());
+        }
     }
 
     /// Machine `id`'s host is online: the machine says so, and `/connect` reaches it.
@@ -682,6 +692,9 @@ async fn machine_json(shared: &Shared, id: &str) -> (u16, Value) {
         "queuedUntil": null, "stopReason": stop_reason });
     if shared.hosts_online.lock().is_ok_and(|online| online.contains(id)) {
         answer["hostOnline"] = json!(true);
+    }
+    if let Some(by) = shared.managed.lock().ok().and_then(|managed| managed.get(id).cloned()) {
+        answer["managedBy"] = json!(by);
     }
     (200, answer)
 }
