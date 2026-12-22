@@ -735,11 +735,7 @@ impl Host for HeadlessHost {
             nexus_workbench::computer::settings::native_choices_by_account(client, infos, env, profiles).await
         })
     }
-    /// None while the build has session sync off (`session_sync::AVAILABLE`), whatever device key the app handed over.
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
-        if !nexus_workbench::session_sync::AVAILABLE {
-            return None;
-        }
         self.sync.current().or_else(|| {
             let current = self.current();
             self.local_sync

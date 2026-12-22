@@ -34,12 +34,9 @@ interface Queue { cursor: string | undefined; done: boolean; rows: UnifiedSessio
 const queue = (): Queue => ({ cursor: undefined, done: false, rows: [] });
 const cancelled = () => Object.assign(new Error("Session history loading was cancelled."), { name: "AbortError" });
 
-/**
- * Both sources are activity ordered. Retained buffers prevent a mixed page from skipping unused source rows. With
- * `synced` false, chats only: no computer session is read, the person's or the team's.
- */
-export function createUnifiedHistory(core: Pick<CoreClient, "chatSessions" | "activeSyncedThreads">, includeTeam = false, synced = true) {
-  const enabled: HistorySource[] = !synced ? ["chat"] : includeTeam ? ["chat", "synced", "team"] : ["chat", "synced"];
+/** Both sources are activity ordered. Retained buffers prevent a mixed page from skipping unused source rows. */
+export function createUnifiedHistory(core: Pick<CoreClient, "chatSessions" | "activeSyncedThreads">, includeTeam = false) {
+  const enabled: HistorySource[] = includeTeam ? ["chat", "synced", "team"] : ["chat", "synced"];
   const empty = (): Record<HistorySource, Queue> => ({ chat: queue(), synced: queue(), team: queue() });
   let sources = empty();
   let seen = new Set<string>();

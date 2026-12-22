@@ -13,11 +13,18 @@ use crate::{Config, Host, Launch, LaunchRequest, ProcessEnd};
 
 const SCOPE: &str = "gw|acme";
 
-struct SignedIn(Mutex<Option<Client>>);
+struct SignedIn {
+    client: Mutex<Option<Client>>,
+    /// Session sync, once a test turns it on.
+    sync: Mutex<Option<Arc<dyn crate::session_sync::Backend>>>,
+}
 
 impl Host for SignedIn {
+    fn session_sync(&self) -> Option<Arc<dyn crate::session_sync::Backend>> {
+        self.sync.lock().expect("sync").clone()
+    }
     fn session_choice_identity(&self) -> Option<String> {
-        let client = self.0.lock().expect("client").clone()?;
+        let client = self.client.lock().expect("client").clone()?;
         client
             .options()
             .api_key
@@ -25,7 +32,7 @@ impl Host for SignedIn {
             .map(crate::session_choice::sign_in_identity)
     }
     fn bots_gateway(&self) -> Option<Client> {
-        self.0.lock().expect("client").clone()
+        self.client.lock().expect("client").clone()
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         Box::pin(async { Err("no process".into()) })
@@ -100,7 +107,10 @@ impl Fixture {
             })
         })
         .await;
-        let host = Arc::new(SignedIn(Mutex::new(Some(client(&url, "nxs_token")))));
+        let host = Arc::new(SignedIn {
+            client: Mutex::new(Some(client(&url, "nxs_token"))),
+            sync: Mutex::new(None),
+        });
         let root = std::env::temp_dir().join(format!("nexus-deleted-copies-{}", uuid::Uuid::new_v4()));
         let wb = open(&root, &host);
         Fixture {
@@ -118,7 +128,7 @@ impl Fixture {
     /// Signs in anew: `person`, with a new token.
     fn sign_in(&self, person: &'static str, token: &str) {
         *self.person.lock().expect("person") = person;
-        *self.host.0.lock().expect("client") = Some(client(&self.url, token));
+        *self.host.client.lock().expect("client") = Some(client(&self.url, token));
     }
 
     /// Whether another session of the signed-in person may reach the stopped session `id`.
@@ -403,4 +413,32 @@ async fn a_credential_that_is_no_persons_matches_no_one_and_is_asked_once() {
     }
     assert_eq!(f.asked.lock().expect("asked").len(), 1);
     assert!(!f.reaches("synced") && !f.reaches("ran"), "two unknowns are no match");
+}
+
+#[tokio::test]
+async fn session_sync_sends_the_deletions_itself_while_it_runs() {
+    let f = Fixture::new("ada", deleted).await;
+    f.old_build(MARKER);
+    let ada = crate::session_sync::Identity {
+        scope: SCOPE.into(),
+        user: "ada".into(),
+    };
+    *f.host.sync.lock().expect("sync") = Some(Arc::new(crate::session_sync::test_backend::SignedIn(ada)));
+    assert_eq!(f.wb.delete_copies_once().await, Left::Nothing);
+    assert_eq!((f.deletions().len(), f.waiting()), (0, 1));
+    let first = crate::session_choice::sign_in_identity("nxs_token");
+    let known = f.wb.reader().sign_in_person(&first).expect("reads").flatten();
+    assert_eq!(known.as_deref(), Some("ada"), "it still learns whose the sign-in is");
+}
+
+#[tokio::test]
+async fn with_sync_off_a_session_synced_for_another_person_is_not_the_persons() {
+    use crate::app_actions::{Owned, Targets};
+    let f = adas_computer().await;
+    let owns = |id: &str| Owned::new(&f.wb).session(id).is_ok();
+    assert!(owns("synced") && owns("unknown"));
+    f.sign_in("bob", "nxs_bob");
+    f.wb.delete_copies_once().await;
+    assert!(!owns("synced"), "Ada's");
+    assert!(owns("unknown"), "it lives only here, for whoever is signed in");
 }
