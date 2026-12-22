@@ -1,5 +1,6 @@
-//! The chats in the sidebar: the default section, "General", the archived chats under it, and each row's menu with
-//! Rename, Archive and Delete, as Desktop has them.
+//! The sessions in the sidebar: the default section, "General", with the chats, each project with its Code sessions
+//! (`session_rows.rs`), the archived ones under them, and each row's menu with Rename, Archive and Delete, as Desktop
+//! has them.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -10,20 +11,22 @@ use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_sidebar::rows::{HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, small_button};
 use nexus_desktop_sidebar::view::Sidebar;
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
-use nexus_desktop_ui::buttons::{focusable_inside, glyph};
+use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_divider, menu_item_hover};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens;
+use nexus_protocol::rows::SessionKind;
 use nexus_session_types::attention::Mark;
-use nexus_view_models::sidebar::Row;
+use nexus_view_models::sidebar::{GroupKind, Row, Sidebar as SidebarModel};
 
 use crate::app::NexusWeb;
+use crate::session_rows::{self, arrangement};
 
 /// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
 const GENERAL: &str = "General";
 /// The default section's id (`project_groups::DEFAULT_SECTION`).
-const SECTION: &str = "general";
+pub(crate) const SECTION: &str = "general";
 
 /// What is open on a chat's row.
 pub enum RowOpen {
@@ -39,21 +42,54 @@ pub enum RowOpen {
     },
 }
 
+/// The line over the projects, as Desktop's.
+fn projects_head(palette: Palette) -> AnyElement {
+    h_flex()
+        .debug_selector(|| "projects-head".into())
+        .h(px(28.))
+        .mt(px(16.))
+        .pl(px(8.))
+        .text_xs()
+        .text_color(palette.faint)
+        .child(tr("Projects"))
+        .into_any_element()
+}
+
 impl NexusWeb {
     /// The sidebar's sections.
     pub(crate) fn render_chats(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut sections = vec![self.render_general(sb, palette, cx)];
-        sections.extend(self.render_archived(sb, palette, cx));
+        let sidebar = self.arranged(&arrangement(sb), cx);
+        let mut sections = vec![self.render_general(sb, &sidebar, palette, cx)];
+        let projects = sidebar.groups.iter().filter(|group| group.kind == GroupKind::Project);
+        // An empty project has nothing to do here: the browser starts no Code session yet.
+        let mut projects = projects.filter(|group| !group.rows.is_empty()).peekable();
+        sections.extend(projects.peek().is_some().then(|| projects_head(palette)));
+        sections.extend(projects.map(|group| self.render_project(sb, group, palette, cx)));
+        sections.extend(self.render_archived(sb, &sidebar.archived, palette, cx));
         sections
     }
 
-    /// The default section: its head, which folds it, and the chats in it, newest first, five and the open one until
+    /// The default section: its head, which folds it, and the sessions in no project, five and the open one until
     /// "Show N more".
-    fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_general(
+        &self,
+        sb: &Sidebar,
+        sidebar: &SidebarModel,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let folded = sb.folded_sections.contains(SECTION);
-        let kept = self.chats(sb.section_show_all.contains(SECTION), cx);
-        let (chats, hidden) = (&kept.listed, kept.hidden);
-        let head = focusable_inside(chat_rows::section_head(SECTION, palette), palette)
+        let group = sidebar.groups.iter().find(|group| group.kind == GroupKind::Section);
+        let mut chats: Vec<&Row> = group.iter().flat_map(|group| &group.rows).collect();
+        let mut hidden = group.map_or(0, |group| group.hidden);
+        // The browser has no place of its own yet for the sessions put aside on Desktop: they come last.
+        let aside = sidebar.snoozed.iter().chain(&sidebar.settled);
+        if sb.section_show_all.contains(SECTION) {
+            chats.extend(aside);
+        } else {
+            hidden += aside.count();
+        }
+        let head = focusable(chat_rows::section_head(SECTION, palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
                 let folded = sb.folded_sections.contains(SECTION);
@@ -67,7 +103,7 @@ impl NexusWeb {
             .map(|chat| self.render_row(sb, chat, false, palette, cx))
             .collect::<Vec<_>>();
         let more = (hidden > 0 && !folded).then(|| {
-            focusable_inside(
+            focusable(
                 chat_rows::show_more_link("section-show-more-general".into(), palette),
                 palette,
             )
@@ -96,13 +132,17 @@ impl NexusWeb {
     }
 
     /// The archived chats, folded, at the end: the way to one put away by mistake. Nothing when there are none.
-    fn render_archived(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let kept = self.chats(sb.section_show_all.contains(SECTION), cx);
-        let archived = &kept.archived;
+    fn render_archived(
+        &self,
+        sb: &Sidebar,
+        archived: &[Row],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if archived.is_empty() {
             return None;
         }
-        let head = focusable_inside(chat_rows::section_head("archived", palette), palette)
+        let head = focusable(chat_rows::section_head("archived", palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
                 sb.archived_open = !sb.archived_open;
@@ -119,7 +159,7 @@ impl NexusWeb {
         )
     }
 
-    fn render_row(
+    pub(crate) fn render_row(
         &self,
         sb: &Sidebar,
         chat: &Row,
@@ -133,14 +173,6 @@ impl NexusWeb {
         {
             return rename_field(input, palette).into_any_element();
         }
-        // The list can hear of a new answer after the chat does.
-        let answering = chat.mark == Mark::Running || (chat.open && self.open().streaming.is_some());
-        let summary = SessionSummary {
-            id: id.clone(),
-            title: chat.title.clone(),
-            day: None,
-            at_ms: None,
-        };
         // The sample chats are not Nexus's to change.
         let changes = !self.is_preview();
         let menu = self.menu_of(&id);
@@ -156,9 +188,21 @@ impl NexusWeb {
                 )
                 .into_any_element()
         });
-        let row = chat_rows::chat_row(sb, &summary, chat.open, answering, menu.is_some(), more, true, palette);
+        let row = if chat.kind == SessionKind::Code {
+            session_rows::row(sb, chat, menu.is_some(), more, palette)
+        } else {
+            // The list can hear of a new answer after the chat does.
+            let answering = chat.mark == Mark::Running || (chat.open && self.open().streaming.is_some());
+            let summary = SessionSummary {
+                id: id.clone(),
+                title: chat.title.clone(),
+                day: None,
+                at_ms: None,
+            };
+            chat_rows::chat_row(sb, &summary, chat.open, answering, menu.is_some(), more, true, palette)
+        };
         let (opens, tab, asks) = (id.clone(), id.clone(), id.clone());
-        focusable_inside(row, palette)
+        let row = focusable(row, palette)
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 if modifiers.control || modifiers.platform {
@@ -181,8 +225,8 @@ impl NexusWeb {
                     }),
                 )
             })
-            .children(menu.map(|confirm| self.render_row_menu(chat, archived, confirm, palette, cx)))
-            .into_any_element()
+            .children(menu.map(|confirm| self.render_row_menu(chat, archived, confirm, palette, cx)));
+        session_rows::with_caption(row, chat, palette)
     }
 
     /// Whether `chat`'s menu is open, and whether it asks before it deletes.
@@ -339,7 +383,7 @@ fn item(id: &'static str, icon: Lucide, label: &'static str, danger: bool, palet
         .hover(|style| menu_item_hover(style, palette))
         .child(glyph(icon, if danger { palette.destructive } else { palette.icon }).size(px(16.)))
         .child(tr(label));
-    focusable_inside(row, palette)
+    focusable(row, palette)
 }
 
 /// The kit's field starts its text this far in, with no frame too.

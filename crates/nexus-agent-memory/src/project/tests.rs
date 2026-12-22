@@ -497,7 +497,7 @@ fn caches_set_aside_in_the_same_second_keep_their_own_copies() {
     let file = path(&dir);
     std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
     for _ in 0..2 {
-        let db = connect(&file).expect("raw");
+        let db = connect(&file, super::BUSY).expect("raw");
         db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
         db.execute(
             "insert into outbox (op_id, seq, note_id, kind, created_at) values ('op', 1, 'a', 'delete', 1)",
@@ -526,7 +526,7 @@ fn a_cache_that_cant_be_copied_aside_exactly_keeps_its_queued_edits() {
     let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
     std::fs::create_dir_all(&folder).expect("folder");
     let file = folder.join("project.sqlite");
-    let db = connect(&file).expect("raw");
+    let db = connect(&file, super::BUSY).expect("raw");
     db.execute_batch(EARLIER_LAYOUT).expect("earlier layout");
     db.execute(
         "insert into outbox (op_id, seq, note_id, kind, created_at) values ('op', 1, 'a', 'delete', 1)",
@@ -536,7 +536,7 @@ fn a_cache_that_cant_be_copied_aside_exactly_keeps_its_queued_edits() {
     drop(db);
 
     assert!(ProjectCache::open(&file).is_err());
-    let db = connect(&file).expect("the old file is still there");
+    let db = connect(&file, super::BUSY).expect("the old file is still there");
     let queued: i64 = db
         .query_row("select count(*) from outbox", [], |row| row.get(0))
         .expect("count");

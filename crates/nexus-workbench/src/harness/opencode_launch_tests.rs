@@ -62,19 +62,30 @@ const DEADLINE: Duration = Duration::from_secs(5);
 async fn a_second_start_uses_the_resolved_binarys_cached_capability() {
     let install = Install::new();
     let cache = HttpCache::default();
-    let available = cache.check(&install.spawn, DEADLINE).await.expect("HTTP support");
+    let available = cache
+        .check(crate::event::SessionAgent::Opencode, &install.spawn, DEADLINE)
+        .await
+        .expect("sandbox preparation")
+        .expect("HTTP support");
     let mut alias = install.spawn.clone();
     alias.program = install.root.join("opencode-link");
     symlink(&install.spawn.program, &alias.program).expect("link to the same install");
 
-    assert!(cache.check(&alias, DEADLINE).await.is_some());
+    assert!(
+        cache
+            .check(crate::event::SessionAgent::Opencode, &alias, DEADLINE)
+            .await
+            .expect("sandbox preparation")
+            .is_some()
+    );
     assert_eq!(install.calls(), 1);
     assert!(available.supported);
     available.stale.store(true, Ordering::Relaxed);
     assert!(
         cache
-            .check(&alias, DEADLINE)
+            .check(crate::event::SessionAgent::Opencode, &alias, DEADLINE)
             .await
+            .expect("sandbox preparation")
             .expect("refreshed capability")
             .supported
     );
@@ -89,8 +100,9 @@ async fn an_updated_binary_probes_again_even_when_its_size_is_unchanged() {
     for _ in 0..2 {
         assert!(
             !cache
-                .check(&install.spawn, DEADLINE)
+                .check(crate::event::SessionAgent::Opencode, &install.spawn, DEADLINE)
                 .await
+                .expect("sandbox preparation")
                 .expect("confirmed capability")
                 .supported
         );
@@ -104,7 +116,13 @@ async fn an_updated_binary_probes_again_even_when_its_size_is_unchanged() {
             .expect("changed mtime");
     }
     fs::remove_file(install.root.join("unsupported")).expect("upgraded agent setting");
-    assert!(cache.check(&install.spawn, DEADLINE).await.is_some());
+    assert!(
+        cache
+            .check(crate::event::SessionAgent::Opencode, &install.spawn, DEADLINE)
+            .await
+            .expect("sandbox preparation")
+            .is_some()
+    );
     assert_eq!(install.calls(), 2);
 }
 
@@ -113,14 +131,42 @@ async fn a_timeout_or_spawn_failure_does_not_cache_a_negative() {
     let install = Install::new();
     let cache = HttpCache::default();
     fs::set_permissions(&install.spawn.program, fs::Permissions::from_mode(0o644)).expect("disable exec");
-    assert!(cache.check(&install.spawn, DEADLINE).await.is_none());
+    assert!(
+        cache
+            .check(crate::event::SessionAgent::Opencode, &install.spawn, DEADLINE)
+            .await
+            .expect("sandbox preparation")
+            .is_none()
+    );
     fs::set_permissions(&install.spawn.program, fs::Permissions::from_mode(0o755)).expect("enable exec");
     fs::write(install.root.join("slow"), "").expect("slow agent setting");
-    assert!(cache.check(&install.spawn, Duration::from_millis(250)).await.is_none());
+    assert!(
+        cache
+            .check(
+                crate::event::SessionAgent::Opencode,
+                &install.spawn,
+                Duration::from_millis(250)
+            )
+            .await
+            .expect("sandbox preparation")
+            .is_none()
+    );
     fs::remove_file(install.root.join("slow")).expect("agent ready");
 
-    assert!(cache.check(&install.spawn, DEADLINE).await.is_some());
-    assert!(cache.check(&install.spawn, DEADLINE).await.is_some());
+    assert!(
+        cache
+            .check(crate::event::SessionAgent::Opencode, &install.spawn, DEADLINE)
+            .await
+            .expect("sandbox preparation")
+            .is_some()
+    );
+    assert!(
+        cache
+            .check(crate::event::SessionAgent::Opencode, &install.spawn, DEADLINE)
+            .await
+            .expect("sandbox preparation")
+            .is_some()
+    );
 }
 
 #[test]

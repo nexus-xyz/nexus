@@ -15,7 +15,7 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
-mod acp_http;
+pub(crate) mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
@@ -23,6 +23,7 @@ pub(crate) mod grok;
 pub(crate) mod local_acp;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+#[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
 
@@ -279,17 +280,6 @@ impl NativeCommands {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct TaskControlHints {
-    pub update_to_stop: &'static str,
-    pub cannot_background: &'static str,
-}
-
-// Existing UI copy for agents that used the shared fallback.
-const LEGACY_TASK_CONTROL_HINTS: TaskControlHints = TaskControlHints {
-    update_to_stop: "Update Claude Code to 2.1.292 or later to stop one sub-agent.",
-    cannot_background: "Only a command can move to the background.",
-};
 const LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL: &str = "Codex compaction accepts no instructions.";
 
 #[derive(Clone, Copy)]
@@ -314,8 +304,6 @@ pub trait Harness: Sync {
     fn live_capabilities(&self, version: Option<&str>, reported_commands: Option<&[String]>) -> AgentCapabilities;
     /// Which typed operations and observations this protocol supports.
     fn session_features(&self) -> SessionFeatures;
-    /// What the controls say when a task operation is unavailable.
-    fn task_control_hints(&self) -> TaskControlHints;
     /// How native tasks affect linked-session progress and spend control.
     fn linked_policy(&self) -> LinkedPolicy;
     /// Clamp the requested effort using this agent's supported levels.

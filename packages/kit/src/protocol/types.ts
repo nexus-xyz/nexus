@@ -41,6 +41,13 @@ export type AnswerSessionPromptArgs = {
   decision: Decision;
   /** Words for the agent, such as why the person said no. */
   message?: string | null;
+  /**
+   * What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it
+   * has none. Each value lists the choices, or the person's own words.
+   */
+  answers?: {
+    [key: string]: string[];
+  } | null;
   idempotencyKey: string;
 };
 
@@ -683,8 +690,13 @@ export type QueuedMessage = {
   /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
   turn: string;
   text: string;
-  /** It waits until a person lets it go. */
+  /**
+   * It waits until a person lets it go: a person held it, or in a chat the answer before it was
+   * stopped or failed.
+   */
   held: boolean;
+  /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
+  error?: ErrorObject | null;
 };
 
 export type ReadSessionFileAnswer = {

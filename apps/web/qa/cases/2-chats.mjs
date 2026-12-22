@@ -119,9 +119,13 @@ export default {
     await t.shot("after");
     t.check((await app.lines(row)).length === 1, "its words are still over the composer");
     Object.assign(t.gateway.stream, { words: ["Short", "answer."], gapMs: 25 });
-    await app.page.keyboard.press("Escape");
-    const text = await app.until(answered(16), 10_000);
-    t.check(text.messages[14]?.text === "second", "it goes once the answer ends");
+    await app.page.keyboard.press("Escape"); await app.wait(1500); await t.shot("held");
+    t.check((await app.text()).messages.length === 14, "nothing goes by itself after Stop");
+    t.check((await app.lines(row)).length === 1, "it still waits over the composer");
+    // Resume, at the end of the line over the messages.
+    await app.page.mouse.click(1048, 668);
+    const text = await app.until(answered(16), 10_000); await t.shot("resumed");
+    t.check(text.messages[14]?.text === "second", "Resume lets it go");
   },
 
   async "an answer goes on after switching away and back"(t) {

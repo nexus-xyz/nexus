@@ -155,12 +155,12 @@ export class App {
   /** The first pixel of a box of the window, as `[red, green, blue, alpha]`. */
   async pixel(x, y) { return this.look({ x, y, width: 2, height: 2 }, ({ data }) => Array.from(data.slice(0, 4))); }
 
-  /** The text lines in a box of the window, as `[top, bottom]` in window coordinates. */
-  async lines({ x, y, width, height }) {
-    const found = await this.look({ x, y, width, height }, ({ data, width: w, height: h }) => {
+  /** The text lines in a box of the window, as `[top, bottom]` in window coordinates. A low `ink` also finds grey bars. */
+  async lines({ x, y, width, height, ink = 110 }) {
+    const found = await this.look({ x, y, width, height }, ({ data, width: w, height: h }, least) => {
       const ink = (row) => {
         const at = row * w * 4;
-        for (let i = at + 4; i < at + w * 4; i += 4) if (Math.abs(data[i] - data[at]) + Math.abs(data[i + 1] - data[at + 1]) + Math.abs(data[i + 2] - data[at + 2]) > 110) return true;
+        for (let i = at + 4; i < at + w * 4; i += 4) if (Math.abs(data[i] - data[at]) + Math.abs(data[i + 1] - data[at + 1]) + Math.abs(data[i + 2] - data[at + 2]) > least) return true;
         return false;
       };
       const lines = [];
@@ -170,19 +170,19 @@ export class App {
         if (!on && from >= 0) { if (row - from > 3) lines.push([from, row]); from = -1; }
       }
       return lines;
-    });
+    }, ink);
     return found.map(([top, bottom]) => [y + top, y + bottom]);
   }
 
   /** Runs `read` in the page on a screenshot's pixels: sending the pixels themselves out takes seconds. */
-  async look(clip, read) {
+  async look(clip, read, extra) {
     const png = (await this.page.screenshot({ clip })).toString("base64");
-    return this.page.evaluate(async ([png, read]) => {
+    return this.page.evaluate(async ([png, read, extra]) => {
       const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
       const g = new OffscreenCanvas(image.width, image.height).getContext("2d");
       g.drawImage(image, 0, 0);
-      return new Function(`return (${read})(...arguments)`)(g.getImageData(0, 0, image.width, image.height));
-    }, [png, read.toString()]);
+      return new Function(`return (${read})(...arguments)`)(g.getImageData(0, 0, image.width, image.height), extra);
+    }, [png, read.toString(), extra]);
   }
 
   /** A pointer that moves, rests, then presses, as a hand does. */
