@@ -160,7 +160,7 @@ async fn an_app_that_works_signed_out_ends_it() {
     local_hello(&server, crate::server::Peer::Local, false)
         .await
         .expect("hello");
-    assert_eq!(state(&server), (String::new(), false));
+    assert_eq!(state(&server), ("|".to_string(), false), "the local workspace");
     server.sign_in_own(&own).expect("does nothing");
     assert!(!state(&server).1, "it does not come back");
 }

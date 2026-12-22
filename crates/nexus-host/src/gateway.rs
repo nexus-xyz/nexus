@@ -532,9 +532,10 @@ impl HeadlessHost {
         &self.own_account
     }
 
-    /// Ends the sign-in: agents started from now on have none.
+    /// Ends the sign-in, back to the local workspace: agents started from now on have none.
     pub(crate) fn sign_out(&self) {
-        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = SignIn::default();
+        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            SignIn::new("", None, SessionScope::Local);
     }
 
     /// Session sync's slot, which `serve` fills once this server's device is trusted.
