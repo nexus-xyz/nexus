@@ -214,6 +214,7 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `gpui_platform_web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
   `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
   Reload button in place of the raw error text.
+  A link opens in a new tab with `noopener`, so the page it opens cannot reach the app through `window.opener`.
 - `gpui_platform_web/src/events.rs`: Ctrl + wheel, and a trackpad pinch (browsers send it as one), go to the browser, so
   page zoom works. Page zoom changes `devicePixelRatio`, and the window redraws at the new scale.
 - `gpui_platform_web/src/window.rs`: the scale is the canvas's device pixels per CSS pixel, not `devicePixelRatio`. They
