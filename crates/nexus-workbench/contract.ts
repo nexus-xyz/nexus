@@ -708,6 +708,62 @@ export interface Kept {
   discarded: string[];
 }
 
+/** Read-only outcome of `wb_subsession_merge_preview`. */
+export type MergePreviewStatus =
+  | { kind: "clean" }
+  | { kind: "upToDate" }
+  | { kind: "conflict"; paths: string[] }
+  | { kind: "childUncommitted"; files: number }
+  | { kind: "parentDirty"; files: number }
+  | { kind: "parentBusy" }
+  | { kind: "childBusy" }
+  | { kind: "alreadyKept"; winner: string }
+  | { kind: "unavailable"; reason: string };
+
+/** Read-only merge preview for one subsession (`wb_subsession_merge_preview`). */
+export interface MergePreview {
+  parentBranch?: string;
+  childSnapshot?: string;
+  parentHead?: string;
+  childHead?: string;
+  childUncommitted: number;
+  parentUncommitted: number;
+  status: MergePreviewStatus;
+  summary?: string;
+  tests?: string;
+  resultStatus?: "completed" | "stopped" | "failed" | "stalled" | "waiting";
+}
+
+/** Token identifying a merge commit eligible for `wb_subsession_keep_undo`. */
+export interface KeepUndo {
+  child: string;
+  group?: string;
+  beforeHead: string;
+  mergeCommit?: string;
+}
+
+/** A sibling that could not be archived during keep or restored during undo. */
+export interface SiblingError {
+  threadId: string;
+  error: string;
+}
+
+/** Result of `wb_subsession_keep_checked`. */
+export interface KeptChecked {
+  merge: MergeOutcome;
+  discarded: string[];
+  discardErrors?: SiblingError[];
+  undo?: KeepUndo;
+}
+
+/** Result of `wb_subsession_keep_undo`. */
+export interface UndoneKeep {
+  into: string;
+  head: string;
+  restored: string[];
+  restoreErrors?: SiblingError[];
+}
+
 /** A session, as the sidebar and the header show it. ("Thread" in the code, "session" on screen.) */
 export interface ThreadSummary {
   id: string;
@@ -1208,6 +1264,8 @@ export type WbEvent =
  * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
  * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
  * - `watch`: a watched command ended. `delivered`: false when the agent was not told.
+ * - `compareKept`: one attempt of a fan-out was kept and merged into its parent.
+ * - `compareUndone`: a kept fan-out merge was undone and its discarded siblings were restored.
  */
 export type NoticeKind =
   | { type: "cut"; by: "closed" | "quit" | "machineStop" }
@@ -1218,7 +1276,18 @@ export type NoticeKind =
   | { type: "spendStop" }
   | { type: "compacted" }
   | { type: "omitted" }
-  | { type: "watch"; id: string; name: string; end: "stopped" | "noCode" | { exited: number }; delivered: boolean };
+  | { type: "watch"; id: string; name: string; end: "stopped" | "noCode" | { exited: number }; delivered: boolean }
+  | {
+      type: "compareKept";
+      child: string;
+      branch: string;
+      into: string;
+      group?: string;
+      beforeHead: string;
+      mergeCommit?: string;
+      discarded?: string[];
+    }
+  | { type: "compareUndone"; child: string; group?: string; beforeHead: string; mergeCommit?: string };
 
 /** A session's voice call as its end-of-call card shows it. Times are ms since 1970. */
 export interface VoiceCall {
@@ -1607,8 +1676,17 @@ export interface Commands {
    * subsession left work uncommitted, or when the parent's folder has uncommitted changes. A conflict is aborted.
    */
   wb_subsession_merge: { args: { threadId: string }; result: MergeOutcome };
+  /** Read-only merge readiness preview for subsession `threadId`. Offered when features include "checked-subsession-keep". */
+  wb_subsession_merge_preview: { args: { threadId: string }; result: MergePreview };
   /** "Keep this one": merges subsession `threadId`, then archives its siblings of the same fan-out (none after a conflict). */
   wb_subsession_keep: { args: { threadId: string }; result: Kept };
+  /** Checked "Keep this one": verifies reviewed heads and parent/child guards, optionally commits uncommitted child files, merges, archives siblings, and returns an undo token when merged. */
+  wb_subsession_keep_checked: {
+    args: { threadId: string; expectedParentBranch: string; expectedChildSnapshot?: string; expectedParentHead: string; expectedChildHead: string; commitUncommitted?: boolean };
+    result: KeptChecked;
+  };
+  /** Reverts the exact merge commit created by `wb_subsession_keep_checked` when the parent has not moved and has no tracked edits, then restores discarded siblings. */
+  wb_subsession_keep_undo: { args: { threadId: string; beforeHead: string; mergeCommit?: string }; result: UndoneKeep };
   /** Stops subsession `threadId` (and the ones it started) if it runs, with no halt, then archives it. True when it ran. */
   wb_subsession_discard: { args: { threadId: string }; result: boolean };
   /**

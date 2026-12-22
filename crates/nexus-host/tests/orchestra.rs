@@ -73,6 +73,7 @@ async fn a_lead_on_the_host_starts_a_child_through_its_server_and_reads_its_resu
             "side-chats",
             "side-chats-read-only",
             "move-to-worktree",
+            "checked-subsession-keep",
             "send-once",
             "server-shells"
         ]

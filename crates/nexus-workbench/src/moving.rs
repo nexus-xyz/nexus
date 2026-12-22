@@ -53,6 +53,27 @@ pub(crate) fn note(from: &str, worktree: &Worktree) -> String {
 }
 
 impl Workbench {
+    /// Whether another live, non-idle session (or its side chat) currently shares `project_id`'s root folder (without
+    /// a worktree of its own) alongside `thread_id`.
+    pub(crate) fn other_live_in_project_folder(&self, thread_id: &str, project_id: &str) -> Result<bool> {
+        let threads = self.threads()?;
+        // A side chat works where its session does.
+        let in_folder = |thread: &ThreadSummary| {
+            let owner = match (&thread.source_thread_id, thread.side_chat) {
+                (Some(source), true) => threads.iter().find(|other| &other.id == source),
+                _ => Some(thread),
+            };
+            owner.is_some_and(|owner| owner.worktree.is_none())
+        };
+        Ok(threads.iter().any(|thread| {
+            thread.id != thread_id
+                && thread.project_id == project_id
+                && in_folder(thread)
+                && self.is_live(&thread.id)
+                && thread.status != ThreadStatus::Idle
+        }))
+    }
+
     /// Moves a session that works in its project's folder into a new worktree, with what the folder had not
     /// committed, and leaves the folder clean. The session's agent, between turns, is stopped; the next message
     /// resumes it in the new folder. Refused while it, its sub-agents or its commands work, while an agent of one of its
@@ -94,23 +115,7 @@ impl Workbench {
         if !git::is_repo(&repo) {
             return Err("Only a project at the top of a git repository can move a session into a worktree.".into());
         }
-        let threads = self.threads()?;
-        // A side chat works where its session does.
-        let in_folder = |thread: &ThreadSummary| {
-            let owner = match (&thread.source_thread_id, thread.side_chat) {
-                (Some(source), true) => threads.iter().find(|other| &other.id == source),
-                _ => Some(thread),
-            };
-            owner.is_some_and(|owner| owner.worktree.is_none())
-        };
-        let others = threads.iter().any(|thread| {
-            thread.id != thread_id
-                && thread.project_id == record.summary.project_id
-                && in_folder(thread)
-                && self.is_live(&thread.id)
-                && thread.status != ThreadStatus::Idle
-        });
-        if others {
+        if self.other_live_in_project_folder(thread_id, &record.summary.project_id)? {
             return Err("Another session's agent is working in the project's folder. Wait for its turn to end.".into());
         }
         // Until the move is logged, a message to the session is refused: it would start the agent in the old folder.

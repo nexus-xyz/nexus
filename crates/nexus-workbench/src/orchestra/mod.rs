@@ -472,6 +472,7 @@ impl Workbench {
             crate::side_chat::FEATURE.to_string(),
             crate::side_chat::READ_ONLY_FEATURE.to_string(),
             crate::moving::FEATURE.to_string(),
+            crate::linked::merge::CHECKED_KEEP_FEATURE.to_string(),
             crate::send_once::FEATURE.to_string(),
         ];
         if self.config().terminal {

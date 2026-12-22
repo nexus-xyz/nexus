@@ -300,7 +300,10 @@ pub const COMMANDS: &[&str] = &[
     "wb_worktree_cleanup",
     "wb_move_to_worktree",
     "wb_subsession_merge",
+    "wb_subsession_merge_preview",
     "wb_subsession_keep",
+    "wb_subsession_keep_checked",
+    "wb_subsession_keep_undo",
     "wb_subsession_discard",
     "wb_thread_delete",
     "wb_thread_fork",
@@ -565,6 +568,22 @@ struct ScheduleWebhookArgs {
 #[serde(rename_all = "camelCase")]
 struct ThreadArg {
     thread_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeepCheckedCommandArgs {
+    thread_id: String,
+    #[serde(flatten)]
+    args: crate::linked::merge::KeepCheckedArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UndoKeepCommandArgs {
+    thread_id: String,
+    #[serde(flatten)]
+    args: crate::linked::merge::UndoKeepArgs,
 }
 
 #[derive(Deserialize)]
@@ -1360,9 +1379,21 @@ impl Api {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.wb.merge_subsession(&a.thread_id).await)
             }
+            "wb_subsession_merge_preview" => {
+                let a: ThreadArg = args_of(name, args)?;
+                json(self.wb.preview_subsession_merge(&a.thread_id).await)
+            }
             "wb_subsession_keep" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.wb.keep_subsession(&a.thread_id).await)
+            }
+            "wb_subsession_keep_checked" => {
+                let a: KeepCheckedCommandArgs = args_of(name, args)?;
+                json(self.wb.keep_subsession_checked(&a.thread_id, a.args).await)
+            }
+            "wb_subsession_keep_undo" => {
+                let a: UndoKeepCommandArgs = args_of(name, args)?;
+                json(self.wb.undo_subsession_keep(&a.thread_id, a.args).await)
             }
             "wb_subsession_discard" => {
                 let a: ThreadArg = args_of(name, args)?;

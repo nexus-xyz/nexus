@@ -14,17 +14,21 @@
 //! A discard stops the subsession (and the ones it started) if it runs, with no halt, then archives it as the archive
 //! path does: its worktree then follows the cleanup rules, and its branch is kept for them.
 
+#[path = "merge_checked.rs"]
+mod merge_checked;
+
+pub use merge_checked::{
+    CHECKED_KEEP_FEATURE, KeepCheckedArgs, KeepUndo, KeptChecked, MergePreview, MergePreviewStatus, STALE_CHILD_HEAD,
+    STALE_PARENT_HEAD, SiblingError, UndoKeepArgs, UndoneKeep, active_compare_keeps, is_stale_head_error,
+};
+
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use crate::event::{ThreadSummary, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{Result, ThreadPatch, Workbench, git};
-
-/// One merge at a time on this computer: two into one folder at once would trip over each other's index.
-static MERGING: Mutex<()> = Mutex::new(());
 
 /// What a merge did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,11 +73,11 @@ pub fn merged_notice(title: &str, branch: &str, into: &str) -> String {
 
 /// Where a merge goes: the folder where the parent works, and the repository the subsession's branch lives in, which
 /// must be the same one.
-struct Target {
-    dir: PathBuf,
-    branch: String,
-    child_dir: Option<PathBuf>,
-    title: String,
+pub(super) struct Target {
+    pub(super) dir: PathBuf,
+    pub(super) branch: String,
+    pub(super) child_dir: Option<PathBuf>,
+    pub(super) title: String,
 }
 
 impl Workbench {
@@ -121,29 +125,29 @@ impl Workbench {
 
     /// "Keep this one": merges attempt `child_id` into its parent, then discards its siblings of the same fan-out
     /// (same parent, `group_id` and task, [`siblings`]) that are not archived yet. After a conflict nothing is
-    /// discarded.
+    /// discarded. Serialized per parent so concurrent keeps cannot merge and archive each other.
     pub async fn keep_subsession(&self, child_id: &str) -> Result<Kept> {
-        let merge = self.merge_subsession(child_id).await?;
-        if matches!(merge, MergeOutcome::Conflict { .. }) {
-            return Ok(Kept {
-                merge,
-                discarded: vec![],
-            });
+        let preview = self.preview_subsession_merge(child_id).await?;
+        if let MergePreviewStatus::Unavailable { reason } = preview.status {
+            return Err(reason);
         }
-        let child = self.record(child_id)?.summary;
-        let mut discarded = Vec::new();
-        for sibling in siblings(&self.threads()?, &child, |id| self.first_task(id)) {
-            match self.discard_subsession(&sibling) {
-                Ok(_) => discarded.push(sibling),
-                Err(error) => eprintln!("nexus-workbench: {sibling}: {error}"),
-            }
-        }
-        Ok(Kept { merge, discarded })
+        let args = KeepCheckedArgs {
+            expected_parent_head: preview.parent_head.unwrap_or_default(),
+            expected_parent_branch: preview.parent_branch.unwrap_or_default(),
+            expected_child_head: preview.child_head.unwrap_or_default(),
+            expected_child_snapshot: None,
+            commit_uncommitted: false,
+        };
+        let kept = self.keep_subsession_checked(child_id, args).await?;
+        Ok(Kept {
+            merge: kept.merge,
+            discarded: kept.discarded,
+        })
     }
 
     /// The task subsession `id` was started on: its first message's text, the prompt its parent's `start_session`
     /// gave, trimmed. None while its log has none (it is still being set up), or it can't be read.
-    fn first_task(&self, id: &str) -> Option<String> {
+    pub(super) fn first_task(&self, id: &str) -> Option<String> {
         // Its first message comes right after its setup's events: a short read finds it.
         const FIRST_EVENTS: usize = 64;
         self.reader()
@@ -170,6 +174,23 @@ impl Workbench {
             .parent_thread_id
             .as_deref()
             .ok_or_else(|| "This session is not a subsession.".to_string())?;
+        let parent = self.record(parent_id)?;
+        let target = self.resolve_target(child, &parent)?;
+        if self.in_turn(&summary.id)? {
+            return Err(format!(
+                "\"{}\" is still working. Wait for its turn to end, or stop it, then merge.",
+                summary.title
+            ));
+        }
+        if self.in_turn(parent_id)? {
+            return Err("The parent's agent is in a turn. Merge once its turn ends, or stop it first.".into());
+        }
+        Ok(target)
+    }
+
+    /// Resolves where `child`'s branch merges into `parent`, without checking whether either session is in a turn.
+    pub(super) fn resolve_target(&self, child: &ThreadRecord, parent: &ThreadRecord) -> Result<Target> {
+        let summary = &child.summary;
         if summary.cross_project {
             return Err(
                 "This subsession works in another project: its branch is not in its parent's repository.".into(),
@@ -180,16 +201,6 @@ impl Workbench {
         })?;
         if worktree.review.is_some() {
             return Err("This subsession reviews a pull request: it has no branch of its own to merge.".into());
-        }
-        if self.in_turn(&summary.id)? {
-            return Err(format!(
-                "\"{}\" is still working. Wait for its turn to end, or stop it, then merge.",
-                summary.title
-            ));
-        }
-        let parent = self.record(parent_id)?;
-        if self.in_turn(parent_id)? {
-            return Err("The parent's agent is in a turn. Merge once its turn ends, or stop it first.".into());
         }
         let child_project = self
             .store()
@@ -242,7 +253,7 @@ pub fn siblings(
         .iter()
         .filter(|other| {
             other.id != child.id
-                && !other.archived
+                && !other.dormant()
                 && other.parent_thread_id == child.parent_thread_id
                 && other.group_id.as_deref() == Some(group)
         })
@@ -257,13 +268,65 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// Whether a merge is under way in `dir`.
-fn merging(dir: &Path) -> bool {
+pub(crate) fn merging(dir: &Path) -> bool {
     git::git(dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok_and(|head| !head.is_empty())
+}
+
+pub(super) fn resolve_branch_tip(dir: &Path, branch: &str) -> Result<String> {
+    let local = format!("refs/heads/{branch}");
+    git::git(dir, &["rev-parse", "-q", "--verify", &format!("{local}^{{commit}}")])
+        .map_err(|_| format!("The branch {branch} is gone."))
+}
+
+pub(super) fn is_ancestor(dir: &Path, tip: &str, head: &str) -> bool {
+    git::git(dir, &["merge-base", "--is-ancestor", tip, head]).is_ok()
+}
+
+/// Why a session is dormant (`archived` or `settled`), reusing [`ThreadSummary::dormant`].
+pub(crate) fn dormant_word(summary: &ThreadSummary) -> Option<&'static str> {
+    if summary.archived {
+        Some("archived")
+    } else if summary.dormant() {
+        Some("settled")
+    } else {
+        None
+    }
+}
+
+pub(super) fn plural_files(count: usize) -> &'static str {
+    if count == 1 { "file" } else { "files" }
+}
+
+/// Verifies `dir` is a clean, non-detached, non-merging parent checkout on a branch other than `branch`, returning
+/// `(into_branch, parent_head)`.
+pub(super) fn check_parent_for_merge(dir: &Path, branch: &str) -> Result<(String, String)> {
+    if !dir.exists() {
+        return Err("The parent's folder is gone.".into());
+    }
+    let into = git::checked_out(dir).ok_or_else(|| {
+        "The parent's folder has no branch checked out (a detached HEAD). Check one out, then merge.".to_string()
+    })?;
+    if into == branch {
+        return Err(format!("The parent's folder has {branch} itself checked out."));
+    }
+    if merging(dir) {
+        return Err("A merge is already under way in the parent's folder. Finish or abort it first.".into());
+    }
+    let parent_head = git::head_commit(dir).ok_or_else(|| "The parent branch has no commits yet.".to_string())?;
+    let changed = git::tracked_changed_count(dir)?;
+    if changed > 0 {
+        return Err(format!(
+            "The parent's folder has uncommitted changes in {changed} {}. Commit or stash them, then merge.",
+            plural_files(changed)
+        ));
+    }
+    Ok((into, parent_head))
 }
 
 /// The merge itself, on a blocking thread: the checks only git can answer, then `git merge --no-ff`.
 fn merge_into(target: &Target) -> Result<MergeOutcome> {
-    let _one = MERGING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let lock = git::worktree_lock(&target.dir);
+    let _one = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Target {
         dir,
         branch,
@@ -281,76 +344,68 @@ fn merge_into(target: &Target) -> Result<MergeOutcome> {
             ));
         }
     }
-    if !dir.exists() {
-        return Err("The parent's folder is gone.".into());
-    }
-    let into = git::checked_out(dir).ok_or_else(|| {
-        "The parent's folder has no branch checked out (a detached HEAD). Check one out, then merge.".to_string()
-    })?;
-    if &into == branch {
-        return Err(format!("The parent's folder has {branch} itself checked out."));
-    }
-    if merging(dir) {
-        return Err("A merge is already under way in the parent's folder. Finish or abort it first.".into());
-    }
-    let changed = git::git(dir, &["diff-index", "--name-only", "HEAD", "--"])?;
-    let changed = changed.lines().filter(|line| !line.is_empty()).count();
-    if changed > 0 {
-        return Err(format!(
-            "The parent's folder has uncommitted changes in {changed} {}. Commit or stash them, then merge.",
-            if changed == 1 { "file" } else { "files" }
-        ));
-    }
-    let local = format!("refs/heads/{branch}");
-    let tip = git::git(dir, &["rev-parse", "-q", "--verify", &format!("{local}^{{commit}}")])
-        .map_err(|_| format!("The branch {branch} is gone."))?;
-    if git::git(dir, &["merge-base", "--is-ancestor", &tip, "HEAD"]).is_ok() {
+    let (into, parent_head) = check_parent_for_merge(dir, branch)?;
+    let tip = resolve_branch_tip(dir, branch)?;
+    if is_ancestor(dir, &tip, &parent_head) {
         return Ok(MergeOutcome::UpToDate {
             branch: branch.clone(),
             into,
         });
     }
-    let message = merge_message(title, branch);
-    match git::git(dir, &["merge", "--no-ff", "--no-edit", "-m", &message, &local]) {
-        Ok(_) => {
-            let commit = git::git(dir, &["rev-parse", "HEAD"])?;
-            Ok(MergeOutcome::Merged {
-                branch: branch.clone(),
-                into,
-                commit,
-            })
-        }
-        Err(error) => {
-            let paths: Vec<String> = git::git(dir, &["diff", "--name-only", "--diff-filter=U"])
-                .unwrap_or_default()
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(String::from)
-                .collect();
-            abort(dir)?;
-            if paths.is_empty() {
-                Err(format!("git refused the merge: {error}"))
-            } else {
-                Ok(MergeOutcome::Conflict {
-                    branch: branch.clone(),
-                    into,
-                    paths,
-                })
-            }
-        }
-    }
+    run_merge(dir, branch, &tip, into, &parent_head, title, || Ok(()))
 }
 
-/// Leaves `dir` as it was before a merge that failed: `git merge --abort`, else `git reset --merge`.
-fn abort(dir: &Path) -> Result<()> {
-    if !merging(dir) {
-        return Ok(());
+/// Runs `git merge --no-ff` for `rev` into `dir`'s checked-out branch `into`, aborting cleanly on conflict.
+pub(super) fn run_merge(
+    dir: &Path,
+    branch: &str,
+    rev: &str,
+    into: String,
+    head: &str,
+    title: &str,
+    before_merge: impl FnOnce() -> Result<()>,
+) -> Result<MergeOutcome> {
+    let paths = git::merge_tree_conflicts(dir, head, rev)?;
+    if !paths.is_empty() {
+        return Ok(MergeOutcome::Conflict {
+            branch: branch.to_owned(),
+            into,
+            paths,
+        });
     }
-    if git::git(dir, &["merge", "--abort"]).is_ok() && !merging(dir) {
-        return Ok(());
+    let index = git::checkout::Index::acquire(dir)?;
+    let (current, tip) = check_parent_for_merge(dir, branch)?;
+    if current != into || tip != head {
+        return Err(STALE_PARENT_HEAD.into());
     }
-    git::git(dir, &["reset", "--merge"]).map(|_| ()).map_err(|error| {
-        format!("The merge failed and could not be undone: {error}. Run git merge --abort in the parent's folder.")
+    let env = [index.env()?];
+    let message = merge_message(title, branch);
+    before_merge()?;
+    if let Err(error) = git::git_with(
+        dir,
+        &[
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "--no-overwrite-ignore",
+            "-m",
+            &message,
+            rev,
+        ],
+        &env,
+    ) {
+        if merging(dir) {
+            git::git_with(dir, &["merge", "--abort"], &env)
+                .map_err(|e| format!("Could not abort the failed merge: {e}"))?;
+        }
+        return Err(format!("git refused the merge: {error}"));
+    }
+    index.publish()?;
+    let commit = git::git(dir, &["rev-parse", "HEAD"])?;
+    Ok(MergeOutcome::Merged {
+        branch: branch.to_owned(),
+        into,
+        commit,
     })
 }
 

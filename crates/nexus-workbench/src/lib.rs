@@ -1557,6 +1557,19 @@ impl Live {
     }
 }
 
+type AsyncGates = Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
+fn weak_async_gate(gates: &AsyncGates, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut gates = gates.lock().unwrap_or_else(|p| p.into_inner());
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let gate = gates
+        .get(id)
+        .and_then(std::sync::Weak::upgrade)
+        .unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())));
+    gates.insert(id.to_string(), Arc::downgrade(&gate));
+    gate
+}
+
 struct Inner {
     #[cfg(all(test, unix))]
     close_launch_stderr: std::sync::atomic::AtomicBool,
@@ -1621,7 +1634,9 @@ struct Inner {
     /// a new run's first turn waits for. It outlives the run that armed it.
     checkpoints: Mutex<HashMap<String, watch::Receiver<bool>>>,
     /// Retries of one creation share a lock; unrelated sessions still start concurrently.
-    creations: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    creations: AsyncGates,
+    /// Keep and undo operations on one parent share a lock across merge, archive and notice writes.
+    keeps: AsyncGates,
     settings_gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     /// Each tree's counters since the person last wrote to its root, by the root's id ([`linked`]). Held across a
     /// linked session's checks and its row's insert, so two starts at once count each other.
@@ -2515,6 +2530,7 @@ impl Workbench {
                 reverting: Mutex::new(RevertGate::default()),
                 checkpoints: Mutex::new(HashMap::new()),
                 creations: Mutex::new(HashMap::new()),
+                keeps: Mutex::new(HashMap::new()),
                 settings_gates: Mutex::new(HashMap::new()),
                 trees: Mutex::new(HashMap::new()),
                 subscriptions: Mutex::default(),
@@ -3840,14 +3856,17 @@ impl Workbench {
 
     /// The lock retries of one creation (the session `id`) share.
     fn creation_gate(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut gates = self.inner.creations.lock().unwrap_or_else(|p| p.into_inner());
-        gates.retain(|_, gate| gate.strong_count() > 0);
-        let gate = gates
-            .get(id)
-            .and_then(std::sync::Weak::upgrade)
-            .unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())));
-        gates.insert(id.to_string(), Arc::downgrade(&gate));
-        gate
+        weak_async_gate(&self.inner.creations, id)
+    }
+
+    /// The lock keep and undo operations on one parent session share.
+    pub(crate) fn keep_gate(&self, parent_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        weak_async_gate(&self.inner.keeps, parent_id)
+    }
+
+    /// Whether a revert, move, agent switch, or checked keep currently holds `thread_id`'s file gate.
+    pub(crate) fn is_reverting(&self, thread_id: &str) -> bool {
+        Gated::gate(self).reverting.contains(thread_id)
     }
 
     pub(crate) fn check_creation_guard(&self, guard: Option<&CreationGuard>) -> Result<()> {
@@ -4966,6 +4985,9 @@ impl Workbench {
     /// Fails mid-turn.
     pub async fn commit(&self, thread_id: &str, repo: Option<&str>, message: &str, push: bool) -> Result<GitState> {
         let record = self.record(thread_id)?;
+        if record.summary.parent_thread_id.is_some() && record.summary.dormant() {
+            return Err("Restore this subsession before committing its changes.".into());
+        }
         let dir = self.git_folder(thread_id, repo)?;
         if self.is_live(thread_id) && record.summary.status != ThreadStatus::Idle {
             return Err("Wait for the agent to finish its turn.".into());
@@ -4980,6 +5002,8 @@ impl Workbench {
         }
         let marked = self.inner.host.marks_commits().await;
         nexus_task::spawn_blocking(move || {
+            let lock = git::worktree_lock(&dir);
+            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
             if !message.is_empty() && !git::commit_all(&dir, &message, marked)? && !push {
                 return Err("Nothing to commit.".to_string());
             }
@@ -5049,7 +5073,7 @@ impl Workbench {
         }
         let name = name.to_string();
         let state = nexus_task::spawn_blocking(move || {
-            git::switch(&dir, &name)?;
+            git::changing_worktrees(&dir, || git::switch(&dir, &name))?;
             Ok::<_, String>(read_git(&dir, false))
         })
         .await

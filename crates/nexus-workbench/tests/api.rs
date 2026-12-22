@@ -872,7 +872,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
+            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "checked-subsession-keep", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -1494,7 +1494,26 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_move_to_worktree", json!({ "threadId": t })),
         ("wb_subsession_merge", json!({ "threadId": t })),
+        ("wb_subsession_merge_preview", json!({ "threadId": t })),
         ("wb_subsession_keep", json!({ "threadId": t })),
+        (
+            "wb_subsession_keep_checked",
+            json!({
+                "threadId": t,
+                "expectedParentBranch": "main",
+                "expectedParentHead": "0000000000000000000000000000000000000000",
+                "expectedChildHead": "0000000000000000000000000000000000000000",
+                "commitUncommitted": false
+            }),
+        ),
+        (
+            "wb_subsession_keep_undo",
+            json!({
+                "threadId": t,
+                "beforeHead": "0000000000000000000000000000000000000000",
+                "mergeCommit": "1111111111111111111111111111111111111111"
+            }),
+        ),
         ("wb_subsession_discard", json!({ "threadId": t })),
         ("wb_thread_delete", json!({ "threadId": t })),
         ("wb_thread_fork", json!({ "threadId": t, "turn": null })),
