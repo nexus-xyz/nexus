@@ -114,8 +114,16 @@ fn nexus_s_own_agent_and_a_switch_left_off_start_as_before() {
         cwd: std::env::temp_dir(),
     };
     // The switch is off in tests, and Nexus's own agent is never wrapped.
-    assert!(wrap(&spawn, SessionAgent::Claude, "session").expect("wrap").is_none());
-    assert!(wrap(&spawn, SessionAgent::Nexus, "session").expect("wrap").is_none());
+    assert!(
+        wrap(&spawn, SessionAgent::Claude, Some("session"))
+            .expect("wrap")
+            .is_none()
+    );
+    assert!(
+        wrap(&spawn, SessionAgent::Nexus, Some("session"))
+            .expect("wrap")
+            .is_none()
+    );
 }
 
 #[cfg(unix)]
@@ -283,7 +291,7 @@ fn the_sandbox_keeps_the_cli_executable_and_read_only() {
     }
     let home = tempfile::tempdir().expect("fixture home");
     let home = home.path();
-    ensure_folders(home).expect("prepare the sandbox folders");
+    ensure_folders(home, None).expect("prepare the sandbox folders");
     let install = home.join("custom-install");
     for name in ["bin", "lib"] {
         std::fs::create_dir_all(install.join(name)).expect("install fixture folder");
@@ -419,7 +427,7 @@ fn a_running_sandbox_reads_only_its_own_secret_files_through_cleanup() {
     let wrapped = wrap_with(
         &agent,
         SessionAgent::Antigravity,
-        "own",
+        Some("own"),
         &tree.root,
         Sandbox::Desktop(tool().expect("sandbox available")),
     )
@@ -511,6 +519,42 @@ fn a_sandbox_with_its_own_processes_starts_inside_the_sandbox() {
 
 #[cfg(windows)]
 #[test]
+fn a_probe_launcher_receives_the_desktops_folder_policy() {
+    let tree = Tree::new("parent-folders");
+    let spawn = Spawn {
+        program: "agent.exe".into(),
+        args: vec!["--version".into()],
+        env: [(
+            "HOME".into(),
+            tree.root.join("elsewhere").to_string_lossy().into_owned(),
+        )]
+        .into(),
+        cwd: tree.root.clone(),
+    };
+    let install = tree.root.join("custom-install");
+    let plan = plan_with_install(&tree.root, None, Some(&install));
+    assert!(plan.closed.contains(&install));
+    assert!(plan.read_only.contains(&install.join("bin")));
+    let wrapped = windows_launcher(
+        spawn,
+        "nexus.exe".into(),
+        plan.clone(),
+        &tree.root,
+        Some(install.clone()),
+        true,
+    )
+    .expect("launcher");
+    let received: WindowsLauncherContext = serde_json::from_str(&wrapped.args[1]).expect("context");
+    assert_eq!(received.home, tree.root);
+    assert_eq!(received.install, Some(install));
+    assert!(received.data.is_absolute());
+    assert!(received.icacls.is_absolute());
+    assert_eq!(received.plan, plan);
+    assert_eq!(wrapped.args[2..], ["agent.exe", "--version"]);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_restricted_command_cannot_read_a_closed_folder() {
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -548,7 +592,8 @@ fn a_restricted_command_cannot_read_a_closed_folder() {
         (bin, &[DenyChanges, ReadExecute, Owner][..]),
         (lib, &[DenyChanges, ReadExecute, Owner][..]),
     ] {
-        let dacl = super::windows_access::folder_dacl(&folder).expect("read folder DACL");
+        let dacl = super::windows_access::folder_dacl(&folder, &super::windows_access::icacls().expect("icacls path"))
+            .expect("read folder DACL");
         for &entry in entries {
             assert_eq!(policy::icacls_entry_count(&dacl, entry), 1, "{folder:?}: {dacl}");
         }
@@ -603,10 +648,108 @@ fn sandbox_folder_error_names_the_path_it_could_not_protect() {
     assert!(error.to_string().contains(&file.path().display().to_string()));
 }
 
+#[test]
+fn coding_probes_only_bypass_the_wrapper_for_platform_exceptions() {
+    let tree = Tree::new("probe-policy");
+    for agent in SessionAgent::ALL.into_iter().filter(|agent| agent.coding().is_some()) {
+        let decision = launch_decision(true, Os::this(), agent, Some(&tree.root), |_| false, tool);
+        assert_eq!(
+            matches!(decision, Ok(None)),
+            policy::left_out(Os::this(), agent),
+            "{agent:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_probes_keep_its_own_sandbox_when_enabled() {
+    let tree = Tree::new("claude-own-probe");
+    let spawn = Spawn {
+        program: "claude".into(),
+        args: vec![
+            "--settings".into(),
+            r#"{"sandbox":{"enabled":true}}"#.into(),
+            "--version".into(),
+        ],
+        env: Default::default(),
+        cwd: tree.root.clone(),
+    };
+    let wrapped = wrap_with(&spawn, SessionAgent::Claude, None, &tree.root, Sandbox::Claude)
+        .expect("prepare Claude's folder rules");
+    assert_eq!(wrapped.program, spawn.program);
+    assert!(wrapped.args.iter().any(|arg| arg.contains("allowUnsandboxedCommands")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_probe_keeps_session_secrets_closed_and_returns_stdout_and_exit_status() {
+    use std::time::Duration;
+
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("probe");
+    let base = store_secrets(&policy::secrets_base(&tree.root));
+    let file = nexus_workbench::secret_files::write(&base, "session", "secret").expect("session secret");
+    let probe = Spawn {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"test ! -r "$1" || exit 1; printf 'checked'; exit 7"#.into(),
+            "sh".into(),
+            file.to_str().expect("test path").into(),
+        ],
+        env: Default::default(),
+        cwd: tree.root.clone(),
+    };
+    let wrapped = wrap_with(
+        &probe,
+        SessionAgent::Claude,
+        None,
+        &tree.root,
+        Sandbox::Desktop(tool().expect("sandbox available")),
+    )
+    .expect("prepare sandbox");
+    let (status, stdout) =
+        nexus_workbench::process::stdout_within(command(&wrapped), Duration::from_secs(5)).expect("probe output");
+    assert_eq!(status.code(), Some(7));
+    assert_eq!(stdout, "checked");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sandboxed_probe_returns_at_its_deadline() {
+    use std::time::{Duration, Instant};
+
+    if !can_sandbox() {
+        return;
+    }
+    let tree = Tree::new("probe-timeout");
+    let probe = Spawn {
+        program: "/bin/sleep".into(),
+        args: vec!["10".into()],
+        env: Default::default(),
+        cwd: tree.root.clone(),
+    };
+    let wrapped = wrap_with(
+        &probe,
+        SessionAgent::Claude,
+        None,
+        &tree.root,
+        Sandbox::Desktop(tool().expect("sandbox available")),
+    )
+    .expect("prepare sandbox");
+    let limit = Duration::from_millis(200);
+    let started = Instant::now();
+    assert!(nexus_workbench::process::stdout_within(command(&wrapped), limit).is_none());
+    assert!((limit..Duration::from_secs(5)).contains(&started.elapsed()));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_plan_excludes_local_service_credentials() {
-    let plan = plan(Path::new("/home/test-user"), None);
+    let plan = plan_with_install(Path::new("/home/test-user"), None, None);
     let data = crate::paths::data_dir().expect("test data directory");
     assert!(plan.files.contains(&data.join("token")));
     assert!(plan.files.contains(&data.join("outside-access.json")));

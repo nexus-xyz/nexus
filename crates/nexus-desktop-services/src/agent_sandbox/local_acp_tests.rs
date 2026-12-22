@@ -239,10 +239,10 @@ async fn exercise(scenario: &str, root: PathBuf) {
         .expect("stop the fixture");
 }
 
-fn wrap_fixture(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
+fn wrap_fixture(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>) -> std::io::Result<Option<Spawn>> {
     assert_eq!(agent, SessionAgent::Acp);
     let mut spawn = spawn.clone();
-    let trace = wrapped_trace(&spawn.cwd, thread);
+    let trace = wrapped_trace(&spawn.cwd, thread.expect("custom ACP session ID"));
     spawn
         .env
         .insert("ACP_TRACE".into(), trace.to_str().expect("UTF-8 fixture path").into());

@@ -151,7 +151,29 @@ const UNVERIFIED: &str = "Could not verify Grok's subscription settings. Check `
 /// Inspect the same executable, effective config, environment and directory that the session will use.
 /// Only config files named by Grok are inspected. Parser errors can include secret text, so discard them.
 pub fn check_subscription(program: &Path, cwd: &Path, env: &HashMap<String, String>) -> Result<(), String> {
-    check_subscription_within(program, cwd, env, Duration::from_secs(10))
+    check_subscription_within(program, cwd, env, Duration::from_secs(10)).map_err(String::from)
+}
+
+/// Why the subscription check could not verify the launch settings.
+#[derive(Debug)]
+pub enum CheckError {
+    Sandbox(std::io::Error),
+    Unverified(String),
+}
+
+impl From<&str> for CheckError {
+    fn from(message: &str) -> Self {
+        Self::Unverified(message.into())
+    }
+}
+
+impl From<CheckError> for String {
+    fn from(error: CheckError) -> Self {
+        match error {
+            CheckError::Sandbox(error) => error.to_string(),
+            CheckError::Unverified(message) => message,
+        }
+    }
 }
 
 /// Check subscription settings and kill inspect if it exceeds its time budget.
@@ -160,7 +182,7 @@ pub fn check_subscription_within(
     cwd: &Path,
     env: &HashMap<String, String>,
     limit: Duration,
-) -> Result<(), String> {
+) -> Result<(), CheckError> {
     for (name, value) in env {
         let name = name.to_ascii_uppercase();
         if !value.is_empty()
@@ -186,13 +208,14 @@ pub fn check_subscription_within(
                         | "GROK_MODELS_LIST_URL"
                 ))
         {
-            return Err(format!(
+            return Err(CheckError::Unverified(format!(
                 "Grok has a credential or endpoint override ({name}). Use a profile with your personal Grok sign-in."
-            ));
+            )));
         }
     }
     let mut cmd = crate::command(program);
     cmd.args(["inspect", "--json"]).current_dir(cwd).env_clear().envs(env);
+    let cmd = crate::probe::command(crate::Agent::Grok, cmd, false).map_err(CheckError::Sandbox)?;
     let (status, stdout) = crate::output::stdout_within(cmd, limit).ok_or(UNVERIFIED)?;
     let inspect: Inspection = serde_json::from_str(&stdout).map_err(|_| UNVERIFIED)?;
     if !status.success() || !inspect.login_policy.api_key_auth_disabled {

@@ -289,7 +289,10 @@ fn installed_models(
                     .enable_all()
                     .build()
                     .ok()?;
-                runtime.block_on(local(agent).models(bin, path_env, None, Some(env)))
+                runtime
+                    .block_on(local(agent).models(bin, path_env, None, Some(env)))
+                    .ok()
+                    .flatten()
             })
             .join()
             .ok()
@@ -1805,6 +1808,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 installation: None,
                 login: Some(login),
                 plan: None,
+                problem: None,
             };
             let relogin = setup_steps(
                 &catalog,

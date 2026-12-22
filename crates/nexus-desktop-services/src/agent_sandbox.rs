@@ -23,8 +23,8 @@
 //! and `docker-credential-secretservice`. Use `GH_TOKEN` for `gh` or a file credential store for your tool.
 //! Rootless Docker and Podman, display input, and localhost SSH sit outside this protection.
 //!
-//! Desktop stops the launch if it cannot start the required sandbox. The version, login, and plan probes
-//! still run on the plain command before the launch.
+//! Agent checks, sign-in, sign-out and updates use the same sandbox policy as sessions.
+//! On Linux and macOS, agent checks leave every session's secrets folder closed.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ pub use windows_access::close_folders;
 pub const OUTER: &str = "--nexus-agent-sandbox";
 /// The restricted launcher's first argument: start the agent, wait for it, exit with its code.
 pub const INNER: &str = "--nexus-agent-sandbox-run";
+#[cfg(windows)]
+const OUTER_PROBE: &str = "--nexus-agent-sandbox-probe";
 
 /// The folder of the Windows sealed vault (`nexus_desktop_core::sealed_vault`).
 pub fn sealed_dir() -> Option<PathBuf> {
@@ -120,10 +122,6 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
 
 /// This computer's plan, with `session` the launching session's secrets folder. An open folder whose link leads out
 /// of its closed folder is left out, and logged once.
-fn plan(home: &Path, session: Option<&Path>) -> Plan {
-    plan_with_install(home, session, protected_install(home).as_deref())
-}
-
 fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>) -> Plan {
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     #[cfg(target_os = "linux")]
@@ -211,13 +209,13 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 
 /// Create `~/.nexus` and `~/.nexus/pages` when missing so the sandbox can mount them or set their access.
 /// Refuse links and non-folders at `.nexus` and at its `pages`, `bin` and `lib` entries.
-fn ensure_folders(home: &Path) -> io::Result<()> {
+fn ensure_folders(home: &Path, install: Option<&Path>) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
     check_reopened_nexus_folders(&nexus, true)?;
-    if let Some(dir) = protected_install(home).filter(|dir| *dir != nexus) {
-        ensure_directory(&dir, true)?;
-        check_install_folders(&dir)?;
+    if let Some(dir) = install.filter(|dir| *dir != nexus) {
+        ensure_directory(dir, true)?;
+        check_install_folders(dir)?;
     }
     Ok(())
 }
@@ -265,7 +263,7 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
 }
 
 /// The workbench's hook: the sandboxed command for a local agent's `spawn`, or `None` to start it as it is.
-pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: &str) -> std::io::Result<Option<Spawn>> {
+pub fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>) -> std::io::Result<Option<Spawn>> {
     let home = home();
     let Some((home, sandbox)) = launch_decision(
         policy::enabled(),
@@ -328,21 +326,21 @@ type SandboxTool = std::convert::Infallible;
 fn wrap_with(
     spawn: &Spawn,
     agent: SessionAgent,
-    thread: &str,
+    thread: Option<&str>,
     home: &Path,
     sandbox: Sandbox<SandboxTool>,
 ) -> io::Result<Spawn> {
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
-    ensure_folders(home)?;
+    let install = protected_install(home);
+    ensure_folders(home, install.as_deref())?;
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
         use nexus_workbench::secret_files;
 
         let base = store_secrets(&policy::secrets_base(home));
-        let session = match agent.kind() {
-            SessionKind::Coding(_) => secret_files::prepare_session_dir(&base, thread).map(Some),
-            // Custom ACP has no requested-secrets tool. Make the base so the sandbox can cover it.
-            SessionKind::Acp => secret_files::prepare_base_dir(&base).map(|()| None),
-            SessionKind::Nexus => Ok(None),
+        let session = match (agent.kind(), thread) {
+            (SessionKind::Coding(_), Some(thread)) => secret_files::prepare_session_dir(&base, thread).map(Some),
+            // The base must exist for the sandbox to cover it.
+            _ => secret_files::prepare_base_dir(&base).map(|()| None),
         };
         session.map_err(|cause| {
             std::io::Error::other(format!(
@@ -352,15 +350,15 @@ fn wrap_with(
     } else {
         None
     };
-    let plan = plan(home, session.as_deref());
+    let plan = plan_with_install(home, session.as_deref(), install.as_deref());
     if session.as_ref().is_some_and(|path| !plan.open.contains(path)) {
         return Err(std::io::Error::other(
             "The sandbox cannot open this session's secrets folder.",
         ));
     }
     let mut spawn = spawn.clone();
-    if agent == SessionAgent::Claude {
-        let own_sandbox = matches!(sandbox, Sandbox::Claude);
+    let own_sandbox = matches!(sandbox, Sandbox::Claude);
+    if agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
         #[cfg(target_os = "macos")]
         let (plan, shell_only) = if own_sandbox {
             (
@@ -375,6 +373,9 @@ fn wrap_with(
         policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only);
     }
     match sandbox {
+        #[cfg(windows)]
+        Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install, thread.is_none()),
+        #[cfg(not(windows))]
         Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
         Sandbox::Claude => {
             static OWN: OnceLock<()> = OnceLock::new();
@@ -608,24 +609,49 @@ fn tool() -> io::Result<SandboxTool> {
         .ok_or_else(|| sandbox_start_error("The Windows launcher is unavailable. Reinstall Nexus."))
 }
 
+/// The parent selects the folders and permissions before replacing the agent's environment.
 #[cfg(windows)]
-fn sandboxed_with(spawn: Spawn, _plan: &Plan, launcher: PathBuf) -> Spawn {
-    let home = home();
-    let install = home.as_deref().and_then(protected_install);
-    let mut args = vec![
-        OUTER.to_string(),
-        home.map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
-        install
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        spawn.program.to_string_lossy().into_owned(),
-    ];
+#[derive(serde::Deserialize, serde::Serialize)]
+struct WindowsLauncherContext {
+    home: PathBuf,
+    install: Option<PathBuf>,
+    data: PathBuf,
+    icacls: PathBuf,
+    plan: Plan,
+}
+
+#[cfg(windows)]
+fn windows_launcher(
+    mut spawn: Spawn,
+    launcher: PathBuf,
+    plan: Plan,
+    home: &Path,
+    install: Option<PathBuf>,
+    probe: bool,
+) -> io::Result<Spawn> {
+    let data = SERVICE_DATA
+        .get()
+        .cloned()
+        .or_else(crate::paths::data_dir)
+        .filter(|data| data.is_absolute())
+        .ok_or_else(|| sandbox_start_error("Restore the absolute path to the Nexus data folder."))?;
+    let context = serde_json::to_string(&WindowsLauncherContext {
+        home: home.to_path_buf(),
+        install,
+        data,
+        icacls: windows_access::icacls()?,
+        plan,
+    })?;
+    spawn.env.retain(|key, _| !key.eq_ignore_ascii_case(policy::FLAG));
+    spawn.env.insert(policy::FLAG.into(), "1".into());
+    let mode = if probe { OUTER_PROBE } else { OUTER };
+    let mut args = vec![mode.to_owned(), context, spawn.program.to_string_lossy().into_owned()];
     args.extend(spawn.args);
-    Spawn {
+    Ok(Spawn {
         program: launcher,
         args,
         ..spawn
-    }
+    })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -674,7 +700,8 @@ pub fn serve() -> Option<i32> {
     {
         let mut args = std::env::args().skip(1);
         match args.next().as_deref() {
-            Some(OUTER) => return Some(outer(args.collect())),
+            Some(OUTER) => return Some(outer(args.collect(), false)),
+            Some(OUTER_PROBE) => return Some(outer(args.collect(), true)),
             Some(INNER) => return Some(inner(args.collect())),
             _ => {
                 let _ = SERVES.set(());
@@ -691,39 +718,47 @@ pub fn serve() -> Option<i32> {
 /// The unrestricted launcher: closes the folders, waits to be in the run's job (so what it starts joins it), and
 /// runs [`INNER`] on the restricted token.
 #[cfg(windows)]
-fn outer(command: Vec<String>) -> i32 {
-    let [home, install, command @ ..] = command.as_slice() else {
-        eprintln!("Nexus could not start the sandbox. Restart Nexus and try again.");
-        return 1;
+fn outer(command: Vec<String>, probe: bool) -> i32 {
+    let [context, command @ ..] = command.as_slice() else {
+        return 2;
     };
-    let home = Path::new(home);
-    let install = (!install.is_empty()).then(|| Path::new(install));
-    if !home.is_absolute() || install.is_some_and(|dir| dir.parent() != Some(home)) {
+    let Ok(context) = serde_json::from_str::<WindowsLauncherContext>(context) else {
+        eprintln!("Nexus could not read the folders for this sandbox. Try starting the agent again.");
+        return 2;
+    };
+    let WindowsLauncherContext {
+        home,
+        install,
+        data,
+        icacls,
+        plan,
+    } = context;
+    if !home.is_absolute()
+        || !data.is_absolute()
+        || !icacls.is_absolute()
+        || install.as_deref().is_some_and(|dir| dir.parent() != Some(&home))
+    {
         eprintln!("Nexus could not locate the sandbox folders. Restart Nexus and try again.");
-        return 1;
+        return 2;
     }
-    let prepared = ensure_directory(&home.join(".nexus"), true)
-        .and_then(|()| check_reopened_nexus_folders(&home.join(".nexus"), true))
-        .and_then(|()| {
-            install.map_or(Ok(()), |dir| {
-                ensure_directory(dir, true)?;
-                check_install_folders(dir)
-            })
-        });
-    if let Err(error) = prepared.and_then(|()| close_folders(&plan_with_install(home, None, install))) {
+    let prepared =
+        ensure_folders(&home, install.as_deref()).and_then(|()| windows_access::close_folders_with(&plan, &icacls));
+    if let Err(error) = prepared {
         eprintln!("{error}");
         return 1;
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    if !nexus_process_tree::restricted::in_job() {
-        eprintln!(
-            "{}",
-            sandbox_start_error("The Windows launcher could not isolate the agent process. Try again.")
-        );
-        return 1;
+    if !probe {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !nexus_process_tree::restricted::in_job() {
+            eprintln!(
+                "{}",
+                sandbox_start_error("The Windows launcher could not isolate the agent process. Try again.")
+            );
+            return 1;
+        }
     }
     let Ok(this) = std::env::current_exe() else {
         eprintln!("nexus agent sandbox: this program's path is unknown");
@@ -773,7 +808,7 @@ mod folder_tests {
         for name in ["pages", "bin", "lib"] {
             let link = nexus.join(name);
             symlink("local-acp", &link).expect("set an invalid sandbox folder");
-            assert!(ensure_folders(home.path()).is_err());
+            assert!(ensure_folders(home.path(), None).is_err());
             std::fs::remove_file(link).expect("remove fixture link");
         }
     }
@@ -783,7 +818,7 @@ mod folder_tests {
         let home = tempfile::tempdir().expect("home");
         let nexus = home.path().join(".nexus");
         symlink("elsewhere", &nexus).expect("link .nexus");
-        let error = ensure_folders(home.path()).expect_err("refuse a linked .nexus");
+        let error = ensure_folders(home.path(), None).expect_err("refuse a linked .nexus");
         let error = error.to_string();
         assert!(error.contains("Replace the link") && error.contains(&nexus.display().to_string()));
     }
@@ -793,7 +828,7 @@ mod folder_tests {
         let root = tempfile::tempdir().expect("home parent");
         let home = root.path().join("home");
         std::fs::write(&home, "a file in place of the home directory").expect("unusable home");
-        assert!(ensure_folders(&home).is_err());
+        assert!(ensure_folders(&home, None).is_err());
         assert!(!home.join(".nexus").exists());
     }
 }
