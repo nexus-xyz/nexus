@@ -98,7 +98,7 @@ fn the_pages_of_a_list_hold_each_row_once() {
             .map(|(id, at)| {
                 let mut record = test_record(id, "gw|org");
                 record.summary.updated_at = at;
-                (at, row(record, 0, 0, &place))
+                (at, row(record, Around::default(), &place))
             })
             .to_vec()
     };
@@ -110,4 +110,32 @@ fn the_pages_of_a_list_hold_each_row_once() {
     assert_eq!(ids(&second), ["c", "d"]);
     assert_eq!(last, None);
     assert!(page(rows([("a", 5), ("b", 9), ("c", 5), ("d", 1)]), Some("not-ours"), None).is_none());
+}
+
+/// A dev server alone leaves the session at rest. What the agent waits on does not, and a turn hides both.
+#[test]
+fn only_what_the_agent_waits_on_makes_a_row_wait() {
+    let server = || RunningWork {
+        listed: vec![event::BackgroundWork {
+            kind: event::BackgroundKind::Shell,
+            title: "npm run dev".into(),
+            started_at: None,
+            waits: false,
+        }],
+        total: 1,
+        ..RunningWork::default()
+    };
+    let rests = background(false, server(), Vec::new()).expect("a server runs");
+    assert_eq!((rests.waits, rests.waiting, rests.running), (false, 0, 1));
+    let waits = background(false, server(), vec!["b".into()]).expect("it waits on a session");
+    assert_eq!((waits.waits, waits.waiting, waits.running), (true, 1, 1));
+    // The agent holds the session and does not say why.
+    let holds = RunningWork {
+        agent_holds: true,
+        ..RunningWork::default()
+    };
+    let holds = background(false, holds, Vec::new()).expect("it waits");
+    assert_eq!((holds.waits, holds.waiting), (true, 0));
+    assert_eq!(background(true, server(), Vec::new()), None);
+    assert_eq!(background(false, RunningWork::default(), Vec::new()), None);
 }

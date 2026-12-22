@@ -220,6 +220,7 @@ fn refused(refusal: Refusal) -> ErrorObject {
         Refusal::NoTurn => {
             ErrorObject::new("turn_not_found", "The session has no message with this turn.").with_param("message")
         }
+        Refusal::NameTaken => ErrorObject::new("name_taken", "Another session has this name.").with_param("name"),
         Refusal::Argument(name, reason) => ErrorObject::new("invalid_request", reason).with_param(name),
         Refusal::Confirm(reason) => ErrorObject::new("confirmation_required", reason),
         // The same call gets the same answer, so it is no fault of the host's that an app would try again.

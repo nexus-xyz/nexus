@@ -8,17 +8,17 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
-use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Vars, bundled, play};
+use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Step, Vars, bundled, play};
 use nexus_protocol::hello::Limits;
 use nexus_workbench::api::Api;
 use nexus_workbench::core_test::{Facts, PlayedSession};
-use nexus_workbench::event::WbEvent;
+use nexus_workbench::event::{SessionAgent, WbEvent};
 use nexus_workbench::process::Shell;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::shell_pty::{self, Shells};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Workbench};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::io::DuplexStream;
 use tokio::sync::watch;
 use tokio_tungstenite::WebSocketStream;
@@ -39,14 +39,6 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-shared-repository", GUEST),
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
-    ("acted-at", NOT_SAID),
-    ("attention-at", NOT_SAID),
-    ("listing", NOT_SAID),
-    ("agent-settings", NOT_SAID),
-    ("rest-facts", NOT_SAID),
-    ("continue-after-limit", NOT_SAID),
-    ("fast-mode", NOT_SAID),
-    ("session-name", NOT_SAID),
     ("ui-who-answers", GUEST),
     (
         "terminal-lagged",
@@ -68,12 +60,24 @@ const SKIPPED: &[(&str, &str)] = &[
         "chat-settings",
         "this host runs coding sessions, so it has no chat to set a team or web search on",
     ),
+    ("acted-at", CLOCK),
+    ("attention-at", CLOCK),
+    ("continue-after-limit", CLOCK),
+    (
+        "listing",
+        "a settle ends the session's agent, and the next message starts a real one",
+    ),
+    ("rest-facts", "a played agent leaves no work in the background"),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
 
-const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
 const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
+// `row_facts_tests.rs` has these rules' tests.
+const CLOCK: &str = "the host stores its machine's time, which no test moves";
+
+/// A session of a server that does not send every optional fact. Each row of this host has them.
+const OLDER: &str = "cs_old";
 
 /// The folders of scenarios for operations this host does not offer.
 const NOT_OFFERED: &[&str] = &["computer", "start"];
@@ -94,6 +98,50 @@ fn limits(server: &Server, changed: &Map<String, Value>) -> Limits {
         limits[name] = value.clone();
     }
     serde_json::from_value(limits).expect("a scenario's limits")
+}
+
+/// What a scenario's row says of its agent and its listing, as a session's summary has it.
+fn summary(row: &Value) -> Map<String, Value> {
+    let mut summary = Map::new();
+    for (field, own) in [
+        ("model", "model"),
+        ("mode", "permissionMode"),
+        ("effort", "effort"),
+        ("fast", "fast"),
+    ] {
+        if let Some(value) = row.get(field).filter(|value| !value.is_null()) {
+            summary.insert(own.to_owned(), value.clone());
+        }
+    }
+    for (field, own) in [("actedAt", "actedAt"), ("attentionAt", "listedAt")] {
+        if row.get(field).is_some() {
+            summary.insert(own.to_owned(), ms(row, field).into());
+        }
+    }
+    if let Some(limited) = row.get("limited") {
+        let resets_at = limited.get("resetsAt").map(|_| ms(limited, "resetsAt"));
+        let stop = json!({"resetsAt": resets_at, "scheduled": limited["scheduled"]});
+        summary.insert("limited".to_owned(), stop);
+    }
+    // A scenario's agent that no host knows stands for one with no fast mode.
+    let known = row["agent"].as_str().and_then(SessionAgent::parse);
+    let agent = known.unwrap_or(SessionAgent::Nexus);
+    summary.insert("agent".to_owned(), agent.as_str().into());
+    summary
+}
+
+/// The steps without those of the [`OLDER`] server's session: a call, and its answer.
+fn without_older(steps: Vec<Step>) -> Vec<Step> {
+    let mut calls = Vec::new();
+    let mut kept = Vec::new();
+    for step in steps {
+        match &step {
+            Step::Send(frame) if frame["args"]["session"] == OLDER => calls.push(frame["id"].clone()),
+            Step::Expect(frame) if frame.get("id").is_some_and(|id| calls.contains(id)) => {}
+            _ => kept.push(step),
+        }
+    }
+    kept
 }
 
 fn event(value: &Value) -> WbEvent {
@@ -259,6 +307,7 @@ impl AsyncTarget for Host {
                 parent: text("parent"),
                 created_at: ms(row, "createdAt"),
                 updated_at: ms(row, "updatedAt"),
+                summary: summary(row),
                 folder: self.folder().to_path_buf(),
             };
             if let Some(workspace) = &session.workspace {
@@ -315,8 +364,8 @@ impl AsyncTarget for Host {
             // The output of two writes can come in one push. A scenario expects one for each.
             self.settle().await;
         }
-        if frame["call"] == "deleteSession" {
-            // The host looks again whether the agent ended after a moment.
+        if frame["call"] == "deleteSession" || frame["call"] == "configureSession" {
+            // The host looks again after a moment: whether the agent ended, or took the change.
             self.settle().await;
             tokio::time::advance(std::time::Duration::from_millis(20)).await;
         }
@@ -446,7 +495,7 @@ fn the_host_plays_every_scenario_it_offers() {
     let mut skipped: Vec<&str> = SKIPPED.iter().map(|(name, _)| *name).collect();
     let mut failures = Vec::new();
     let mut played = 0;
-    for (folder, scenario) in scenarios() {
+    for (folder, mut scenario) in scenarios() {
         if NOT_OFFERED.contains(&folder.as_str()) {
             continue;
         }
@@ -455,6 +504,7 @@ fn the_host_plays_every_scenario_it_offers() {
             continue;
         }
         played += 1;
+        scenario.steps = without_older(scenario.steps);
         on_a_still_clock(async {
             let mut host = Host::new(scenario.setup.token.as_deref().unwrap_or("the-token"));
             if let Err(error) = play(&scenario, &mut host).await {
