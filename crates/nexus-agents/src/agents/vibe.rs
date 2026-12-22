@@ -42,7 +42,7 @@ static VIBE: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: None,
         accepts_subscription_usage: true,
-        plan_overrides: &["MISTRAL_API_KEY"],
+        plan_overrides: &["MISTRAL_API_KEY", "VIBE_AUTH_MECHANISM"],
     },
     // https://docs.mistral.ai/vibe/code/cli/configuration#vibe-home-directory
     profile: Profile {

@@ -668,7 +668,7 @@ fn catalog_only_plan_launches_remove_billing_overrides() {
                 "COPILOT_GITHUB_TOKEN",
             ][..],
         ),
-        (Agent::Vibe, &["MISTRAL_API_KEY"][..]),
+        (Agent::Vibe, &["MISTRAL_API_KEY", "VIBE_AUTH_MECHANISM"][..]),
         (Agent::Muse, &["META_API_KEY"][..]),
     ] {
         let inputs: Vec<_> = kept
