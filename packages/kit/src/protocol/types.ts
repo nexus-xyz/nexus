@@ -683,8 +683,13 @@ export type QueuedMessage = {
   /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
   turn: string;
   text: string;
-  /** It waits until a person lets it go. */
+  /**
+   * It waits until a person lets it go: a person held it, or in a chat the answer before it was
+   * stopped or failed.
+   */
   held: boolean;
+  /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
+  error?: ErrorObject | null;
 };
 
 export type ReadSessionFileAnswer = {
