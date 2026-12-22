@@ -18,7 +18,10 @@ test-support = []
 nexus-task = { path = "../nexus-task" }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-remote = { path = "../nexus-remote" }
+nexus-protocol.workspace = true
 nexus-protocol-client.workspace = true
+nexus-session-store.workspace = true
+nexus-session-types.workspace = true
 nexus-desktop-protocol = { path = "../nexus-desktop-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }

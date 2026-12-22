@@ -15,6 +15,7 @@ mod bot_mention;
 mod busy_model_tests;
 #[cfg(test)]
 mod chat_authority_tests;
+pub mod chat_turn;
 mod core_link;
 mod device_code;
 pub mod identity;

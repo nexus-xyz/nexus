@@ -199,6 +199,9 @@ pub(super) struct Run {
     pub archived: bool,
     pub running: bool,
     pub accepted: bool,
+    /// The core protocol's id of the turn, when that is what feeds the answer. None: this window asked, over the REST
+    /// API, and [`super::State::receive`] feeds it.
+    pub followed: Option<String>,
     pub queue_key: String,
     pub sent: Option<(u64, Item<Draft>)>,
     pub edit: Option<EditSent>,
@@ -233,6 +236,7 @@ impl Run {
             archived: self.archived,
             running: self.running,
             accepted: self.accepted,
+            followed: self.followed.clone(),
             queue_key: self.queue_key.clone(),
             sent: self.sent.clone(),
             edit: self.edit.clone(),

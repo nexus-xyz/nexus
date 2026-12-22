@@ -10,6 +10,7 @@ mod backend;
 mod closed;
 mod composer_pixels;
 mod first_token;
+mod followed;
 mod frame_cost;
 mod frame_demand;
 mod incremental;

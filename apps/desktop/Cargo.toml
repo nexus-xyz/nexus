@@ -74,6 +74,11 @@ nexus-desktop-setup = { path = "../../crates/nexus-desktop-setup" }
 # Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web" }
 nexus-desktop-gateway = { path = "../../crates/nexus-desktop-gateway" }
+# Chats over the core protocol (`docs/protocol`): the feed the open chat follows (`src/workspace/gateway_chat/followed.rs`).
+nexus-desktop-protocol = { path = "../../crates/nexus-desktop-protocol" }
+nexus-protocol = { path = "../../crates/nexus-protocol" }
+nexus-protocol-client = { path = "../../crates/nexus-protocol-client" }
+nexus-session-store = { path = "../../crates/nexus-session-store" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
 # The session browser's rules (`crates/nexus-desktop-side/src/browser/`, `src/web/handlers.rs`): the addresses it
