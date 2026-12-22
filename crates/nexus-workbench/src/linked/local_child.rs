@@ -445,8 +445,8 @@ impl Workbench {
                         .start_local_child(&session, computer, text, (agent, via))
                         .await
                         .map(Some),
-                    InputKind::Message => self.message_local_child(&session.id, text).await.map(|()| None),
-                    InputKind::Stop => self.stop_local_child(&session.id).map(|()| None),
+                    InputKind::Message => self.message_local_child(&session, text).await.map(|()| None),
+                    InputKind::Stop => self.stop_local_child(&session).map(|()| None),
                 },
             };
             let (thread_id, error) = match outcome {
@@ -472,8 +472,9 @@ impl Workbench {
     }
 
     /// A message from the child's parent: the next turn of its thread.
-    async fn message_local_child(&self, session: &str, text: Option<&str>) -> Result<(), String> {
-        let thread = self.local_child_thread(session)?;
+    async fn message_local_child(&self, session: &LocalSession, text: Option<&str>) -> Result<(), String> {
+        let thread = self.local_child_thread(&session.id)?;
+        self.check_local_child_origin(session, self.record(&thread)?.summary.agent)?;
         let text = text.map(str::trim).filter(|text| !text.is_empty()).ok_or(NO_TEXT)?;
         // The parent's message, sent on the person's path: a dormant child takes it only once brought back (`snooze.rs`).
         if let Some(refusal) = crate::snooze::dormant_refusal(&self.record(&thread)?.summary) {
@@ -483,8 +484,9 @@ impl Workbench {
     }
 
     /// The parent's stop: the child's agent stops, as the person's Stop does.
-    fn stop_local_child(&self, session: &str) -> Result<(), String> {
-        let thread = self.local_child_thread(session)?;
+    fn stop_local_child(&self, session: &LocalSession) -> Result<(), String> {
+        let thread = self.local_child_thread(&session.id)?;
+        self.check_local_child_origin(session, self.record(&thread)?.summary.agent)?;
         self.stop(&thread)
     }
 
@@ -500,6 +502,7 @@ impl Workbench {
         if !runs_here(session, computer) {
             return Err(NOT_MINE.into());
         }
+        self.check_local_child_origin(session, agent)?;
         let prompt = prompt.map(str::trim).filter(|text| !text.is_empty()).ok_or(NO_PROMPT)?;
         let repo = session.repo.as_deref().map(str::to_lowercase);
         let project = self
@@ -535,6 +538,38 @@ impl Workbench {
             log(format_args!("a local child's thread was not recorded: {error}"));
         }
         Ok(summary.id)
+    }
+
+    fn check_local_child_origin(&self, session: &LocalSession, target: SessionAgent) -> Result<(), String> {
+        if target != SessionAgent::Nexus || !crate::agent_sandbox::installed() {
+            return Ok(());
+        }
+        let started_by = session
+            .started_by
+            .as_ref()
+            .filter(|from| from.kind == "session")
+            .map(|from| from.id.as_str());
+        for id in [
+            session.parent_session_id.as_deref(),
+            session.root_session_id.as_deref(),
+            started_by,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let local = self.store().thread_of_local_child(id)?;
+            let origin = self.reader().cloud_parent_thread(id)?;
+            for thread in [local, origin].into_iter().flatten() {
+                if let Some(record) = self
+                    .reader()
+                    .thread(&thread)?
+                    .filter(|record| self.in_scope(&record.scope))
+                {
+                    self.allow_nexus(&record, target).map_err(|error| error.message)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The link to the session that started `session`, when this computer runs that session as a local child. Another

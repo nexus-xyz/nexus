@@ -24,7 +24,7 @@ use crate::composer::Drafts;
 use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
-use crate::gateway::{ChatSummary, Failure, Message, Session};
+use crate::gateway::{Account, ChatSummary, Failure, Message, Session};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
 use crate::transcript::Transcript;
 #[cfg(target_family = "wasm")]
@@ -364,6 +364,7 @@ impl NexusWeb {
                         this.session = Some(session);
                         this.phase = Phase::Ready;
                         this.new_chat_draft();
+                        this.load_account(cx);
                         this.load_chats(cx);
                         let same_org = route.org.is_none() || route.org == this.org;
                         match route.chat.filter(|_| same_org) {
@@ -421,6 +422,27 @@ impl NexusWeb {
         };
         self.transcript.show(0);
         self.wants_caret = true;
+    }
+
+    /// Reads who is signed in, for the sidebar. A failed read only keeps the stand-in names: the chats' own read says
+    /// what is wrong with the sign-in or the connection.
+    #[cfg(target_family = "wasm")]
+    fn load_account(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.token() else { return };
+        cx.spawn(async move |this, cx| match gateway::account(&token).await {
+            Ok(account) => _ = this.update(cx, |this, cx| this.set_account(&token, account, cx)),
+            Err(error) => log::warn!("account: {error}"),
+        })
+        .detach();
+    }
+
+    /// Shows who `token` is signed in as, unless that sign-in has ended.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn set_account(&mut self, token: &str, account: Account, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_mut().filter(|session| session.token == token) {
+            session.account = Some(account);
+            cx.notify();
+        }
     }
 
     #[cfg(target_family = "wasm")]
