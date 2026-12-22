@@ -244,6 +244,7 @@ impl Cloud {
     }
 }
 
-#[cfg(test)]
+// The tests run a fake `codex` shell script.
+#[cfg(all(test, unix))]
 #[path = "codex_sign_in_tests.rs"]
 mod tests;
