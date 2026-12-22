@@ -5,6 +5,8 @@
 // that policy allows, never through markup.
 const JS = new URL("__NEXUS_JS__", import.meta.url);
 const WASM = new URL("__NEXUS_WASM__", import.meta.url);
+// The fallback fonts for scripts the bundled fonts lack, fetched on first need (src/fonts.rs).
+globalThis.__nexusFonts = new URL("assets/fonts/", import.meta.url).href;
 
 // The WebAssembly downloads while the glue script loads: two requests at once, not one after the other.
 const wasm = fetch(WASM, { credentials: "same-origin" });
@@ -19,22 +21,44 @@ function style(element, properties) {
   return element;
 }
 
+// Whether the address is a workspace's home (`<base>`, `<base>/<org>`), where a narrow window opens on the chat list,
+// not a chat (`<base>/<org>/sessions/<id>`). The same rule as the app's (src/route.rs, app.rs `Phase::Starting`).
+function home() {
+  const base = (document.querySelector('meta[name="nexus-base"]')?.getAttribute("content") ?? "").trim().replace(/\/$/, "");
+  let path = location.pathname;
+  if (base && (path === base || path.startsWith(`${base}/`))) path = path.slice(base.length);
+  else if (!base && /^\/app\/gpui(\/|$)/.test(path) && !document.querySelector('meta[name="nexus-base"]')) path = path.slice(9);
+  const segments = path.split("/").filter(Boolean);
+  return !(segments.length >= 3 && segments[1] === "sessions");
+}
+
 // The loading shell: the app's first frame (the workspace's empty frame), drawn by the page before the WebAssembly
-// arrives. web/index.html has it in its markup; a page without one gets it here.
+// arrives. web/index.html has it in its markup; a page without one gets it here. Under 640 px wide it is one column,
+// as in the app (app.rs, NARROW): the chat list's empty column on a home address, else the page colour.
 function shell() {
+  const narrow = innerWidth < 640;
   let element = document.getElementById("nexus-shell");
-  if (element) return element;
-  element = style(document.createElement("div"), { position: "fixed", inset: "0", background: colors.background });
-  element.id = "nexus-shell";
-  element.setAttribute("aria-busy", "true");
-  element.setAttribute("aria-label", "Opening Nexus");
-  const sidebar = style(document.createElement("div"), {
-    position: "absolute", top: "8px", bottom: "8px", left: "8px", width: "256px", "border-radius": "12px",
-    background: colors.sidebar, "box-shadow": colors.edge,
-  });
-  // One column under 640 px wide, as in the app (app.rs, NARROW).
-  if (innerWidth >= 640) element.append(sidebar);
-  document.body.append(element);
+  if (!element) {
+    element = style(document.createElement("div"), { position: "fixed", inset: "0", background: colors.background });
+    element.id = "nexus-shell";
+    element.setAttribute("aria-busy", "true");
+    element.setAttribute("aria-label", "Opening Nexus");
+    element.append(style(document.createElement("div"), {
+      position: "absolute", top: "8px", bottom: "8px", left: "8px", width: "256px", "border-radius": "12px",
+      background: colors.sidebar, "box-shadow": colors.edge,
+    }));
+    document.body.append(element);
+  }
+  const side = element.firstElementChild;
+  if (narrow && side) {
+    if (home()) {
+      // Inline styles win over a page's own `display: none` for narrow windows, so nexus.inc's shell follows too.
+      element.setAttribute("data-list", "");
+      style(side, { display: "block", width: "auto", right: "8px" });
+    } else {
+      style(side, { display: "none" });
+    }
+  }
   return element;
 }
 
@@ -65,6 +89,8 @@ function fatal(title, detail) {
   panel.append(card);
   document.body.append(panel);
   document.querySelector("canvas")?.setAttribute("aria-hidden", "true");
+  // The app's text copy for screen readers (src/a11y.rs) would go on showing the stopped app's chats.
+  document.getElementById("nexus-a11y")?.remove();
   reload.focus();
 }
 

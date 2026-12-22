@@ -27,7 +27,7 @@ use nexus_desktop_ui::status_marks::Marks;
 use nexus_desktop_ui::tokens;
 use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
 
-use crate::app::NexusWeb;
+use crate::app::{NexusWeb, chat_title, narrow};
 use crate::gateway::ChatSummary;
 
 /// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
@@ -79,7 +79,20 @@ impl SidebarHost for WebHost {
 
 /// Desktop's palette, solid: the browser has no Transparency setting and no colour theme yet.
 pub fn palette(window: &Window) -> Palette {
-    Palette::nexus(Palette::is_dark(ThemeChoice::System, window.appearance()))
+    Palette::nexus(is_dark(window))
+}
+
+pub fn is_dark(window: &Window) -> bool {
+    Palette::is_dark(ThemeChoice::System, window.appearance())
+}
+
+/// The sidebar's width: Desktop's, or the whole window when it is narrow.
+pub fn sidebar_width(window: &Window) -> f32 {
+    if narrow(window) {
+        f32::from(window.viewport_size().width) - frost::GUTTER
+    } else {
+        tokens::SIDEBAR
+    }
 }
 
 /// What the window holds for its frame: the sidebar's view, and whether it and the person's menu are open.
@@ -115,14 +128,9 @@ impl Shell {
 
 /// A chat as the sidebar's rows read it.
 pub fn summary(chat: &ChatSummary) -> SessionSummary {
-    let title = chat.title.trim();
     SessionSummary {
         id: chat.id.clone(),
-        title: if title.is_empty() {
-            "Untitled".into()
-        } else {
-            title.into()
-        },
+        title: chat_title(chat).into(),
         day: epoch_day(&chat.updated_at),
         at_ms: epoch_ms(&chat.updated_at),
     }
@@ -132,23 +140,29 @@ impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewSession => self.new_chat(window, cx),
-            SidebarEvent::OpenChat(chat) => self.open_chat(chat.id.clone(), cx),
             _ => {}
         }
     }
 
-    /// The window under the page: Desktop's wash, the sidebar's card, the head, and the sidebar beside `main`.
-    pub fn render_frame(&self, palette: Palette, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.shell.open;
-        let width = tokens::SIDEBAR;
+    /// The window under the page: Desktop's wash, the sidebar's card, the head, and the sidebar beside `main`. A narrow
+    /// window with the sidebar open has no `main`.
+    pub fn render_frame(
+        &self,
+        palette: Palette,
+        main: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.sidebar_open(window);
+        let width = sidebar_width(window);
         v_flex()
             .id("window")
             .relative()
             .size_full()
             .text_color(palette.foreground)
             .font_family(tokens::UI_FONT)
-            .child(empty_frame(palette, open))
-            .child(self.render_head(palette, cx))
+            .child(empty_frame(palette, open.then_some(width)))
+            .child(self.render_head(palette, window, cx))
             .child(
                 div().flex_1().min_h(px(0.)).child(
                     h_flex()
@@ -167,7 +181,7 @@ impl NexusWeb {
                                 ),
                             )
                         })
-                        .child(window_head::under_head(palette).child(main)),
+                        .children(main.map(|main| window_head::under_head(palette).child(main))),
                 ),
             )
             // Under the person's menu: a click anywhere else closes it, as on Desktop.
@@ -187,17 +201,15 @@ impl NexusWeb {
             .into_any_element()
     }
 
-    fn render_head(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.shell.open;
+    fn render_head(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.sidebar_open(window);
+        let covers = open && narrow(window);
         let name = if open { "Hide sidebar" } else { "Show sidebar" };
-        let head = window_head::head(open, true, tokens::SIDEBAR)
+        let head = window_head::head(open, true, sidebar_width(window))
             .child(
                 bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
                     .aria_label(name)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.shell.open = !this.shell.open;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
             )
             .when(!open, |head| {
                 head.child(
@@ -208,22 +220,37 @@ impl NexusWeb {
                 .child(div().w(px(4.)).flex_none())
             })
             .when(open, |head| head.child(div().flex_1()))
-            // The browser's own Back and Forward move between pages; the app keeps no history of its own yet.
-            .child(nav_button("back", Lucide::ArrowLeft, false, palette).aria_label("Back"))
-            .child(nav_button("forward", Lucide::ArrowRight, false, palette).aria_label("Forward"));
-        // GPUI Kit's bar inks its text from the kit's theme, which the browser app leaves light: the title takes the
-        // palette's ink, so it reads in dark.
-        window_head::bar().child(
-            window_head::content().text_color(palette.foreground).child(head).child(
-                h_flex().flex_1().min_w(px(0.)).h_full().overflow_hidden().child(
-                    div()
-                        .min_w(px(0.))
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(self.open().title.clone()),
-                ),
-            ),
-        )
+            // The browser's own Back and Forward: they move through the same history.
+            .child(travel_button(
+                "back",
+                "Back",
+                Lucide::ArrowLeft,
+                -1,
+                self.history.back(),
+                palette,
+            ))
+            .child(travel_button(
+                "forward",
+                "Forward",
+                Lucide::ArrowRight,
+                1,
+                self.history.forward(),
+                palette,
+            ));
+        window_head::bar().child(window_head::content().text_color(palette.foreground).child(head).when(
+            !covers,
+            |content| {
+                content.child(
+                    h_flex().flex_1().min_w(px(0.)).h_full().overflow_hidden().child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.open().title.clone()),
+                    ),
+                )
+            },
+        ))
     }
 
     /// The sidebar's panel, which the sidebar's view draws through its host.
@@ -231,7 +258,7 @@ impl NexusWeb {
         &self,
         sb: &Sidebar,
         palette: Palette,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let new_selected = self.open().id.is_none();
@@ -261,7 +288,7 @@ impl NexusWeb {
             .child(panel::initials(&org))
             .into_any_element();
         Panel {
-            width: tokens::SIDEBAR,
+            width: sidebar_width(window),
             org: panel::org_plain(mark, label),
             places,
             selecting: false,
@@ -282,7 +309,7 @@ impl NexusWeb {
 
     /// The default section: its head, which folds it, and the chats in it, newest first, five and the open one until
     /// "Show N more".
-    fn render_general(&self, sb: &Sidebar, palette: Palette, _: &mut Context<Self>) -> AnyElement {
+    fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let folded = sb.folded_sections.contains(SECTION);
         let mut chats: Vec<SessionSummary> = self.chats().iter().map(summary).collect();
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
@@ -304,7 +331,25 @@ impl NexusWeb {
                 let selected = Some(&chat.id) == open.as_ref();
                 let answering = selected && self.open().streaming.is_some();
                 chat_rows::chat_row(sb, chat, selected, answering, false, None, true, palette)
-                    .on_click(sb.ask(SidebarEvent::OpenChat(chat.clone())))
+                    .on_click(cx.listener({
+                        let id = chat.id.clone();
+                        move |this, event: &ClickEvent, _, cx| {
+                            let modifiers = event.modifiers();
+                            if modifiers.control || modifiers.platform {
+                                this.open_chat_in_new_tab(&id, cx);
+                            } else {
+                                this.open_chat(id.clone(), cx);
+                            }
+                        }
+                    }))
+                    .on_aux_click(cx.listener({
+                        let id = chat.id.clone();
+                        move |this, event: &ClickEvent, _, cx| {
+                            if event.is_middle_click() {
+                                this.open_chat_in_new_tab(&id, cx);
+                            }
+                        }
+                    }))
                     .into_any_element()
             });
         let more = (hidden > 0 && !folded).then(|| {
@@ -370,15 +415,33 @@ impl NexusWeb {
     }
 }
 
-/// The window's ground and, when `sidebar`, the sidebar's empty card. The page's loading shell (`web/index.html`) draws
+/// Back or Forward in the head: `by` steps through the tab's history.
+#[cfg_attr(not(target_family = "wasm"), allow(unused_variables))]
+fn travel_button(
+    id: &'static str,
+    name: &'static str,
+    icon: Lucide,
+    by: i32,
+    enabled: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    nav_button(id, icon, enabled, palette)
+        .aria_label(name)
+        .when(enabled, |button| {
+            button.on_click(move |_, _, _| {
+                #[cfg(target_family = "wasm")]
+                crate::browser::travel(by);
+            })
+        })
+}
+
+/// The window's ground and, with a `sidebar` width, the sidebar's empty card. The page's loading shell (`web/index.html`) draws
 /// the same frame, so nothing moves when the app takes over.
-pub fn empty_frame(palette: Palette, sidebar: bool) -> impl IntoElement {
+pub fn empty_frame(palette: Palette, sidebar: Option<f32>) -> impl IntoElement {
     let look = Look::at(Frost::OPAQUE, &palette);
     div()
         .absolute()
         .inset_0()
         .child(frost::ground(look, |window, paint| paint(window)))
-        .when(sidebar, |frame| {
-            frame.child(panel::card().w(px(tokens::SIDEBAR)).child(frost::panel(look)))
-        })
+        .children(sidebar.map(|width| panel::card().w(px(width)).child(frost::panel(look))))
 }

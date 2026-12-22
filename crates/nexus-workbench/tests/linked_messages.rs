@@ -199,7 +199,7 @@ async fn a_peer_cannot_wake_a_stopped_session_or_raise_its_permission_level() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// Two unbound peers that ran under `ran_as` (None: signed out), after a restart: neither is live, so only the account
+/// Two peers that ran under `ran_as` (None: signed out), after a restart: neither is live, so only the account
 /// their runs stored can speak for them. `who` is the account signed in after the restart.
 async fn after_restart(
     name: &str,
