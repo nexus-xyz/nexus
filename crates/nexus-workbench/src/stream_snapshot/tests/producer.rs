@@ -164,3 +164,54 @@ fn a_stop_for_the_previous_turn_leaves_the_current_draft_alone() {
             ))
     );
 }
+
+/// The raw text sent since the last call: message, text and offset.
+fn raw(owner: &super::Owner) -> Vec<(String, String, Option<u64>)> {
+    let mut raw = owner.raw.lock().expect("fixture raw text");
+    let sent = raw.replace(Vec::new()).unwrap_or_default();
+    sent.into_iter().map(|d| (d.id, d.text, d.offset)).collect()
+}
+
+fn piece(id: &str, text: &str, offset: Option<u64>) -> (String, String, Option<u64>) {
+    (id.into(), text.into(), offset)
+}
+
+#[test]
+fn raw_text_passes_while_the_filter_holds_it() {
+    let (wb, owner, live) = fixture();
+    wb.set_reply_streaming(ReplyStreaming::Whole);
+    raw(&owner);
+    wb.partial_delta("side", &live, "m", None, "Hé");
+    wb.partial_delta("side", &live, "m", None, "Hé");
+    wb.partial_delta("side", &live, "m", None, "Hé there");
+    assert_eq!(raw(&owner), [piece("m", "Hé", None), piece("m", " there", Some(2))]);
+    let emitted = owner.emitted.lock().expect("fixture emissions");
+    assert!(
+        emitted.iter().all(|emit| !matches!(emit, Emit::Delta(_))),
+        "{emitted:?}"
+    );
+}
+
+#[test]
+fn a_replay_sends_the_whole_raw_text_again() {
+    let (wb, owner, live) = fixture();
+    // This text came before any client asked for raw text.
+    wb.partial_delta("side", &live, "m", None, "Hello");
+    raw(&owner);
+    wb.request_reply_replay("side");
+    wb.partial_delta("side", &live, "m", None, "Hello world");
+    assert_eq!(raw(&owner), [piece("m", "Hello", None), piece("m", " world", Some(5))]);
+}
+
+#[test]
+fn a_withdrawn_draft_starts_again_in_full() {
+    let (wb, owner, live) = fixture();
+    raw(&owner);
+    wb.partial_delta("side", &live, "m", None, "First");
+    wb.withdraw_reply("side", &live, "m", None);
+    wb.partial_delta("side", &live, "m", None, "First again");
+    assert_eq!(
+        raw(&owner),
+        [piece("m", "First", None), piece("m", "First again", None)]
+    );
+}

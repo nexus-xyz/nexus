@@ -1135,7 +1135,10 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
         assert_eq!(at.token.len(), 64);
         assert!(launch.args.iter().all(|arg| !arg.contains(&at.token)), "{agent:?}");
         assert_eq!(launch.env("NO_PROXY"), Some("corp.test,127.0.0.1"));
-        assert_eq!(launch.env("no_proxy"), Some("corp.test,127.0.0.1"));
+        // Windows names variables without case: there `no_proxy` is the same variable as `NO_PROXY`.
+        if cfg!(unix) {
+            assert_eq!(launch.env("no_proxy"), Some("corp.test,127.0.0.1"));
+        }
         assert_eq!(post(&at, &ping()).await.status, 200);
         s.workbench.stop(&lead.id).unwrap_or_else(|e| panic!("{e}"));
         until_stopped(&s.workbench, &lead.id).await;

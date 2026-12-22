@@ -1089,8 +1089,9 @@ impl Render for SchedulesSection {
             .child(ui::section_head("Scheduled sessions", palette))
             .child(ui::note(
                 "A prompt that starts a new session on a project at an interval, at a time on chosen days, or when \
-                 its webhook is called. Schedules run while Nexus is open. A run Nexus missed runs once when it \
-                 opens, unless the schedule skips missed runs. Each schedule runs at most its daily limit.",
+                 its webhook is called. Schedules run while Nexus is open, and after it quits with Keep agents \
+                 running when Nexus quits on (Settings › App). A run Nexus missed runs once when it opens, unless \
+                 the schedule skips missed runs. Each schedule runs at most its daily limit.",
                 palette,
             ))
             .when_some(self.note.clone(), |section, note| {

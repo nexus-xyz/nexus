@@ -249,7 +249,11 @@ impl Host for TestHost {
                 spawn: Spawn {
                     program,
                     args: request.args,
-                    env: env.into_iter().chain(extra).collect::<HashMap<_, _>>(),
+                    env: env
+                        .into_iter()
+                        .chain(windows_base())
+                        .chain(extra)
+                        .collect::<HashMap<_, _>>(),
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
@@ -442,6 +446,18 @@ fn build(
 /// [`setup`] over a project the person was never asked about.
 pub fn setup_unanswered(name: &str, limits: Limits) -> Setup {
     build(name, limits, true, |config| config, open, false)
+}
+
+/// What a Windows process needs to open a socket: without `SystemRoot`, Winsock fails to load (os error 10106), so a
+/// fake agent cannot reach the app's server. The app's own host passes the person's whole environment, which has it.
+fn windows_base() -> Vec<(String, String)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    ["SystemRoot", "windir"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+        .collect()
 }
 
 fn open(store: Store, host: Arc<TestHost>, config: Config) -> Workbench {
