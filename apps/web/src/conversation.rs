@@ -329,6 +329,13 @@ impl Conversation {
         .detach();
     }
 
+    /// Lets the held messages go, in order: the first one now, when nothing is being answered.
+    pub fn resume_waiting(&mut self, cx: &mut Context<Self>) {
+        for message in self.waiting().iter().filter(|message| message.held) {
+            self.change_waiting(&message.key, QueueChange::Hold { held: false }, cx);
+        }
+    }
+
     /// Why a change was refused. One that came too late is no trouble: what it was about is over.
     fn refused(&mut self, error: &CallError, cx: &mut Context<Self>) {
         if !matches!(error, CallError::Refused(error) if error.code == "invalid_request") {
