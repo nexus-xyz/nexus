@@ -687,9 +687,10 @@ pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
     save_at(&file().ok_or("No data folder")?, org, groups)
 }
 
-/// One read, merge and write of the groups file at a time, for every window and an organization rename's move.
+/// One read, merge and write of the groups file at a time, for every window and an organization rename's move. It
+/// fails when a rename's move holds the file too long ([`nexus_desktop_services::groups_file::SAVE_WAIT`]).
 pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String> {
-    let _one = nexus_desktop_services::groups_file::lock();
+    let _one = nexus_desktop_services::groups_file::lock_for_save()?;
     let mut all = read_all(file)?;
     let mut saved = groups.clone();
     saved.merge_picks(&all.get(org).cloned().unwrap_or_default());
@@ -712,6 +713,35 @@ fn is_zero(value: &u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2099: a save runs on the UI thread, so it waits for an organization rename's move only briefly. Then it fails,
+    /// writes nothing, and the window keeps the change for its next save.
+    #[test]
+    fn a_save_behind_a_long_rename_move_fails_soon_and_writes_nothing() {
+        use nexus_desktop_services::groups_file;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(groups_file::NAME);
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let mover = std::thread::spawn(move || {
+            let _move = groups_file::lock_for_move();
+            held.send(()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(5));
+        });
+        holding.recv().unwrap();
+        let mut groups = Groups::default();
+        groups.add("Q4 hiring", 1).unwrap();
+        let start = Instant::now();
+        let saved = save_at(&file, "org", &groups);
+        let waited = start.elapsed();
+        let _ = release.send(());
+        mover.join().unwrap();
+        assert!(saved.is_err(), "the save behind the move fails");
+        assert!(waited < Duration::from_secs(1), "the save waited {waited:?}");
+        assert!(!file.exists(), "the failed save wrote nothing");
+        assert!(save_at(&file, "org", &groups).is_ok(), "the next save goes through");
+    }
 
     #[test]
     fn a_chat_lives_in_one_place() {

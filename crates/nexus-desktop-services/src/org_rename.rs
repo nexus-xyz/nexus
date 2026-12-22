@@ -241,7 +241,7 @@ pub fn carry_settings(rename: &Rename) {
 /// Move the sidebar's groups of `from` to `to`. Groups of `to` that hold anything are kept, and `from` stays as it is.
 /// It holds the groups file's lock from its read to its write, so a window's save never falls between them.
 fn move_groups(file: &Path, from: &str, to: &str) -> Result<bool, String> {
-    let _one = crate::groups_file::lock();
+    let _one = crate::groups_file::lock_for_move();
     let Some(mut all) = read_object(file)? else {
         return Ok(false);
     };
