@@ -3885,6 +3885,32 @@ pub mod tests {
     mod launch_environment;
     mod sign_in;
 
+    #[cfg(feature = "copilot")]
+    #[test]
+    fn copilot_and_antigravity_get_the_same_desktop_servers_over_acp() {
+        use nexus_workbench::mcp_servers;
+
+        let launcher = "/fixture/nexus";
+        let socket = "127.0.0.1:1";
+        let (nexus, mut values) =
+            crate::mcp::builtin(&[], launcher, "https://gateway.invalid", "fixture").expect("built-in Nexus server");
+        let (browser, browser_values) =
+            nexus_desktop_mcp::browser::configuration(&[], launcher, socket, "fixture").expect("browser server");
+        values.extend(browser_values);
+        for agent in [SessionAgent::Copilot, SessionAgent::Antigravity] {
+            assert!(mcp_servers::in_session(agent));
+            let session =
+                mcp_servers::session(agent, &[nexus.clone(), browser.clone()], &values).expect("ACP session delivery");
+            let entries = mcp_servers::session_entries(launcher, socket, "fixture", &session);
+            assert_eq!(entries.names(), ["nexus", "nexus_browser"]);
+            for entry in entries.servers {
+                let name = entry["name"].as_str().expect("server name");
+                assert_eq!(entry["command"], launcher);
+                assert_eq!(entry["args"], serde_json::json!([mcp_servers::launch_arg(name)]));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn custom_acp_refuses_desktop_launch_before_reading_credentials() {
         let host = fixture_host(Arc::new(|| panic!("custom ACP cannot read Desktop credentials")));

@@ -2195,7 +2195,9 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
             "antigravity",
             "opencode",
             #[cfg(feature = "grok")]
-            "grok"
+            "grok",
+            #[cfg(feature = "copilot")]
+            "copilot",
         ]
     );
     let antigravity = &printed["agents"][2];
@@ -4554,6 +4556,104 @@ fn codex_model_auto_on_gateway_routes_through_agents_route() {
     assert!(res.asked("POST", "/v1/agents/check").is_none());
     let agent = res.agent.as_deref().expect("codex ran");
     assert!(agent.contains("--model gpt-6.1-sol"), "{agent}");
+}
+
+#[cfg(feature = "copilot")]
+#[test]
+fn copilot_native_launcher_uses_only_subscription_configuration() {
+    let home = Home::new();
+    home.write(
+        "copilot",
+        br#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo "1.0.129"; exit 0; fi
+test "${COPILOT_ALLOW_ALL-unset}" = unset
+test "${COPILOT_ASSISTED_APPROVAL-unset}" = unset
+test "${COPILOT_PROVIDER_BASE_URL-unset}" = unset
+test "${COPILOT_AUTO_UPDATE-unset}" = unset
+test "$GH_TOKEN" = fixture-gh
+test "$GITHUB_TOKEN" = fixture-github
+test "$(cat "$COPILOT_PROVIDERS_CONFIG")" = '{}'
+printf 'checked' > "$AGENT_REPORT"
+"#,
+    );
+    std::fs::set_permissions(home.path("copilot"), std::fs::Permissions::from_mode(0o700))
+        .expect("make fake Copilot executable");
+    let run = run_in(
+        &home,
+        &["copilot", "--subscription", "--", "-p", "fixture"],
+        &[
+            ("NEXUS_COPILOT_BIN", "{home}/copilot"),
+            ("NEXUS_BYO_PROVIDERS", "1"),
+            ("COPILOT_ALLOW_ALL", "true"),
+            ("COPILOT_ASSISTED_APPROVAL", "true"),
+            ("COPILOT_PROVIDER_BASE_URL", "http://127.0.0.1:1"),
+            ("COPILOT_PROVIDERS_CONFIG", "{home}/inherited.json"),
+            ("GH_TOKEN", "fixture-gh"),
+            ("GITHUB_TOKEN", "fixture-github"),
+        ],
+        Setup {
+            signed_out: true,
+            ..Setup::default()
+        },
+    );
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(run.agent.as_deref(), Some("checked"));
+    assert!(run.err.contains("your GitHub Copilot subscription"));
+    assert!(run.opened().is_none());
+}
+
+#[cfg(feature = "copilot")]
+#[test]
+fn copilot_native_launcher_adds_memory_without_replacing_personal_mcp() {
+    let home = Home::new();
+    let store = nexus_agent_memory::Store::from_env(&|name| {
+        (name == "HOME" || name == "XDG_DATA_HOME").then(|| home.dir.display().to_string())
+    })
+    .expect("shared memory store");
+    store.set_enabled(true).expect("enable shared memory");
+    store
+        .remember(
+            nexus_agent_memory::Scope::Shared,
+            nexus_agent_memory::Source::Person,
+            "copilot-memory-fixture",
+        )
+        .expect("seed shared memory");
+    home.write(
+        "copilot",
+        br#"#!/bin/sh
+if [ "$1" = --version ]; then echo "1.0.129"; exit 0; fi
+printf '%s\n' "$@" > "$AGENT_REPORT"
+"#,
+    );
+    std::fs::set_permissions(home.path("copilot"), std::fs::Permissions::from_mode(0o700))
+        .expect("make fake Copilot executable");
+    let personal = r#"--additional-mcp-config={"mcpServers":{"personal":{"command":"personal"}}}"#;
+    let run = run_in(
+        &home,
+        &["copilot", "--subscription", "--", personal, "-p", "fixture"],
+        &[
+            ("NEXUS_COPILOT_BIN", "{home}/copilot"),
+            ("HOME", "{home}"),
+            ("XDG_DATA_HOME", "{home}"),
+        ],
+        Setup::default(),
+    );
+    assert_eq!(run.code, 0, "{}", run.err);
+    let args = run.agent.expect("Copilot arguments");
+    assert!(args.lines().any(|arg| arg == personal));
+    assert!(!args.contains("copilot-memory-fixture"));
+    let memory = args
+        .lines()
+        .filter_map(|arg| arg.strip_prefix("--additional-mcp-config="))
+        .map(|value| serde_json::from_str::<Value>(value).expect("MCP config"))
+        .find(|value| value["mcpServers"]["nexus_memory"].is_object())
+        .expect("Nexus memory config");
+    let entry = &memory["mcpServers"]["nexus_memory"];
+    assert_eq!(entry["type"], "stdio");
+    assert_eq!(entry["args"][0], "__memory_mcp");
+    assert_eq!(entry["args"][1], store.root().display().to_string());
+    assert_eq!(entry["args"][3], "copilot");
 }
 
 #[cfg(feature = "grok")]

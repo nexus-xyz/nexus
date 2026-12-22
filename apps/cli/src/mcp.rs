@@ -252,6 +252,10 @@ pub(crate) fn memory_launch_args(
                 json!([nexus_agent_memory::tools::SHARING_ENV])
             ),
         ],
+        Agent::Copilot => vec![format!(
+            "--additional-mcp-config={}",
+            json!({ "mcpServers": { (MEMORY_SERVER): { "type": "stdio", "command": program, "args": args } } })
+        )],
         _ => Vec::new(),
     }
 }

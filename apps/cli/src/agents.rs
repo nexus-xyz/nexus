@@ -492,7 +492,7 @@ fn launch_instructions(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> std::io::Result<(String, Option<nexus_agent_memory::Store>)> {
     let mut text = session_instructions(marks_commits);
-    if !takes_instructions(agent) {
+    if !takes_instructions(agent) && agent != Agent::Copilot {
         return Ok((text, None));
     }
     let Ok(store) = nexus_agent_memory::Store::from_env(env) else {
@@ -501,8 +501,8 @@ fn launch_instructions(
     // Desktop can supply the mode. Otherwise use the repository's CLI choice.
     let inherited =
         env(nexus_agent_memory::tools::SHARING_ENV).map(|value| nexus_agent_memory::Sharing::from_env_value(&value));
-    if agent == Agent::Codex && batch_file(bin) {
-        // A batch launch needs the final argument vector to budget for cmd.exe.
+    if agent == Agent::Copilot || (agent == Agent::Codex && batch_file(bin)) {
+        // Copilot gets memory through MCP. Codex batch launches budget for cmd.exe after the arguments are known.
         let sharing = inherited.unwrap_or_else(|| {
             let repository = nexus_agent_memory::Repository::discover(cwd);
             store.sharing_or_repository(repository.as_ref())
@@ -1569,10 +1569,10 @@ fn launch_without_account(
     }
     let launch_args = prompt_in_file(bin, forwarded, ctx.config_path.parent().unwrap_or(Path::new(".")));
     if !args.json {
-        let payer = if agent == Agent::Grok {
-            "your Grok subscription"
-        } else {
-            "your plan or key"
+        let payer = match agent {
+            Agent::Grok => "your Grok subscription",
+            Agent::Copilot => "your GitHub Copilot subscription",
+            _ => "your plan or key",
         };
         ctx.io.err(&style.dim(&format!(
             "{agent_label} on its own sign-in ({payer}) {} not signed in to Nexus, so nothing is recorded",
@@ -3336,7 +3336,7 @@ mod shared_memory_launch_tests {
     }
 
     #[test]
-    fn off_skips_memory_for_claude_and_both_codex_launch_paths() {
+    fn off_skips_memory_for_claude_codex_and_copilot() {
         let fixture = std::env::temp_dir().join(format!("nexus-cli-memory-off-{}", uuid::Uuid::new_v4()));
         let environment = |name: &str| match name {
             "HOME" | "XDG_DATA_HOME" | "LOCALAPPDATA" => Some(fixture.display().to_string()),
@@ -3361,6 +3361,7 @@ mod shared_memory_launch_tests {
             (Agent::Claude, "claude"),
             (Agent::Codex, "codex"),
             (Agent::Codex, "codex.cmd"),
+            (Agent::Copilot, "copilot"),
         ] {
             let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &environment)
                 .expect("build launch instructions for the Off project");
