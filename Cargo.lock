@@ -6735,6 +6735,7 @@ dependencies = [
  "nexus-link",
  "nexus-local-agents",
  "nexus-process-tree",
+ "nexus-protocol",
  "nexus-providers",
  "nexus-resources",
  "nexus-session-types",

@@ -7,6 +7,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use nexus_protocol::args::GetTurnArgs;
+use nexus_protocol::hello::Limits;
+use nexus_protocol::turns::TurnState;
 use nexus_workbench::event::{
     Decision, Effort, Image, LimitStop, Pending, PermissionMode, SessionAgent, StoredEvent, TaskStatus, ThreadStatus,
     ThreadSummary, TurnStatus, Usage, Via, WbEvent,
@@ -14,6 +17,7 @@ use nexus_workbench::event::{
 use nexus_workbench::plans::{Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
+use nexus_workbench::turn_results::message_turn_id;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
 
 #[derive(Default)]
@@ -3832,6 +3836,53 @@ async fn a_queued_message_can_be_taken_back_or_rewritten_before_the_agent_reads_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(turn_ends(&s.workbench.events(&id, 0).unwrap_or_default()).len(), 2);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The core protocol's `getTurn` over a real run: a queued message has its turn's id while it waits, and the turn it
+/// starts carries that id. A message sent into a turn answers with that turn.
+#[tokio::test]
+async fn a_queued_messages_turn_is_known_before_it_starts() {
+    let s = setup_with_interrupt_grace("turn-id", QUEUE_INTERRUPT_GRACE);
+    let (id, seqs) = busy_with_queue(&s, &["first recall", "second recall"]).await;
+    let first = user_seq(&s.workbench.events(&id, 0).unwrap_or_default(), "slow");
+    let turn = async |seq, wait_ms| {
+        let args = GetTurnArgs {
+            session: id.clone(),
+            turn: message_turn_id(&id, seq),
+            offset: None,
+            wait_ms,
+        };
+        s.workbench
+            .turn(&args, &Limits::default())
+            .await
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    assert_eq!(turn(first, None).await.state, TurnState::Running);
+    assert_eq!(turn(seqs[0], None).await.state, TurnState::Queued);
+    s.workbench.queue_cancel(&id, seqs[1]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(turn(seqs[1], None).await.state, TurnState::Interrupted);
+
+    s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
+    let answered = turn(seqs[0], Some(30_000)).await;
+    assert_eq!(answered.state, TurnState::Done);
+    assert_eq!(
+        answered.result.and_then(|result| result.text).as_deref(),
+        Some("Message 2 of this session. Heard: first recall")
+    );
+    assert_eq!(turn(first, None).await.state, TurnState::Interrupted);
+    let starts: Vec<_> = s
+        .workbench
+        .events(&id, 0)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| match e.event {
+            WbEvent::TurnStart { turn_id } => Some(turn_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [message_turn_id(&id, first), message_turn_id(&id, seqs[0])]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
