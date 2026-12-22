@@ -69,6 +69,7 @@
 //! On Linux and macOS, every session's secrets folder stays closed during probes.
 //!
 //! Agent-written commands and agent-opened shells in the shared terminal use the session's Desktop sandbox.
+//! Windows sandboxed agents cannot start shared terminals. Ask the person to run terminal commands.
 //! Commands the person writes or edits and shells they open run outside it.
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
@@ -86,6 +87,8 @@
 //! On macOS, Claude Code keeps its own sandbox when enabled ([`claude_sandbox_on`]).
 //! In that case, Claude Code's settings enforce the path restrictions for its file tools and shell commands.
 //! Shared terminals and orchestration for those two macOS exceptions run without the Desktop sandbox.
+//! On macOS, sandboxed sessions can reach exempt agents, which can reach Nexus.
+//! A computer can apply this policy to queued sessions only when it knows the local session that started the tree.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

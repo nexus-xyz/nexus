@@ -83,6 +83,10 @@ fn fixture(folder: &std::path::Path, caller: SessionAgent) -> Workbench {
         Arc::new(Offline),
         Config {
             scope: "fixture".into(),
+            orchestration: crate::Limits {
+                crew_spend_usd: None,
+                ..crate::Limits::loop_guard()
+            },
             ..Config::default()
         },
     )
@@ -173,6 +177,10 @@ async fn sandbox_policy_gates_nexus_routes_without_blocking_reports() {
         fast: false,
     };
     let grant = crate::orchestra::Grant::new();
+    let old = wb
+        .schedule_for("parent", schedule.clone())
+        .await
+        .expect("Nexus schedule");
     let checks = [
         (
             "start tool",
@@ -227,6 +235,7 @@ async fn sandbox_policy_gates_nexus_routes_without_blocking_reports() {
             wb.stop_cloud_child("caller", "cs_fixture").await.map(drop),
         ),
         ("archive", wb.archive_session("caller", Some("child")).map(drop)),
+        ("cancel schedule", wb.unschedule_for("caller", &old.schedule.id)),
         ("schedule", wb.schedule_for("caller", schedule).await.map(drop)),
         (
             "switch",
@@ -246,13 +255,64 @@ async fn sandbox_policy_gates_nexus_routes_without_blocking_reports() {
         .await
         .expect("Nexus can message its child");
     for (route, result) in checks {
-        assert_eq!(
-            result
-                .as_ref()
-                .err()
-                .is_some_and(|error| error.code == OrchCode::Sandboxed),
-            sandboxed,
-            "{case:?} {route}: {result:?}"
-        );
+        let baseline = match route {
+            "start tool" => Some((
+                OrchCode::Halted,
+                "The session-start request ended. Ask again if the work is still needed.",
+            )),
+            "local start" => Some((
+                OrchCode::WorktreesUnavailable,
+                "Subsessions need worktrees, and they aren't available here.",
+            )),
+            "cloud start" | "cloud message" | "stop cloud child" => {
+                Some((OrchCode::Failed, crate::linked::cloud::NO_CLOUD))
+            }
+            "edit message" => Some((
+                OrchCode::NotYourSession,
+                "That message is not one this session sent to that session.",
+            )),
+            "switch" => Some((OrchCode::Failed, "Choose Claude Code or Codex for this switch.")),
+            _ => None,
+        };
+        let actual = result.as_ref().err().map(|error| (error.code, error.message.as_str()));
+        if sandboxed {
+            assert_eq!(
+                actual.map(|(code, _)| code),
+                Some(OrchCode::Sandboxed),
+                "{route}: {result:?}"
+            );
+        } else {
+            assert_eq!(actual, baseline, "{case:?} {route}");
+        }
     }
+    let wb = fixture(folder.path(), agent);
+    let action = |id, args| serde_json::from_value(json!({"id": id, "args": args})).expect("app action args");
+    let workbench = &wb;
+    let run_action = |args| async move {
+        let value = crate::orchestra::actions::call(workbench, "caller", None, "do_app_action", &args)
+            .await
+            .expect("action response");
+        (
+            value["isError"] == true,
+            serde_json::from_str::<serde_json::Value>(value["content"][0]["text"].as_str().expect("response JSON"))
+                .expect("action result"),
+        )
+    };
+    let archive = run_action(action("session.archive", json!({"session_ids": ["peer"]}))).await;
+    let undo = wb.keep_app_undo(
+        "caller",
+        vec![crate::app_actions::Step {
+            id: "session.restore",
+            args: json!({"session_ids": ["peer"]}),
+        }],
+    );
+    let undo = run_action(action(crate::app_actions::UNDO, json!({"token":undo}))).await;
+    if sandboxed {
+        assert!(archive.0 && undo.0);
+        assert_eq!(archive.1["code"], "sandboxed");
+        assert_eq!(undo.1["code"], "sandboxed");
+    } else {
+        assert!(!archive.0 && !undo.0, "{archive:?} {undo:?}");
+    }
+    assert!(!wb.record("peer").expect("peer").summary.archived);
 }

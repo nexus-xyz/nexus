@@ -71,9 +71,6 @@ fn fixture_wrap(launch: &Spawn, agent: SessionAgent, thread: Option<&str>, purpo
     assert_eq!(agent, SessionAgent::Claude);
     assert!(matches!(purpose, Use::Terminal));
     let thread = thread.expect("terminal has a session id");
-    if thread == ERROR {
-        return Err(io::Error::other("Fixture sandbox declined launch."));
-    }
     let closed = launch.cwd.join("private");
     let plan = Plan {
         open: vec![closed.join(thread)],
@@ -117,26 +114,29 @@ async fn read_until(wb: &Workbench, thread: &str, id: &Value, line: Option<&str>
     .expect("terminal produced a line or exited")
 }
 
+fn isolated(test: &str) -> bool {
+    const SUBPROCESS: &str = "NEXUS_TEST_TERMINAL_SANDBOX_CHILD";
+    if std::env::var_os(SUBPROCESS).is_some() {
+        return false;
+    }
+    let output = nexus_workbench::process::command(std::env::current_exe().expect("test executable"))
+        .args([test, "--nocapture"])
+        .env(SUBPROCESS, "1")
+        .env("SHELL", "/bin/sh")
+        .output()
+        .expect("isolated sandbox fixture");
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[tokio::test]
 async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
-    const SUBPROCESS: &str = "NEXUS_TEST_TERMINAL_SANDBOX_CHILD";
-    if std::env::var_os(SUBPROCESS).is_none() {
-        // Workbench's hooks are process-wide.
-        let output = nexus_workbench::process::command(std::env::current_exe().expect("test executable"))
-            .args([
-                "shared_terminal_uses_the_sandbox_and_retains_pty_control",
-                "--nocapture",
-            ])
-            .env(SUBPROCESS, "1")
-            .env("SHELL", "/bin/sh")
-            .output()
-            .expect("isolated sandbox fixture");
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if isolated("shared_terminal_uses_the_sandbox_and_retains_pty_control") {
         return;
     }
     #[cfg(target_os = "linux")]
@@ -228,12 +228,17 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
     // The thread that requested this process exits before the command is read or stopped.
     let runtime = tokio::runtime::Handle::current();
     let workbench = wb.clone();
+    let job = if cfg!(target_os = "linux") {
+        "flock -F child.lock /bin/sh -c 'echo READY; exec sleep 60' & wait"
+    } else {
+        "sleep 60 & echo READY; wait"
+    };
     let kept = std::thread::spawn(move || {
         runtime.block_on(workbench.terminal(
             WORKER,
             "run",
             json!({
-                "command":"sleep 60 & echo READY; wait", "request_id":"kept", "wait_ms":0, "keep_running":true
+                "command":job, "request_id":"kept", "wait_ms":0, "keep_running":true
             }),
             false,
         ))
@@ -250,6 +255,37 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
     let (stopped, _) = read_until(&wb, WORKER, &kept["id"], None).await;
     assert_eq!(stopped["status"], "interrupted");
 
+    #[cfg(target_os = "linux")]
+    assert!(
+        nexus_workbench::process::command("flock")
+            .current_dir(folder.path())
+            .args(["-n", "child.lock", "true"])
+            .status()
+            .expect("check the child lock")
+            .success(),
+        "the stopped child still holds its lock"
+    );
+}
+
+#[tokio::test]
+async fn shared_terminal_preserves_sandbox_origin_through_review() {
+    if isolated("shared_terminal_preserves_sandbox_origin_through_review") {
+        return;
+    }
+    nexus_workbench::agent_sandbox::install(
+        |spawn, _, thread, _| {
+            if thread == Some(ERROR) {
+                return Err(io::Error::other("Fixture sandbox declined launch."));
+            }
+            let mut spawn = spawn.clone();
+            spawn.env.insert("SANDBOX_FIXTURE".into(), "1".into());
+            Ok(Some(spawn))
+        },
+        |_, _| Policy::Desktop,
+    );
+    let folder = tempfile::tempdir().expect("fixture folder");
+    let wb = workbench(folder.path());
+
     let marker = folder.path().join("started");
     let error = wb
         .terminal(
@@ -265,25 +301,41 @@ async fn shared_terminal_uses_the_sandbox_and_retains_pty_control() {
     assert!(error.contains("Fixture sandbox declined launch."), "{error}");
     assert!(!marker.exists());
 
-    for (request, edited, exit) in [("unchanged", false, 8), ("edited", true, 9)] {
+    for (request, edit, exit) in [("unchanged", false, 8), ("edited", true, 9)] {
+        let command = r#"test "$SANDBOX_FIXTURE" = 1 && exit 8"#;
         let staged = wb
+            .terminal(ASK, "run", json!({"command":command,"request_id":request}), false)
+            .await
+            .expect("stage agent command");
+        wb.terminal(ASK, "decline", json!({"id":staged["id"]}), true)
+            .await
+            .expect("decline");
+        let command = if edit {
+            r#"test -z "$SANDBOX_FIXTURE" && exit 9"#
+        } else {
+            command
+        };
+        let reviewed = wb
             .terminal(
                 ASK,
-                "run",
+                "request_user",
                 json!({
-                    "command":"test ! -r private/closed && exit 8", "request_id":request
+                    "review_of":staged["id"], "command":command,"request_id":format!("review-{request}")
                 }),
-                false,
+                true,
             )
             .await
-            .expect("staged");
-        let args = if edited {
-            json!({"id":staged["id"], "expected_command":staged["command"],"command":"test -r private/closed && exit 9"})
-        } else {
-            json!({"id":staged["id"], "expected_command":staged["command"]})
-        };
-        wb.terminal(ASK, "execute", args, true).await.expect("approved");
-        let (ended, _) = read_until(&wb, ASK, &staged["id"], None).await;
+            .expect("review again");
+        assert_eq!(reviewed["status"], "awaitingUser");
+        wb.terminal(
+            ASK,
+            "execute",
+            json!({"id":reviewed["id"],"expected_command":command}),
+            true,
+        )
+        .await
+        .expect("approve reviewed command");
+        let (ended, _) = read_until(&wb, ASK, &reviewed["id"], None).await;
         assert_eq!(ended["exitCode"], exit, "{ended}");
     }
 

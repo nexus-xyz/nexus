@@ -279,7 +279,7 @@ pub(super) fn start(
                 command
             }
         };
-        let sandbox_agent = sandbox_agent.filter(|_| state.info.agent_written || state.agent_opened);
+        let sandbox_agent = sandbox_agent.filter(|_| state.info.agent_written || state.info.agent_opened);
         let cwd = &state.info.cwd;
         let env = session_environment(
             std::env::vars(),
@@ -294,11 +294,6 @@ pub(super) fn start(
         };
         let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        let job = sandboxed
-            .then(nexus_process_tree::Job::new)
-            .transpose()
-            .map_err(|e| e.to_string())?;
         let slave = pair.slave;
         let spawn = move || slave.spawn_command(command).map_err(|e| e.to_string());
         #[cfg(target_os = "linux")]
@@ -310,27 +305,9 @@ pub(super) fn start(
             }
         };
         let child = spawn()?;
-        #[cfg(windows)]
-        let child = {
-            let mut child = child;
-            if let Some(job) = &job {
-                let assigned = child
-                    .process_id()
-                    .ok_or("Terminal process ID unavailable.".into())
-                    .and_then(|pid| job.assign(pid).map_err(|e| e.to_string()));
-                if let Err(error) = assigned {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error);
-                }
-            }
-            child
-        };
-        #[cfg(not(windows))]
-        let job = ();
-        Ok((pair.master, reader, writer, child, sandboxed, job))
+        Ok((pair.master, reader, writer, child, sandboxed))
     })();
-    let (master, mut reader, mut writer, mut child, sandboxed, job) = match launched {
+    let (master, mut reader, mut writer, mut child, sandboxed) = match launched {
         Ok(launched) => launched,
         Err(error) => {
             state.info.status = "failed".into();
@@ -338,10 +315,6 @@ pub(super) fn start(
             return Err(format!("terminal_spawn_failed: {error}"));
         }
     };
-    #[cfg(windows)]
-    let mut job = job;
-    #[cfg(not(windows))]
-    let () = job;
     let (input, typed) = mpsc::sync_channel::<Vec<u8>>(32);
     let replies = input.clone();
     let (control, commands) = mpsc::channel();
@@ -404,8 +377,6 @@ pub(super) fn start(
                     }
                     Control::Stop => {
                         // The child is not reaped yet, so its PID cannot have been reused.
-                        #[cfg(windows)]
-                        drop(job.take());
                         stop(pid);
                         #[cfg(windows)]
                         let _ = child.kill();
@@ -415,8 +386,6 @@ pub(super) fn start(
             }
             match child.try_wait() {
                 Ok(Some(exit)) => {
-                    #[cfg(windows)]
-                    drop(job.take());
                     crate::process::end_leftovers(pid);
                     // Give final bytes a bounded chance to arrive before reporting completion.
                     let _ = output_done.recv_timeout(Duration::from_millis(300));
@@ -444,8 +413,6 @@ pub(super) fn start(
                     break;
                 }
                 Err(error) => {
-                    #[cfg(windows)]
-                    drop(job.take());
                     stop(pid);
                     let _ = child.kill();
                     let _ = child.wait();

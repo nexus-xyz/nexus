@@ -113,12 +113,13 @@ impl Workbench {
 
     /// Deletes a schedule an agent added on the caller's project.
     pub fn unschedule_for(&self, caller: &str, id: &str) -> Result<(), OrchError> {
-        let project = self.schedule_caller(caller)?.summary.project_id;
+        let caller = self.schedule_caller(caller)?;
         let schedule = self
             .schedule_in_scope(id)
             .ok()
-            .filter(|schedule| schedule.project_id == project)
+            .filter(|schedule| schedule.project_id == caller.summary.project_id)
             .ok_or_else(|| OrchError::new(OrchCode::BadInput, "No such schedule on this project."))?;
+        self.allow_nexus(&caller, schedule.agent)?;
         if schedule.created_by.is_none() {
             return Err(OrchError::new(
                 OrchCode::NotYourSession,

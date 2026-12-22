@@ -27,6 +27,7 @@ A failed spawn keeps a receipt with no exit code.
 ## Desktop agent sandbox
 
 With the Desktop sandbox on, an agent's `terminal_run` and `terminal_open` use the session's sandbox.
+Windows sandboxed agents cannot start shared terminals. Ask the person to run terminal commands.
 Run approval keeps that sandbox. If the sandbox cannot start, Nexus starts no command.
 Commands the person writes or edits and shells they open run outside the sandbox.
 A sandboxed agent cannot send input to those processes, even after the person returns control.
@@ -63,7 +64,7 @@ If the watch limit is reached, the command still stages and the result includes 
 Nexus checks a set limit at staging and delivery.
 If the limit fills before the command exits, Nexus can drop its notice.
 A handoff awaiting the person does not hold a subsession's result.
-After a decline, **Review again** stages the command as the person's own unwatched command.
+After a decline, **Review again** stages the command without a watch. An unchanged command keeps its original sandbox.
 
 `waits` on a running command says whether its end wakes the agent. The desktop shows the others as background commands.
 The first rule that fits decides:

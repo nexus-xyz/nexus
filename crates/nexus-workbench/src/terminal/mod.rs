@@ -112,6 +112,8 @@ pub struct Info {
     /// the person approves it.
     #[serde(default)]
     pub agent_written: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agent_opened: bool,
     /// Hidden history row; its execution receipt remains valid.
     pub deleted: bool,
     /// The command has an admitted exit watch. Kept so a restart can tell the session that the command ended with
@@ -200,8 +202,6 @@ struct State {
     keep_running: bool,
     /// The running process's id: it leads its terminal's session, so its children are known by it. In memory only.
     pid: Option<u32>,
-    /// An interactive shell requested by the agent, even after the person takes control.
-    agent_opened: bool,
     /// The process actually started under the desktop sandbox.
     sandboxed: bool,
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
@@ -480,7 +480,6 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
-                agent_opened: false,
                 sandboxed: false,
                 reminded: false,
                 moved: false,
@@ -683,6 +682,7 @@ impl Terminals {
                     ended_at: None,
                     stop_requested: false,
                     agent_written: false,
+                    agent_opened: false,
                     deleted: false,
                     watched: false,
                     nexus_closed: false,
@@ -696,7 +696,6 @@ impl Terminals {
                 watch: watch::Watch::default(),
                 keep_running: false,
                 pid: None,
-                agent_opened: false,
                 sandboxed: false,
                 reminded: false,
                 moved: false,

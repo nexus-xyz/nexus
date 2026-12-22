@@ -36,6 +36,10 @@ pub fn install(wrap: Wrap, classify: Classify) {
     }
 }
 
+pub(crate) fn installed() -> bool {
+    HOOK.get().is_some()
+}
+
 fn policy(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
     HOOK.get()
         .map_or(Policy::Exempt, |(_, classify)| classify(agent, spawn))

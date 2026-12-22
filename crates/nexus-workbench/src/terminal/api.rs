@@ -102,6 +102,23 @@ impl Workbench {
             ));
         }
 
+        let review_again = op == "request_user" && args.get("review_of").is_some();
+        let (agent_origin, reopen_shell) = if review_again {
+            if !human {
+                return Err("terminal_user_action_required".into());
+            }
+            let old = terminals.find(&scope, thread, &text(&args, "review_of", 128)?)?.info();
+            if old.status != "declined" || old.private {
+                return Err("terminal_invalid_state".into());
+            }
+            let unchanged = old.command == command_text(&args)?;
+            (
+                (old.agent_written || old.agent_opened) && unchanged,
+                old.interactive && unchanged,
+            )
+        } else {
+            (!human, false)
+        };
         if stages_command(op) || op == "stage_shell" {
             if op == "stage_shell" && !human {
                 return Err("terminal_user_action_required".into());
@@ -126,14 +143,14 @@ impl Workbench {
             }
             let user_handoff = op == "request_user";
             let object = args.as_object_mut().ok_or("terminal_invalid_arguments")?;
-            object.insert(
-                "require_user".into(),
-                json!(matches!(op, "request_user" | "stage_shell")),
-            );
+            object.insert("require_user".into(), json!(user_handoff || op == "stage_shell"));
             if !human {
                 object.remove("private");
             }
-            object.insert("interactive".into(), json!(op == "open" || op == "stage_shell"));
+            object.insert(
+                "interactive".into(),
+                json!(reopen_shell || op == "open" || op == "stage_shell"),
+            );
             if op == "open" || op == "stage_shell" {
                 object.insert("command".into(), json!("Interactive shell"));
             }
@@ -171,8 +188,8 @@ impl Workbench {
                 }
                 if state.info.permission_mode.is_none() {
                     // Approval and later changes of input owner do not change who requested the execution.
-                    state.agent_opened = !human && state.info.interactive;
-                    state.info.agent_written = !human && !state.info.interactive;
+                    state.info.agent_opened = agent_origin && state.info.interactive;
+                    state.info.agent_written = agent_origin && !state.info.interactive;
                 }
                 state.info.permission_mode = Some(mode);
                 // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
@@ -208,7 +225,7 @@ impl Workbench {
                 }
                 entry.persist(&state, "authorized")?;
             }
-            if !matches!(op, "request_user" | "stage_shell") && (human || (mode.allows_unasked() && !requires_review)) {
+            if !user_handoff && op != "stage_shell" && (human || (mode.allows_unasked() && !requires_review)) {
                 let marked = self.terminal_marks_commits().await;
                 if !valid() {
                     return Err("terminal_not_found".into());
@@ -284,7 +301,7 @@ impl Workbench {
                     }
                     // The person rewrote it: it is their command now.
                     state.info.agent_written = false;
-                    state.agent_opened = false;
+                    state.info.agent_opened = false;
                 }
                 state.info.command = command;
             }

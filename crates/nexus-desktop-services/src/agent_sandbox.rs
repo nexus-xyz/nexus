@@ -56,17 +56,6 @@ pub const INNER: &str = "--nexus-agent-sandbox-run";
 #[cfg(windows)]
 const OUTER_PROBE: &str = "--nexus-agent-sandbox-probe";
 
-#[cfg(windows)]
-const OUTER_TERMINAL: &str = "--nexus-agent-sandbox-terminal";
-
-#[cfg(windows)]
-#[derive(PartialEq, Eq)]
-enum WindowsLaunch {
-    Agent,
-    Probe,
-    Terminal,
-}
-
 /// The folder of the Windows sealed vault (`nexus_desktop_core::sealed_vault`).
 pub fn sealed_dir() -> Option<PathBuf> {
     crate::paths::person_dir("local-data", dirs::data_local_dir)
@@ -300,6 +289,12 @@ fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) 
         Use::Agent(policy) => (policy, true),
         Use::Terminal => (Policy::Desktop, false),
     };
+    #[cfg(windows)]
+    if !configure_agent {
+        return Err(io::Error::other(
+            "Shared terminals are unavailable in sandboxed Windows sessions. Ask the person to run the command.",
+        ));
+    }
     let home = home();
     let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), tool)? else {
         return Ok(None);
@@ -400,16 +395,7 @@ fn wrap_with(
     }
     match sandbox {
         #[cfg(windows)]
-        Sandbox::Desktop(tool) => {
-            let mode = if !configure_agent {
-                WindowsLaunch::Terminal
-            } else if thread.is_none() {
-                WindowsLaunch::Probe
-            } else {
-                WindowsLaunch::Agent
-            };
-            windows_launcher(spawn, tool, plan, home, install, mode)
-        }
+        Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install, thread.is_none()),
         #[cfg(target_os = "linux")]
         Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool),
         #[cfg(not(windows))]
@@ -508,27 +494,9 @@ fn tool() -> io::Result<SandboxTool> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn probe_sandbox(mut command: std::process::Command) -> bool {
-    let output = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .output();
-    if output.as_ref().is_ok_and(|output| output.status.success()) {
-        return true;
-    }
-    static FAILED: OnceLock<()> = OnceLock::new();
-    log_once(&FAILED, || {
-        let reason = match output {
-            Ok(output) if output.stderr.is_empty() => output.status.to_string(),
-            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            Err(error) => error.to_string(),
-        };
-        format!(
-            "agent sandbox: {} probe failed: {reason}",
-            command.get_program().to_string_lossy()
-        )
-    });
-    false
+fn probe_sandbox(command: std::process::Command) -> bool {
+    nexus_workbench::process::stdout_within(command, std::time::Duration::from_secs(2))
+        .is_some_and(|(status, _)| status.success())
 }
 
 #[cfg(target_os = "macos")]
@@ -637,17 +605,38 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> Spawn {
     }
 }
 
-/// Keep terminal signals from ending the Bubblewrap monitor before the foreground command can handle them.
 #[cfg(target_os = "linux")]
-fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Result<Spawn> {
-    const ENV_PATHS: [&str; 4] = [
+fn terminal_env() -> Option<&'static Path> {
+    use std::os::unix::fs::MetadataExt;
+    const PATHS: [&str; 4] = [
         "/usr/bin/env",
         "/bin/env",
         "/run/current-system/sw/bin/env",
         "/run/current-system/profile/bin/env",
     ];
-    let env = trusted_executables(ENV_PATHS.map(Path::new)).next().ok_or_else(|| {
-        io::Error::other("Nexus could not start the sandboxed terminal. Install GNU coreutils and try again.")
+    static ENV: OnceLock<Option<&'static Path>> = OnceLock::new();
+    *ENV.get_or_init(|| {
+        PATHS.into_iter().map(Path::new).find(|path| {
+            resolve_executable(path, &|_, metadata| metadata.uid()).is_some()
+                && probe_sandbox({
+                    let mut command = nexus_workbench::process::command(path);
+                    command.args([
+                        "--ignore-signal=INT,QUIT,TSTP",
+                        "--default-signal=INT,QUIT,TSTP",
+                        "--",
+                        "/bin/true",
+                    ]);
+                    command
+                })
+        })
+    })
+}
+
+/// Keep terminal signals from ending the Bubblewrap monitor before the foreground command can handle them.
+#[cfg(target_os = "linux")]
+fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Result<Spawn> {
+    let env = terminal_env().ok_or_else(|| {
+        io::Error::other("Nexus could not start the sandboxed terminal. Install GNU coreutils and restart Nexus.")
     })?;
     let mut args = vec![
         "--default-signal=INT,QUIT,TSTP".into(),
@@ -656,7 +645,7 @@ fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Resu
     ];
     args.extend(spawn.args);
     spawn.args = args;
-    spawn.program = env.clone();
+    spawn.program = env.into();
     let wrapped = sandboxed_with(spawn, plan, bwrap);
     let mut args = vec![
         "--ignore-signal=INT,QUIT,TSTP".into(),
@@ -665,7 +654,7 @@ fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Resu
     ];
     args.extend(wrapped.args);
     Ok(Spawn {
-        program: env,
+        program: env.into(),
         args,
         ..wrapped
     })
@@ -698,7 +687,7 @@ fn windows_launcher(
     plan: Plan,
     home: &Path,
     install: Option<PathBuf>,
-    mode: WindowsLaunch,
+    probe: bool,
 ) -> io::Result<Spawn> {
     let data = SERVICE_DATA
         .get()
@@ -715,11 +704,7 @@ fn windows_launcher(
     })?;
     spawn.env.retain(|key, _| !key.eq_ignore_ascii_case(policy::FLAG));
     spawn.env.insert(policy::FLAG.into(), "1".into());
-    let mode = match mode {
-        WindowsLaunch::Agent => OUTER,
-        WindowsLaunch::Probe => OUTER_PROBE,
-        WindowsLaunch::Terminal => OUTER_TERMINAL,
-    };
+    let mode = if probe { OUTER_PROBE } else { OUTER };
     let mut args = vec![mode.to_owned(), context, spawn.program.to_string_lossy().into_owned()];
     args.extend(spawn.args);
     Ok(Spawn {
@@ -775,9 +760,8 @@ pub fn serve() -> Option<i32> {
     {
         let mut args = std::env::args().skip(1);
         match args.next().as_deref() {
-            Some(OUTER) => return Some(outer(args.collect(), WindowsLaunch::Agent)),
-            Some(OUTER_PROBE) => return Some(outer(args.collect(), WindowsLaunch::Probe)),
-            Some(OUTER_TERMINAL) => return Some(outer(args.collect(), WindowsLaunch::Terminal)),
+            Some(OUTER) => return Some(outer(args.collect(), false)),
+            Some(OUTER_PROBE) => return Some(outer(args.collect(), true)),
             Some(INNER) => return Some(inner(args.collect())),
             _ => {
                 let _ = SERVES.set(());
@@ -791,10 +775,10 @@ pub fn serve() -> Option<i32> {
     None
 }
 
-/// The unrestricted launcher closes the folders and waits for the job that will own the launch.
-/// A terminal starts directly on the restricted token in this console. Agents and probes start through [`INNER`].
+/// The unrestricted launcher: closes the folders, waits to be in the run's job (so what it starts joins it), and
+/// runs [`INNER`] on the restricted token.
 #[cfg(windows)]
-fn outer(command: Vec<String>, mode: WindowsLaunch) -> i32 {
+fn outer(command: Vec<String>, probe: bool) -> i32 {
     let [context, command @ ..] = command.as_slice() else {
         return 2;
     };
@@ -823,7 +807,7 @@ fn outer(command: Vec<String>, mode: WindowsLaunch) -> i32 {
         eprintln!("{error}");
         return 1;
     }
-    if mode != WindowsLaunch::Probe {
+    if !probe {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -836,19 +820,13 @@ fn outer(command: Vec<String>, mode: WindowsLaunch) -> i32 {
             return 1;
         }
     }
-    use nexus_process_tree::restricted;
-    let result = if mode == WindowsLaunch::Terminal {
-        restricted::run_restricted_in_console(policy::windows_command_line(command).as_ref())
-    } else {
-        let Ok(this) = std::env::current_exe() else {
-            eprintln!("nexus agent sandbox: this program's path is unknown");
-            return 1;
-        };
-        let mut line = vec![this.to_string_lossy().into_owned(), INNER.to_string()];
-        line.extend_from_slice(command);
-        restricted::run_restricted(policy::windows_command_line(&line).as_ref())
+    let Ok(this) = std::env::current_exe() else {
+        eprintln!("nexus agent sandbox: this program's path is unknown");
+        return 1;
     };
-    match result {
+    let mut line = vec![this.to_string_lossy().into_owned(), INNER.to_string()];
+    line.extend_from_slice(command);
+    match nexus_process_tree::restricted::run_restricted(policy::windows_command_line(&line).as_ref()) {
         Ok(code) => i32::from_ne_bytes(code.to_ne_bytes()),
         Err(error) => {
             eprintln!("nexus agent sandbox: could not start the agent on a restricted token: {error}");

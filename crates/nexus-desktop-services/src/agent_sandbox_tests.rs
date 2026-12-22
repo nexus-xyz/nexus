@@ -503,7 +503,7 @@ fn a_probe_launcher_receives_the_desktops_folder_policy() {
         plan.clone(),
         &tree.root,
         Some(install.clone()),
-        WindowsLaunch::Probe,
+        true,
     )
     .expect("launcher");
     let received: WindowsLauncherContext = serde_json::from_str(&wrapped.args[1]).expect("context");
@@ -874,5 +874,23 @@ fn a_linux_sandbox_blocks_the_runtime_bus_and_systemd_sockets() {
     assert!(
         output.status.success() && stdout.contains(CHECKED),
         "{stdout}\n{stderr}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_sandboxed_terminal_refuses_to_start_on_windows() {
+    let spawn = Spawn {
+        program: "cmd.exe".into(),
+        args: Vec::new(),
+        env: Default::default(),
+        cwd: std::env::temp_dir(),
+    };
+    let error = wrap(&spawn, SessionAgent::Claude, Some("terminal-fixture"), Use::Terminal)
+        .expect_err("a release launcher cannot attach the sandboxed shell to ConPTY");
+    assert!(
+        error
+            .to_string()
+            .contains("Shared terminals are unavailable in sandboxed Windows sessions.")
     );
 }

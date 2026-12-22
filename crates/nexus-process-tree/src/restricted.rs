@@ -24,10 +24,7 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, NO_INHERITANCE, PSID, SECURITY_NT_AUTHORITY, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
     TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
 };
-use windows_sys::Win32::System::Console::{
-    CTRL_BREAK_EVENT, CTRL_C_EVENT, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    SetConsoleCtrlHandler,
-};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess,
@@ -176,41 +173,17 @@ fn restricted_token() -> io::Result<Owned> {
 /// Runs `command_line` (program and arguments, quoted as Windows parses them) on the restricted token, with this
 /// process's standard handles, environment and folder, and no window. Waits for it and returns its exit code.
 pub fn run_restricted(command_line: &OsStr) -> io::Result<u32> {
-    run(command_line, false)
-}
-
-/// Runs a restricted child in the launcher's console. The child handles Ctrl+C and Ctrl+Break.
-pub fn run_restricted_in_console(command_line: &OsStr) -> io::Result<u32> {
-    unsafe extern "system" fn handle_terminal_signal(event: u32) -> i32 {
-        i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
-    }
-
-    // SAFETY: This handler has static lifetime. Console children do not inherit registered handlers.
-    if unsafe { SetConsoleCtrlHandler(Some(handle_terminal_signal), 1) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let result = run(command_line, true);
-    // SAFETY: This is the same handler registered above.
-    unsafe { SetConsoleCtrlHandler(Some(handle_terminal_signal), 0) };
-    result
-}
-
-fn run(command_line: &OsStr, in_console: bool) -> io::Result<u32> {
     let token = restricted_token()?;
     let mut line: Vec<u16> = command_line.encode_wide().chain(Some(0)).collect();
     // SAFETY: a zeroed STARTUPINFOW is valid once its size is set.
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).map_err(io::Error::other)?;
-    let mut flags = CREATE_UNICODE_ENVIRONMENT;
-    if !in_console {
-        flags |= CREATE_NO_WINDOW;
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        // SAFETY: GetStdHandle only reads this process's handles. They were inherited, so they are inheritable.
-        unsafe {
-            startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-            startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-            startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-        }
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    // SAFETY: GetStdHandle only reads this process's handles. They were inherited, so they are inheritable.
+    unsafe {
+        startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     }
     let mut process = PROCESS_INFORMATION::default();
     // SAFETY: `line` is a writable, NUL-terminated buffer; null environment and folder are this process's own.
@@ -221,8 +194,8 @@ fn run(command_line: &OsStr, in_console: bool) -> io::Result<u32> {
             line.as_mut_ptr(),
             std::ptr::null(),
             std::ptr::null(),
-            i32::from(!in_console),
-            flags,
+            1,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             std::ptr::null(),
             std::ptr::null(),
             &startup,
