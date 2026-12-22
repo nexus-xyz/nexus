@@ -3084,6 +3084,13 @@ impl Inner {
             })?;
         // A connection opened for a sign-in the person left is dropped here, unused.
         self.still(owner)?;
+        // A sync may have found it is a bot's while this dialed: the setup stays here.
+        if setup.is_some() && !self.may_send_credentials(id) {
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         Ok(Some(SocketOpened {
             socket,
             token: String::new(),
@@ -3187,6 +3194,13 @@ impl Inner {
         self.step(steps, id, CloudStep::Setup, "Preparing the machine");
         let prepare = self.provision_for(owner, id).await?;
         self.still(owner)?;
+        // A sync may have found it is a bot's while this connected: only the bot's own sign-in writes its setup.
+        if !self.may_send_credentials(id) {
+            return Err(OpenError {
+                heals: false,
+                message: managed::MANAGED.into(),
+            });
+        }
         let fields = self
             .env
             .provision(&target, &prepare)
@@ -3281,6 +3295,10 @@ impl Inner {
             let (connection, _, _) = nexus_remote::client::open_socket(socket, "", None, false)
                 .await
                 .map_err(|e| e.to_string())?;
+            // The wait for the host can outlast a sync that found it is a bot's: ask again just before sending.
+            if !self.may_send_credentials(id) {
+                return Err(managed::MANAGED.to_string());
+            }
             let args = serde_json::to_value(setup.host_provision()).map_err(|e| e.to_string())?;
             Ok(connection.call(nexus_workbench::provision::CALL, args).await?)
         };
