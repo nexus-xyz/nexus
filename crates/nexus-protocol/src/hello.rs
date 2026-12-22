@@ -114,6 +114,9 @@ pub struct Limits {
     /// The most UTF-16 units of `result.text` in one `getTurn` answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_text_units: Option<u32>,
+    /// The most tools in one `listSessionTools` page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<u32>,
     /// The most bytes of a file in one `readSessionFile` or `writeSessionFile`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_bytes: Option<u32>,
@@ -156,6 +159,7 @@ impl Default for Limits {
             subscriptions: Some(200),
             turn_wait_ms: Some(60_000),
             turn_text_units: Some(100_000),
+            tools: Some(200),
             file_bytes: Some(512 * 1024),
             diff_bytes: Some(512 * 1024),
             folder_entries: Some(1_000),

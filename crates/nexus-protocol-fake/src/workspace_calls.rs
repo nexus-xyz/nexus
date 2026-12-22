@@ -253,6 +253,8 @@ impl FakeServer {
             terminal.end(if code == Some(0) { "completed" } else { "failed" }, code);
             let exit = terminal.exit();
             self.exited(&session, &exit);
+        } else if let Some(ui) = emit.get("ui") {
+            self.ask_app(&session, ui);
         }
     }
 
