@@ -48,6 +48,8 @@ const REQUIRED: Record<string, string[]> = {
   getTurn: ["session", "turn"],
   sendSessionMessage: ["session", "text"],
   answerSessionPrompt: ["session", "requestId", "decision"],
+  configureSession: ["session"],
+  updateSession: ["session"],
   deleteSession: ["session"],
 };
 
@@ -65,6 +67,9 @@ const ERROR_TYPES: Record<string, string> = {
   idempotency_key_required: "invalid_request_error",
   idempotency_key_reused: "invalid_request_error",
 };
+
+/** A time as the wire writes one: RFC 3339 in UTC. */
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d*)?Z$/;
 
 type Answer = { ok: JsonObject } | { error: JsonObject };
 
@@ -140,6 +145,16 @@ interface Watch {
   session: string;
   /** The last seq the app has read on this subscription. */
   read: number;
+}
+
+/**
+ * Changes where people put a session. A session whose first row has no `listing` stands for an older server's, which
+ * ignores this. Undefined takes a field out.
+ */
+function relist(session: Session, change: { pinned?: boolean; settled?: boolean; snoozedUntil?: string | undefined }): void {
+  if (!session.row.listing) return;
+  const listing = { ...(session.row.listing as JsonObject), ...change };
+  session.row.listing = Object.fromEntries(Object.entries(listing).filter(([, value]) => value !== undefined)) as JsonObject;
 }
 
 /** The fake server. One connection at a time. */
@@ -391,6 +406,8 @@ export class FakeServer implements Target {
       case "sendSessionMessage": {
         const id = `tu_${this.turnCounter++}`;
         session.row.actedAt = this.now();
+        delete session.row.limited;
+        relist(session, { settled: false });
         if (session.running) {
           session.turns.set(id, { id, state: "queued" });
           session.queue.push(id);
@@ -412,6 +429,29 @@ export class FakeServer implements Target {
         const event = { kind: "approvalResolved", requestId, decision: String(args.decision), message: args.message ?? null };
         after.push(() => this.emit({ session: sessionId, event }));
         return {};
+      }
+      case "configureSession":
+        for (const field of ["agent", "model", "effort", "mode"]) {
+          if (typeof args[field] === "string") session.row[field] = args[field];
+        }
+        if (session.row.model === "") session.row.model = null;
+        if (session.row.effort === "") delete session.row.effort;
+        return { row: this.row(session) };
+      case "updateSession": {
+        const until = args.snoozedUntil;
+        if (typeof until === "string" && !TIME.test(until)) {
+          throw new Refusal("invalid_request", "snoozedUntil is a time, as RFC 3339 writes it.", "snoozedUntil");
+        }
+        if (typeof args.title === "string" && args.title.trim() !== "") session.row.title = args.title.trim();
+        if (typeof args.archived === "boolean") session.row.archived = args.archived;
+        // It rests now, so it does not go on by itself when the limit resets.
+        if (args.archived === true || args.settled === true) delete session.row.limited;
+        if (typeof args.pinned === "boolean") relist(session, { pinned: args.pinned });
+        if (typeof args.settled === "boolean") relist(session, { settled: args.settled });
+        if (typeof until === "string") {
+          relist(session, { snoozedUntil: Date.parse(until) > START_MS + this.clock ? until : undefined });
+        }
+        return { row: this.row(session) };
       }
       case "deleteSession":
         after.push(() => {
@@ -531,6 +571,8 @@ export class FakeServer implements Target {
         session.turns.set(id, { id, state: "running", startedAt: at });
         session.running = id;
         session.queue = session.queue.filter((queued) => queued !== id);
+        delete session.row.background;
+        relist(session, { settled: false });
         break;
       }
       case "turnEnd": {
@@ -560,6 +602,10 @@ export class FakeServer implements Target {
             { decision: "deny", label: "Deny" },
           ],
         });
+        relist(session, { snoozedUntil: undefined });
+        break;
+      case "modeChanged":
+        session.row.mode = String(event.mode);
         break;
       case "approvalResolved":
         session.prompts.delete(String(event.requestId));

@@ -219,7 +219,7 @@ operations! {
     StopSession = "stopSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Renames, archives or unarchives a session.
+    /// Renames, archives, pins, settles or snoozes a session, and undoes each.
     UpdateSession = "updateSession" (UpdateSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }

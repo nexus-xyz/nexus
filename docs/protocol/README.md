@@ -180,7 +180,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `resolveSessionStart` | The start for an intent, and the values this caller may pick. Changes nothing. | both | `sessions.start` | stable |
 | `createSession` | Starts a session from an intent. | both | `sessions.start` | stable |
 | `stopSession` | Ends a session. It stays readable. | both | `sessions.steer` | stable |
-| `updateSession` | Renames, archives or unarchives a session. | both | `sessions.steer` | stable |
+| `updateSession` | Renames, archives, pins, settles or snoozes a session, and undoes each. | both | `sessions.steer` | stable |
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
@@ -219,7 +219,8 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
  "openPrompts": 1, "queued": 0, "where": {"kind": "cloud", "machine": "cm_…"}, "org": "…", "project": "…",
  "agent": "claude", "model": null, "parent": null, "archived": false,
  "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z",
- "actedAt": "2026-12-21T06:55:00Z", "attentionAt": "2026-12-21T06:58:00Z"}
+ "actedAt": "2026-12-21T06:55:00Z", "attentionAt": "2026-12-21T06:58:00Z",
+ "effort": "high", "mode": "plan", "listing": {"pinned": true, "settled": false}}
 ```
 
 - `id` is opaque. Do not parse it.
@@ -227,7 +228,7 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 - `state` is `starting`, `running`, `stopped` or `failed`. `stopped` and `failed` are final.
 - `where.kind` is `cloud`, `local` or `server`. Read an unknown kind as "other".
 - `parent` is the session that started this one, when an agent delegated it.
-- `updatedAt` moves with any change, an agent's work included.
+- `updatedAt` moves with any change, an agent's work included. A pin, a settle and a snooze do not move it.
 - `actedAt` is when a person last acted on the session: they made it, or sent it a message or a command.
   Sort by it to keep a list still while agents work.
   - It moves when the server accepts the message, also when the message waits in the queue.
@@ -237,6 +238,45 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   Compare it with when the person last opened the session, to say "Finished, unread".
   - These never change it: a rename, a new model, a cost, a machine that wakes.
   - When it is absent, use `updatedAt`.
+- `effort` and `mode` are the values in force. A change that the agent has not taken yet does not show.
+  - The agent can change its own `mode`.
+  - No `effort` beside a `mode` is the model's default. With neither, the server does not say.
+  - `configureSession` takes an empty `effort` or `model` for the default.
+
+A row also says why a session at rest is not done. Each field is absent when it does not apply:
+
+- `limited`: the person's plan refused the last turn at its usage limit.
+  `scheduled` says that the session goes on by itself at `resetsAt`.
+  A person's message ends it, and so do an archive and a settle.
+- `background`: what the agent left running when its turn ended. It is absent while a turn runs.
+  - `waits` says that the agent waits on some of it. `waiting` counts those things.
+  - `running` counts the commands that only run, such as a dev server. A session with only those is at rest.
+  - `work` lists the first 20, with what the agent waits on first. `sessions` names the sessions it waits on.
+- `wake`: the agent set a wake-up for itself, at `at`, with its `reason`.
+- `handoffFrom`: the session that handed its work to this one, with its title and agent at that time.
+
+### Pin, settle and snooze
+
+They belong to the session, not to a device or a person. `listing` holds them:
+
+```json
+{"pinned": true, "settled": false, "snoozedUntil": "2026-12-22T09:00:00Z"}
+```
+
+- `updateSession` takes `pinned`, `settled` and `snoozedUntil`. Each changes alone.
+- `pinned` holds the session at the top of its project.
+- `settled` is done with: out of the active list, and at rest.
+  - The server lets a running turn end, then runs nothing more in the session.
+  - A person's message or a new turn brings it back, and so does `settled: false`.
+  - The server may settle a session itself when its pull request merges. After `settled: false` it does not.
+- `snoozedUntil` keeps the session out of the active list until that time.
+  - A time in the past is awake. To wake a session, send `1970-01-01T00:00:00Z`.
+  - A prompt wakes it early. The server may also wake it for news, such as a change in its pull request.
+- A server that keeps them sends `listing` on every row, also when all is off.
+  Without `listing`, do not offer them: an older server ignores the arguments.
+- An app that kept its own values for an older server moves each one once.
+  - For a row with a `listing` that says nothing, call `updateSession` with the app's value. Then forget it.
+  - What the session already says wins. Settle and snooze count as one value here.
 
 ## Subscriptions
 
