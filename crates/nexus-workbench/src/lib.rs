@@ -34,7 +34,7 @@ pub mod app_store;
 pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
-pub mod attention;
+pub use nexus_session_types::attention;
 pub mod attribution;
 pub mod awake;
 pub mod branch_changes;
@@ -69,9 +69,11 @@ pub mod connection_view;
 pub mod context_breakdown;
 pub mod created_pulls;
 pub mod credential_env;
-pub mod crew_chips;
+pub use nexus_session_types::crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+#[cfg(unix)]
+pub mod desktop_service;
 pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
@@ -96,7 +98,7 @@ pub mod inline_media;
 mod input_receipts;
 pub mod interrupt;
 pub mod lease;
-pub mod limit_stop;
+pub use nexus_session_types::limit_stop;
 pub mod lines;
 pub mod link_menu;
 pub mod linked;
@@ -124,7 +126,7 @@ pub mod owner;
 pub mod page;
 pub mod personal_files;
 pub mod phone_push;
-pub mod picker_values;
+pub use nexus_session_types::picker_values;
 pub mod plan_book;
 pub mod plan_steps;
 pub mod plan_tier;
@@ -6749,7 +6751,7 @@ impl Workbench {
         let protocol = if !resumed && record.automatic_title {
             title::wrap(protocol, &short_id())
         } else {
-            protocol
+            title::hide(protocol)
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);

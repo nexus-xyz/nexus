@@ -256,6 +256,8 @@ impl Workspace {
         self.org_scope.board_active = false;
         self.org_scope.board = None;
         self.cancel_live_chats(cx);
+        // A voice call speaks for the old organization's session (`session_voice.rs`).
+        self.code_state.voice.end_call(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
         self.forget_owner_cloud(cx);
@@ -705,6 +707,14 @@ impl Workspace {
         self.org_scope
             .projects_mode
             .update(cx, |mode, cx| mode.refresh(gateway, cx));
+    }
+
+    /// Read the Gateway's projects again now, after a change they show, such as a setup step done elsewhere.
+    pub(super) fn projects_reread(&mut self, cx: &mut Context<Self>) {
+        let gateway = self.projects_gateway();
+        self.org_scope
+            .projects_mode
+            .update(cx, |mode, cx| mode.reread(gateway, cx));
     }
 
     /// Gateway mode, and the last read could not reach the Gateway: the offline line, and no writes.

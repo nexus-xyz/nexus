@@ -358,6 +358,8 @@ impl Workspace {
             chat.read(cx).store_changed();
         }
         super::session_result_body::discard_revoked(self, cx);
+        // A session's voice call away from its view reads its session itself (`session_voice_away.rs`).
+        super::session_voice::away::refresh(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
         }

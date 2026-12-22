@@ -10,6 +10,8 @@ use crate::url::{enc, form};
 
 mod calls;
 pub use calls::{ChatDetail, ChatList, ChatMessage, ChatSummary, chats, open, send_message, start};
+mod summary;
+pub use summary::{SessionSummary, epoch_day, epoch_ms};
 
 /// `GET`: the person's chats. `POST`: start one.
 pub const SESSIONS: &str = "/v1/chat/sessions";

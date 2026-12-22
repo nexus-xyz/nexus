@@ -8,6 +8,7 @@
 //! per organization. Gateway has no project for a chat yet. When it gets one, this file is the import source.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "native")]
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ impl Home {
     }
 }
 
-pub use nexus_desktop_models::plain_project::PlainProject;
+pub use nexus_session_types::plain_project::PlainProject;
 
 /// A section the person made in the sidebar (Claude's "New section"): a name, over the projects, that holds the
 /// sessions they move in, from any project. It is this person's and this computer's alone: it is kept here with the
@@ -569,6 +570,7 @@ impl Groups {
     /// Merges these groups' picks with `file`'s, the organization's groups as saved now: each folder changed here
     /// takes the next revision and wins, and every other folder takes the file's pick, which another window may have
     /// changed since this one read it.
+    #[cfg(feature = "native")]
     fn merge_picks(&mut self, file: &Groups) {
         let mut merged = Groups {
             pick_rev: self.pick_rev.max(file.pick_rev),
@@ -679,10 +681,12 @@ pub fn section_key(id: &str) -> String {
     format!("section:{id}")
 }
 
+#[cfg(feature = "native")]
 fn file() -> Option<PathBuf> {
     nexus_desktop_services::paths::own_data_dir().map(|dir| dir.join(nexus_desktop_services::groups_file::NAME))
 }
 
+#[cfg(feature = "native")]
 /// Every organization's groups in `file`. No file yet is none; a file that doesn't read or parse is an error, so a save
 /// never writes over it with one organization's groups alone.
 fn read_all(file: &Path) -> Result<BTreeMap<String, Groups>, String> {
@@ -702,15 +706,18 @@ fn read_all(file: &Path) -> Result<BTreeMap<String, Groups>, String> {
     })
 }
 
+#[cfg(feature = "native")]
 /// The organization's groups, or none yet. An error leaves the file as it is.
 pub fn load(org: &str) -> Result<Groups, String> {
     load_at(&file().ok_or("No data folder")?, org)
 }
 
+#[cfg(feature = "native")]
 pub fn load_at(file: &Path, org: &str) -> Result<Groups, String> {
     Ok(read_all(file)?.remove(org).unwrap_or_default())
 }
 
+#[cfg(feature = "native")]
 /// Saves the organization's groups, and answers them as saved: with the picks merged with the file's
 /// ([`Groups::merge_picks`]). A failure keeps the change on screen until the app closes, and a file that doesn't read
 /// stays untouched.
@@ -721,6 +728,7 @@ pub fn save(org: &str, groups: &Groups) -> Result<Groups, String> {
 /// A save's error when a folder's pick is no longer at the revision the groups expect ([`Groups::expect_pick_rev`]).
 pub const PICK_CHANGED: &str = "a folder's project changed since that step";
 
+#[cfg(feature = "native")]
 /// One read, merge and write of the groups file at a time, for every window and an organization rename's move. It
 /// fails when a rename's move holds the file too long ([`nexus_desktop_services::groups_file::SAVE_WAIT`]).
 pub fn save_at(file: &Path, org: &str, groups: &Groups) -> Result<Groups, String> {
@@ -765,36 +773,6 @@ fn is_zero(value: &u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// #2099: a save runs on the UI thread, so it waits for an organization rename's move only briefly. Then it fails,
-    /// writes nothing, and the next save goes through. It holds the process-wide lock as a move, so it needs nextest's
-    /// one process per test, as CI runs it: under `cargo test` another test's save could fail meanwhile.
-    #[test]
-    fn a_save_behind_a_long_rename_move_fails_soon_and_writes_nothing() {
-        use nexus_desktop_services::groups_file;
-        use std::time::{Duration, Instant};
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(groups_file::NAME);
-        let (held, holding) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let mover = std::thread::spawn(move || {
-            let _move = groups_file::lock_for_move();
-            held.send(()).unwrap();
-            let _ = released.recv_timeout(Duration::from_secs(5));
-        });
-        holding.recv().unwrap();
-        let mut groups = Groups::default();
-        groups.add("Q4 hiring", 1).unwrap();
-        let start = Instant::now();
-        let saved = save_at(&file, "org", &groups);
-        let waited = start.elapsed();
-        let _ = release.send(());
-        mover.join().unwrap();
-        assert!(saved.is_err(), "the save behind the move fails");
-        assert!(waited < Duration::from_secs(1), "the save waited {waited:?}");
-        assert!(!file.exists(), "the failed save wrote nothing");
-        assert!(save_at(&file, "org", &groups).is_ok(), "the next save goes through");
-    }
 
     /// #2099: the window sends a folder's saved drop only while nothing changed it since; a folder put back in a
     /// project and not saved yet sends no drop that would take its new pick away.

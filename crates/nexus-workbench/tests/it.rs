@@ -74,6 +74,7 @@ mod session_id;
 mod session_name;
 mod setup_script;
 mod shared_memory;
+mod stand_in_words;
 mod support;
 mod terminal;
 #[cfg(unix)]

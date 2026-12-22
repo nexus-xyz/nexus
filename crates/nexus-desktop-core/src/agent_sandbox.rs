@@ -71,18 +71,23 @@
 //! With the switch on, Desktop stops a launch that needs this sandbox if the system's sandbox tool cannot run.
 //! Agent checks, sign-in, sign-out and updates follow the same platform and agent exceptions as sessions.
 //! On Linux and macOS, every session's secrets folder stays closed during probes.
+//! Desktop blocks cloud account approval on Windows while the agent sandbox is on.
 //!
 //! On Linux and macOS, agent-written commands and agent-opened shells use the session's Desktop sandbox.
 //! On Windows, sandboxed agents run commands with their own tools inside the sandbox.
 //! Commands the person writes or edits and shells they open run outside it.
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
+//! On Linux and macOS, the sandbox closes the Desktop service token, socket, and outside access grants.
+//! The window and the service must use the same sandbox setting.
+//! The first sandboxed launch asks clients to approve outside access again. Existing grants stay in place.
+//! Stop a running protected Desktop service before opening an older app.
 //! On Linux and macOS, Desktop outside access uses a separate socket from the background service.
 //! `nexus sessions send` needs a separate client grant and the session's own send token.
 //! Use `inbox_send` to send messages from inside the session.
 //! On Linux, the display server remains accessible.
-//! On Linux, runtime bus, systemd, keyring, and background service paths can stay reachable if they appear later.
-//! The same applies to `~/.dbus`, the service token, and `outside-access.json` if they are absent at launch.
+//! On Linux, runtime bus, systemd, keyring, and `~/.dbus` paths can stay reachable if they appear after launch.
+//! The same applies to legacy service paths and outside access grants in the Desktop data folder.
 //! On Linux, replacing a covered host file can remove its cover in a running sandbox.
 //! Use real paths for closed folders when Desktop refuses a folder with a user-controlled link.
 //! Set `XDG_CONFIG_HOME` to the real configuration parent if its path contains such a link.
@@ -291,14 +296,19 @@ pub fn seatbelt_profile(plan: &Plan) -> String {
         profile.push_str(&format!("(deny file-read* file-write*\n  {})\n", filters.join("\n  ")));
     }
     // Seatbelt checks connections to Unix sockets separately from file access.
-    if !plan.files.is_empty() {
-        let sockets = plan
-            .files
-            .iter()
-            .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
-            .collect::<Vec<_>>()
-            .join("\n  ");
-        profile.push_str(&format!("(deny network-outbound\n  {sockets})\n"));
+    let sockets = plan
+        .files
+        .iter()
+        .map(|path| format!("(remote unix-socket (path-literal {}))", seatbelt_string(path)))
+        .chain(
+            plan.closed
+                .iter()
+                .filter(|dir| dir.ends_with(".nexus"))
+                .map(|dir| format!("(remote unix-socket (subpath {}))", seatbelt_string(&dir.join("run")))),
+        )
+        .collect::<Vec<_>>();
+    if !sockets.is_empty() {
+        profile.push_str(&format!("(deny network-outbound\n  {})\n", sockets.join("\n  ")));
     }
     for (dirs, operations) in [(&plan.open, "file-read* file-write*"), (&plan.read_only, "file-read*")] {
         if dirs.is_empty() {
