@@ -513,8 +513,8 @@ impl Workbench {
             return Ok(false);
         };
         // A current run speaks for itself. A session that is not running has the account of its last
-        // signed-in run (`store::reach`), or the person an earlier version synced it for; one with neither stays
-        // unreachable.
+        // signed-in run (`store::reach`), or the person an earlier version synced it for when that run says no person;
+        // one with neither stays unreachable.
         if let Some(live) = self.live(id) {
             return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
         }
@@ -529,7 +529,12 @@ impl Workbench {
             return Ok(false);
         };
         let person = match owner {
-            Some(identity) => self.reader().sign_in_person(&identity)?.flatten(),
+            Some(identity) => match self.reader().sign_in_person(&identity)? {
+                Some(person) => person,
+                // An earlier version's sign-in, which Gateway can no longer name.
+                None if self.reader().earlier_sign_in(&identity)? => self.reader().synced_owner(id, &scope)?,
+                None => None,
+            },
             None => self.reader().synced_owner(id, &scope)?,
         };
         Ok(person == Some(active))

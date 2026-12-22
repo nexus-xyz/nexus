@@ -13,6 +13,7 @@ use super::Workspace;
 use super::cloud_default::{RunDefault, Why, default_for};
 use super::new_project::default_project_folder;
 use crate::models::project_store::remotes_key;
+pub(super) use crate::project_groups::RunAt;
 
 /// One repository of the project, as this computer has it.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,12 +25,38 @@ pub(super) struct HereRepo {
 }
 
 /// Where the project's new sessions run.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct RunsHere {
-    /// They run in the cloud.
-    pub cloud: bool,
+    pub at: RunAt,
+    /// The server the control offers, `(id, name)`: the one `at` names on This computer, the picked one on Servers.
+    pub server: Option<(String, String)>,
     /// Why the cloud can't be picked now.
     pub blocked: Option<&'static str>,
+}
+
+impl RunsHere {
+    /// Where Gateway project `id`'s new sessions run, with server `picked` offered (Servers) or the one they run on.
+    pub(super) fn of(workspace: &Workspace, id: &str, offline: bool, picked: Option<&str>) -> RunsHere {
+        let blocked = cloud_blocked(offline);
+        let at = match workspace.groups.groups.run_at(id) {
+            // The cloud can't be picked now: they run here.
+            RunAt::Cloud if blocked.is_some() => RunAt::Here,
+            at => at,
+        };
+        let shown = picked.or(match &at {
+            RunAt::Server(server) => Some(server.as_str()),
+            _ => None,
+        });
+        let server = shown.map(|id| {
+            let name = workspace
+                .servers
+                .iter()
+                .find(|server| server.id == id)
+                .map_or_else(|| id.to_string(), |server| server.name.to_string());
+            (id.to_string(), name)
+        });
+        RunsHere { at, server, blocked }
+    }
 }
 
 /// This computer's settings for one project, as the page draws them.
@@ -204,11 +231,7 @@ impl Here {
                 here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
                 here.setting_up = setting_up(workspace, id, None, cx);
             }
-            let blocked = cloud_blocked(mode.offline());
-            here.runs = Some(RunsHere {
-                cloud: blocked.is_none() && !workspace.groups.groups.runs_here(id),
-                blocked,
-            });
+            here.runs = Some(RunsHere::of(workspace, id, mode.offline(), None));
         }
         here
     }
@@ -256,9 +279,9 @@ impl Here {
         workspace.save_project_memory(&locals, sharing, cx);
     }
 
-    /// New sessions of Gateway project `id` run in the cloud (`cloud`) or here.
-    pub(super) fn set_runs(workspace: &mut Workspace, id: &str, cloud: bool, cx: &mut Context<Workspace>) {
-        if workspace.groups.groups.set_runs_here(id, !cloud) {
+    /// New sessions of Gateway project `id` run at `at`: the cloud, here or a server.
+    pub(super) fn set_runs(workspace: &mut Workspace, id: &str, at: RunAt, cx: &mut Context<Workspace>) {
+        if workspace.groups.groups.set_run_at(id, at) {
             workspace.save_groups();
         }
         cx.notify();

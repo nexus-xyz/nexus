@@ -2769,7 +2769,8 @@ impl Workspace {
         let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
             .or_else(|| self.render_start_line(view, palette, cx));
         let asleep = match start {
-            None => super::cloud_asleep::row(self, view, palette, cx),
+            None => super::cloud_slept::row(self, view, palette, cx)
+                .or_else(|| super::cloud_asleep::row(self, view, palette, cx)),
             Some(_) => None,
         };
         let notices: Vec<_> = [start, asleep, self.render_browser_permission(&view.id, palette, cx)]

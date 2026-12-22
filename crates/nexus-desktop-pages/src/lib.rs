@@ -135,6 +135,7 @@ pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCH
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
+pub use keep_awake::show_cloud_tab;
 
 /// A page of Nexus UI that the app can show (`nexus-desktop-models`).
 pub use crate::models::page_id::PageId;
