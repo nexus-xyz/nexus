@@ -173,6 +173,45 @@ fn an_open_of_an_existing_cache_under_the_gate_never_waits_long_on_a_held_cache(
     );
 }
 
+/// Judge round 3 (D261): the start-up restore waits out a connection that holds the synced cache for a while (a
+/// checkpoint, for one), though each of its opens under the gate gives up quickly. It still finds the cache's notes.
+#[test]
+fn the_restore_waits_out_a_cache_held_for_a_moment() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path();
+    let cache = ProjectCache::path(root, "gw|person|org", PROJECT);
+    {
+        let mut synced = ProjectCache::open(&cache).expect("open");
+        let gateway = Fake::new();
+        assert_eq!(
+            block_on(sync_once(&mut synced, &gateway, PROJECT, now)).expect("pass"),
+            Status::Synced
+        );
+    }
+    let target = Target {
+        project_id: PROJECT.into(),
+        cache: cache.clone(),
+        root: root.to_path_buf(),
+        sign_in: Arc::new(TestSignIn(AtomicBool::new(true))),
+        epoch: gate::advance(root, |epoch| epoch),
+    };
+    let expected = restored(&target);
+    assert!(expected.is_some(), "a synced cache restores");
+    let (held, holding) = std::sync::mpsc::channel();
+    let path = cache.clone();
+    let session = std::thread::spawn(move || {
+        let session = rusqlite::Connection::open(&path).expect("a session's connection");
+        session
+            .execute_batch("pragma locking_mode = exclusive; begin exclusive")
+            .expect("the exclusive lock");
+        held.send(()).expect("test");
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    holding.recv().expect("the session holds the cache");
+    assert_eq!(restored(&target), expected, "the restore waited the hold out");
+    session.join().expect("the session");
+}
+
 /// Polls `done` for up to 10 s; the sweep runs on a thread of its own.
 fn wait_until(done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
