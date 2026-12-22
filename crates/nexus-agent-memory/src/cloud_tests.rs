@@ -296,6 +296,24 @@ fn recall_before_the_copy_arrives_says_so_then_reads_it() {
 }
 
 #[test]
+fn recall_with_only_personal_notes_says_they_never_reach_the_cloud() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = laptop(tmp.path());
+    store.remember(Scope::Personal, Source::Person, "Mine only").unwrap();
+    let machine = Store::new(tmp.path().join("machine"));
+    let cloud = cloud_session(machine.root(), tmp.path());
+    // The app sends an empty copy when no note may go (`send_memory`), and the machine keeps none.
+    let copy = store.cloud_notes(None, Sharing::Shared).unwrap().unwrap_or_default();
+    machine.install_copy(&copy).unwrap();
+
+    let answer = cloud.call("recall", &json!({})).unwrap_err();
+    assert!(
+        answer.contains("Personal notes never reach a cloud session"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn the_copy_is_bounded_and_says_what_it_left_out() {
     let tmp = tempfile::tempdir().unwrap();
     let store = laptop(tmp.path());
