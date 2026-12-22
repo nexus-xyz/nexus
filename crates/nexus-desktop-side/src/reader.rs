@@ -4,12 +4,6 @@
 
 use super::pdf::{PageGlyph, PageLink};
 
-/// Whether the PDF reader (selection, links, zoom, the scrolling canvas) is on: in builds from source (`cargo run`,
-/// local builds), not yet in released builds, which keep the one-page preview.
-pub fn enabled() -> bool {
-    !crate::services::channel::RELEASE_BUILD
-}
-
 fn height(glyph: &PageGlyph) -> f32 {
     (glyph.rect[3] - glyph.rect[1]).max(1.)
 }
@@ -192,10 +186,5 @@ mod tests {
         assert_eq!(turned(760, 1, true, 760), 760);
         assert_eq!(turned(15, 1, false, 760), 16);
         assert_eq!(turned(15, -1, false, 760), 14);
-    }
-
-    #[test]
-    fn the_reader_is_on_in_builds_from_source() {
-        assert!(enabled());
     }
 }

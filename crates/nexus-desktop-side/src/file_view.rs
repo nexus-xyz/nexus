@@ -192,11 +192,7 @@ impl PdfPages {
             pressed_link: None,
             focus: None,
             goto: None,
-            mode: if super::reader::enabled() {
-                ReadMode::Continuous
-            } else {
-                ReadMode::OnePage
-            },
+            mode: ReadMode::Continuous,
             canvas: None,
             _opening: None,
             leaving: None,
@@ -214,7 +210,6 @@ impl PdfPages {
     fn turn_from(&mut self, to: usize) {
         if let Some((sheets, _)) = &self.drawn
             && to != self.page
-            && super::reader::enabled()
         {
             self.leaving = Some((sheets.clone(), to > self.page));
         }
@@ -563,7 +558,8 @@ impl FileView {
         cx.notify();
     }
 
-    fn release_document(&self, cx: &mut Context<Self>) {
+    fn release_document(&mut self, cx: &mut Context<Self>) {
+        self.free_pdf_drawings(cx);
         // A rendered child or an old test/tool handle may still retain the WebView entity.
         // Explicitly dispose a CEF document owner before dropping its presentation state.
         let page = match &self.state {
@@ -1221,11 +1217,16 @@ fn meta(preview: &Preview, remote: bool) -> String {
     )
 }
 
-/// What a file over the preview limit says.
-fn too_large(remote: bool) -> String {
+/// What a file over the preview limit says: a PDF's limit for a PDF, the media limit for anything else.
+fn too_large(remote: bool, media_type: &str) -> String {
+    let limit = if media_type == "application/pdf" {
+        output_files::MAX_PDF
+    } else {
+        output_files::MAX_MEDIA
+    };
     format!(
         "This file exceeds the {} MB preview limit. {}",
-        output_files::MAX_MEDIA / 1024 / 1024,
+        limit / 1024 / 1024,
         if remote {
             "Open it on its machine."
         } else {
@@ -2125,7 +2126,11 @@ impl Render for FileView {
             column = column.child(faint("Formatting…".into()));
         }
         match preview.status {
-            Status::TooLarge => return column.child(message(too_large(remote), palette)).into_any_element(),
+            Status::TooLarge => {
+                return column
+                    .child(message(too_large(remote, &preview.media_type), palette))
+                    .into_any_element();
+            }
             Status::Unsupported => {
                 return column
                     .child(message(binary_line(preview, self.previews), palette))
@@ -2243,7 +2248,7 @@ impl Render for FileView {
                         .text_size(px(12.))
                         .text_color(palette.foreground)
                         .child(shown_label)
-                        .when(super::reader::enabled() && pages.is_some(), |label| {
+                        .when(pages.is_some(), |label| {
                             label
                                 .cursor_pointer()
                                 .rounded(px(4.))
@@ -2256,12 +2261,10 @@ impl Render for FileView {
                         .into_any_element(),
                 };
                 // PDF reader: zoom and the layout. The Workbench's own Expand button gives the page the window.
-                let reader_tools = super::reader::enabled().then(|| {
-                    h_flex()
-                        .gap(px(2.))
-                        .children(pdf_canvas::zoom_tools(pdf, palette, cx))
-                        .child(pdf_canvas::mode_tools(pdf.mode, palette, cx))
-                });
+                let reader_tools = h_flex()
+                    .gap(px(2.))
+                    .children(pdf_canvas::zoom_tools(pdf, palette, cx))
+                    .child(pdf_canvas::mode_tools(pdf.mode, palette, cx));
                 let turn = |id: &'static str, label: &'static str, off: bool, step: isize| {
                     link_button(id, label, false, palette)
                         .when(off, |button| button.opacity(0.4).cursor_default())
@@ -2274,7 +2277,7 @@ impl Render for FileView {
                         .child(turn("pdf-previous", "Previous", first, -1))
                         .child(label)
                         .child(turn("pdf-next", "Next", last, 1))
-                        .children(reader_tools),
+                        .child(reader_tools),
                 );
                 if let Some(error) = &pdf.error {
                     column = column.child(message(format!("This PDF could not be displayed. {error}"), palette));
@@ -2293,9 +2296,6 @@ impl Render for FileView {
                 });
                 let shown = pdf.drawn.clone().or(leaving).map(|(sheets, (width, height))| {
                     let picture = sheets_layer(&sheets, (width, height), pdf.flip.as_ref());
-                    if !super::reader::enabled() {
-                        return picture;
-                    }
                     selectable_page(pdf, picture, (width, height), cx)
                 });
                 let text = pdf.text.clone();
@@ -2425,12 +2425,16 @@ mod tests {
     #[test]
     fn the_messages_are_the_nexus_desktop() {
         assert_eq!(
-            too_large(false),
+            too_large(false, "image/png"),
             "This file exceeds the 16 MB preview limit. Use Open in default app to view the full file."
         );
         assert_eq!(
-            too_large(true),
+            too_large(true, "image/png"),
             "This file exceeds the 16 MB preview limit. Open it on its machine."
+        );
+        assert_eq!(
+            too_large(false, "application/pdf"),
+            "This file exceeds the 64 MB preview limit. Use Open in default app to view the full file."
         );
         assert_eq!(
             unsupported(false, true),

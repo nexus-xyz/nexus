@@ -163,12 +163,30 @@ impl FileView {
                             pressed_link: None,
                             _answers: task,
                         });
+                        // The drawn pages' textures leave the GPU atlas with the view.
+                        cx.on_release(|this, cx| this.free_pdf_drawings(cx)).detach();
                     }
                     Err(error) => pdf.error = Some(error),
                 }
                 cx.notify();
             });
         }));
+    }
+
+    /// Let go of the PDF's drawn pages and free their GPU textures: the file reads again, its view retires, or the
+    /// view goes. The cache already frees what it evicts while reading.
+    pub(super) fn free_pdf_drawings(&mut self, cx: &mut App) {
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+            && let Some(canvas) = pdf.canvas.as_mut()
+        {
+            canvas.shown.clear();
+            for (key, (image, _)) in canvas.drawings.drain() {
+                canvas.engine.settle(key);
+                cx.drop_image(image, None);
+            }
+        }
     }
 
     /// A drawing or a page's text came back from the render thread.
