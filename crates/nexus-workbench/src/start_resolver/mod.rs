@@ -4,6 +4,10 @@
 //!
 //! The rules read nothing: a caller reads [`StartFacts`] first. A value the caller asked for is used or refused, never
 //! replaced.
+#![expect(
+    clippy::result_large_err,
+    reason = "a refusal is the protocol's own error, built once for a start"
+)]
 
 mod facts;
 mod gather;

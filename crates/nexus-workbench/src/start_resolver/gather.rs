@@ -48,7 +48,7 @@ pub struct PersonPicks {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum ResolveAnswer {
-    Resolved(ResolveSessionStartAnswer),
+    Resolved(Box<ResolveSessionStartAnswer>),
     Refused { refused: ErrorObject },
 }
 
@@ -56,7 +56,7 @@ impl Api {
     pub(crate) async fn start_resolve(&self, args: ResolveArgs) -> Result<ResolveAnswer> {
         let facts = self.start_facts(&args.intent, args.person).await?;
         Ok(match resolve(&args.intent, &facts) {
-            Ok(answer) => ResolveAnswer::Resolved(answer),
+            Ok(answer) => ResolveAnswer::Resolved(Box::new(answer)),
             Err(refused) => ResolveAnswer::Refused { refused },
         })
     }
