@@ -60,6 +60,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
             unwritten: None,
             usage_written: None,
             streamed: HashMap::new(),
+            raw_streamed: HashMap::new(),
             replies: crate::reply_stream::ReplyFilter::default(),
             reply_timer: false,
             stderr: String::new(),
