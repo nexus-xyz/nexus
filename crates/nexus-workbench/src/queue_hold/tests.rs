@@ -464,6 +464,38 @@ async fn a_reaped_run_asks_nothing_and_its_task_stop_is_done() {
 }
 
 #[tokio::test]
+async fn an_acp_tightening_refused_live_is_saved_when_the_agent_exits() {
+    use crate::event::PermissionMode::{BypassPermissions, Default};
+
+    let (workbench, _) = fixture();
+    workbench
+        .change("t", |record| record.summary.permission_mode = BypassPermissions)
+        .unwrap();
+    let (live, mut input) = test_live(crate::acp::test_mode_option_driver(BypassPermissions));
+    workbench.inner.live.lock().unwrap().insert("t".into(), live.clone());
+
+    assert!(
+        workbench
+            .tell_change("t", &live, crate::Change::Mode(Default), |request| {
+                Say::Mode { request, mode: Default }
+            })
+            .unwrap()
+    );
+    let crate::Input::Line(set) = input.try_recv().unwrap() else {
+        panic!("expected an ACP request")
+    };
+    let id = serde_json::from_str::<serde_json::Value>(&set).unwrap()["id"].clone();
+    let reply = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"refused"}});
+    let out = live.read_output(Some(&reply.to_string()));
+    assert!(out.contains(&Out::Close));
+    assert!(!out.iter().any(|out| matches!(out, Out::Ack { .. })));
+    workbench.outs("t", &live, out).unwrap();
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+
+    assert_eq!(workbench.record("t").unwrap().summary.permission_mode, Default);
+}
+
+#[tokio::test]
 async fn a_reaped_run_leaves_model_changes_for_the_next_launch() {
     let (workbench, live) = fixture();
     live.mark_reaped();

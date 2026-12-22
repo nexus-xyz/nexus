@@ -27,7 +27,7 @@ pub(super) struct Change {
     request: Option<String>,
     target: PermissionMode,
     before: Option<PermissionMode>,
-    remaining: VecDeque<Part>,
+    remaining: Option<Part>,
     refused: Option<String>,
 }
 
@@ -104,40 +104,34 @@ impl Driver {
 
     pub(super) fn start_mode_option(&mut self, request: Option<String>, target: PermissionMode) -> Vec<Out> {
         let Some(to) = self.settings_for(target) else {
-            return self.fail_mode_option(request, "This mode is unavailable.");
+            return self.fail_mode_option("This mode is unavailable.");
         };
         let from = self.mode_settings.current.expect("opening mode settings");
         let before = self.mode_for(from);
         let native = Part::Native(to.native);
         let option = Part::Option(to.option);
-        let remaining = if from.native == to.native {
-            VecDeque::from([option])
+        let (first, remaining) = if from.native == to.native {
+            (option, None)
         } else if from.option == to.option {
-            VecDeque::from([native, option])
+            (native, Some(option))
         } else {
-            let native_first = self.mode_for(Settings {
-                native: to.native,
-                option: from.option,
-            });
-            let option_first = self.mode_for(Settings {
-                native: from.native,
-                option: to.option,
-            });
             let ceiling = before.map_or(target.rank(), |mode| mode.rank().max(target.rank()));
-            let safe = |mode: Option<PermissionMode>| mode.map(PermissionMode::rank).filter(|rank| *rank <= ceiling);
-            match (safe(native_first), safe(option_first)) {
-                (Some(native_rank), Some(option_rank)) if native_rank <= option_rank => {
-                    VecDeque::from([native, option])
-                }
-                (_, Some(_)) => VecDeque::from([option, native]),
-                (Some(_), None) => VecDeque::from([native, option]),
+            let safe = |part| {
+                self.mode_for(from.with(part))
+                    .map(PermissionMode::rank)
+                    .filter(|rank| *rank <= ceiling)
+            };
+            match (safe(native), safe(option)) {
+                (Some(n), Some(o)) if n <= o => (native, Some(option)),
+                (_, Some(_)) => (option, Some(native)),
+                (Some(_), None) => (native, Some(option)),
                 (None, None) => {
                     return self.finish_mode_option(
                         Change {
                             request,
                             target,
                             before,
-                            remaining: VecDeque::new(),
+                            remaining: None,
                             refused: None,
                         },
                         Some("No supported intermediate mode is available."),
@@ -145,17 +139,17 @@ impl Driver {
                 }
             }
         };
-        vec![self.send_mode_part(Change {
+        let change = Change {
             request,
             target,
             before,
             remaining,
             refused: None,
-        })]
+        };
+        vec![self.send_mode_part(change, first)]
     }
 
-    fn send_mode_part(&mut self, mut change: Change) -> Out {
-        let part = change.remaining.pop_front().expect("remaining mode setting");
+    fn send_mode_part(&mut self, change: Change, part: Part) -> Out {
         self.mode_settings.expected = Some(part);
         self.mode_settings.changed_unconfirmed = false;
         let asked = Asked::ModePart(change, part);
@@ -173,7 +167,7 @@ impl Driver {
 
     pub(super) fn answered_mode_part(
         &mut self,
-        change: Change,
+        mut change: Change,
         part: Part,
         message: &Value,
         result: &Value,
@@ -181,7 +175,7 @@ impl Driver {
     ) -> Vec<Out> {
         if let Some(error) = error {
             if change.refused.is_some() || self.mode_settings.changed_unconfirmed {
-                return self.fail_mode_option(change.request, "The agent's current mode could not be confirmed.");
+                return self.fail_mode_option("The agent's current mode could not be confirmed.");
             }
             return self.finish_mode_option(change, Some(&error));
         }
@@ -196,16 +190,14 @@ impl Driver {
             && option_report.is_none_or(|reported| field(reported, "currentValue") == Some(next.option))
             && (!matches!(part, Part::Option(_)) || option_report.is_some());
         if !confirmed {
-            return self.fail_mode_option(
-                change.request,
-                &format!("The agent did not confirm the requested mode or {option_id} value."),
-            );
+            return self.fail_mode_option(&format!(
+                "The agent did not confirm the requested mode or {option_id} value."
+            ));
         }
         self.mode_settings.current = Some(next);
-        if change.remaining.is_empty() {
-            self.finish_mode_option(change, None)
-        } else {
-            vec![self.send_mode_part(change)]
+        match change.remaining.take() {
+            Some(part) => vec![self.send_mode_part(change, part)],
+            None => self.finish_mode_option(change, None),
         }
     }
 
@@ -214,12 +206,15 @@ impl Driver {
         if change.request.is_none()
             && let Some(reason) = reason
         {
-            return self.fail_mode_option(None, reason);
+            return self.fail_mode_option(reason);
         }
         let current = self.mode_settings.current.expect("opening mode settings");
         let Some(actual) = self.mode_for(current) else {
-            return self.fail_mode_option(change.request, "The agent's current mode could not be confirmed.");
+            return self.fail_mode_option("The agent's current mode could not be confirmed.");
         };
+        if actual != change.target && change.before.is_none_or(|before| change.target.rank() < before.rank()) {
+            return self.fail_mode_option("The agent did not take the stricter mode.");
+        }
         if let Some(reason) = reason
             && let Some(before) = change.before.filter(|before| before.rank() < actual.rank())
             && let Some(previous) = self.settings_for(before)
@@ -229,17 +224,14 @@ impl Driver {
             } else {
                 Part::Native(previous.native)
             };
-            change.remaining = VecDeque::from([restore]);
+            change.remaining = None;
             change.refused = Some(reason.into());
-            return vec![self.send_mode_part(change)];
+            return vec![self.send_mode_part(change, restore)];
         }
 
         let reason = reason.or(change.refused.as_deref());
         let mut out = Vec::new();
         if let Some(request_id) = change.request {
-            if reason.is_some() && Some(actual) == change.before && actual.rank() > change.target.rank() {
-                return self.fail_mode_option(Some(request_id), "The agent did not take the stricter mode.");
-            }
             out.push(Out::Ack {
                 request_id,
                 error: reason.map(String::from),
@@ -260,27 +252,13 @@ impl Driver {
         out
     }
 
-    pub(super) fn fail_mode_option(&mut self, request: Option<String>, reason: &str) -> Vec<Out> {
+    pub(super) fn fail_mode_option(&mut self, reason: &str) -> Vec<Out> {
         let mut out = if self.prompt_state != PromptState::Idle || self.own_turn || !self.asking.is_empty() {
             self.cancel()
         } else {
             Vec::new()
         };
-        let pending = self.asked.values().filter_map(|asked| match asked {
-            Asked::ModePart(change, _) => change.request.clone(),
-            _ => None,
-        });
-        let waiting = self.mode_settings.waiting.drain(..).map(|(request, _)| request);
-        out.extend(
-            request
-                .into_iter()
-                .chain(pending)
-                .chain(waiting)
-                .map(|request_id| Out::Ack {
-                    request_id,
-                    error: Some(reason.into()),
-                }),
-        );
+        // Workbench saves unanswered settings when the run ends.
         if !self.first_prompt_sent {
             out.extend(self.refuse_opening_mode(reason));
         } else {
@@ -326,7 +304,7 @@ impl Driver {
             self.in_force = (0, mode);
             return vec![Out::Observe(json!({"permissions": mode.as_str()}))];
         }
-        self.fail_mode_option(None, "The agent reported an unexpected permission setting.")
+        self.fail_mode_option("The agent reported an unexpected permission setting.")
     }
 }
 

@@ -745,7 +745,7 @@ impl Driver {
         if self.profile.mode_option.is_some()
             && let Err(reason) = self.read_opening_mode_option(result, observed)
         {
-            return self.fail_mode_option(None, &reason);
+            return self.fail_mode_option(&reason);
         }
         let mut out = vec![Out::Init {
             native_id: session,
@@ -2258,3 +2258,6 @@ impl Protocol for Driver {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::mode_option::ready as test_mode_option_driver;

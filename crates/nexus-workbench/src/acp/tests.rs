@@ -9,7 +9,7 @@ mod antigravity_app;
 mod generic;
 mod grok;
 mod levels;
-mod mode_option;
+pub(super) mod mode_option;
 mod profile_compatibility;
 mod usage;
 
