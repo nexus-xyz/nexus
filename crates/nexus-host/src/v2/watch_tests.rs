@@ -117,6 +117,7 @@ fn text_goes_at_a_pace_and_can_go_away() {
         let whole = frame(&mut host).await;
         assert_eq!(whole["payload"]["delta"], json!({"id": "m_1", "text": "é"}));
         host.sessions["a"].streams("m_1", None, "é b").expect("streamed");
+        // Also when the host looks for more right after it sent the first piece.
         quiet(&mut host).await;
         host.sessions["a"].streams("m_1", None, "é b c").expect("streamed");
         wait(&mut host, pace).await;

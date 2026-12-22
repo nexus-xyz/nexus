@@ -385,6 +385,9 @@ impl ConnectorsPage {
                     let landed = this.accounts_of(&connector) > before;
                     if !landed {
                         this.load_connections(cx);
+                    } else if connector == "github" {
+                        // The cloud setup card and each project's setup status read GitHub: they read again.
+                        cx.set_global(crate::CloudSetupChanged);
                     }
                     landed
                 });

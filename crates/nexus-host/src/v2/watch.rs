@@ -14,7 +14,7 @@ use nexus_protocol::session::{SessionDelta, SessionEvents, SessionsChanged, Subs
 use nexus_workbench::session_feed::{Feed, Moved};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -179,10 +179,13 @@ async fn session(
     let answer = ok::<ops::WatchSession>(&WatchSessionAnswer { sub, head });
     pushes.answer(id, answer).await?;
     let session = feed.session().to_owned();
-    let mut text_at: Option<Instant> = None;
+    // When text may go again. None: now.
+    let mut text_due: Option<Instant> = None;
     loop {
+        text_due = text_due.filter(|due| Instant::now() < *due);
+        let text = text_due.is_none();
         let next = read(client.workbench(), move |workbench| {
-            let next = feed.next(workbench).map_err(page_error)?;
+            let next = feed.next(workbench, text).map_err(page_error)?;
             Ok((feed, next))
         });
         let next = match next.await {
@@ -206,9 +209,9 @@ async fn session(
                     let session = session.clone();
                     pushes.send("sessionDelta", &SessionDelta { session, delta }).await?;
                 }
-                text_at = Some(Instant::now());
+                text_due = Some(Instant::now() + TEXT_EVERY);
             }
-            Feed::Nothing => session_moved(&mut moves, &session, text_at).await?,
+            Feed::Nothing => session_moved(&mut moves, &session, text_due).await?,
             Feed::Deleted => {
                 let error = ErrorObject::new("session_deleted", "The session was deleted.");
                 return Err(pushes.end(error).await);
@@ -221,36 +224,23 @@ async fn session(
     }
 }
 
-/// Waits until `session` has something to read. Its text waits for [`TEXT_EVERY`] since the last text push.
+/// Waits until `session` has something to read, or until `text_due`: text that moved before then waits for it.
 async fn session_moved(
     moves: &mut broadcast::Receiver<Moved>,
     session: &str,
-    text_at: Option<Instant>,
+    text_due: Option<Instant>,
 ) -> Result<(), Over> {
-    let due = text_at.map_or_else(Instant::now, |at| at + TEXT_EVERY);
-    let mut text = false;
     loop {
-        // What moved already goes with one read.
-        match moves.try_recv() {
+        let moved = tokio::select! {
+            moved = moves.recv() => moved,
+            () = tokio::time::sleep_until(text_due.unwrap_or_else(Instant::now)), if text_due.is_some() => return Ok(()),
+        };
+        match moved {
             Ok(Moved::Session(id)) if id == session => return Ok(()),
-            Ok(Moved::Text(id)) if id == session => text = true,
-            Ok(Moved::Every) | Err(TryRecvError::Lagged(_)) => return Ok(()),
+            Ok(Moved::Text(id)) if id == session && text_due.is_none() => return Ok(()),
+            Ok(Moved::Every) | Err(RecvError::Lagged(_)) => return Ok(()),
             Ok(_) => {}
-            Err(TryRecvError::Closed) => return Err(Over),
-            Err(TryRecvError::Empty) if text && Instant::now() >= due => return Ok(()),
-            Err(TryRecvError::Empty) => {
-                let moved = tokio::select! {
-                    moved = moves.recv() => moved,
-                    () = tokio::time::sleep_until(due), if text => return Ok(()),
-                };
-                match moved {
-                    Ok(Moved::Session(id)) if id == session => return Ok(()),
-                    Ok(Moved::Text(id)) if id == session => text = true,
-                    Ok(Moved::Every) | Err(RecvError::Lagged(_)) => return Ok(()),
-                    Ok(_) => {}
-                    Err(RecvError::Closed) => return Err(Over),
-                }
-            }
+            Err(RecvError::Closed) => return Err(Over),
         }
     }
 }
