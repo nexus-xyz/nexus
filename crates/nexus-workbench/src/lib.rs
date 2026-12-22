@@ -193,6 +193,7 @@ pub mod shell_pty;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+pub mod start_resolver;
 mod start_timing;
 mod startup_memory;
 mod steered_notices;
