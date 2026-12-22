@@ -157,13 +157,16 @@ impl Changes {
         cx.notify();
     }
 
-    /// Reads the diff of every file in the list, after the reading that runs.
-    fn read(&mut self, cx: &mut Context<Self>) {
+    /// Reads the diff of every file in the list, after the reading that runs. Also for an edit that the list does not
+    /// show.
+    pub fn read(&mut self, cx: &mut Context<Self>) {
+        // The list comes first.
+        let Some(files) = &self.files else { return };
         if self.reading.is_some() {
             self.again = true;
             return;
         }
-        let files: Vec<ChangedFile> = self.files.iter().flatten().take(MOST_FILES).cloned().collect();
+        let files: Vec<ChangedFile> = files.iter().take(MOST_FILES).cloned().collect();
         let (client, session, against) = (self.client.clone(), self.session.clone(), self.against.clone());
         let answers = stream::iter(files)
             .map(move |file| {

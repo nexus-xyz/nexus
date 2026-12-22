@@ -372,6 +372,19 @@ fn changed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
+/// The agent writes a file, and its step ends.
+fn agent_writes(path: &str, text: &str, server: &mut Server, cx: &mut VisualTestContext) {
+    let step = json!({"kind": "toolResult", "id": "t_2", "output": "", "isError": false, "truncated": false});
+    server
+        .fake
+        .emit(&json!({"session": "cs_c", "file": {"path": path, "text": text}}));
+    server.fake.emit(&json!({"session": "cs_c", "event": step}));
+    server.settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    draw(cx);
+}
+
 #[gpui_kit::test]
 fn the_side_pane_shows_what_the_session_changed(cx: &mut TestAppContext) {
     let (app, mut server, cx) = with_folder(cx, folder());
@@ -387,6 +400,15 @@ fn the_side_pane_shows_what_the_session_changed(cx: &mut TestAppContext) {
     server.settle(cx);
     draw(cx);
     assert_eq!(changed(&app, cx), ["src/later.ts", "src/login page.ts", "src/new.ts"]);
+
+    // The same number of lines: the server's list stays the same, and says nothing.
+    let lists = server.calls("getSessionDiff").len();
+    agent_writes("src/later.ts", "newer\n", &mut server, cx);
+    assert_eq!(
+        server.calls("getSessionDiff").len(),
+        lists + 3,
+        "each file's diff is read again"
+    );
 
     press("close-side-pane", &mut server, cx);
     assert!(!drawn("changes", cx) && drawn("toggle-side-pane", cx));
@@ -474,13 +496,8 @@ fn the_tree_reads_a_folder_when_it_opens(cx: &mut TestAppContext) {
     press("file-src/new.ts", &mut server, cx);
     assert_eq!(files(&app, cx, |files| files.text()).as_deref(), Some("new\n"));
 
-    // The agent writes to the file that is open.
-    server
-        .fake
-        .emit(&json!({"session": "cs_c", "file": {"path": "src/new.ts", "text": "newer\n"}}));
-    server.settle(cx);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    server.settle(cx);
+    // The agent writes to the file that is open, with as many lines as before.
+    agent_writes("src/new.ts", "newer\n", &mut server, cx);
     assert_eq!(files(&app, cx, |files| files.text()).as_deref(), Some("newer\n"));
 
     press("file-back", &mut server, cx);

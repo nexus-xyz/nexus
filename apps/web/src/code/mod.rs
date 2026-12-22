@@ -205,7 +205,9 @@ impl CodeSession {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let chat = self.chat.read(cx);
         let Some(store) = chat.store(cx) else { return };
+        let mut worked = false;
         if self.read != Some(store.after()) {
+            worked = self.read.is_some_and(|seq| Log::worked(store.events(), seq));
             self.read = Some(store.after());
             self.log = Log::read(store.events());
             self.lines = self.log.lines();
@@ -229,6 +231,13 @@ impl CodeSession {
         self.keep_texts();
         self.stream(text.map(|text| text.to_string()), cx);
         self.ask(asks, cx);
+        // The server's list of changed files counts lines: it says nothing of an edit that keeps the counts, nor of a
+        // file git ignores.
+        match &self.side {
+            Some(Side::Changes(changes)) if worked => changes.update(cx, |changes, cx| changes.read(cx)),
+            Some(Side::Files(files)) if worked => files.update(cx, |files, cx| files.read_again(cx)),
+            _ => {}
+        }
         cx.notify();
     }
 
