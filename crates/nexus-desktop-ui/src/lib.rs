@@ -56,6 +56,7 @@ pub mod note_link;
 pub mod open_window;
 pub mod os_motion;
 pub mod palette;
+pub mod pane_parts;
 pub mod panel_motion;
 pub mod panel_state;
 pub mod permission_cards;
