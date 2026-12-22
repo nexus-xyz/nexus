@@ -1270,6 +1270,10 @@ pub enum WbEvent {
         /// session's own agent, or not said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// A tool that waits for an app with this feature, such as `secret` (docs/protocol, "Requests to an app"). Only
+        /// that app can answer it; anyone else can only say no. Absent: the agent asks for a permission or an answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feature: Option<String>,
     },
     ApprovalResolved {
         request_id: String,
@@ -1968,6 +1972,7 @@ mod tests {
             description: None,
             suggestions: vec![],
             parent: Some("agent-a1".into()),
+            feature: None,
         };
         assert_eq!(
             serde_json::to_value(&event).ok(),
