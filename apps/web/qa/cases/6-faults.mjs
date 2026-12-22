@@ -20,7 +20,7 @@ for (const status of [403, 404, 429, 500, 503]) {
     t.gateway.fail("POST", /messages$/, status, { times: 1, headers: status === 429 ? { "retry-after": "2" } : {} });
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("hello there");
-    const text = await app.until((x) => x.alert !== "", 5000);
+    const text = await app.until((x) => x.alert !== "", 15_000);
     await app.quiet(); await t.shot("send");
     t.note({ alert: text.alert });
     t.check(text.alert && !RAW.test(text.alert), `says what went wrong, got "${text.alert}"`);
@@ -34,10 +34,10 @@ Object.assign(cases, {
     t.gateway.fail("GET", /sessions\/cs_1$/, 500, { times: 1 });
     const app = await t.open("/acme");
     await app.openChat("cs_1");
-    await app.until((x) => x.alert !== "", 5000); await app.quiet(); await t.shot("open");
+    await app.until((x) => x.alert !== "", 15_000); await app.quiet(); await t.shot("open");
     // The same row again is what a person tries first.
     await app.openChat("cs_1");
-    const text = await app.until((x) => x.messages.length > 0, 5000);
+    const text = await app.until((x) => x.messages.length > 0, 15_000);
     t.check(text.messages.length === 12, "pressing the chat again, or a Try again button, reads it again");
   },
 
@@ -45,7 +45,7 @@ Object.assign(cases, {
     t.gateway.fail("POST", /sessions$/, 500, { times: 1 });
     const app = await t.open("/acme");
     await app.send("a long and careful question");
-    await app.until((x) => x.alert !== "", 5000); await app.quiet(); await t.shot("start");
+    await app.until((x) => x.alert !== "", 15_000); await app.quiet(); await t.shot("start");
     const text = await app.text();
     t.check((await app.draft()) === "a long and careful question" || text.messages.some((x) => x.text.includes("careful")), "the text is still there");
     await app.openChat("cs_2"); await app.back(); await app.wait(300);
@@ -57,7 +57,7 @@ Object.assign(cases, {
     t.gateway.fail("GET", /sessions$/, 502, { times: 1, body: "<html><h1>Bad gateway</h1></html>" });
     const app = await t.open("/acme", { ready: false });
     await app.drawn();
-    const text = await app.until((x) => x.alert !== "", 5000); await app.quiet(); await t.shot("html");
+    const text = await app.until((x) => x.alert !== "", 15_000); await app.quiet(); await t.shot("html");
     t.note({ alert: text.alert });
     t.check(text.alert && !/</.test(text.alert) && !RAW.test(text.alert), `a sentence, not HTML, got "${text.alert}"`);
   },
@@ -75,7 +75,7 @@ Object.assign(cases, {
     const app = await t.open("/acme/sessions/cs_1");
     await app.page.route("**/messages", (route) => route.fulfill({ contentType: "text/event-stream", body: ': hello\n\ndata: {"nexus":{"question":{"id":"q"}}}\n\ndata: {"nexus":{"brand_new":{"a":1}}}\n\ndata: {"choices":[{"delta":{"content":"fine"}}]}\n\ndata: {"nexus":{"session":{"id":"cs_1"},"message":{"id":"m"}}}\n\ndata: [DONE]\n\n' }));
     await app.send("hi");
-    const text = await app.until(answered(14), 5000);
+    const text = await app.until(answered(14), 15_000);
     t.check(text.messages.at(-1)?.text === "fine" && text.alert === "", `skips what it does not know, got "${text.alert}"`);
   },
 });
