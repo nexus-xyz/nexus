@@ -112,11 +112,12 @@ mod tests {
     fn a_secret_in_a_line_never_reaches_the_disk() {
         let dir = tempfile::tempdir().expect("temporary folder");
         let mut log = LogFile::open(dir.path(), MAX_BYTES).expect("opened");
-        let secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+        // Built at run time: no credential-shaped literal in the source.
+        let secret = ["sk", "-", &"a1".repeat(16)].concat();
         log.write(&format!("signed in with {secret}\n"));
         log.flush();
         let kept = read(dir.path(), NAME);
         assert!(kept.starts_with("signed in with"), "{kept}");
-        assert!(!kept.contains(secret), "{kept}");
+        assert!(!kept.contains(&secret), "{kept}");
     }
 }
