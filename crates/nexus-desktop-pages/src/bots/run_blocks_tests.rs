@@ -184,6 +184,53 @@ fn a_run_the_budget_refused_says_so_once_and_another_failed_run_keeps_its_rows()
 }
 
 #[test]
+fn the_agents_outcome_line_is_left_out_as_gateway_leaves_it_out_of_the_reply() {
+    let cards = vec![card("brun_2", "done", Some("b")), card("brun_1", "done", Some("a"))];
+    let logs = HashMap::from([
+        (
+            "brun_1".to_string(),
+            read(vec![
+                Some(user("prompt")),
+                Some(text("Fixed the build.\n\n  OUTCOME:  fixed the build\n")),
+            ]),
+        ),
+        // A turn whose last message was only its (quiet) outcome line shows no empty row.
+        (
+            "brun_2".to_string(),
+            read(vec![
+                Some(user("prompt")),
+                Some(text("Looking.")),
+                Some(text("OUTCOME: QUIET nothing new")),
+            ]),
+        ),
+    ]);
+    let unread = RunLog::Unread;
+    let chat = chat_blocks(&cards, |_| true, |run| logs.get(run).unwrap_or(&unread));
+    assert_eq!(
+        texts(&chat.blocks),
+        ["you: a", "Fixed the build.", "you: b", "Looking."]
+    );
+}
+
+#[test]
+fn text_that_is_not_the_agents_outcome_line_stays() {
+    let mention = "The OUTCOME: line goes last.\nOUTCOMES: two";
+    let sub_agent = WbEvent::Text {
+        id: "t2".into(),
+        text: "OUTCOME: a sub-agent's".into(),
+        parent: Some("task_1".into()),
+    };
+    let log = read(vec![Some(user("prompt")), Some(text(mention))]);
+    let chat = chat_blocks(&[card("brun_1", "done", Some("a"))], |_| true, |_| &log);
+    assert_eq!(texts(&chat.blocks), ["you: a", mention]);
+    // Gateway reads the outcome only from the agent's own text, so a sub-agent's line stays.
+    assert_eq!(
+        crate::bots::outcome_lines::without_outcome(sub_agent.clone()),
+        Some(sub_agent)
+    );
+}
+
+#[test]
 fn a_message_is_read_at_its_agents_first_event_not_when_its_run_started() {
     let running = card("brun_1", "running", Some("a"));
     let prompt = || Some(user("prompt"));

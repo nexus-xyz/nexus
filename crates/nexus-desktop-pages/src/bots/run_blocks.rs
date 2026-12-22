@@ -11,6 +11,8 @@ use nexus_desktop_sessions::machines::OMITTED;
 use nexus_desktop_sessions::transcript_reading::Receipt;
 use nexus_workbench::event::{TurnStatus, WbEvent};
 
+use super::outcome_lines::without_outcome;
+
 /// Each run's rows number from `run << RUN_BITS`, so two runs never share a row's number.
 const RUN_BITS: u32 = 32;
 
@@ -137,7 +139,7 @@ fn run_blocks(log: &RunLog, base: i64) -> Vec<Block> {
         let event = event
             .clone()
             .unwrap_or_else(|| nexus_workbench::event::NoticeKind::Omitted.notice(OMITTED));
-        Some((base + seq, *at, event))
+        Some((base + seq, *at, without_outcome(event)?))
     });
     code::blocks_at(events.collect::<Vec<_>>())
         .into_iter()
