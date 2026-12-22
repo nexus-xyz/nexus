@@ -29,6 +29,15 @@ fn a_bot_talks_as_one_conversation_only_where_gateway_serves_it() {
     assert!(!conversation(false, &credits, None), "not served: today's chat");
     assert!(!conversation(true, &bot(json!({"kind": "nexus"})), None));
     assert!(!conversation(true, &bot(json!({"runsOn": "byoc"})), None));
+    // A company bot talks as one conversation whatever pays for it.
+    assert!(conversation(
+        true,
+        &bot(json!({"ownerKind": "company", "pays": "api_key"})),
+        None
+    ));
+    // Gateway keeps a run per message for a personal bot on its own API key, or one that names no payer.
+    assert!(!conversation(true, &bot(json!({"pays": "api_key"})), None));
+    assert!(!conversation(true, &bot(json!({})), None));
 }
 
 #[test]
