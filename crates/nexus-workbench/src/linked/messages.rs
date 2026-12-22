@@ -511,6 +511,9 @@ impl Workbench {
     }
 
     pub(crate) fn peer_owned(&self, id: &str) -> crate::Result<bool> {
+        if let Some(mine) = self.synced_for_me(id)? {
+            return Ok(mine);
+        }
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };

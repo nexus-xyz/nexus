@@ -165,7 +165,10 @@ export type ClientFrame = {
 export type ClientHello = {
   /** The message format the app speaks: 2. */
   protocol: number;
-  /** A Gateway token, or the engine's token from its token file. Never in the URL. */
+  /**
+   * A Gateway token, or the engine's token from its token file. Never in the URL. Gateway sends none to an engine that
+   * connected to it.
+   */
   token?: string | null;
   /** Who the app is, for the server's logs and for consent on an engine. */
   client?: ClientInfo | null;
@@ -621,8 +624,15 @@ export type PingAnswer = {
 /** Where a session runs. */
 export type Place = {
   kind: PlaceKind;
-  /** The machine, for a cloud or server session. */
+  /** The machine, for a cloud or server session, or the computer, for a local session that Gateway serves. */
   machine?: string | null;
+  /** The computer's name, for people. Only on a local session that Gateway serves. */
+  name?: string | null;
+  /**
+   * Whether the computer is connected to Gateway now. False: the rest of the row is what Gateway last stored.
+   * Only on a local session that Gateway serves.
+   */
+  online?: boolean | null;
 };
 
 /** A place to pick, and its name for people. */
@@ -812,6 +822,8 @@ export type SendSessionMessageArgs = {
   text: string;
   /** Attachments from `uploadAttachment`. */
   attachments?: string[];
+  /** The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it. */
+  turn?: string | null;
   idempotencyKey: string;
 };
 
@@ -2159,7 +2171,7 @@ export const ERROR_CODES = [
   {
     "code": "access_revoked",
     "type": "permission_error",
-    "meaning": "The person lost access to the session. It ends a subscription."
+    "meaning": "The person lost access to the session, or remote control went off. It ends a subscription."
   },
   {
     "code": "session_deleted",
@@ -2249,7 +2261,7 @@ export const ERROR_CODES = [
   {
     "code": "session_local",
     "type": "invalid_request_error",
-    "meaning": "The session lives on a person's computer. Gateway does not serve it."
+    "meaning": "The session lives on a person's computer, and Gateway does not serve it: remote control does not include it."
   },
   {
     "code": "session_ended",
@@ -2260,6 +2272,11 @@ export const ERROR_CODES = [
     "code": "host_offline",
     "type": "server_error",
     "meaning": "Gateway cannot reach the session's machine now."
+  },
+  {
+    "code": "computer_offline",
+    "type": "invalid_request_error",
+    "meaning": "The session's computer is offline, and this call does not wait for it."
   },
   {
     "code": "idempotency_key_required",

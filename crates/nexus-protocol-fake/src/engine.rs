@@ -32,6 +32,8 @@ pub struct Session {
     pub workspace: Workspace,
     pub terminals: Vec<Terminal>,
     pub tools: Vec<SetupTool>,
+    /// Remote control does not include it: it stays on its computer.
+    pub not_included: bool,
 }
 
 impl Session {
@@ -49,7 +51,13 @@ impl Session {
             workspace,
             terminals: Vec::new(),
             tools: Vec::new(),
+            not_included: false,
         }
+    }
+
+    /// The session's computer is not connected to Gateway.
+    pub fn offline(&self) -> bool {
+        self.row["where"]["online"] == false
     }
 
     pub fn head(&self) -> u64 {

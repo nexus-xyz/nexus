@@ -145,6 +145,37 @@ fn a_new_claude_account_goes_on_to_its_cloud_approval_and_works_on_cloud_once_ap
 }
 
 #[gpui_kit::test]
+fn the_browser_request_opens_the_callback_and_replaces_the_printed_link(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    cx.update(|cx| {
+        let opened = opened.clone();
+        cx.set_global(crate::external_link::Opener(Arc::new(move |link| {
+            opened.lock().expect("opened links").push(link.to_owned());
+            Ok(())
+        })));
+    });
+    let fake = Fake::default();
+    let account = claude(Some("a_7"), "ana@personal.dev");
+    let plans = fake.plans(vec![account.clone()], cx);
+    plans.update(cx, |plans, cx| plans.after_sign_in(&account, cx));
+    cx.run_until_parked();
+
+    fake.say(0, Event::Link("https://claude.ai/oauth/authorize?printed=1".into()), cx);
+    assert!(opened.lock().expect("opened links").is_empty());
+    let callback = "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback";
+    fake.say(0, Event::OpenBrowser(callback.into()), cx);
+    assert_eq!(*opened.lock().expect("opened links"), [callback]);
+    plans.read_with(cx, |plans, _| {
+        assert_eq!(
+            plans.cloud.approving.as_ref().and_then(|each| each.link.as_deref()),
+            Some(callback)
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn an_account_that_works_on_cloud_or_a_build_without_cloud_asks_nothing(cx: &mut TestAppContext) {
     let fake = Fake::default();
     fake.ready.borrow_mut().insert(None);

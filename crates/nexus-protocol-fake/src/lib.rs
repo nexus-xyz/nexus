@@ -5,6 +5,7 @@
 //! `answerSessionPrompt`, `configureSession`, `updateSession` and `deleteSession`; other operations get `unknown_call`. A session whose first row has no `listing` stands for an
 //! older server's: `updateSession` ignores its pin, snooze and settle.
 //! It also offers the workspace and terminal operations, over files and output it keeps in memory.
+//! It plays Gateway for a session on a person's computer, and an engine that connected to Gateway itself.
 //! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
 //! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
 //! app of the owner. Any other token is the owner's Nexus app.
@@ -20,6 +21,7 @@
 
 mod calls;
 mod clock;
+mod computer;
 mod engine;
 mod lists;
 mod queue;
@@ -133,6 +135,8 @@ pub struct FakeServer {
     ui_waits: Vec<UiWait>,
     limits: Limits,
     connections: u64,
+    /// The engine opened the connection itself, to Gateway.
+    connects_out: bool,
 
     helloed: bool,
     /// The connection is a guest's, not the owner's.
@@ -174,7 +178,7 @@ impl FakeServer {
                 kind: ServerKind::Engine,
                 version: "fake".into(),
                 connection: format!("co_{}", self.connections),
-                machine: None,
+                machine: self.connects_out.then(|| "fake-computer".into()),
             },
             features: vec![Feature::Sessions, Feature::Workspace, Feature::Terminals],
             limits: self.limits,
@@ -207,6 +211,7 @@ impl FakeServer {
             .filter_map(|feature| Some(feature.as_str()?.to_owned()))
             .collect();
         if let Some(accepted) = &self.token
+            && !self.connects_out
             && token != Some(accepted.as_str())
         {
             let error = ErrorObject::new("invalid_token", "The token is not valid.");
@@ -333,12 +338,14 @@ impl Target for FakeServer {
         self.start = setup.start.clone().unwrap_or_default();
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
+        self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);
             let empty = SetupWorkspace::default();
             let workspace = Workspace::new(start.workspace.as_ref().unwrap_or(&empty), &at);
             let mut session = Session::new(row, workspace);
             session.tools.clone_from(&start.tools);
+            session.not_included = start.not_included;
             for open in &start.terminals {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
@@ -431,6 +438,10 @@ impl Target for FakeServer {
     }
 
     fn emit(&mut self, emit: &Value) {
+        if let Some(change) = emit.get("computer") {
+            self.computer(change);
+            return self.send_news();
+        }
         if emit.get("event").is_none() {
             self.act(emit);
             return self.send_news();

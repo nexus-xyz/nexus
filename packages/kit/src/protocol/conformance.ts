@@ -16,7 +16,9 @@ export type Need =
   | "start"
   | "tools"
   | "thirdParty"
-  | "guest";
+  | "guest"
+  | "connectsOut"
+  | "computer";
 
 export interface SetupSession {
   row: JsonObject;
@@ -25,6 +27,8 @@ export interface SetupSession {
   workspace?: SetupWorkspace;
   terminals?: SetupTerminal[];
   tools?: SetupTool[];
+  /** Remote control does not include it: it stays on its computer. */
+  notIncluded?: boolean;
 }
 
 /** A tool the session's agent has, and the app features it needs. */
@@ -71,6 +75,8 @@ export interface Setup {
   /** The projects the person can see. */
   projects?: JsonObject[];
   start?: SetupStart;
+  /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
+  connectsOut?: boolean;
 }
 
 /**
