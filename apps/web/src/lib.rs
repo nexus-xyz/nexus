@@ -10,6 +10,7 @@ mod browser;
 mod chat;
 #[cfg(test)]
 mod chat_tests;
+mod composer;
 mod direction;
 pub mod fonts;
 pub mod gateway;
@@ -34,6 +35,7 @@ pub const FONTS: [&[u8]; 5] = [
 /// Sets up the app's globals and opens its window.
 pub fn run(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
+    composer::bind_keys(cx);
     let fonts = FONTS.iter().map(|font| std::borrow::Cow::Borrowed(*font)).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::error!("fonts: {error}");

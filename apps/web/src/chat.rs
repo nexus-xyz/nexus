@@ -7,6 +7,7 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::assets::APP_MARK;
+use nexus_desktop_ui::buttons::{focusable, focusable_inside};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
 use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
@@ -69,10 +70,11 @@ impl NexusWeb {
         chat.child(self.render_transcript(gutter, palette, cx))
             .child(frost::top_fade(palette))
             .when_some(motion::presence("chat-jump", away, cx), |chat, phase| {
-                let jump = chat_message::jump_button(palette).on_click(cx.listener(|this, _, _, cx| {
-                    this.transcript.scroll_to_bottom();
-                    cx.notify();
-                }));
+                let jump =
+                    focusable(chat_message::jump_button(palette), palette).on_click(cx.listener(|this, _, _, cx| {
+                        this.transcript.scroll_to_bottom();
+                        cx.notify();
+                    }));
                 let row = chat_message::jump_row(phase.menu("chat-jump", 6., jump));
                 chat.child(chat_message::over_dock(self.dock.room(), row))
             })
@@ -178,6 +180,8 @@ impl NexusWeb {
             })
             .child(
                 chat_message::action_button(("copy", index), icon, "Copy", palette)
+                    // The latest answer's Copy always shows, so Tab reaches it.
+                    .when(always, |copy| focusable_inside(copy, palette))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_message(index, cx))),
             )
     }
@@ -213,6 +217,7 @@ impl NexusWeb {
                     .flex_none()
                     .text_color(palette.foreground),
             )
+            .debug_selector(|| "greeting".into())
             .child(chat_message::launch_question(palette));
         v_flex()
             .flex_1()
@@ -247,7 +252,7 @@ impl NexusWeb {
             tools: vec![send],
         };
         let shell = composer::composer_shell(false, palette).children(composer::composer_body(true, body));
-        composer::composer_frame(shell, focused, palette)
+        crate::composer::keys().child(composer::composer_frame(shell, focused, palette))
     }
 }
 

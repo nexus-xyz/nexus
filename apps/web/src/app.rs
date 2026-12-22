@@ -20,6 +20,7 @@ use gpui_kit::{
 #[cfg(target_family = "wasm")]
 use crate::browser;
 use crate::chat::ASK;
+use crate::composer::Drafts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
@@ -99,6 +100,11 @@ pub struct NexusWeb {
     pub(crate) placeholder: &'static str,
     /// Whether the composer's text has wrapped, so its button has a row of its own.
     pub(crate) composer_stacked: Rc<Cell<bool>>,
+    /// The unsent text of the other chats.
+    pub(crate) drafts: Drafts,
+    /// The next frame puts the caret in the composer: a chat opened, so typing goes to it with no click first. Not in
+    /// a narrow window, where it would raise a phone's keyboard over the chat.
+    wants_caret: bool,
     pub(crate) transcript: ScrollHandle,
     /// The height of the composer floating over the transcript's foot.
     pub(crate) dock: DockHeight,
@@ -153,6 +159,8 @@ impl NexusWeb {
             composer,
             placeholder: ASK,
             composer_stacked: Rc::default(),
+            drafts: Drafts::default(),
+            wants_caret: false,
             transcript: ScrollHandle::new(),
             dock: DockHeight::default(),
             copied: None,
@@ -398,6 +406,7 @@ impl NexusWeb {
             title: "New chat".into(),
             ..OpenChat::default()
         };
+        self.wants_caret = true;
     }
 
     #[cfg(target_family = "wasm")]
@@ -459,6 +468,7 @@ impl NexusWeb {
     /// keeps it.
     fn show_chat(&mut self, id: String, cx: &mut Context<Self>) {
         self.turn += 1;
+        self.wants_caret = true;
         self.list_open = false;
         let title = self
             .chats
@@ -609,6 +619,7 @@ impl NexusWeb {
                             if this.turn == turn {
                                 // The new chat's address takes the place of the empty chat's.
                                 this.open.id = Some(id.clone());
+                                this.drafts.started(&id);
                                 this.set_address(false);
                             }
                             cx.notify();
@@ -736,6 +747,12 @@ impl NexusWeb {
 
 impl Render for NexusWeb {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.phase == Phase::Ready {
+            self.drafts.open(&self.open.id, &self.composer, window, cx);
+            if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing {
+                self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+        }
         let title = match self.phase {
             Phase::Ready => route::title(Some(self.open.title.as_str())),
             _ => route::title(self.no_access_title().as_deref()),
@@ -927,3 +944,7 @@ pub fn open(cx: &mut App) {
     })
     .detach_and_log_err(cx);
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;

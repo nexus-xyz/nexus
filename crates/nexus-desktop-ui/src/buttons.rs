@@ -47,6 +47,20 @@ pub fn focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
     })
 }
 
+/// [`focusable`] with the ring inside the bounds, for a control with no fill of its own. The outside ring is a shadow, and
+/// a shadow shows through such a control as a solid block.
+pub fn focusable_inside(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+    control.tab_index(0).focus_visible(move |style| {
+        style.shadow(vec![BoxShadow {
+            color: palette.muted,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: true,
+        }])
+    })
+}
+
 /// A pressed button's opacity: the dip that shows the press landed. A disabled button has no pressed state.
 pub const PRESSED: f32 = 0.8;
 

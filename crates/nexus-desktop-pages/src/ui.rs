@@ -13,8 +13,8 @@ use gpui_kit::*;
 use crate::palette::Palette;
 /// The buttons and their parts live in the ui crate; these paths keep them where they were.
 pub use nexus_desktop_ui::buttons::{
-    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, ghost_button, lift, permission_button, permission_footer,
-    primary_button, thumb,
+    CONTROL_HEIGHT, PRESSED, button, button_base, focusable, focusable_inside, ghost_button, lift, permission_button,
+    permission_footer, primary_button, thumb,
 };
 
 /// The content width for reading and simple settings forms, excluding gutters.
@@ -294,15 +294,7 @@ pub fn stat(label_text: impl Into<SharedString>, value: impl Into<SharedString>,
 /// would clip it to a rectangle, so it would cover the card's hairline and show square past its rounded corners. Give
 /// the row its corners with `card_edge`.
 pub fn card_focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
-    control.tab_index(0).focus_visible(move |style| {
-        style.shadow(vec![BoxShadow {
-            color: palette.muted,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: true,
-        }])
-    })
+    focusable_inside(control, palette)
 }
 
 /// A button that removes something: red text. Ask twice before acting (`confirm` names the second press).
