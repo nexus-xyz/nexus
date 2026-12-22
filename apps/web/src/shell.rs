@@ -130,7 +130,7 @@ impl Shell {
 pub fn summary(chat: &ChatSummary) -> SessionSummary {
     SessionSummary {
         id: chat.id.clone(),
-        title: chat_title(chat).into(),
+        title: chat_title(chat),
         day: epoch_day(&chat.updated_at),
         at_ms: epoch_ms(&chat.updated_at),
     }
@@ -138,9 +138,8 @@ pub fn summary(chat: &ChatSummary) -> SessionSummary {
 
 impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            SidebarEvent::NewSession => self.new_chat(window, cx),
-            _ => {}
+        if let SidebarEvent::NewSession = event {
+            self.new_chat(window, cx);
         }
     }
 
