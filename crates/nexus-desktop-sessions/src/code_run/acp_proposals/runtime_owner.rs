@@ -355,14 +355,52 @@ impl Adapter {
         })
     }
 
-    pub(super) fn apply_revocation(&self, authority: &Authority, target: &RevokeTarget) -> Result<(), String> {
-        self.with_operation(authority.epoch, |adapter, epoch, installation| {
-            let (owner, mut profiles) = adapter.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+    pub(super) fn apply_revocation(
+        &self,
+        wb: &Workbench,
+        authority: &Authority,
+        target: &RevokeTarget,
+    ) -> Result<(), String> {
+        let epoch = authority.epoch;
+        let installation = self.checked_installation()?;
+        // Starts and resumes hold a read guard until they register the process.
+        let _profiles = self.runtime_owner.profile_work.write().map_err(|_| LOCAL_ONLY)?;
+        let (owner, mut profiles) = self.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+        let live_ids = self.with_runs(epoch, |runs| Ok(runs.keys().cloned().collect::<Vec<_>>()))?;
+        let history = wb.custom_acp_history();
+        let mut matching_ids = Vec::new();
+        let mut lookup_errors = Vec::new();
+        for id in live_ids {
+            match history.thread(&id) {
+                Ok(thread) if ProfileId::parse(&thread.profile) == Some(target.id()) => matching_ids.push(id),
+                Ok(_) => {}
+                Err(error) => lookup_errors.push((id, error)),
+            }
+        }
+
+        let processes = {
             let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
-            let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
+            let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
             control.check_revocation_authority(authority)?;
-            target.revoke(&mut profiles, owner).map_err(String::from)
-        })
+            target.revoke(&mut profiles, owner)?;
+            matching_ids
+                .into_iter()
+                .filter_map(|id| control.runs.remove(&id))
+                .collect::<Vec<_>>()
+        };
+
+        for (id, error) in lookup_errors {
+            log::warn!("Could not match local ACP session {id} to the revoked profile: {error}");
+        }
+
+        // Cleanup publishes history through the account and control locks.
+        futures::executor::block_on(futures::future::join_all(processes.iter().map(|process| async {
+            if let Err(error) = process.stop().await {
+                log::warn!("Could not stop revoked local ACP session {}: {error}", process.id());
+            }
+        })));
+        self.require_epoch(epoch, self.checked_installation()?)?;
+        Ok(())
     }
 
     fn with_operation<T>(
@@ -521,7 +559,7 @@ impl CodeRunner {
     }
 
     pub fn refresh_acp_sidebar_admission(&self) {
-        let Some(adapter) = self.host.acp_proposals.clone() else {
+        let Ok(adapter) = self.host.acp_proposals.clone() else {
             return;
         };
         let keep_running = self.keep_running.clone();
@@ -556,7 +594,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) fn reopen_local_acp_after_cancelled_update(&self) {
-        if let Some(adapter) = &self.host.acp_proposals
+        if let Ok(adapter) = &self.host.acp_proposals
             && let Ok(mut control) = adapter.control.lock()
             && control.runtime == Admission::Updating
         {
@@ -565,7 +603,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench, update: bool) {
-        if let Some(adapter) = &self.host.acp_proposals {
+        if let Ok(adapter) = &self.host.acp_proposals {
             adapter.close(wb, update);
             let _transition = adapter.runtime_owner.drain.lock().await;
             if let Err(error) = adapter.drain_runs(wb).await {
@@ -580,7 +618,7 @@ impl GpuiHost {
         &self,
         action: impl FnOnce(&str, LocalScope) -> T,
     ) -> Result<T, String> {
-        self.acp_proposals.as_ref().ok_or(UNAVAILABLE)?.with_owner(action)
+        self.acp_proposals.as_ref().map_err(|_| UNAVAILABLE)?.with_owner(action)
     }
 
     pub(in crate::code_run) fn local_acp_publication(
@@ -589,7 +627,7 @@ impl GpuiHost {
     ) -> Result<(), String> {
         self.acp_proposals
             .as_ref()
-            .ok_or(UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?
             .with_publication(publish)
     }
 }

@@ -505,6 +505,9 @@ async fn usage_report_preserves_the_remembered_grok_tier() {
     use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
     use nexus_workbench::plan_tier;
 
+    if !support::isolated::in_test_process("grok_session::usage_report_preserves_the_remembered_grok_tier").await {
+        return;
+    }
     let s = setup("grok-read-only-usage", Default::default());
     let probe = billing_fixture(&s);
     let profile = std::path::Path::new(&probe.env["GROK_HOME"]);
@@ -542,6 +545,13 @@ async fn usage_report_preserves_the_remembered_grok_tier() {
 async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailable() {
     use std::sync::atomic::Ordering;
 
+    if !support::isolated::in_test_process(
+        "grok_session::billing_is_live_and_independent_of_turns_and_falls_back_when_unavailable",
+    )
+    .await
+    {
+        return;
+    }
     let s = setup("grok-billing", Default::default());
     let probe = billing_fixture(&s);
     s.host.grok_billing.store(true, Ordering::SeqCst);

@@ -108,7 +108,10 @@ fn a_turn_waiting_for_an_approval_holds_the_machine() {
         .expect_err("a stop would expire the approval");
     // The same claims. The refusal reads the clock again, so its `now` may be a millisecond later.
     assert_eq!(refused.0.claims(), lease.claims());
-    assert_eq!(refused.to_string(), "busy: Work still holds this machine (approval).");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: an agent waits for your answer."
+    );
     assert_eq!(wb.idle_holds().get("t"), Some(&idle_hold::Hold::Working));
     // The app's keep-awake reads it as its session's turn, as before.
     let holds = wb.holds();
@@ -157,7 +160,13 @@ fn a_question_holds_a_cloud_machine_for_its_answer_wait_and_a_hold_until_its_end
         .expect("held");
     let lease = wb.lease();
     assert_eq!(lease.held_until(), Some(hold.until));
-    assert!(wb.reserve(Reserve::Sleep).is_err());
+    // The person who pressed Sleep is told what holds the machine for a sleep: the hold, not the question past its
+    // answer wait.
+    let refused = wb.reserve(Reserve::Sleep).expect_err("the hold refuses a sleep");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: someone asked to keep it awake."
+    );
     awake.release(now_ms()).expect("released");
     assert!(wb.reserve(Reserve::Sleep).is_ok());
 }

@@ -1,6 +1,6 @@
 //! Session sync on this computer: the workbench's `GatewayBackend` for the person signed in now, with this
-//! computer's device key from the keychain ([`crate::device_key`]). It is on by default. These gates
-//! remain: the managed `AllowLocalCache`, a sign-in, the device key, device trust, the confirmed approver, the
+//! computer's device key from the keychain ([`crate::device_key`]). It is off in this build
+//! ([`nexus_workbench::session_sync::AVAILABLE`]). With it on, these gates apply: the managed `AllowLocalCache`, a sign-in, the device key, device trust, the confirmed approver, the
 //! organization's `sessionContent` and the per-computer Phone control switch. Nexus GPUI uses it from its
 //! workbench host's `session_sync`, and runs it only while it owns the Code sessions store.
 //!
@@ -13,9 +13,10 @@ use zeroize::Zeroizing;
 
 use crate::secrets::Vault;
 
-/// Whether sync may run at all on this computer: the managed `AllowLocalCache`. The other gates apply later.
+/// Whether sync may run at all on this computer: never while the build has it off
+/// ([`nexus_workbench::session_sync::AVAILABLE`]), else the managed `AllowLocalCache`. The other gates apply later.
 pub fn wanted(allow_local_cache: bool) -> bool {
-    allow_local_cache
+    nexus_workbench::session_sync::AVAILABLE && allow_local_cache
 }
 
 /// This computer's device key as the background service takes it in the app's sign-in (`deviceKey`, nexus-host's
@@ -35,24 +36,15 @@ pub use nexus_workbench::session_sync::slot::{KEYS_FILE, RETRY, Resolving, Slot,
 mod tests {
     use super::*;
 
+    /// Sync is off in this build: no policy turns it on, and the service never gets the device key.
     #[test]
-    fn only_the_managed_policy_stops_sync_here() {
-        assert!(wanted(true));
-        assert!(!wanted(false));
-    }
-
-    /// No environment switch: the service gets the key once Settings › Devices made it, unless the policy forbids sync.
-    #[test]
-    fn the_service_gets_the_device_key_unless_the_policy_forbids_sync() {
+    fn sync_stays_off_and_the_service_gets_no_device_key() {
         const GATEWAY: &str = "http://127.0.0.1:8787";
+        assert!(!wanted(true));
+        assert!(!wanted(false));
         let vault = Vault::Memory(Default::default());
-        assert!(service_device_key(&vault, GATEWAY, true).is_none(), "no key yet");
-        let made = crate::device_key::load_or_create(&vault, GATEWAY).expect("made");
-        let handed = service_device_key(&vault, GATEWAY, true).expect("handed over");
-        assert_eq!(handed.as_str(), crate::device_key::text(&made).as_str());
-        assert!(
-            service_device_key(&vault, GATEWAY, false).is_none(),
-            "the policy forbids sync"
-        );
+        crate::device_key::load_or_create(&vault, GATEWAY).expect("made");
+        assert!(service_device_key(&vault, GATEWAY, true).is_none());
+        assert!(service_device_key(&vault, GATEWAY, false).is_none());
     }
 }

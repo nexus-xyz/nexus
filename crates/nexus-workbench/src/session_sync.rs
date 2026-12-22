@@ -12,6 +12,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Result, Workbench};
 
+/// Whether sealed session sync, phone control and Remote control run in this build. They do not: a local session stays
+/// on its computer. Each host checks this before it starts the sync worker, the computer's link host or the "Enable
+/// Remote control" question, and the apps hide their settings. The engine stays in the code until a later change
+/// deletes it.
+pub const AVAILABLE: bool = false;
+/// What a command of these features says now, in one line.
+pub const REMOVED: &str =
+    "Session sync, phone control and Remote control were removed. Local sessions stay on this computer.";
+
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(2);

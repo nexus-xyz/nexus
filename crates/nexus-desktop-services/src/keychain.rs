@@ -68,10 +68,12 @@ fn sealed(own: Vault) -> Vault {
             );
             return own;
         }
-        crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
+        if let Err(error) = crate::agent_sandbox::close_folders(&nexus_desktop_core::agent_sandbox::Plan {
             closed: vec![dir.clone()],
             ..Default::default()
-        });
+        }) {
+            log::warn!("keychain: {error}");
+        }
         return Vault::Sealed(Arc::new(nexus_desktop_core::sealed_vault::SealedVault::new(
             dir.join("vault.bin"),
             Box::new(nexus_desktop_core::sealed_vault::Dpapi),
@@ -108,7 +110,11 @@ fn device_key_sentence(unread: &Unread) -> String {
 
 /// `gateway`'s saved sign-in. An `Err` is the sentence that says why there is none.
 pub fn token(gateway: &str) -> Result<Option<String>, String> {
-    match vault() {
+    token_in(vault(), gateway)
+}
+
+fn token_in(vault: Vault, gateway: &str) -> Result<Option<String>, String> {
+    match vault {
         Vault::Own(own) => match own.read(gateway) {
             Ok(secret) => Ok(secret),
             Err(unread) => sign_in_sentence(&unread).map_or(Ok(None), Err),
@@ -129,7 +135,11 @@ pub fn has_sign_in(gateway: &str) -> bool {
 /// Why the saved sign-in for `gateway` could not be read at launch, for the sign-in screen. Reads only the held answer,
 /// so the UI thread never waits on the keychain.
 pub fn sign_in_notice(gateway: &str) -> Option<String> {
-    let Vault::Own(own) = vault() else {
+    sign_in_notice_in(vault(), gateway)
+}
+
+fn sign_in_notice_in(vault: Vault, gateway: &str) -> Option<String> {
+    let Vault::Own(own) = vault else {
         return None;
     };
     own.held(gateway)?.err().and_then(|unread| sign_in_sentence(&unread))
@@ -137,7 +147,11 @@ pub fn sign_in_notice(gateway: &str) -> Option<String> {
 
 /// Keep `token` as `gateway`'s sign-in. A failure is logged: the window stays signed in, the next start does not.
 pub fn save_token(gateway: &str, token: &str) {
-    if let Err(error) = vault().set(gateway, token) {
+    save_token_in(vault(), gateway, token);
+}
+
+fn save_token_in(vault: Vault, gateway: &str, token: &str) {
+    if let Err(error) = vault.set(gateway, token) {
         eprintln!(
             "nexus-desktop-gpui: keychain: the sign-in was not saved, so the next start asks to sign in: {error}"
         );
@@ -208,6 +222,102 @@ mod tests {
         assert_eq!(sign_in_sentence(&Unread::NoKeychain), None);
         assert!(sign_in_sentence(&Unread::Failed("locked".into())).is_some());
         assert!(device_key_sentence(&Unread::NoKeychain).contains("device key"));
+    }
+
+    // A sign-in that is not saved, and one that cannot be read, on the store each system uses. The sign-in spec has no
+    // rule for either (SI-dead-token covers a token Gateway refuses), so these pin today's behaviour: the next launch
+    // asks to sign in again and says nothing about why.
+
+    const GATEWAY: &str = "https://gateway.example.test";
+
+    /// The OS store, empty, refusing every write: Credential Manager refuses a secret over 2,560 bytes, and a
+    /// keychain or keyring the person left locked refuses one too. `locked` makes it a locked Secret Service, which
+    /// refuses reads as well.
+    struct Refusing {
+        locked: bool,
+    }
+
+    impl nexus_desktop_core::own_keychain::Store for Refusing {
+        fn read(&self, _: &str, _: &str) -> Result<Option<String>, keyring::Error> {
+            match self.locked {
+                true => Err(keyring::Error::NoStorageAccess("left locked".into())),
+                false => Ok(None),
+            }
+        }
+
+        fn write(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Err("the store refused the write".into())
+        }
+
+        fn write_kept(&self, _: &str, _: &str, _: &str) -> Result<(), keyring::Error> {
+            Err(keyring::Error::NoStorageAccess("left locked".into()))
+        }
+
+        fn delete(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// macOS and Windows keep the sign-in in the OS store through the own keychain (`open`).
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_refused_save_leaves_the_next_launch_signed_out_with_no_reason() {
+        let launch = || {
+            let (service, old) = services(None, cfg!(target_os = "macos"));
+            Vault::Own(Arc::new(OwnKeychain::new(
+                Box::new(Refusing { locked: false }),
+                &service,
+                old.as_deref(),
+                None,
+            )))
+        };
+        // The window that signed in gets no answer: the failure goes to stderr only.
+        save_token_in(launch(), GATEWAY, "token");
+        let next = launch();
+        assert_eq!(token_in(next.clone(), GATEWAY), Ok(None));
+        assert_eq!(sign_in_notice_in(next, GATEWAY), None);
+    }
+
+    /// Linux with `NEXUS_DESKTOP_LINUX_KEYRING` on and the keyring left locked: the save fails, and the next launch's
+    /// read fails too. `Vault::Keyring` says why ("The keyring stayed locked…"), but `token` drops that sentence.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_locked_keyring_drops_the_sign_in_and_its_reason() {
+        let dir = tempfile::tempdir().expect("folder");
+        let launch = || {
+            Vault::Keyring(Arc::new(nexus_desktop_core::secrets::Keyring::new(
+                Box::new(Refusing { locked: true }),
+                "xyz.nexus.desktop",
+                dir.path().join("vault.json"),
+            )))
+        };
+        assert!(launch().set(GATEWAY, "token").is_err(), "the locked keyring refuses");
+        save_token_in(launch(), GATEWAY, "token");
+        let next = launch();
+        let read = next.try_get(GATEWAY).expect_err("the locked keyring refuses the read");
+        assert!(read.contains("locked"), "{read}");
+        assert_eq!(token_in(next.clone(), GATEWAY), Ok(None));
+        assert_eq!(sign_in_notice_in(next, GATEWAY), None);
+    }
+
+    /// Linux's default store, `vault.json`, unreadable (a hand edit, a disk that cut it short): it reads as never signed
+    /// in, with no notice. Every save reads the file first, so each new sign-in fails to save too, and the file stays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_vault_reads_as_never_signed_in_and_refuses_every_save() {
+        let dir = tempfile::tempdir().expect("folder");
+        let file = dir.path().join("vault.json");
+        std::fs::write(&file, "{\"https://gateway.example.test\": \"tok").expect("cut-short file");
+        let vault = Vault::File(file.clone());
+        assert!(vault.try_get(GATEWAY).is_err(), "the store knows it could not read");
+        assert_eq!(token_in(vault.clone(), GATEWAY), Ok(None));
+        assert_eq!(sign_in_notice_in(vault.clone(), GATEWAY), None);
+        save_token_in(vault.clone(), GATEWAY, "new token");
+        assert_eq!(token_in(vault, GATEWAY), Ok(None), "the next launch asks again");
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("file"),
+            "{\"https://gateway.example.test\": \"tok"
+        );
     }
 
     #[test]
