@@ -658,8 +658,8 @@ fn a_shell_that_ended_starts_again_with_enter(cx: &mut TestAppContext) {
 fn a_paste_is_marked_for_a_program_that_asks_and_sent_in_parts(cx: &mut TestAppContext) {
     let mut setup = code_setup();
     setup.limits.insert("terminalWriteBytes".into(), 8.into());
-    let shell = json!({"id": "tm_1", "kind": "shell", "output": "\u{1b}[?2004h$ "});
-    setup.sessions.last_mut().expect("cs_c").terminals = vec![serde_json::from_value(shell).expect("a shell")];
+    let running = json!({"id": "tm_1", "kind": "shell", "output": "\u{1b}[?2004h$ "});
+    setup.sessions.last_mut().expect("cs_c").terminals = vec![serde_json::from_value(running).expect("a shell")];
     let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
     draw(cx);
     press("toggle-side-pane", &mut server, cx);
