@@ -256,7 +256,9 @@ fn the_form_starts_each_shared_case(cx: &mut TestAppContext) {
     let workspace = window(cx);
     let mut wrong = Vec::new();
     for case in shared["cases"].as_array().expect("cases") {
-        if case["feature"] == "grok" && !cfg!(feature = "grok") {
+        // A build has no Grok without its feature, and no OpenCode on Windows.
+        let needs = case["feature"].as_str().map(SessionAgent::parse);
+        if needs.is_some_and(|agent| !agent.is_some_and(SessionAgent::supported_on_current_platform)) {
             continue;
         }
         let mut facts = shared["facts"].clone();
