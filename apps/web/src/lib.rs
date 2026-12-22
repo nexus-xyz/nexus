@@ -37,13 +37,13 @@ pub const FONTS: [&[u8]; 5] = [
 /// Sets up the app's globals and opens its window.
 pub fn run(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
-    composer::bind_keys(cx);
     let fonts = FONTS.iter().map(|font| std::borrow::Cow::Borrowed(*font)).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::error!("fonts: {error}");
     }
     #[cfg(target_family = "wasm")]
     fonts::watch(cx);
+    composer::bind_keys(cx);
     app::open(cx);
 }
 
