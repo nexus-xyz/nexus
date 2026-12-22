@@ -1375,6 +1375,177 @@ fn the_contents_open_with_a_pdf_only_once_opened_for_it_and_keep_their_width(cx:
     });
 }
 
+/// Six pages: "loss function" once on page 2, then on page 3 broken over a line and once more after a word hyphenated
+/// over a line.
+fn find_pdf() -> Vec<u8> {
+    super::super::pdf::tests::pdf_pages(&[
+        "BT /F1 12 Tf 72 720 Td (Introduction) Tj ET",
+        "BT /F1 12 Tf 72 400 Td (The loss function measures) Tj 0 -16 Td (how wrong a model is.) Tj ET",
+        "BT /F1 12 Tf 72 400 Td (A loss) Tj 0 -16 Td (function again, and a gener-) Tj 0 -16 Td (alized loss function.) Tj ET",
+        "",
+        "",
+        "",
+    ])
+}
+
+/// Open `bytes` as `name`, laid out in a 640 px pane, its first page's text read.
+fn open_for_find(
+    host: &gpui_kit::Entity<Host>,
+    dir: &std::path::Path,
+    name: &str,
+    bytes: Vec<u8>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> gpui_kit::Entity<FileView> {
+    std::fs::write(dir.join(name), bytes).unwrap();
+    let saved = FileViewState {
+        path: name.into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(host, dir, saved, cx);
+    first_page_read(&view, cx);
+    view
+}
+
+/// Type `typed` in the find bar's field and let the pause pass.
+fn find_typed(view: &gpui_kit::Entity<FileView>, typed: &str, cx: &mut gpui_kit::VisualTestContext) {
+    view.update(cx, |view, cx| view.find_typed(typed.into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn find_counts_tints_and_steps_round_the_matches_records_one_jump_and_closing_clears_the_tints(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_for_find(&host, dir.path(), "find.pdf", find_pdf(), cx);
+    let mark = |page, glyph| super::super::reader::Mark { page, glyph };
+    let selection = Some((mark(0, 0), mark(0, 4)));
+    let start = view.update_in(cx, |view, window, cx| {
+        pdf_of(view).canvas.as_mut().unwrap().selection = selection;
+        view.open_find(window, cx);
+        let pdf = pdf_of(view);
+        assert!(pdf.find.open && pdf.find.field.is_some());
+        pdf.spot(640.)
+    });
+    cx.run_until_parked();
+    // Typed in pieces: nothing is searched until typing pauses, and one letter searches nothing.
+    view.update(cx, |view, cx| view.find_typed("l".into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).find.label()), "");
+    view.update(cx, |view, cx| view.find_typed("Loss".into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE / 2);
+    view.update(cx, |view, cx| view.find_typed("Loss  FUNCTION".into(), cx));
+    cx.executor().advance_clock(super::pdf_find::PAUSE / 2);
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |view, _| pdf_of(view).find.find.matches().is_none()),
+        "still typing"
+    );
+    cx.executor().advance_clock(super::pdf_find::PAUSE);
+    cx.run_until_parked();
+    let colours = crate::ui::find_bar::mark_colors();
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(
+            pdf.find.label(),
+            "1 of 3",
+            "across the line break and past the hyphenated word"
+        );
+        let pages: Vec<usize> = pdf
+            .find
+            .find
+            .matches()
+            .unwrap()
+            .hits()
+            .iter()
+            .map(|hit| hit.page)
+            .collect();
+        assert_eq!(pages, [1, 2, 2]);
+        // The first match came into view, as a jump Back returns from; the selection stays.
+        assert_eq!(pdf.back_label().as_deref(), Some("Back to page 1"));
+        let canvas = pdf.canvas.as_ref().unwrap();
+        assert_eq!(canvas.selection, selection);
+        let tints = pdf.find.tints_on(1, &canvas.texts[&1].glyphs);
+        assert_eq!(tints.len(), 1);
+        assert_eq!(tints[0].1, colours.1, "the match shown, in the stronger colour");
+    });
+    // Next and previous go round at the ends; only the first jump was recorded.
+    view.update(cx, |view, cx| {
+        view.step_find(1, cx);
+        view.step_find(1, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert_eq!(pdf_of(view).find.label(), "3 of 3");
+        view.step_find(1, cx);
+        assert_eq!(pdf_of(view).find.label(), "1 of 3");
+        view.step_find(-1, cx);
+        assert_eq!(pdf_of(view).find.label(), "3 of 3");
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        let canvas = pdf.canvas.as_ref().unwrap();
+        let tints = pdf.find.tints_on(2, &canvas.texts[&2].glyphs);
+        // "loss" and "function" on two lines, then the last match on one, the stronger.
+        assert_eq!(
+            tints.iter().map(|(_, colour)| *colour).collect::<Vec<_>>(),
+            [colours.0, colours.0, colours.1]
+        );
+        assert_eq!(canvas.selection, selection);
+    });
+    view.update(cx, |view, cx| {
+        assert!(view.travel(true, cx), "back to where reading was");
+        assert_eq!(pdf_of(view).spot(640.), start);
+        assert!(!view.travel(true, cx), "one jump for the whole find");
+    });
+    // The list's rows go there; Escape closes the bar and clears the tints, and the text stays for the next ⌘F.
+    view.update_in(cx, |view, window, cx| {
+        view.toggle_find_list(cx);
+        assert!(view.find_key("down", false, window, cx));
+        assert_eq!(pdf_of(view).find.chosen, Some(2), "the last row is as far as it goes");
+        assert!(view.find_key("up", false, window, cx));
+        assert_eq!(pdf_of(view).find.chosen, Some(1), "from the match shown, the row above");
+        assert!(view.find_key("enter", false, window, cx));
+        assert_eq!(pdf_of(view).find.label(), "2 of 3");
+        assert!(view.find_key("escape", false, window, cx));
+        let pdf = pdf_of(view);
+        assert!(!pdf.find.open && !pdf.find.list);
+        assert!(pdf.find.find.matches().is_none());
+        let canvas = pdf.canvas.as_ref().unwrap();
+        assert!(pdf.find.tints_on(1, &canvas.texts[&1].glyphs).is_empty());
+        view.open_find(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).find.label()),
+        "1 of 3",
+        "searched again"
+    );
+    find_typed(&view, "zzzz", cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).find.label()), "No results");
+}
+
+#[gpui_kit::test]
+fn find_in_a_pdf_without_text_says_it_has_none(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_for_find(&host, dir.path(), "scan.pdf", super::super::pdf::tests::pdf(3), cx);
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    find_typed(&view, "loss", cx);
+    view.update(cx, |view, _| {
+        let find = &pdf_of(view).find;
+        assert!(find.find.no_text());
+        assert_eq!(find.label(), "", "the line under the field says it instead of a count");
+    });
+}
+
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
 fn one_page(view: &mut FileView) {
     if let State::Ready {

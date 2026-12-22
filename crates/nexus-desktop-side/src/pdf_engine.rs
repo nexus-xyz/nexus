@@ -2,7 +2,8 @@
 //! asks for, straight to GPUI's BGRA images (no PNG round trip). A page is asked for at a scale bucket (steps of
 //! 2^(1/4)), so a zoom that lands near a bucket shows sharp at once and the view scales the nearest drawn bucket in
 //! between. The view says which pages it still wants each frame; asks it no longer wants are skipped. Measured on a
-//! 541-page textbook (release build, Apple silicon): ~2.5 ms a page at 2x (p95 10.5 ms), 7.8 MB a page at 2x.
+//! 541-page textbook (release build, Apple silicon): ~2.5 ms a page at 2x (p95 10.5 ms), 7.8 MB a page at 2x. Once
+//! find opens it also indexes every page's text (`pdf_find.rs`), a page at a time and only while nothing else waits.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, mpsc};
@@ -17,6 +18,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 use super::pdf::{PageGlyph, PageLink};
+use super::pdf_find::PageIndex;
 
 /// A page drawn bigger than this many pixels draws at a smaller bucket, scaled up by the GPU (tiles come later):
 /// GPUI's textures stop at 16384 px, and one Letter page at 400% on a Retina screen would be ~124 MB.
@@ -62,11 +64,15 @@ pub enum Done {
     /// Asked for, but no longer wanted when its turn came: ask again if it is wanted later.
     Skipped(Key),
     Text(usize, Arc<PageText>),
+    /// A page's text to search (`pdf_find.rs`), made while the thread had nothing else to do.
+    Indexed(usize, Arc<PageIndex>),
 }
 
 enum Job {
     Render(Key),
     Text(usize),
+    /// Index every page, from this one round to the one before it, whenever no other job waits.
+    Index(usize),
 }
 
 /// The document as opened: each page's size in points (as drawn: crop box, rotation), known before any page draws;
@@ -83,6 +89,8 @@ pub struct Engine {
     wanted: Arc<Mutex<HashSet<Key>>>,
     asked: HashSet<Key>,
     texts: HashSet<usize>,
+    /// Whether the pages are being indexed for find, or have been.
+    indexing: bool,
     /// UI tests' deterministic scheduler refuses wakes from another thread: there the jobs run on the caller's.
     inline: Option<(Arc<Vec<u8>>, answers::UnboundedSender<Done>)>,
 }
@@ -131,6 +139,7 @@ impl Engine {
                 wanted,
                 asked: HashSet::new(),
                 texts: HashSet::new(),
+                indexing: false,
                 inline: None,
             },
             opened,
@@ -158,7 +167,14 @@ impl Engine {
                 let Ok(pdf) = Pdf::new(bytes.clone()) else {
                     return;
                 };
-                let _ = answer.unbounded_send(run(pdf.pages(), &RenderCache::new(), job, &self.wanted));
+                let pages = pdf.pages();
+                let jobs: Vec<Job> = match job {
+                    Job::Index(from) => round(from, pages.len()).map(Job::Index).collect(),
+                    job => vec![job],
+                };
+                for job in jobs {
+                    let _ = answer.unbounded_send(run(pages, &RenderCache::new(), job, &self.wanted));
+                }
             }
             None => {
                 let _ = self.jobs.send(job);
@@ -177,6 +193,21 @@ impl Engine {
             self.send(Job::Text(page));
         }
     }
+
+    /// Index every page for find, once, from page `from` (from 0) round to the one before it: each page between other
+    /// jobs, so pages to draw or read never wait on more than one page being indexed (a few milliseconds).
+    pub fn index(&mut self, from: usize) {
+        if !self.indexing {
+            self.indexing = true;
+            self.send(Job::Index(from));
+        }
+    }
+}
+
+/// The pages from `from` to the last, then from the first to the one before `from`.
+fn round(from: usize, pages: usize) -> impl Iterator<Item = usize> {
+    let from = from.min(pages);
+    (from..pages).chain(0..from)
 }
 
 fn work(
@@ -190,14 +221,41 @@ fn work(
     };
     let pages = pdf.pages();
     let cache = RenderCache::new();
-    while let Ok(job) = inbox.recv() {
+    // The pages still to index, each done only when no other job waits.
+    let mut indexing: std::collections::VecDeque<usize> = Default::default();
+    loop {
+        let job = match indexing.front().copied() {
+            None => match inbox.recv() {
+                Ok(job) => job,
+                Err(_) => return,
+            },
+            Some(page) => match inbox.try_recv() {
+                Ok(job) => job,
+                // Nothing else waits: index the next page.
+                Err(mpsc::TryRecvError::Empty) => {
+                    indexing.pop_front();
+                    if answer
+                        .unbounded_send(run(pages, &cache, Job::Index(page), &wanted))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            },
+        };
+        if let Job::Index(from) = job {
+            indexing = round(from, pages.len()).collect();
+            continue;
+        }
         if answer.unbounded_send(run(pages, &cache, job, &wanted)).is_err() {
             return;
         }
     }
 }
 
-/// Do one job: draw a page still wanted, or read a page's text.
+/// Do one job: draw a page still wanted, read a page's text, or index a page.
 fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mutex<HashSet<Key>>) -> Done {
     match job {
         Job::Render(key) => {
@@ -240,6 +298,19 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mut
                 })
                 .unwrap_or_default();
             Done::Text(page, Arc::new(text))
+        }
+        Job::Index(page) => {
+            let index = pages
+                .get(page)
+                .and_then(|sheet| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let start: Affine = sheet.initial_transform(true).to_kurbo();
+                        PageIndex::of(&super::pdf::text_of(sheet, start).1)
+                    }))
+                    .ok()
+                })
+                .unwrap_or_default();
+            Done::Indexed(page, Arc::new(index))
         }
     }
 }
@@ -286,6 +357,7 @@ mod tests {
                 Done::Page(at, image) => drawn = Some((at, image)),
                 Done::Text(page, read) => text = Some((page, read)),
                 Done::Skipped(at) => panic!("skipped {at:?}"),
+                Done::Indexed(..) => panic!("indexed without being asked"),
             }
         }
         let (at, image) = drawn.unwrap();
@@ -307,9 +379,95 @@ mod tests {
             match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
                 Done::Page(at, _) => seen.push((at, true)),
                 Done::Skipped(at) => seen.push((at, false)),
-                Done::Text(..) => {}
+                Done::Text(..) | Done::Indexed(..) => {}
             }
         }
         assert!(seen.contains(&(second, false)), "{seen:?}");
+    }
+
+    #[test]
+    fn indexing_goes_round_from_the_page_asked_once_and_a_page_to_draw_never_waits_for_the_rest() {
+        let stream = "BT /F1 12 Tf 72 720 Td (loss function) Tj ET";
+        let bytes = super::super::pdf::tests::pdf_built(200, stream, "", "");
+        let (mut engine, _, mut answered) = Engine::open(Arc::new(bytes)).expect("opens");
+        engine.index(150);
+        engine.index(0);
+        // Asked once the index has started: drawn between two pages of it, long before its end.
+        let key = Key { page: 7, bucket: 0 };
+        engine.want(&[key]);
+        let mut order = Vec::new();
+        let mut drawn_after = None;
+        while order.len() < 200 {
+            match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
+                Done::Indexed(page, index) => {
+                    assert!(index.has_text());
+                    order.push(page);
+                }
+                Done::Page(at, _) => drawn_after = Some((at, order.len())),
+                Done::Skipped(at) => panic!("skipped {at:?}"),
+                Done::Text(page, _) => panic!("the text of page {page} without being asked"),
+            }
+        }
+        let expected: Vec<usize> = (150..200).chain(0..150).collect();
+        assert_eq!(
+            order, expected,
+            "from page 151 round, each page once, the second ask ignored"
+        );
+        let (at, after) = drawn_after.expect("the page drew");
+        assert_eq!(at, key);
+        assert!(after < 100, "drawn after {after} indexed pages");
+    }
+
+    /// How long find takes on a real PDF: indexing every page on the render thread with a word's count streaming in,
+    /// and searching the whole index again as a new query does.
+    /// `PDF_BENCH=book.pdf cargo test --release -p nexus-desktop-side -- pdf_engine::tests::find_bench --ignored --nocapture`.
+    /// Without `PDF_BENCH` it does nothing.
+    #[test]
+    #[ignore]
+    fn find_bench() {
+        use super::super::pdf_find::Find;
+        use std::time::Instant;
+        let Ok(path) = std::env::var("PDF_BENCH") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).expect("the PDF reads");
+        let started = Instant::now();
+        let (mut engine, opened, mut answered) = Engine::open(Arc::new(bytes)).expect("opens");
+        let pages = opened.sizes.len();
+        let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.;
+        println!("{path}: {pages} pages, opened in {:.0} ms", ms(started));
+        let started = Instant::now();
+        let mut find = Find::new(pages);
+        find.start("loss", 0);
+        engine.index(0);
+        let (mut indexed, mut first, mut kept) = (0, None, 0);
+        while indexed < pages {
+            if let Done::Indexed(page, index) =
+                futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer")
+            {
+                indexed += 1;
+                kept += index.bytes();
+                if find.indexed(page, index) {
+                    first = Some(ms(started));
+                }
+            }
+        }
+        println!(
+            "\"loss\": first match shown after {:.0} ms, full count {} after {:.0} ms; index {:.1} MB",
+            first.unwrap_or(f64::NAN),
+            find.matches().unwrap().label(),
+            ms(started),
+            kept as f64 / 1e6
+        );
+        for query in ["loss function", "the"] {
+            let started = Instant::now();
+            let (generation, found) = find.start(query, 0).expect("a query").run();
+            find.searched(generation, found);
+            println!(
+                "\"{query}\" over the whole index: {} in {:.1} ms",
+                find.matches().unwrap().label(),
+                ms(started)
+            );
+        }
     }
 }

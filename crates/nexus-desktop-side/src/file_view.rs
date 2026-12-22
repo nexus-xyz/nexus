@@ -41,13 +41,15 @@ mod language;
 mod merge;
 mod pdf_canvas;
 mod pdf_contents;
+mod pdf_find;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
 // Copy the text selected on a PDF page (⌘C / Ctrl+C), or copy it with its citation (⇧⌘C / Ctrl+Shift+C), turn its
 // pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and forward over its jumps (⌘[ and ⌘]), while the page has focus.
-// Open and close its contents (⌥⌘3 / Ctrl+Shift+3) from the page or the contents.
+// Open and close its contents (⌥⌘3 / Ctrl+Shift+3) from the page or the contents. Find in it (⌘F), and go to the next
+// and previous match (⌘G, ⇧⌘G), from the page or the find bar.
 actions!(
     file_view,
     [
@@ -62,7 +64,10 @@ actions!(
         PdfActualSize,
         PdfBack,
         PdfForward,
-        TogglePdfContents
+        TogglePdfContents,
+        FindInPdf,
+        FindNextInPdf,
+        FindPreviousInPdf
     ]
 );
 
@@ -202,6 +207,8 @@ struct PdfPages {
     history: super::pdf_history::History,
     /// The outline, and the sidebar that shows it (`pdf_contents.rs`).
     contents: pdf_contents::Contents,
+    /// Find: the bar, the text index and the matches (`pdf_find.rs`).
+    find: pdf_find::PdfFind,
 }
 
 impl PdfPages {
@@ -229,6 +236,7 @@ impl PdfPages {
             goto: None,
             history: Default::default(),
             contents: Default::default(),
+            find: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             canvas: None,
@@ -2262,15 +2270,20 @@ fn selectable_page(
         .selection
         .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
         .unwrap_or_default();
-    let tints = boxes.iter().map(|[left, top, right, bottom]| {
-        div()
-            .absolute()
-            .left(px(*left))
-            .top(px(*top))
-            .w(px(right - left))
-            .h(px(bottom - top))
-            .bg(selection_tint())
-    });
+    // The find's matches on the page, under the selection.
+    let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs);
+    let tints = found
+        .into_iter()
+        .chain(boxes.into_iter().map(|line| (line, selection_tint())))
+        .map(|([left, top, right, bottom], colour)| {
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(right - left))
+                .h(px(bottom - top))
+                .bg(colour)
+        });
     // Only the pointer's shape: the page's own listeners select and follow.
     let links = pdf.links.iter().enumerate().map(|(n, link)| {
         let [left, top, right, bottom] = link.rect;
@@ -2290,7 +2303,7 @@ fn selectable_page(
         .key_context("PdfPage");
     let palette = cx.global::<crate::pages::Theme>().0;
     let menu = pdf_menu(pdf, palette, cx);
-    with_travel_keys(page, cx)
+    pdf_find::with_find_keys(with_travel_keys(page, cx), cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -2301,6 +2314,13 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
+        // Escape closes the find bar; with none open it goes on.
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" && this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+                this.close_find(window, cx);
+                cx.stop_propagation();
+            }
+        }))
         .relative()
         .w(px(width))
         .h(px(height))
@@ -2365,6 +2385,7 @@ impl Render for FileView {
             return message("This file view is no longer active.", palette).into_any_element();
         }
         self.draw_pdf(window, cx);
+        self.keep_find_indexing(cx);
         self.keep_contents_current();
         self.keep_pdf_reading(cx);
         let remote = self.remote();
@@ -2696,7 +2717,8 @@ impl Render for FileView {
                 let reader_tools = h_flex()
                     .gap(px(2.))
                     .children(pdf_canvas::zoom_tools(pdf, palette, cx))
-                    .child(pdf_canvas::mode_tools(pdf.mode, palette, cx));
+                    .child(pdf_canvas::mode_tools(pdf.mode, palette, cx))
+                    .child(pdf_find::find_button(pdf, palette, cx));
                 let contents_button = pdf_contents::contents_button(pdf, palette, cx);
                 let turn = |id: &'static str, label: &'static str, off: bool, step: isize| {
                     link_button(id, label, false, palette)
@@ -2754,7 +2776,9 @@ impl Render for FileView {
                         .children(shown),
                 );
                 let chip = back_chip(pdf, palette, cx);
-                let area = with_travel(area.child(pages).children(chip), cx).into_any_element();
+                let room = (pane - pdf.contents.pushes(pane), 600.);
+                let bar = pdf_find::find_bar(pdf, room, palette, cx);
+                let area = with_travel(area.child(pages).children(chip).children(bar), cx).into_any_element();
                 pdf_contents::beside_pages(pdf, measure, area, pane, palette, cx)
             }
         };

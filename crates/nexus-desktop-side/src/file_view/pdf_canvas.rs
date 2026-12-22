@@ -7,7 +7,8 @@
 //! dragged on into the next pages takes them in too, scrolling while the drag holds at the view's top or bottom edge,
 //! and copies once every page of it (and the pages around, for their running headers and footers) has its text, with
 //! its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
-//! was on (`pdf_history.rs`). Resting the pointer on a link previews where it goes (`pdf_preview.rs`).
+//! was on (`pdf_history.rs`). Resting the pointer on a link previews where it goes (`pdf_preview.rs`). Find tints its
+//! matches on the pages in view and brings the one it goes to into view (`pdf_find.rs`).
 
 use std::collections::HashMap;
 
@@ -46,7 +47,7 @@ struct Hover {
 }
 
 pub(super) struct Canvas {
-    engine: Engine,
+    pub(super) engine: Engine,
     sizes: Vec<(f32, f32)>,
     book: bool,
     pub(super) layout: Option<Layout>,
@@ -107,6 +108,57 @@ impl Canvas {
     pub(super) fn show(&mut self, spot: Spot) {
         self.jump = Some((spot, true));
         self.hover = None;
+    }
+
+    pub(super) fn page_count(&self) -> usize {
+        self.sizes.len()
+    }
+
+    /// Bring the box `[left, top, right, bottom]` (points) of page `page` (from 0) into view, a third of the way down
+    /// it and across in it, unless it shows already (find). `covered` is what lies over the view there (the find bar,
+    /// in the view's pixels): a box under it does not show, and lands below it instead. Before the layout exists, its
+    /// page's top. Answers whether the view moves.
+    pub(super) fn reveal(
+        &mut self,
+        page: usize,
+        [left, top, right, bottom]: [f32; 4],
+        covered: [f32; 4],
+        fallback_width: f32,
+    ) -> bool {
+        const MARGIN: f32 = 24.;
+        let Some(placed) = self.layout.as_ref() else {
+            self.jump = Some((Spot::top(page + 1), true));
+            return true;
+        };
+        let view = self.view_size(fallback_width);
+        let (left, top) = placed.place(page, left, top);
+        let (right, bottom) = placed.place(page, right, bottom);
+        let under = |x: f32, y: f32| {
+            left - x < covered[2] && right - x > covered[0] && top - y < covered[3] && bottom - y > covered[1]
+        };
+        let (x, y) = self.scrolled();
+        let down = top >= y + MARGIN && bottom <= y + view.1 - MARGIN;
+        let across = left >= x && right <= x + view.0;
+        if down && across && !under(x, y) {
+            return false;
+        }
+        let to_x = if across {
+            x
+        } else {
+            ((left + right - view.0) / 2.).clamp(0., (placed.width - view.0).max(0.))
+        };
+        let mut lands = view.1 / 3.;
+        if under(to_x, top - lands) {
+            lands = covered[3] + MARGIN;
+        }
+        let to_y = (top - lands).clamp(0., (placed.height - view.1).max(0.));
+        if (to_x - x).abs() < 0.5 && (to_y - y).abs() < 0.5 {
+            return false;
+        }
+        self.jump = None;
+        self.hover = None;
+        self.scroll_to((to_x, to_y));
+        true
     }
 
     /// The link whose preview shows, and its page (from 0).
@@ -251,7 +303,7 @@ impl Canvas {
     }
 
     /// The view's size, before it has been painted the pane's.
-    fn view_size(&self, fallback_width: f32) -> (f32, f32) {
+    pub(super) fn view_size(&self, fallback_width: f32) -> (f32, f32) {
         self.view.get().map_or((fallback_width, 800.), |bounds| {
             (f32::from(bounds.size.width), f32::from(bounds.size.height))
         })
@@ -290,7 +342,7 @@ impl Canvas {
 
 impl FileView {
     /// Open the canvas's render thread for the PDF, once.
-    fn open_canvas(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_canvas(&mut self, cx: &mut Context<Self>) {
         let permit = self.lifetime.capture();
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -411,6 +463,7 @@ impl FileView {
             return;
         };
         let mut copied = None;
+        let mut reveal = false;
         match done {
             Done::Page(key, image) => {
                 canvas.engine.settle(key);
@@ -431,10 +484,17 @@ impl FileView {
                         canvas.copying = None;
                     }
                 }
+                // A match waiting on it comes into view.
+                reveal = pdf.find.revealing.as_ref().is_some_and(|hit| hit.page == page);
             }
+            // The first match to show may be on the page just indexed.
+            Done::Indexed(page, index) => reveal = pdf.find.find.indexed(page, index),
         }
         if let Some(passage) = copied {
             pdf.write(passage, cx);
+        }
+        if reveal {
+            self.reveal_found(cx);
         }
         cx.notify();
     }
@@ -1002,6 +1062,24 @@ pub(super) fn element(
             origin[1] + bottom * scale,
         ]
     };
+    // Each page shown tints its find matches, under the selection.
+    let found: Vec<Div> = canvas
+        .shown
+        .iter()
+        .filter_map(|(page, ..)| Some((*page, &canvas.texts.get(page)?.glyphs)))
+        .flat_map(|(page, glyphs)| {
+            pdf.find.tints_on(page, glyphs).into_iter().map(move |(line, colour)| {
+                let [left, top, right, bottom] = on_page(page, line);
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(right - left))
+                    .h(px(bottom - top))
+                    .bg(colour)
+            })
+        })
+        .collect();
     // Each page shown tints its share of the selection.
     let tints: Vec<Div> = canvas
         .selection
@@ -1077,7 +1155,7 @@ pub(super) fn element(
             }
         })
         .key_context("PdfPage");
-    let page_document = with_travel_keys(page_document, cx)
+    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -1086,9 +1164,15 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape closes a link's preview; with none showing it goes on.
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" && this.close_preview(cx) {
+        // Escape closes a link's preview, else the find bar; with neither showing it goes on.
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if this.close_preview(cx) {
+                cx.stop_propagation();
+            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+                this.close_find(window, cx);
                 cx.stop_propagation();
             }
         }))
@@ -1097,6 +1181,7 @@ pub(super) fn element(
         .h(px(placed.height))
         .cursor(CursorStyle::IBeam)
         .children(pages)
+        .children(found)
         .children(tints)
         .children(links)
         // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
@@ -1145,6 +1230,7 @@ pub(super) fn element(
     let chip = back_chip(pdf, palette, cx);
     let menu = pdf_menu(pdf, palette, cx);
     let preview = link_preview(pdf, canvas, palette, cx);
+    let bar = pdf_find::find_bar(pdf, canvas.view_size(placed.width), palette, cx);
     let area = div()
         .relative()
         .flex_1()
@@ -1187,6 +1273,7 @@ pub(super) fn element(
                 .child(page_document),
         )
         .children(chip)
+        .children(bar)
         .children(menu)
         .children(preview);
     with_travel(area, cx).into_any_element()

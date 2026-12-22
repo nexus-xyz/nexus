@@ -67,24 +67,26 @@ pub fn link_at(links: &[PageLink], x: f32, y: f32) -> Option<&PageLink> {
 }
 
 /// Whether `next` starts a new line after `glyph`: it begins below the middle of `glyph`.
-fn new_line(glyph: &PageGlyph, next: &PageGlyph) -> bool {
+pub(crate) fn new_line(glyph: &PageGlyph, next: &PageGlyph) -> bool {
     next.rect[1] > glyph.rect[1] + height(glyph) * 0.5 || next.rect[3] < glyph.rect[1]
 }
 
-/// The text from glyph `a` to glyph `b` (either order), with a space where words or lines part, whitespace collapsed.
-/// Words part where the gap from one glyph's ink to the next glyph is over 0.15 em: a word space is about a third of
-/// an em (TeX's shrinks to 0.22), the bearings between two letters of a word under a tenth.
+/// Whether a space parts `glyph` from `next`: a new line, or a word gap. Words part where the gap from one glyph's ink
+/// to the next glyph is over 0.15 em: a word space is about a third of an em (TeX's shrinks to 0.22), the bearings
+/// between two letters of a word under a tenth.
+pub(crate) fn parted(glyph: &PageGlyph, next: &PageGlyph) -> bool {
+    new_line(glyph, next) || next.rect[0] - glyph.rect[2] > glyph.em.max(1.) * 0.15
+}
+
+/// The text from glyph `a` to glyph `b` (either order), with a space where words or lines part (`parted`), whitespace
+/// collapsed.
 pub fn text_between(glyphs: &[PageGlyph], a: usize, b: usize) -> String {
     let (start, end) = (a.min(b), a.max(b).min(glyphs.len().saturating_sub(1)));
     let mut out = String::new();
     for n in start..=end {
         let Some(glyph) = glyphs.get(n) else { break };
-        if n > start {
-            let before = &glyphs[n - 1];
-            let gap = glyph.rect[0] - before.rect[2];
-            if new_line(before, glyph) || gap > before.em.max(1.) * 0.15 {
-                out.push(' ');
-            }
+        if n > start && parted(&glyphs[n - 1], glyph) {
+            out.push(' ');
         }
         out.push_str(&glyph.text);
     }
