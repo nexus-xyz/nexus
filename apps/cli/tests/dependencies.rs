@@ -15,6 +15,13 @@ const ALLOWED: &[&str] = &[
     "nexus-credentials",
     // Parses local setup files and MCP proposals. MIT, with no Nexus dependencies.
     "nexus-importers",
+    // The engine that runs Code sessions, which `nexus sessions` runs itself with no desktop app, and what it builds on:
+    // client code, MIT.
+    "nexus-host",
+    "nexus-remote",
+    "nexus-desktop-core",
+    "nexus-desktop-updates",
+    "nexus-desktop-values",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
     "nexus-local-agents",

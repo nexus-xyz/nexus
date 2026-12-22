@@ -10,6 +10,7 @@ license = "MIT"
 # One test binary (`tests/it.rs`), not one per file.
 autotests = false
 build = "build.rs"
+default-run = "nexus"
 
 [lib]
 name = "nexus_cli"
@@ -18,6 +19,13 @@ path = "src/lib.rs"
 [[bin]]
 name = "nexus"
 path = "src/main.rs"
+
+[[bin]]
+# The workbench's stand-in `claude`, built here too so this crate's tests can launch it. Not shipped: release builds
+# take `--bin nexus`.
+name = "fake-claude"
+path = "../../crates/nexus-workbench/src/bin/fake-claude.rs"
+test = false
 
 [features]
 # Use `--no-default-features` to build without Grok, or add `--features grok` to include it.
@@ -77,6 +85,10 @@ opener = { version = "=0.8.5", default-features = false }
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
 nix.workspace = true
+# `nexus sessions` with no desktop app: the engine that runs the sessions, and how to start and reach it
+# (src/sessions_engine.rs).
+nexus-host = { path = "../../crates/nexus-host" }
+nexus-remote = { path = "../../crates/nexus-remote" }
 # `nexus codex` with phone control speaks to Codex's app-server: a WebSocket on a Unix socket (src/codex_remote.rs).
 tokio-tungstenite.workspace = true
 # `nexus claude` with phone control runs Claude Code's TUI in a terminal the CLI owns (src/claude_remote/pty.rs), with
