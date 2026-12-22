@@ -1,5 +1,5 @@
 //! Web pages' frames on the GPU (Linux). Chromium paints a frame into a GPU buffer (a dma-buf) in the web host
-//! process, and the app draws it with GPUI (`SharedTexture`, in `vendor/gpui-pre-wgpu`). No pixel goes through the CPU.
+//! process, and the app draws it with GPUI (`SharedTexture`, in `vendor/gpui_renderer_wgpu`). No pixel goes through the CPU.
 //! Two ways, over one socket:
 //!
 //! - The ring (`ring.rs`), first choice. The host copies Chromium's buffer into one of a few buffers it shares with
@@ -87,7 +87,7 @@ impl Header {
             words[10 + index * 3..13 + index * 3].copy_from_slice(&[(*stride).into(), *offset, *size]);
         }
         let mut bytes = [0u8; HEADER_WORDS * 8];
-        for (chunk, word) in bytes.chunks_exact_mut(8).zip(words) {
+        for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
             chunk.copy_from_slice(&word.to_le_bytes());
         }
         bytes
@@ -700,10 +700,11 @@ fn release_slots(socket: &OwnedFd, returned: &mpsc::Receiver<Returned>) {
                 .partition(|returned| Arc::ptr_eq(&returned.device, &device));
             batch = rest;
             let textures: Vec<_> = same.iter().map(|returned| returned.texture.clone()).collect();
+            // `None` (nothing submitted) waits for all the device's work, which is done or lost.
             let submission = dmabuf::settle(&device, &queue, &textures);
             loop {
                 match device.poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission.clone()),
+                    submission_index: submission.clone(),
                     timeout: None,
                 }) {
                     Err(wgpu::PollError::Timeout) => continue,

@@ -326,6 +326,7 @@ fn a_sign_out_removes_the_caches_when_no_project_syncs_after_it() {
 #[test]
 fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
     use super::super::cleanup::REFUSED;
+    use super::super::sweep::test_events::{self, Event};
     let tmp = tempfile::tempdir().expect("temp dir");
     let root = tmp.path().to_path_buf();
     let account = "gw|person|org";
@@ -351,11 +352,13 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
         }
     };
     stick(true);
-    // The production sign-out: its removal fails, and it schedules the background retry (a second apart in tests).
+    let sweep = test_events::observe(&root);
     super::super::cleanup::sign_out(root.clone());
+    let timeout = Duration::from_secs(10);
+    assert_eq!(sweep.recv_timeout(timeout), Ok(Event::FirstAttemptFailed));
     assert!(leftover.exists(), "the removal failed");
 
-    // The same account signs in again before the first retry.
+    // The same account signs in again while the cache still cannot be removed.
     let target = Target {
         project_id: PROJECT.into(),
         cache: leftover.clone(),
@@ -368,10 +371,8 @@ fn the_retry_deletes_a_populated_cache_that_would_not_go_past_a_new_sign_in() {
     assert!(leftover.exists(), "still stuck");
     stick(false);
     // Nothing here opens the cache again: only the retry the sign-out scheduled can remove it now.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while leftover.exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // The sweep can delete the database before it clears the sign-out mark.
+    assert_eq!(sweep.recv_timeout(timeout), Ok(Event::Finished));
     assert!(!leftover.exists(), "the sign-out's retry deleted it, unread");
     assert!(matches!(target.open_existing(), Some(Ok(None))));
 }

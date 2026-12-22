@@ -29,6 +29,8 @@ pub const THEME: &str = "/v1/theme";
 pub const MODULES: &str = "/v1/modules";
 /// `GET`: this person's referrals.
 pub const REFERRALS: &str = "/v1/referrals";
+/// `GET`: this person's missions, and the discount they unlock when the person joined through a person's link.
+pub const MISSIONS: &str = "/v1/missions";
 /// `GET`: the person's cloud account. Its answers are never kept in the warm cache.
 pub const CLOUD_ACCOUNT: &str = "/v1/cloud/account";
 /// `GET`: the organization's members.
