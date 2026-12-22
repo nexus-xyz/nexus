@@ -398,6 +398,16 @@ pub(crate) mod tests {
     /// As `pdf_of`, with `catalog` added to the catalog and `first` to the first page's dictionary. Page `n` (from 1)
     /// is object `1 + 2n`.
     pub(crate) fn pdf_built(pages: usize, stream: &str, catalog: &str, first: &str) -> Vec<u8> {
+        pdf_assembled(&vec![stream; pages], catalog, first)
+    }
+
+    /// A PDF of Letter pages, page `n` (from 0) drawn by `streams[n]`, as `pdf_of`.
+    pub(crate) fn pdf_pages(streams: &[&str]) -> Vec<u8> {
+        pdf_assembled(streams, "", "")
+    }
+
+    fn pdf_assembled(streams: &[&str], catalog: &str, first: &str) -> Vec<u8> {
+        let pages = streams.len();
         let mut objects = vec![
             format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
             format!(
@@ -408,7 +418,7 @@ pub(crate) mod tests {
                     .join(" ")
             ),
         ];
-        for n in 0..pages {
+        for (n, stream) in streams.iter().enumerate() {
             objects.push(format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R \
                  /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> {} >>",

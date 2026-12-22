@@ -1,8 +1,16 @@
-//! The PDF reader's selection on a page: which glyph a point falls on, the text between two glyphs, and the boxes to
-//! tint; which link a point falls on; and which pages show together. Glyphs come from `pdf.rs` in the order the page
-//! draws them, with boxes in any one unit (the page's logical pixels, or its points).
+//! The PDF reader's selection: which glyph a point falls on, the text between two glyphs, and the boxes to tint, on a
+//! page and across pages; which link a point falls on; and which pages show together. Glyphs come from `pdf.rs` in
+//! the order the page draws them, with boxes in any one unit (the page's logical pixels, or its points).
 
 use super::pdf::{PageGlyph, PageLink};
+
+/// One end of a selection: a page (from 0) and a glyph on it. Ends order as the pages read, a book's left page before
+/// its right one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mark {
+    pub page: usize,
+    pub glyph: usize,
+}
 
 fn height(glyph: &PageGlyph) -> f32 {
     (glyph.rect[3] - glyph.rect[1]).max(1.)
@@ -102,6 +110,50 @@ pub fn line_boxes(glyphs: &[PageGlyph], a: usize, b: usize) -> Vec<[f32; 4]> {
     boxes
 }
 
+/// The glyphs of page `page`, which has `count`, that the selection from `a` to `b` (either order) covers, first and
+/// last: from the first end to the page's end, all of a page between, from the page's start to the last end. None on
+/// a page outside the selection or without text.
+pub fn span_on(a: Mark, b: Mark, page: usize, count: usize) -> Option<(usize, usize)> {
+    let (from, to) = (a.min(b), a.max(b));
+    if count == 0 || page < from.page || page > to.page {
+        return None;
+    }
+    let first = if page == from.page { from.glyph } else { 0 };
+    let last = if page == to.page { to.glyph } else { count - 1 };
+    Some((first.min(count - 1), last.min(count - 1)))
+}
+
+/// The text of the selection from `a` to `b` (either order) in reading order, each page's as `text_between` gives it;
+/// `glyphs` gives a page's. Pages join with a space, as lines do, except a word broken by a hyphen at the end of one
+/// page that goes on in lower case on the next, which joins whole ("gener-" and "alize", "generalize").
+pub fn text_across<'a>(a: Mark, b: Mark, glyphs: impl Fn(usize) -> &'a [PageGlyph]) -> String {
+    let (from, to) = (a.min(b), a.max(b));
+    let mut out = String::new();
+    for page in from.page..=to.page {
+        let on = glyphs(page);
+        let Some((first, last)) = span_on(from, to, page, on.len()) else {
+            continue;
+        };
+        let text = text_between(on, first, last);
+        if text.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            let mut back = out.chars().rev();
+            let hyphen = back.next().filter(|c| matches!(c, '-' | '\u{2010}' | '\u{ad}'));
+            let broken = back.next().is_some_and(char::is_alphabetic);
+            match hyphen {
+                Some(hyphen) if broken && text.starts_with(char::is_lowercase) => {
+                    out.truncate(out.len() - hyphen.len_utf8());
+                }
+                _ => out.push(' '),
+            }
+        }
+        out.push_str(&text);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +208,82 @@ mod tests {
         assert_eq!(boxes.len(), 2);
         assert_eq!(boxes[0], [80., 0., 120., 12.]);
         assert_eq!(boxes[1], [0., 20., 80., 32.]);
+    }
+
+    /// Pages of lines, each line `line`'s glyphs, 20 px apart.
+    fn pages(texts: &[&[&str]]) -> Vec<Vec<PageGlyph>> {
+        texts
+            .iter()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(n, text)| line(text, 0., n as f32 * 20.))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn mark(page: usize, glyph: usize) -> Mark {
+        Mark { page, glyph }
+    }
+
+    #[test]
+    fn a_selection_across_a_page_break_takes_the_tail_of_one_page_and_the_head_of_the_next() {
+        let book = pages(&[&["Shallow nets", "are wide"], &["and deep nets", "are narrow"]]);
+        let text = |a, b| text_across(a, b, |page| &book[page]);
+        // From the "a" of "are" on the first page to the "p" of "deep" on the second, dragged either way.
+        assert_eq!(text(mark(0, 11), mark(1, 6)), "are wide and deep");
+        assert_eq!(text(mark(1, 6), mark(0, 11)), "are wide and deep");
+        // Each page tints its own share: the first from "are" to its end, the second from its start to "deep".
+        assert_eq!(span_on(mark(0, 11), mark(1, 6), 0, book[0].len()), Some((11, 17)));
+        assert_eq!(span_on(mark(0, 11), mark(1, 6), 1, book[1].len()), Some((0, 6)));
+        assert_eq!(span_on(mark(0, 11), mark(1, 6), 2, 9), None);
+        assert_eq!(
+            line_boxes(&book[1], 0, 6),
+            [[0., 0., 80., 12.]],
+            "the second page's first line, to the end of \"deep\""
+        );
+    }
+
+    #[test]
+    fn a_selection_over_three_pages_takes_the_whole_middle_page() {
+        let book = pages(&[&["one two"], &["three four", "five"], &["six seven"]]);
+        let (from, to) = (mark(0, 3), mark(2, 2));
+        assert_eq!(text_across(from, to, |page| &book[page]), "two three four five six");
+        assert_eq!(span_on(from, to, 1, book[1].len()), Some((0, book[1].len() - 1)));
+    }
+
+    #[test]
+    fn a_word_hyphenated_across_a_page_break_copies_whole() {
+        let book = pages(&[&["models gener-"], &["alize well"]]);
+        assert_eq!(
+            text_across(mark(0, 0), mark(1, 4), |page| &book[page]),
+            "models generalize"
+        );
+        // A capital after the break starts a name: the hyphen stays and the pages part with a space.
+        let name = pages(&[&["pre-"], &["Bayesian"]]);
+        assert_eq!(text_across(mark(0, 0), mark(1, 7), |page| &name[page]), "pre- Bayesian");
+    }
+
+    #[test]
+    fn a_selection_across_a_spread_reads_the_left_page_then_the_right() {
+        // Pages 2 and 3 of a book (from 0: 1 and 2) face each other; dragged from the right page back to the left.
+        let book = pages(&[&["title"], &["left page ends"], &["right page starts"]]);
+        let text = text_across(mark(2, 4), mark(1, 4), |page| &book[page]);
+        assert_eq!(text, "page ends right");
+    }
+
+    #[test]
+    fn a_selection_on_one_page_reads_as_before() {
+        let glyphs = page();
+        let single = pages(&[&["Shallow nets", "are wide"]]);
+        let last = glyphs.len() - 1;
+        assert_eq!(
+            text_across(mark(0, 0), mark(0, last), |_| &single[0]),
+            text_between(&glyphs, 0, last)
+        );
+        assert_eq!(span_on(mark(0, 7), mark(0, 3), 0, glyphs.len()), Some((3, 7)));
     }
 
     #[test]

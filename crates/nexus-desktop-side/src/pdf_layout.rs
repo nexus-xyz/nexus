@@ -264,6 +264,23 @@ pub fn anchored(from: &Layout, to: &Layout, scroll: (f32, f32), anchor: (f32, f3
     )
 }
 
+/// How near the view's top or bottom a drag starts to scroll it, and the most it scrolls a tick.
+pub const EDGE: f32 = 24.;
+pub const EDGE_SPEED: f32 = 40.;
+
+/// How far a drag at `y` scrolls a view from `top` to `bottom` each tick: up within `EDGE` of its top or above it, down
+/// within `EDGE` of its bottom or below it, faster the further in or out, else not at all.
+pub fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
+    let into = if y < top + EDGE {
+        y - (top + EDGE)
+    } else if y > bottom - EDGE {
+        y - (bottom - EDGE)
+    } else {
+        return 0.;
+    };
+    into.signum() * (into.abs() / 2. + 2.).min(EDGE_SPEED)
+}
+
 /// The next zoom step up (`up`) or down from `scale`.
 pub fn step(scale: f32, up: bool) -> f32 {
     let next = if up {
@@ -296,6 +313,16 @@ mod tests {
     use super::*;
 
     const LETTER: (f32, f32) = (612., 792.);
+
+    #[test]
+    fn a_drag_held_at_the_views_edge_scrolls_toward_it_faster_the_further_out() {
+        // A view from 100 to 700 down the window.
+        assert_eq!(edge_scroll(400., 100., 700.), 0., "in the middle: still");
+        assert!(edge_scroll(690., 100., 700.) > 0., "near the bottom: down");
+        assert!(edge_scroll(110., 100., 700.) < 0., "near the top: up");
+        assert!(edge_scroll(800., 100., 700.) > edge_scroll(690., 100., 700.));
+        assert_eq!(edge_scroll(5000., 100., 700.), EDGE_SPEED, "never past the most");
+    }
 
     #[test]
     fn a_jump_to_the_right_page_of_a_spread_keeps_its_indicator_until_the_next_spread() {

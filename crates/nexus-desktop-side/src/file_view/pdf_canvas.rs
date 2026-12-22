@@ -3,18 +3,24 @@
 //! still), or by ⌘+ / ⌘− / ⌘0; Fit width until the person zooms. A PDF opens at the spot, zoom and layout it was last
 //! read at (`pdf_reading.rs`), once its pages are laid out. While a sharper drawing is on its way the view shows
 //! the nearest one it has, scaled. Drawings past a byte budget are let go, least recently shown first, and their GPU
-//! textures freed. Text is selected and links followed on the page under the pointer, in its own points. Back returns
-//! from a link or a page gone to, to the line the view was on (`pdf_history.rs`).
+//! textures freed. Text is selected and links followed on the page under the pointer, in its own points; a selection
+//! dragged on into the next pages takes them in too, scrolling while the drag holds at the view's top or bottom edge,
+//! and copies once every page of it has its text. Back returns from a link or a page gone to, to the line the view
+//! was on (`pdf_history.rs`).
 
 use std::collections::HashMap;
 
 use super::super::pdf::LinkTarget;
 use super::super::pdf_engine::{Done, Engine, Key, PageText, capped_bucket};
 use super::super::pdf_layout::{self as layout, Layout, Spot, Zoom};
+use super::super::reader::{self, Mark};
 use super::*;
 
 /// Drawn pages kept, in bytes: about fifty pages at 100% on a Retina screen.
 const BUDGET: usize = 400 * 1024 * 1024;
+
+/// How often a drag held at the view's edge scrolls it.
+const EDGE_TICK: std::time::Duration = std::time::Duration::from_millis((1000. / crate::motion::LOOP_FPS) as u64);
 
 pub(super) struct Canvas {
     engine: Engine,
@@ -24,9 +30,8 @@ pub(super) struct Canvas {
     /// The view width the layout was made for.
     laid_for: f32,
     scroll: ScrollHandle,
-    /// Where the view and the document were painted, to place the pointer.
-    view: Rc<Cell<Option<Bounds<Pixels>>>>,
-    document: Rc<Cell<Option<Point<Pixels>>>>,
+    /// Where the view was painted, to place the pointer.
+    pub(super) view: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// A spot to bring to the reading line at the next frame, and whether to bring its page across into view too.
     jump: Option<(Spot, bool)>,
     /// The spot last brought to the reading line, and the scroll that shows it: until the view moves it is where the
@@ -39,9 +44,16 @@ pub(super) struct Canvas {
     pub(super) shown: Vec<(usize, [f32; 4], Option<Arc<RenderImage>>)>,
     /// The page the view shows most of, from 0.
     current: usize,
-    /// The selection: a page, and the glyphs pressed on and under the pointer; whether the button is down.
-    selection: Option<(usize, usize, usize)>,
+    /// The selection, from the glyph pressed on to the glyph under the pointer, on the same page or a later or earlier
+    /// one; whether the button is down.
+    pub(super) selection: Option<(Mark, Mark)>,
     selecting: bool,
+    /// Where the pointer is while it drags a selection, and whether the drag is scrolling the view at its edge.
+    drag_at: Option<Point<Pixels>>,
+    scrolling: bool,
+    _scrolling: Option<Task<()>>,
+    /// The selection a copy waits on while its pages' text comes.
+    copying: Option<(Mark, Mark)>,
     pressed_link: Option<LinkTarget>,
     /// How many drawings have come back: a page in view is drawn once at a zoom, not again on every paint.
     pub(super) rendered: usize,
@@ -96,10 +108,37 @@ impl Canvas {
         self.held = Some((spot, self.scrolled()));
     }
 
-    pub(super) fn selected_text(&self) -> Option<String> {
-        let (page, a, b) = self.selection.filter(|_| !self.selecting)?;
-        let text = self.texts.get(&page)?;
-        (a != b).then(|| super::super::reader::text_between(&text.glyphs, a, b))
+    /// The selected passage in reading order, once the button is up and it spans two glyphs or more; or the pages of
+    /// it whose text has not come yet.
+    pub(super) fn selected_text(&self) -> Option<Result<String, Vec<usize>>> {
+        let (a, b) = self.selection.filter(|(a, b)| !self.selecting && a != b)?;
+        let missing: Vec<usize> = (a.page.min(b.page)..=a.page.max(b.page))
+            .filter(|page| !self.texts.contains_key(page))
+            .collect();
+        if !missing.is_empty() {
+            return Some(Err(missing));
+        }
+        Some(Ok(reader::text_across(a, b, |page| {
+            self.texts.get(&page).map_or(&[], |text| text.glyphs.as_slice())
+        })))
+    }
+
+    /// Copy the selected passage. While a page of it has no text yet, ask the render thread for it and copy when it
+    /// comes, so the copy is never short.
+    pub(super) fn copy(&mut self, cx: &mut App) {
+        match self.selected_text() {
+            Some(Ok(text)) => {
+                self.copying = None;
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            Some(Err(missing)) => {
+                self.copying = self.selection;
+                for page in missing {
+                    self.engine.text(page);
+                }
+            }
+            None => self.copying = None,
+        }
     }
 
     /// The zoom shown, in logical pixels per point.
@@ -124,11 +163,24 @@ impl Canvas {
         self.scroll.set_offset(point(px(-x), px(-y)));
     }
 
-    /// The pointer at `position` (window pixels) as a page and a point on it.
+    /// The pointer at `position` (window pixels) as a page and a point on it, at the scroll set now (a drag at the edge
+    /// scrolls before the next paint).
     fn locate(&self, position: Point<Pixels>) -> Option<(usize, f32, f32)> {
-        let origin = self.document.get()?;
+        let origin = self.view.get()?.origin;
         let layout = self.layout.as_ref()?;
-        Some(layout.locate(f32::from(position.x - origin.x), f32::from(position.y - origin.y)))
+        let (x, y) = self.scrolled();
+        Some(layout.locate(
+            f32::from(position.x - origin.x) + x,
+            f32::from(position.y - origin.y) + y,
+        ))
+    }
+
+    /// How far a drag at `position` scrolls the view each tick (`layout::edge_scroll`).
+    fn edge_speed(&self, position: Point<Pixels>) -> f32 {
+        self.view.get().map_or(0., |view| {
+            let top = f32::from(view.origin.y);
+            layout::edge_scroll(f32::from(position.y), top, top + f32::from(view.size.height))
+        })
     }
 }
 
@@ -194,7 +246,6 @@ impl FileView {
                             laid_for: 0.,
                             scroll: ScrollHandle::new(),
                             view: Rc::default(),
-                            document: Rc::default(),
                             jump: Some((spot, true)),
                             held: None,
                             drawings: HashMap::new(),
@@ -204,6 +255,10 @@ impl FileView {
                             current: page - 1,
                             selection: None,
                             selecting: false,
+                            drag_at: None,
+                            scrolling: false,
+                            _scrolling: None,
+                            copying: None,
                             pressed_link: None,
                             rendered: 0,
                             _answers: task,
@@ -257,6 +312,14 @@ impl FileView {
             Done::Skipped(key) => canvas.engine.settle(key),
             Done::Text(page, text) => {
                 canvas.texts.insert(page, text);
+                // A copy waiting on this page's text copies now, unless the selection changed meanwhile.
+                if canvas.copying.is_some() {
+                    if canvas.copying == canvas.selection && !canvas.selecting {
+                        canvas.copy(cx);
+                    } else {
+                        canvas.copying = None;
+                    }
+                }
             }
         }
         cx.notify();
@@ -431,9 +494,10 @@ impl FileView {
         }
     }
 
-    /// Start (`start`) or extend the selection to the glyph under `position`, on the page pressed on; `done` ends a
-    /// drag. A press and a release on the same glyph select nothing; on a link they follow it.
-    fn select_on_canvas(
+    /// Start (`start`) or extend the selection to the glyph under `position`, on the page pressed on or any other;
+    /// `done` ends a drag. A drag held near or past the view's top or bottom edge scrolls it (`autoscroll`). A press
+    /// and a release on the same glyph select nothing; on a link they follow it.
+    pub(super) fn select_on_canvas(
         &mut self,
         position: Point<Pixels>,
         start: bool,
@@ -460,28 +524,46 @@ impl FileView {
         let text = canvas.texts.get(&page).cloned();
         let link = text
             .as_ref()
-            .and_then(|text| super::super::reader::link_at(&text.links, x, y))
+            .and_then(|text| reader::link_at(&text.links, x, y))
             .map(|link| link.target.clone());
+        // A page whose text has not come yet extends nothing until it has (the view asks for it as it shows).
         let at = text
             .as_ref()
-            .and_then(|text| super::super::reader::glyph_at(&text.glyphs, x, y));
+            .and_then(|text| reader::glyph_at(&text.glyphs, x, y))
+            .map(|glyph| Mark { page, glyph });
         if start {
             if let Some(focus) = &focus {
                 window.focus(focus, cx);
             }
             canvas.pressed_link = link.clone();
-            canvas.selection = at.map(|at| (page, at, at));
+            canvas.selection = at.map(|at| (at, at));
             canvas.selecting = at.is_some();
-        } else if let Some((from_page, from, _)) = canvas.selection
+            canvas.copying = None;
+        } else if let Some((from, _)) = canvas.selection
             && canvas.selecting
-            && from_page == page
             && let Some(at) = at
         {
-            canvas.selection = Some((page, from, at));
+            canvas.selection = Some((from, at));
+        }
+        if canvas.selecting && !done {
+            canvas.drag_at = Some(position);
+            if !canvas.scrolling && canvas.edge_speed(position) != 0. {
+                canvas.scrolling = true;
+                canvas._scrolling = Some(cx.spawn_in(window, async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(EDGE_TICK).await;
+                        let going = this.update_in(cx, |this, window, cx| this.autoscroll(window, cx));
+                        if !matches!(going, Ok(true)) {
+                            return;
+                        }
+                    }
+                }));
+            }
         }
         if done {
             canvas.selecting = false;
-            let dragged = canvas.selection.is_some_and(|(_, a, b)| a != b);
+            canvas.drag_at = None;
+            let dragged = canvas.selection.is_some_and(|(a, b)| a != b);
             if !dragged {
                 canvas.selection = None;
             }
@@ -494,6 +576,52 @@ impl FileView {
             }
         }
         cx.notify();
+    }
+
+    /// The pointer moved while a press drags. With the button up the release went elsewhere: the drag ends where it got
+    /// to, and follows no link.
+    fn drag_on_canvas(&mut self, position: Point<Pixels>, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !held
+            && let State::Ready {
+                body: Body::Pdf(pdf), ..
+            } = &mut self.state
+            && let Some(canvas) = pdf.canvas.as_mut()
+        {
+            canvas.pressed_link = None;
+        }
+        self.select_on_canvas(position, false, !held, window, cx);
+    }
+
+    /// One tick of a drag held at the view's edge: scroll toward it and extend the selection to what is under the
+    /// pointer now. Answers whether to tick again: not once the drag ends, leaves the edge, or reaches the document's
+    /// end.
+    fn autoscroll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return false;
+        };
+        let Some(canvas) = pdf.canvas.as_mut() else {
+            return false;
+        };
+        let held = canvas.drag_at.filter(|_| canvas.selecting);
+        let height = canvas.view.get().map(|view| f32::from(view.size.height));
+        let scrolled = canvas.scrolled();
+        let to = match (held, height, canvas.layout.as_ref()) {
+            (Some(at), Some(height), Some(placed)) => Some((
+                at,
+                (scrolled.1 + canvas.edge_speed(at)).clamp(0., (placed.height - height).max(0.)),
+            )),
+            _ => None,
+        };
+        let Some((at, to)) = to.filter(|(_, to)| (to - scrolled.1).abs() >= 0.5) else {
+            canvas.scrolling = false;
+            return false;
+        };
+        canvas.scroll_to((scrolled.0, to));
+        self.select_on_canvas(at, false, false, window, cx);
+        true
     }
 }
 
@@ -599,14 +727,20 @@ pub(super) fn element(
             origin[1] + bottom * scale,
         ]
     };
+    // Each page shown tints its share of the selection.
     let tints: Vec<Div> = canvas
         .selection
-        .and_then(|(page, a, b)| {
-            let text = canvas.texts.get(&page)?;
-            Some(
-                super::super::reader::line_boxes(&text.glyphs, a, b)
-                    .into_iter()
-                    .map(|line| {
+        .map(|(a, b)| {
+            canvas
+                .shown
+                .iter()
+                .filter_map(|(page, ..)| {
+                    let glyphs = &canvas.texts.get(page)?.glyphs;
+                    let (first, last) = reader::span_on(a, b, *page, glyphs.len())?;
+                    Some((*page, reader::line_boxes(glyphs, first, last)))
+                })
+                .flat_map(|(page, lines)| {
+                    lines.into_iter().map(move |line| {
                         let [left, top, right, bottom] = on_page(page, line);
                         div()
                             .absolute()
@@ -616,8 +750,8 @@ pub(super) fn element(
                             .h(px(bottom - top))
                             .bg(selection_tint())
                     })
-                    .collect(),
-            )
+                })
+                .collect()
         })
         .unwrap_or_default();
     let links: Vec<Stateful<Div>> = canvas
@@ -638,7 +772,11 @@ pub(super) fn element(
             })
         })
         .collect();
-    let (view, document) = (canvas.view.clone(), canvas.document.clone());
+    let view = canvas.view.clone();
+    // While a press drags, the window's moves are the selection's wherever the pointer goes, past the view's edge
+    // included; capture runs them before any element's own listener. A move with the button up ends a drag whose
+    // release went elsewhere.
+    let dragging = (canvas.selecting || canvas.pressed_link.is_some()).then(|| cx.entity().downgrade());
     let text: SharedString = canvas
         .texts
         .get(&canvas.current)
@@ -671,12 +809,6 @@ pub(super) fn element(
         .children(pages)
         .children(tints)
         .children(links)
-        .child(
-            gpui_kit::canvas(move |painted, _, _| document.set(Some(painted.origin)), |_, _, _, _| {})
-                .absolute()
-                .inset_0()
-                .size_full(),
-        )
         // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
         .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
             let zooming = if cfg!(target_os = "macos") {
@@ -704,9 +836,6 @@ pub(super) fn element(
                 this.select_on_canvas(event.position, true, false, window, cx)
             }),
         )
-        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-            this.select_on_canvas(event.position, false, false, window, cx)
-        }))
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, event: &MouseUpEvent, window, cx| {
@@ -727,10 +856,24 @@ pub(super) fn element(
         .bg(palette.menu_hover)
         .child(measure)
         .child(
-            gpui_kit::canvas(move |painted, _, _| view.set(Some(painted)), |_, _, _, _| {})
-                .absolute()
-                .inset_0()
-                .size_full(),
+            gpui_kit::canvas(
+                move |painted, _, _| view.set(Some(painted)),
+                move |_, _, window, _| {
+                    let Some(this) = dragging else {
+                        return;
+                    };
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        let held = event.pressed_button == Some(MouseButton::Left);
+                        let _ = this.update(cx, |this, cx| this.drag_on_canvas(event.position, held, window, cx));
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
         )
         .child(
             div()
