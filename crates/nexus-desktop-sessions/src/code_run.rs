@@ -2441,6 +2441,30 @@ pub struct GpuiHost {
     sync: Arc<session_sync::Slot>,
 }
 
+/// The sign-in the background service runs agents on (`{ gateway, token, scope }`), with this computer's device key
+/// while session sync is on, and Settings' MCP servers and plan accounts. A connected app hands it over
+/// ([`GpuiHost::sign_in`]); with none, the service makes it itself (`service/own_account.rs`).
+pub(crate) fn service_sign_in(gateway: &str, token: &str, scope: &str) -> Value {
+    let mut sign_in = json!({ "gateway": gateway, "token": token, "scope": scope });
+    // The service syncs as this computer while this build's own sync would run (nexus-host's `local_sync`).
+    if let Some(key) = session_sync::service_device_key(
+        &crate::keychain::vault(),
+        gateway,
+        crate::managed::local_cache(crate::managed::policy()),
+    ) {
+        sign_in["deviceKey"] = json!(key.as_str());
+    }
+    // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
+    let settings = crate::desktop_settings::load();
+    sign_in["mcp"] = crate::mcp::for_service(
+        &crate::mcp::session_servers(&settings),
+        settings.opencode_allows_mcp_reads(),
+    );
+    // Settings' plan accounts: the service's new sessions start on them, as this build's own.
+    sign_in["accounts"] = json!(account_choices(&settings));
+    sign_in
+}
+
 impl GpuiHost {
     /// A moment worth a notification (`notify.rs`), and the pull request watch's nudge when a turn ends.
     fn notify(&self, emit: &Emit) {
@@ -2517,24 +2541,7 @@ impl GpuiHost {
             SessionScope::Local | SessionScope::Unscoped => return None,
             SessionScope::Other(scope) => scope.as_str(),
         };
-        let mut sign_in = json!({ "gateway": gateway, "token": token, "scope": scope });
-        // The service syncs as this computer while this build's own sync would run (nexus-host's `local_sync`).
-        if let Some(key) = session_sync::service_device_key(
-            &crate::keychain::vault(),
-            gateway,
-            crate::managed::local_cache(crate::managed::policy()),
-        ) {
-            sign_in["deviceKey"] = json!(key.as_str());
-        }
-        // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
-        let settings = crate::desktop_settings::load();
-        sign_in["mcp"] = crate::mcp::for_service(
-            &crate::mcp::session_servers(&settings),
-            settings.opencode_allows_mcp_reads(),
-        );
-        // Settings' plan accounts: the service's new sessions start on them, as this build's own.
-        sign_in["accounts"] = json!(account_choices(&settings));
-        Some(sign_in)
+        Some(service_sign_in(gateway, token, scope))
     }
 
     #[cfg(unix)]
