@@ -474,3 +474,44 @@ mod memory_grants;
 mod model_pick;
 #[path = "bots_trigger_store_tests.rs"]
 mod trigger_store;
+
+#[gpui_kit::test]
+fn a_bot_made_elsewhere_shows_at_the_next_read_and_reads_stop_on_leaving(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.enter("acme", cx);
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.run_until_parked();
+    let lists = |f: &Fixture| f.gateway.paths().iter().filter(|path| *path == "/v1/bots").count();
+    assert_eq!(lists(&f), 1);
+
+    // A bot made through the API meanwhile: the list is read again, and it shows with its runs.
+    cx.executor().advance_clock(LIST_EVERY);
+    cx.run_until_parked();
+    assert_eq!(lists(&f), 2, "the list is read again");
+    let mut more = listed();
+    more["bots"]
+        .as_array_mut()
+        .expect("bots")
+        .push(bot("bot_c", "custom", "Made by API"));
+    f.gateway.answer("/v1/bots", Ok(more));
+    cx.run_until_parked();
+    f.bots.read_with(cx, |bots, _| {
+        let names: Vec<_> = bots.sidebar().bots.iter().map(|bot| bot.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Made by API", "zeta"]);
+    });
+    assert!(f.gateway.paths().contains(&"/v1/bots/bot_c/runs".to_string()));
+
+    // A failed read keeps the list and tries again at the next one.
+    cx.executor().advance_clock(LIST_EVERY);
+    cx.run_until_parked();
+    f.gateway.answer("/v1/bots", offline());
+    cx.run_until_parked();
+    cx.executor().advance_clock(LIST_EVERY);
+    cx.run_until_parked();
+    assert_eq!(lists(&f), 4, "a failed read is tried again");
+
+    f.bots.update(cx, |bots, cx| bots.leave(cx));
+    cx.executor().advance_clock(LIST_EVERY * 3);
+    cx.run_until_parked();
+    assert_eq!(lists(&f), 4, "nothing reads once the window left the organization");
+}

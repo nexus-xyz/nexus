@@ -33,6 +33,9 @@
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
 //!   [`WriteState::Failed`].
 //!
+//! The list is read again every [`LIST_EVERY`] while the model is in an organization (slower while no Nexus window
+//! has the focus), so a bot made elsewhere, such as through the API or by an agent, shows without a restart.
+//!
 //! Each read is a [`Load`]: a refresh keeps what was read, and a failure shows only when nothing was. A view
 //! subscribes to [`BotsEvent`] for what it does beyond a redraw, and observes the entity to redraw. Answers for an
 //! organization left meanwhile are dropped. Sections that group bots in the sidebar are the view's own; they are not
@@ -40,14 +43,20 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::{Context, EventEmitter, Task};
 use nexus_client::bot_triggers::{self, BotTrigger, BotTriggerRequest};
 use nexus_client::bots::{self, Bot, BotMemoryItem, BotRun};
 use nexus_desktop_services::gateway_call::{DetailedRequest, Verb};
+use nexus_desktop_services::wakeups;
 use serde_json::Value;
 
 use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
+
+/// How often the list is read again while a Nexus window has the focus: the app's poll for a window nobody looks at
+/// ([`wakeups::UNFOCUSED`]), so the list never polls faster than that.
+pub const LIST_EVERY: Duration = wakeups::UNFOCUSED;
 
 #[path = "bots_chat.rs"]
 pub mod chat;
@@ -169,6 +178,8 @@ pub enum BotsEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Call {
     List,
+    /// The wait before the list is read again.
+    ListFollow,
     Runs(String),
     Memory(String),
     Create,
@@ -334,8 +345,26 @@ impl Bots {
                 this.load_runs(&id, cx);
             }
             cx.emit(BotsEvent::Listed);
+            this.follow_list(cx);
         });
         cx.notify();
+    }
+
+    /// Read the list again after [`LIST_EVERY`], paced while no Nexus window has the focus. One wait at a time; leaving
+    /// the organization drops it.
+    fn follow_list(&mut self, cx: &mut Context<Self>) {
+        let org = self.org.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let wait = wakeups::pace(LIST_EVERY, cx);
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.calls.remove(&Call::ListFollow);
+                if this.org == org {
+                    this.refresh(cx);
+                }
+            });
+        });
+        self.calls.insert(Call::ListFollow, task);
     }
 
     /// Read bot `id`'s newest runs (Gateway's default count).
