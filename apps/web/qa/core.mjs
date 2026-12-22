@@ -181,7 +181,7 @@ export class Core {
         if (end === "unknown") emit({ kind: "hologram", beam: 3 });
         if (end === "error" || end === "early") {
           emit({ kind: "text", id: answer, text: said, parent: null });
-          return emit(ended(turn, "failed", end === "error" ? "The model stopped answering" : null));
+          return emit(ended(turn, "error", end === "error" ? "The model stopped answering" : null));
         }
       }
       said += `${word} `;
