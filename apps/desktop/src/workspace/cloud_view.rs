@@ -104,6 +104,8 @@ pub(super) struct CloudUi {
     pub github_all: bool,
     /// All Connect buttons in this window share the active attempt and its cancellation handle.
     pub github_wait: Option<(CloudRevision, Task<()>)>,
+    /// How the last GitHub sign-in ended without a connection, until the next one starts (`project_menu_github.rs`).
+    pub github_ended: Option<SharedString>,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The cloud approval a held start waits for (`cloud_start_account.rs`).
@@ -199,6 +201,7 @@ impl CloudUi {
         self.account_revision = CloudRevision::next();
         self.repos_revision = CloudRevision::next();
         self.github_wait = None;
+        self.github_ended = None;
         self.account = None;
         self.missing = None;
         self.project = None;
@@ -247,6 +250,7 @@ impl CloudUi {
             scope: Default::default(),
             github_all: false,
             github_wait: None,
+            github_ended: None,
             account: None,
             approval: None,
             account_asked: false,
@@ -779,6 +783,15 @@ impl Workspace {
                                     palette,
                                 )
                                 .debug_selector(|| format!("cloud-setup-steps-{}", names.join("-"))),
+                            )
+                            .children(
+                                self.cloud_ui
+                                    .github_ended
+                                    .clone()
+                                    .filter(|_| missing.contains(&Check::Github) && self.cloud_ui.github_wait.is_none())
+                                    .map(|ended| {
+                                        note_line(ended, palette).debug_selector(|| "github-sign-in-ended".into())
+                                    }),
                             ),
                     ),
             )
@@ -1589,7 +1602,8 @@ impl Workspace {
             return AsleepNote::Unread;
         };
         match self.machine_source.history(&machine.id, &view.id) {
-            Some(HistoryRead::Reading) => AsleepNote::Opening,
+            // Read (`Kept`) but not drawn yet, too: it has messages.
+            Some(HistoryRead::Reading | HistoryRead::Kept) => AsleepNote::Opening,
             // Not asked yet: the first read asks, once the cloud machines run here.
             None if self.machine_source.cloud_machines().is_some() => AsleepNote::Opening,
             Some(HistoryRead::Failed(error)) => AsleepNote::Failed(error.into()),

@@ -839,7 +839,9 @@ fn rfc3339_ms(time: &str) -> Option<i64> {
     Some(seconds * 1000 + millis)
 }
 
+// The agy usage tests run on Unix only: their fixtures are unused on Windows.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
 

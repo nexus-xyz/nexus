@@ -10,7 +10,9 @@ publish = false
 license = "MIT"
 
 [dependencies]
-gpui-kit = "=1.0.0"
+# Without `web-threads` (on by default) on every target, as the browser app's own line: GPUI's browser platform then
+# builds without `wasm_thread`, which needs nightly Rust. Native builds turn the defaults back on below.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 
 # Code highlighting is native only: its grammars are C, which the browser build cannot compile. A cargo feature here
