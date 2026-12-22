@@ -51,6 +51,7 @@ pub mod minimap_span;
 pub mod model_panel_parts;
 pub mod motion;
 pub mod note_link;
+pub mod open_window;
 pub mod os_motion;
 pub mod palette;
 pub mod panel_motion;
@@ -58,6 +59,7 @@ pub mod panel_state;
 #[cfg(not(target_family = "wasm"))]
 pub mod permission_cards;
 pub mod platform;
+pub mod profile_mark;
 pub mod prose;
 pub mod queue_drag;
 pub mod queued_edit;

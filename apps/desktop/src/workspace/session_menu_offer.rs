@@ -47,6 +47,9 @@ pub(super) struct MenuOffer {
     pub engine_actions: bool,
     /// "Keep awake": it holds this computer awake, so it means nothing for a cloud session.
     pub keep_awake: bool,
+    /// "Keep this machine awake" and "Put the machine to sleep": a cloud session's own machine
+    /// (`cloud_awake_menu.rs`).
+    pub cloud_awake: bool,
     /// "Copy session ID": Gateway's id of a cloud session.
     pub copy_id: bool,
 }
@@ -61,6 +64,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: true,
             engine_actions: true,
             keep_awake: true,
+            cloud_awake: false,
             copy_id: false,
         },
         MenuPlace::Custom => MenuOffer {
@@ -70,6 +74,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: true,
             engine_actions: false,
             keep_awake: false,
+            cloud_awake: false,
             copy_id: false,
         },
         MenuPlace::Cloud { read: true, .. } => MenuOffer {
@@ -79,6 +84,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: true,
             engine_actions: true,
             keep_awake: false,
+            cloud_awake: true,
             copy_id: true,
         },
         MenuPlace::Cloud {
@@ -92,6 +98,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: false,
             engine_actions: false,
             keep_awake: false,
+            cloud_awake: true,
             copy_id: true,
         },
     }

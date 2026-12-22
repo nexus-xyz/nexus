@@ -3,6 +3,7 @@
 //! app's `workspace/permission_queue.rs` draws the card and keeps the queue.
 
 use nexus_workbench::event::{PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
+pub use nexus_workbench::open_prompts::session_suggestion;
 use serde_json::Value;
 
 use crate::code_blocks::Block;
@@ -32,28 +33,6 @@ pub fn place_line(place: &RunsOn) -> String {
         RunsOn::Cloud => "On a cloud machine".into(),
         RunsOn::Server(name) => format!("On {name}"),
     }
-}
-
-/// The rule "Allow for this session" keeps, as the phone's answer picks it (`session_sync/control/answer.rs`'s
-/// `session_rule`): Codex's and Nexus's `acceptForSession`, else a rule the agent already scoped to the session. A rule
-/// saved past the session never stands in for it, so with none the button does not show.
-pub fn session_suggestion(suggestions: &[PermissionSuggestion]) -> Option<usize> {
-    let raw = |ix: usize| &suggestions[ix].raw;
-    (0..suggestions.len())
-        .find(|&ix| raw(ix).as_str() == Some("acceptForSession"))
-        .or_else(|| {
-            (0..suggestions.len()).find(|&ix| {
-                let raw = raw(ix);
-                let field = |key: &str| raw.get(key).and_then(Value::as_str);
-                field("destination") == Some("session")
-                    && field("behavior") != Some("deny")
-                    && match field("type") {
-                        Some("setMode") => field("mode") == Some("acceptEdits"),
-                        Some("addRules" | "addDirectories") => true,
-                        _ => false,
-                    }
-            })
-        })
 }
 
 pub fn tool_request(block: &Block) -> Option<&str> {
@@ -279,28 +258,6 @@ fn tidy_path(content: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn allow_for_this_session_keeps_only_a_rule_scoped_to_the_session() {
-        let suggestion = |raw: Value| PermissionSuggestion {
-            kind: String::new(),
-            label: String::new(),
-            raw,
-        };
-        let project = suggestion(
-            json!({"type":"addRules","destination":"localSettings","behavior":"allow",
-            "rules":[{"toolName":"Bash","ruleContent":"npm test:*"}]}),
-        );
-        let edits = suggestion(json!({"type":"setMode","mode":"acceptEdits","destination":"session"}));
-        let deny = suggestion(json!({"type":"addRules","destination":"session","behavior":"deny"}));
-        // A rule saved past the session never stands in: no button.
-        assert_eq!(session_suggestion(std::slice::from_ref(&project)), None);
-        assert_eq!(session_suggestion(&[project.clone(), deny.clone(), edits]), Some(2));
-        assert_eq!(
-            session_suggestion(&[deny, project, suggestion(json!("acceptForSession"))]),
-            Some(2)
-        );
-    }
 
     #[test]
     fn compound_commands_keep_their_full_payload_and_directory() {

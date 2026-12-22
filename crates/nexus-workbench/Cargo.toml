@@ -48,6 +48,8 @@ memory-mcp = ["nexus-client/mcp"]
 local-acp-test-support = ["dep:tempfile", "tokio/test-util"]
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 nexus-task = { path = "../nexus-task" }
 nexus-importers = { path = "../nexus-importers" }
 nexus-credentials.workspace = true
@@ -68,6 +70,8 @@ nexus-providers = { path = "../nexus-providers" }
 # The plain session data this crate reports: events, summaries, the session tree and names (src/event.rs re-exports
 # them at their old paths). It builds for the browser too.
 nexus-session-types = { path = "../nexus-session-types" }
+# The core protocol's own types for turns and prompts (src/turn_results.rs, src/open_prompts.rs).
+nexus-protocol = { path = "../nexus-protocol" }
 # What an agent run left behind, found by the mark in its environment (src/run_mark.rs).
 nexus-process-tree = { path = "../nexus-process-tree" }
 # A worktree's build output, and a command's process tree (src/resource_actions.rs).
