@@ -246,7 +246,7 @@ pub enum WaitMode {
 /// `wait_sessions`' input.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wait {
-    /// The direct children to wait for; None: every one.
+    /// An implicit wait excludes comparisons that the person started.
     pub session_ids: Option<Vec<String>>,
     /// From 1 s to [`Wait::MAX_TIMEOUT`].
     pub timeout: Duration,
@@ -1129,6 +1129,9 @@ impl Workbench {
 
     /// The first result is owed even for a start without a sender.
     fn reply_owed(&self, record: &ThreadRecord, end: &End, rewound: i64) -> crate::Result<bool> {
+        if super::compare::is_person_compare(&record.summary) {
+            return Ok(false);
+        }
         let Some(parent) = &record.summary.parent_thread_id else {
             return Ok(false);
         };
@@ -1146,6 +1149,9 @@ impl Workbench {
 
     fn pending_of(&self, view: &View) -> crate::Result<Vec<PendingResult>> {
         let summary = &view.record.summary;
+        if super::compare::is_person_compare(summary) {
+            return Ok(Vec::new());
+        }
         let mut pending = Vec::new();
         // A turn's result goes once what its branch changed is measured, and the reports queued after it wait with it.
         if view.measuring && view.reply_end.is_some() {
@@ -1431,6 +1437,9 @@ impl Workbench {
     fn unread_children(&self, parent_id: &str) -> crate::Result<Vec<View>> {
         let mut unread = Vec::new();
         for child in self.reader().children(parent_id)? {
+            if super::compare::is_person_compare(&child.summary) {
+                continue;
+            }
             let view = self.view(child)?;
             if view.unread() {
                 unread.push(view);
@@ -1462,6 +1471,9 @@ impl Workbench {
         }
         let mut ready = Vec::new();
         for child in children {
+            if super::compare::is_person_compare(&child.summary) {
+                continue;
+            }
             ready.extend(self.pending_of(&self.view(child)?)?);
         }
         if ready.is_empty() {
@@ -2262,6 +2274,7 @@ impl Workbench {
             .reader()
             .children(parent_id)?
             .into_iter()
+            .filter(|child| wait.session_ids.is_some() || !super::compare::is_person_compare(&child.summary))
             .map(|child| child.summary.id)
             .collect();
         let covered = match wait.session_ids {

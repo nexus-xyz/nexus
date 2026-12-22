@@ -111,6 +111,7 @@ impl Workspace {
                         let _ = this.update(cx, |this, cx| {
                             this.code_agents = agents;
                             this.default_to_installed_agent();
+                            this.refresh_compare_picker_rows(cx);
                             cx.notify();
                         });
                     }
@@ -161,6 +162,7 @@ impl Workspace {
                         }
                         Err(error) => snapshot.error = Some(error),
                     }
+                    this.refresh_compare_picker_rows(cx);
                     cx.notify();
                 }
             });

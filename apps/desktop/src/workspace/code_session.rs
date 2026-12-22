@@ -22,6 +22,8 @@ pub(super) struct CodeSessionState {
     pub(super) forking: Option<fork_points::Forking>,
     /// The subsession the person is starting from their message: one at a time (`person_subsession.rs`).
     pub(super) person_subsession: Option<super::person_subsession::Starting>,
+    /// Merge preview cache and in-flight keep/undo/discard state for compare cards (`compare_picker`).
+    pub(super) compare: super::compare_picker::CompareState,
     /// Comments on diff lines waiting in each Code session's draft, from Changes (`nexus_workbench::diff_comment`):
     /// chips over the composer, sent ahead of the text.
     pub(super) diff_comments: HashMap<String, Vec<nexus_workbench::diff_comment::DiffComment>>,
@@ -62,6 +64,7 @@ impl CodeSessionState {
             fork_points: None,
             forking: None,
             person_subsession: None,
+            compare: Default::default(),
             diff_comments: HashMap::new(),
             code_page_seen: None,
             title_fit: Default::default(),

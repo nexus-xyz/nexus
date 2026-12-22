@@ -1186,7 +1186,7 @@ impl Workspace {
             Some(Block::Tool { .. }) if compare.is_some() => match compare.take() {
                 Some(super::compare_card::CompareSlot::Card(fan_out)) => column
                     .pt(top)
-                    .child(super::compare_card::render_compare_card(&fan_out, palette, cx)),
+                    .child(super::compare_card::render_compare_card(self, &fan_out, palette, cx)),
                 _ => return div().into_any_element(),
             },
             Some(Block::Setup(row)) => column
@@ -1352,6 +1352,11 @@ impl Workspace {
             }
             // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
             Some(Block::Watched(watch)) => column.pt(top).child(self.render_watched(ix, watch, palette, cx)),
+            // A person-started comparison fan-out (`compare_card.rs`).
+            Some(Block::Compare(started)) => column
+                .pt(top)
+                .child(super::compare_card::render_started_compare(self, started, palette, cx)),
+            Some(Block::CompareResolution { text, .. }) => column.pt(top).child(notice_row(ix, text.clone(), palette)),
             // The commands the agent left running, and a watched one that went silent: steps too, with their state now
             // (`leftover_row.rs`).
             Some(Block::Notice(text)) if let Some(left) = nexus_workbench::terminal::leftover_notice(text) => {
@@ -1523,6 +1528,22 @@ impl Workspace {
                     this.run_in_subsession(parent.clone(), text.clone(), window, cx)
                 }))
             });
+        let compare = self
+            .code_session()
+            .filter(|session| {
+                editing.is_none()
+                    && !session.settled
+                    && !session.review
+                    && super::compare_picker::compare_supported(session.machine.as_deref())
+                    && super::person_subsession::offered(session, actionable, text)
+            })
+            .map(|session| {
+                let button = action(("user-compare", seq as u64), Lucide::ArrowRightLeft, "Compare models");
+                let (parent, text) = (session.id.clone(), text.to_string());
+                live(button).on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_compare_picker(parent.clone(), text.clone(), false, cx);
+                }))
+            });
         // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
         // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
@@ -1550,12 +1571,17 @@ impl Workspace {
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
             .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
-        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some()) + usize::from(subsession.is_some());
+        let count = 1
+            + usize::from(rewind.is_some())
+            + usize::from(edit.is_some())
+            + usize::from(subsession.is_some())
+            + usize::from(compare.is_some());
         let actions = h_flex()
             .gap(px(2.))
             .children(rewind)
             .children(edit)
             .children(subsession)
+            .children(compare)
             .child(copy);
         // An edited message's ‹ 2 / 2 ›, always shown, at the footer's left; under an earlier version, its note.
         let pick = |key: i64, to: Option<i64>| -> super::message_versions::Pick {

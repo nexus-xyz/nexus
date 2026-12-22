@@ -60,6 +60,8 @@ pub enum ChangesEvent {
         message: String,
         repo: Option<String>,
     },
+    /// A commit requested from this Changes view succeeded.
+    Committed,
     /// Draft the commit message from the session's folder, or (`repo`) the repository picked inside it.
     WriteIt {
         repo: Option<String>,
@@ -199,6 +201,7 @@ pub struct Changes {
     identity: Option<IdentityForm>,
     _draft: Option<Task<()>>,
     _load: Option<Task<()>>,
+    _commit: Option<Task<()>>,
     /// The reload after the agent's last file edit, while it waits.
     _edited: Option<Task<()>>,
     /// The file to scroll to once the next read lands (`focus`).
@@ -270,6 +273,7 @@ impl Changes {
             identity: None,
             _draft: None,
             _load: None,
+            _commit: None,
             _edited: None,
             focus: None,
             follow: None,
@@ -995,7 +999,7 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+        self._commit = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await.unwrap_or_else(|_| Err("The commit was cut off.".into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.committing = false;
@@ -1006,6 +1010,7 @@ impl Changes {
                             None => "Committed.".into(),
                         });
                         this.message.update(cx, |input, cx| input.set_value("", window, cx));
+                        cx.emit(ChangesEvent::Committed);
                     }
                     Err(error) => {
                         this.needs_identity = error == git::NO_IDENTITY;
@@ -2025,5 +2030,73 @@ mod tests {
         assert_eq!(read.start, None);
         assert!(turn_labels(&[], &read).is_empty());
         assert_eq!(source_label(&Source::Turn(2), &[], Some(&[]), None), "A turn");
+    }
+}
+
+#[cfg(test)]
+mod commit_completion {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn refresh_preserves_pending_commit_success_and_failure(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Light,
+                gpui_kit::WindowAppearance::Light,
+            )));
+        });
+        let dir = std::env::temp_dir().join(format!("nexus-commit-refresh-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("fixture");
+        let (changes, cx) = cx.add_window_view(|window, cx| {
+            let place = Place::Here(Ok(SessionFolder {
+                path: dir.clone(),
+                base: None,
+            }));
+            Changes::new(Some("attempt".into()), place, true, window, cx)
+        });
+        cx.run_until_parked();
+        for success in [false, true] {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            cx.update(|window, cx| {
+                changes.update(cx, |changes, cx| {
+                    changes.committing = true;
+                    changes.committed(rx, window, cx);
+                })
+            });
+            cx.run_until_parked();
+            assert!(!tx.is_canceled());
+            changes.update(cx, |changes, cx| changes.refresh(cx));
+            cx.run_until_parked();
+            let result = GitState {
+                path: dir.to_string_lossy().into_owned(),
+                branch: Some("attempt".into()),
+                branches: vec![],
+                uncommitted: None,
+                repos: None,
+                upstream: None,
+                base: None,
+            };
+            let reply = if success {
+                Ok(result)
+            } else {
+                Err("hook refused".to_owned())
+            };
+            assert!(tx.send(reply).is_ok());
+            cx.run_until_parked();
+            changes.read_with(cx, |changes, _| {
+                assert!(!changes.committing);
+                assert_eq!(
+                    changes.commit_note.as_deref(),
+                    Some(if success {
+                        "Committed on attempt."
+                    } else {
+                        "hook refused"
+                    })
+                );
+            });
+        }
+        std::fs::remove_dir(&dir).expect("empty fixture directory");
     }
 }

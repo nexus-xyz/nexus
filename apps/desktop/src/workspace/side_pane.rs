@@ -1798,6 +1798,7 @@ impl Workspace {
         if let Some(files) = &self.side.files {
             files.update(cx, |files, cx| files.refresh(cx));
         }
+        self.force_refresh_compare_previews(cx);
     }
 
     fn on_changes_event(
@@ -1820,6 +1821,7 @@ impl Workspace {
                 let answer = runs.commit(thread, repo.clone(), message.clone());
                 changes.update(cx, |changes, cx| changes.committed(answer, window, cx));
             }
+            ChangesEvent::Committed => self.force_refresh_compare_previews(cx),
             ChangesEvent::WriteIt { repo } => {
                 let work = thread
                     .and_then(|thread| self.write_draft(&thread, repo.clone(), nexus_workbench::draft::Kind::Commit));

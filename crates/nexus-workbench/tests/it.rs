@@ -24,6 +24,7 @@ mod linked;
 mod linked_agents;
 mod linked_caller_trust;
 mod linked_changes;
+mod linked_compare;
 mod linked_cross_project;
 mod linked_cross_project_edges;
 mod linked_cross_project_hops;

@@ -39,6 +39,9 @@ impl Workbench {
                 "That session is not in the organization Nexus is signed in to.",
             );
         };
+        if super::compare::is_person_compare(&child.summary) {
+            return refuse(OrchCode::BadInput, "A comparison attempt cannot report to its parent.");
+        }
         let Some(parent) = child.summary.parent_thread_id else {
             return refuse(OrchCode::NoParent, "This session has no parent.");
         };

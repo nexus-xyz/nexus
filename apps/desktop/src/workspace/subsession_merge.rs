@@ -1,19 +1,32 @@
 //! A subsession's work back into its parent, from the desktop (board P4, and P1 steps 5-6): merge it into the branch
 //! where the parent works, review its branch's diff, discard it, keep one attempt of a fan-out, or stop the attempts
 //! still working. The core does the git and the archive (`nexus_workbench::linked::merge`, through
-//! `wb_subsession_merge`, `wb_subsession_keep` and `wb_subsession_discard`), on the session's own host. What the
+//! `wb_subsession_merge`, `wb_subsession_merge_preview`, `wb_subsession_keep_checked`, `wb_subsession_keep_undo`,
+//! `wb_subsession_discard`, `wb_subsession_compare`, and `wb_subsession_discard_group`), on the session's own host. What the
 //! person reads after is a note over the composer, and a discard's notice offers Undo, as any archive does
 //! (`archive.rs`). The words are plain functions below, with tests.
+
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::notice::{self, archived_text};
 use nexus_workbench::changes_source::ChangesSource;
-use nexus_workbench::linked::merge::{Kept, MergeOutcome};
+use nexus_workbench::event::{PermissionMode, ThreadSummary};
+use nexus_workbench::linked::compare::{CompareParent, CompareStartedResult, DiscardedGroup, PROJECT_FEATURE};
+use nexus_workbench::linked::merge::{
+    KeepUndo, KeptChecked, MergeOutcome, MergePreview, MergePreviewStatus, UndoneKeep, is_stale_head_error,
+};
 use serde_json::{Value, json};
 
-use super::Workspace;
+use super::compare_card::rules::{AttemptState, active_keeps_from_blocks, apply_runtime_state, matching_active_keep};
+use super::compare_picker::{
+    ComparePickerState, PreviewKey, PreviewLoad, checked_keep_supported, compare_supported, render_picker,
+};
 use super::notice_host::NoticeDo;
+use super::overlay::{Overlay, OverlaySlot};
+use super::{View, Workspace};
+use crate::palette::Palette;
 
 /// How many conflicting paths a note names before "and N more".
 const PATHS_NAMED: usize = 3;
@@ -100,28 +113,6 @@ impl Workspace {
         });
     }
 
-    /// Keep this one: merge attempt `child`, then discard its siblings; their notice offers Undo.
-    pub(super) fn keep_subsession(&mut self, child: String, cx: &mut Context<Self>) {
-        let title = self.subsession_title(&child);
-        self.subsession_call("wb_subsession_keep", child, cx, move |this, answer, cx| {
-            match answer.and_then(|value| serde_json::from_value::<Kept>(value).map_err(|e| e.to_string())) {
-                Ok(kept) => {
-                    this.composer.set_note(Some(merge_note(&title, &kept.merge).into()), cx);
-                    if !kept.discarded.is_empty() {
-                        let titles: Vec<String> = kept.discarded.iter().map(|id| this.subsession_title(id)).collect();
-                        this.show_notice(
-                            archived_text(&titles),
-                            Some(("Undo", NoticeDo::Restore(kept.discarded))),
-                            notice::UNDO,
-                            cx,
-                        );
-                    }
-                }
-                Err(error) => this.composer.pass_note(refused_note(&title, &error), cx),
-            }
-        });
-    }
-
     /// Discard: stop subsession `child` if it runs, then archive it, with Undo. Its branch stays for the cleanup rules.
     pub(super) fn discard_subsession(&mut self, child: String, cx: &mut Context<Self>) {
         let title = self.subsession_title(&child);
@@ -162,6 +153,605 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    fn compare_project(&self) -> Option<&str> {
+        let form = &self.code_form;
+        if !matches!(self.view, View::NewCode)
+            || form.review.on
+            || form.provider.is_some()
+            || form.mode == PermissionMode::Plan
+            || nexus_workbench::local_acp::require_builtin(form.agent).is_err()
+        {
+            return None;
+        }
+        let id = super::run_place::start_project_id(self)?;
+        let project = self
+            .projects
+            .iter()
+            .find(|project| project.id == id && !project.empty_workspace)?;
+        if project
+            .machine
+            .as_deref()
+            .is_some_and(|machine| !crate::machines::get().has_feature(machine, PROJECT_FEATURE))
+        {
+            return None;
+        }
+        Some(id)
+    }
+
+    pub(super) fn open_project_compare(&mut self, prompt: String, cx: &mut Context<Self>) {
+        let Some(id) = self.compare_project().map(str::to_owned) else {
+            return;
+        };
+        if !self.draft.is_empty() {
+            self.composer
+                .pass_note("Remove attachments to compare a text prompt.", cx);
+            return;
+        }
+        if self.start_blocked(cx) {
+            let note = self.blocked_send_note(cx);
+            self.composer.pass_note(note, cx);
+            return;
+        }
+        let new = self.new_session(id.clone(), String::new(), Default::default());
+        let (rows, ready) = self.compare_picker_rows(new.via, cx);
+        let mut state = ComparePickerState::new(id, prompt, true, rows, ready);
+        state.new_parent = Some(CompareParent {
+            project_id: new.project_id,
+            agent: new.agent,
+            model: new.model,
+            via: new.via,
+            permission_mode: self.code_form.mode,
+            effort: new.effort,
+        });
+        self.open_overlay(Overlay::ComparePicker(state));
+        if !ready {
+            self.refresh_picker_harness(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether the current project or session offers a comparison.
+    pub(super) fn compare_offered(&self) -> bool {
+        if matches!(self.view, View::NewCode) {
+            return self.compare_project().is_some_and(|id| self.runs(id).is_some());
+        }
+        let Some(session) = self.code_session() else {
+            return false;
+        };
+        self.runs(&session.id).is_some()
+            && session.orchestration
+            && session.mode != PermissionMode::Plan
+            && !session.at_depth_limit
+            && !session.side_chat
+            && !session.archived
+            && !session.settled
+            && !session.saved_provider
+            && !session.review
+            && compare_supported(session.machine.as_deref())
+    }
+
+    /// Opens the Compare models picker for `prompt` (either from the composer menu or a message hover action).
+    pub(super) fn open_compare_picker(
+        &mut self,
+        parent_id: String,
+        prompt: String,
+        from_composer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session_by_id(&parent_id) else {
+            return;
+        };
+        if !compare_supported(session.machine.as_deref()) {
+            return;
+        }
+        let parent_via = session.via;
+        let (rows, ready) = self.compare_picker_rows(parent_via, cx);
+        let state = ComparePickerState::new(parent_id, prompt, from_composer, rows, ready);
+        self.open_overlay(Overlay::ComparePicker(state));
+        if !ready {
+            self.refresh_picker_harness(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn retry_compare_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self
+            .overlay
+            .compare_picker_mut()
+            .filter(|state| !state.ready && !state.launching)
+        {
+            state.error = None;
+            self.refresh_picker_harness(cx);
+            cx.notify();
+        }
+    }
+
+    /// Discovery can deliver several snapshots while the picker is open.
+    pub(super) fn refresh_compare_picker_rows(&mut self, cx: &App) {
+        let Some(state) = self.overlay.compare_picker().filter(|s| !s.launching) else {
+            return;
+        };
+        let Some(parent_via) = state
+            .new_parent
+            .as_ref()
+            .map(|p| p.via)
+            .or_else(|| self.session_by_id(&state.parent_id).map(|s| s.via))
+        else {
+            return;
+        };
+        let (rows, ready) = self.compare_picker_rows(parent_via, cx);
+        let error = (!ready)
+            .then(|| self.picker_harness_error().map(str::to_owned))
+            .flatten();
+        if let Some(state) = self.overlay.compare_picker_mut() {
+            state.apply_catalog(rows, ready, error);
+        }
+    }
+
+    pub(super) fn close_compare_picker(&mut self, cx: &mut Context<Self>) {
+        if self.overlay.compare_picker().is_some_and(|state| state.launching) {
+            return;
+        }
+        if self.overlay.close_compare_picker().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn step_compare_picker(&mut self, ix: usize, delta: i32, cx: &mut Context<Self>) {
+        if let Some(state) = self.overlay.compare_picker_mut() {
+            if delta > 0 {
+                state.increment(ix);
+            } else {
+                state.decrement(ix);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_compare_picker_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(state) = self.overlay.compare_picker_mut() {
+            state.toggle(ix);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_compare_picker(&self, palette: Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+        let state = self.overlay.compare_picker()?;
+        Some(render_picker(state, palette, cx))
+    }
+
+    pub(super) fn submit_compare_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.overlay.compare_picker_mut() else {
+            return;
+        };
+        if !state.can_submit() {
+            return;
+        }
+        let parent_id = state.parent_id.clone();
+        let prompt = state.prompt.clone();
+        let from_composer = state.from_composer;
+        let request_id = state.request_id.clone();
+        let creating = state.new_parent.is_some();
+        let payload = state.payload();
+        if creating && self.compare_project() != Some(&parent_id) {
+            self.close_compare_picker(cx);
+            return;
+        }
+        let Some(runs) = self.runs(&parent_id) else {
+            let note = self.read_only_note();
+            if let Some(state) = self.overlay.compare_picker_mut() {
+                state.error = Some(note.to_string());
+            }
+            cx.notify();
+            return;
+        };
+        if let Some(state) = self.overlay.compare_picker_mut() {
+            state.launching = true;
+            state.error = None;
+        }
+        let scope = self.code_scope.clone();
+        let answer = runs.call("wb_subsession_compare", payload);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.unwrap_or_else(|_| {
+                Err("The command\u{2019}s answer was lost. Check the session before retrying.".into())
+            });
+            if let Err(error) = this.update_in(cx, |this, window, cx| {
+                if this.code_scope != scope {
+                    return;
+                }
+                let current = this
+                    .overlay
+                    .compare_picker()
+                    .is_some_and(|state| state.matches_launch(&parent_id, &request_id));
+                match answer.and_then(|v| serde_json::from_value::<CompareStartedResult>(v).map_err(|e| e.to_string()))
+                {
+                    Ok(result) => {
+                        if current {
+                            this.overlay.close_compare_picker();
+                        }
+                        if current
+                            && from_composer
+                            && (if creating {
+                                this.compare_project() == Some(&parent_id)
+                            } else {
+                                this.code_session().is_some_and(|session| session.id == parent_id)
+                            })
+                            && this.composer.text.read(cx).value().trim() == prompt.trim()
+                        {
+                            let submitted = this.draft_submission(cx);
+                            this.composer.edit(cx, |composer, _| composer.note = None);
+                            this.composer
+                                .text
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            this.composer.edit(cx, |composer, _| composer.empty = true);
+                            this.draft_submitted(submitted, window, cx);
+                            if creating
+                                && let Some(id) = result.attempts.first().and_then(|a| a.parent_thread_id.as_deref())
+                            {
+                                this.code_form.api_once = false;
+                                this.open_code(id, window, cx);
+                            }
+                        }
+                        this.code_state.compare.previews.invalidate_all();
+                        this.refresh_code(cx);
+                    }
+                    Err(error) => {
+                        if current && let Some(state) = this.overlay.compare_picker_mut() {
+                            state.launching = false;
+                            state.error = Some(error);
+                            this.refresh_compare_picker_rows(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }) {
+                log::warn!("wb_subsession_compare: {error}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Fetches `wb_subsession_merge_preview` for `Done` and `Kept` attempts visible in the open Code session whenever
+    /// parent or child revision changes. Never runs inside `render`, and drops stale async replies.
+    pub(super) fn refresh_compare_previews(&mut self, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let parent_id = view.id.clone();
+        let parent_last_seq = view.last_seq;
+        let Some(parent) = self.session_by_id(&parent_id) else {
+            return;
+        };
+        if !checked_keep_supported(parent.machine.as_deref()) {
+            return;
+        }
+        let parent_updated_at = parent.updated_at;
+        let parent_dormant = parent.archived || parent.settled;
+        let active_keeps = active_keeps_from_blocks(&view.blocks);
+        let active_keep_count = active_keeps.len();
+        let cards = super::compare_card::visible_fan_outs(self);
+        let by_id: HashMap<String, ThreadSummary> = super::compare_card::own_subsessions(self, &parent_id)
+            .into_iter()
+            .map(|summary| (summary.id.clone(), summary.clone()))
+            .collect();
+        let mut needed: HashSet<String> = HashSet::new();
+        for mut card in cards {
+            let keeping_child = self.code_state.compare.keeping.get(&card.group).cloned();
+            let active_keep = matching_active_keep(&card, &active_keeps);
+            apply_runtime_state(&mut card, keeping_child.as_deref(), active_keep);
+            for attempt in card.attempts {
+                let wants_preview = match attempt.state {
+                    AttemptState::Done | AttemptState::Keeping => attempt.branch.is_some() || attempt.summary.is_none(),
+                    AttemptState::Kept => true,
+                    AttemptState::Failed | AttemptState::Stopped => attempt.summary.is_none(),
+                    _ => false,
+                };
+                if wants_preview {
+                    needed.insert(attempt.id);
+                }
+            }
+        }
+        self.code_state.compare.previews.retain_only(&needed);
+        let generation = self.code_state.compare.previews.generation();
+        let scope = self.code_scope.clone();
+        for child_id in needed {
+            let Some(child) = by_id.get(&child_id) else {
+                continue;
+            };
+            let key = PreviewKey {
+                parent_updated_at,
+                parent_last_seq,
+                parent_dormant,
+                child_updated_at: child.updated_at,
+                child_status: child.status,
+                child_dormant: child.dormant(),
+                active_keep_count,
+                generation,
+            };
+            if !self.code_state.compare.previews.begin(&child_id, key.clone()) {
+                continue;
+            }
+            // A new preview requires a new confirmation, even if the number of files stayed the same.
+            self.code_state.compare.confirm_commit.retain(|_, id| id != &child_id);
+            let Some(runs) = self.runs(&child_id) else {
+                self.code_state
+                    .compare
+                    .previews
+                    .finish(&child_id, &key, Err("Session is read-only.".into()));
+                continue;
+            };
+            let answer = runs.call("wb_subsession_merge_preview", json!({ "threadId": child_id }));
+            let scope = scope.clone();
+            cx.spawn(async move |this, cx| {
+                let answer = answer
+                    .await
+                    .unwrap_or_else(|_| Err("Merge preview answer was lost.".into()))
+                    .and_then(|value| serde_json::from_value::<MergePreview>(value).map_err(|e| e.to_string()));
+                if let Err(error) = this.update(cx, |this, cx| {
+                    if this.code_scope != scope {
+                        return;
+                    }
+                    if this.code_state.compare.previews.finish(&child_id, &key, answer) {
+                        this.notify_compare_cards(cx);
+                    }
+                }) {
+                    log::warn!("wb_subsession_merge_preview: {error}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Invalidates cached merge previews and re-fetches them when the open Code view has visible compare cards.
+    pub(super) fn force_refresh_compare_previews(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.view, View::Code(_)) {
+            return;
+        }
+        if super::compare_card::visible_fan_outs(self).is_empty() {
+            return;
+        }
+        self.code_state.compare.previews.invalidate_all();
+        self.refresh_compare_previews(cx);
+        self.notify_compare_cards(cx);
+    }
+
+    fn notify_compare_cards(&mut self, cx: &mut Context<Self>) {
+        super::compare_card::remeasure_changed(self);
+        self.notify_code_view(cx);
+    }
+
+    pub(super) fn cancel_commit_confirm(&mut self, group: &str, cx: &mut Context<Self>) {
+        if self.code_state.compare.confirm_commit.remove(group).is_some() {
+            self.notify_compare_cards(cx);
+        }
+    }
+
+    /// Checked "Keep this one": opens the inline commit prompt for `ChildUncommitted`, otherwise calls
+    /// `wb_subsession_keep_checked` with the reviewed heads. Never falls back to legacy `wb_subsession_keep`.
+    pub(super) fn keep_compare_attempt(
+        &mut self,
+        group: String,
+        child: String,
+        commit_uncommitted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.code_state.compare.keeping.contains_key(&group) {
+            return;
+        }
+        let machine = self.session_by_id(&child).and_then(|s| s.machine.as_deref());
+        if !checked_keep_supported(machine) {
+            self.composer
+                .pass_note(super::compare_card::rules::UPDATE_HOST_TO_KEEP, cx);
+            return;
+        }
+        let preview = match self.code_state.compare.previews.get(&child) {
+            Some(PreviewLoad::Ready(preview)) => preview.clone(),
+            _ => {
+                self.refresh_compare_previews(cx);
+                return;
+            }
+        };
+        if matches!(preview.status, MergePreviewStatus::ChildUncommitted { .. }) && !commit_uncommitted {
+            self.code_state.compare.confirm_commit.insert(group, child);
+            self.notify_compare_cards(cx);
+            return;
+        }
+        let (Some(expected_parent_head), Some(expected_parent_branch), Some(expected_child_head)) =
+            (preview.parent_head, preview.parent_branch, preview.child_head)
+        else {
+            self.refresh_compare_previews(cx);
+            return;
+        };
+        let Some(runs) = self.runs(&child) else {
+            self.refuse_read_only(cx);
+            return;
+        };
+        let title = self.subsession_title(&child);
+        self.code_state.compare.confirm_commit.remove(&group);
+        self.code_state.compare.keeping.insert(group.clone(), child.clone());
+        let scope = self.code_scope.clone();
+        let mut payload = json!({
+            "threadId": child,
+            "expectedParentBranch": expected_parent_branch,
+            "expectedParentHead": expected_parent_head,
+            "expectedChildHead": expected_child_head,
+            "commitUncommitted": commit_uncommitted,
+        });
+        if let Some(snapshot) = preview.child_snapshot {
+            payload["expectedChildSnapshot"] = Value::String(snapshot);
+        }
+        let answer = runs.call("wb_subsession_keep_checked", payload);
+        cx.spawn(async move |this, cx| {
+            let answer = answer
+                .await
+                .unwrap_or_else(|_| Err("The command\u{2019}s answer was lost. Read the session before retrying.".into()));
+            if let Err(error) = this.update(cx, |this, cx| {
+                if this.code_scope != scope {
+                    return;
+                }
+                this.code_state.compare.keeping.remove(&group);
+                this.code_state.compare.previews.invalidate_all();
+                match answer.and_then(|value| serde_json::from_value::<KeptChecked>(value).map_err(|e| e.to_string())) {
+                    Ok(kept) => {
+                        let mut note = merge_note(&title, &kept.merge);
+                        if !kept.discard_errors.is_empty() {
+                            note.push_str(&format!(
+                                " ({} sibling {} could not be archived.)",
+                                kept.discard_errors.len(),
+                                if kept.discard_errors.len() == 1 { "row" } else { "rows" }
+                            ));
+                        }
+                        this.composer.set_note(Some(note.into()), cx);
+                        if let Some(undo) = kept.undo {
+                            this.show_notice(
+                                format!("Kept \u{201c}{title}\u{201d}."),
+                                Some(("Undo", NoticeDo::UndoCompareKeep { undo, title })),
+                                notice::UNDO,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) if is_stale_head_error(&error) => {
+                        this.composer.pass_note(
+                            "The branch or the files changed since preview. Previews refreshed \u{2014} review and try again.",
+                            cx,
+                        );
+                    }
+                    Err(error) => this.composer.pass_note(refused_note(&title, &error), cx),
+                }
+                this.refresh_code(cx);
+                cx.notify();
+            }) {
+                log::warn!("wb_subsession_keep_checked: {error}");
+            }
+        })
+        .detach();
+        self.notify_compare_cards(cx);
+    }
+
+    /// Calls `wb_subsession_keep_undo` to revert a kept merge commit and restore discarded siblings.
+    pub(super) fn undo_compare_keep(&mut self, undo: KeepUndo, title: String, cx: &mut Context<Self>) {
+        let key = undo.group.clone().unwrap_or_else(|| undo.child.clone());
+        if self.code_state.compare.undoing.contains(&key) {
+            return;
+        }
+        let Some(runs) = self.runs(&undo.child) else {
+            self.refuse_read_only(cx);
+            return;
+        };
+        self.code_state.compare.undoing.insert(key.clone());
+        let scope = self.code_scope.clone();
+        let mut payload = json!({ "threadId": undo.child, "beforeHead": undo.before_head });
+        if let Some(commit) = undo.merge_commit {
+            payload["mergeCommit"] = Value::String(commit);
+        }
+        let answer = runs.call("wb_subsession_keep_undo", payload);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await.unwrap_or_else(|_| {
+                Err("The command\u{2019}s answer was lost. Read the session before retrying.".into())
+            });
+            if let Err(error) = this.update(cx, |this, cx| {
+                if this.code_scope != scope {
+                    return;
+                }
+                this.code_state.compare.undoing.remove(&key);
+                this.code_state.compare.previews.invalidate_all();
+                match answer.and_then(|value| serde_json::from_value::<UndoneKeep>(value).map_err(|e| e.to_string())) {
+                    Ok(undone) => {
+                        let mut note = format!("Undid keep of \u{201c}{title}\u{201d} into {}.", undone.into);
+                        if !undone.restore_errors.is_empty() {
+                            note.push_str(&format!(
+                                " ({} sibling {} could not be restored.)",
+                                undone.restore_errors.len(),
+                                if undone.restore_errors.len() == 1 {
+                                    "row"
+                                } else {
+                                    "rows"
+                                }
+                            ));
+                        }
+                        this.composer.set_note(Some(note.into()), cx);
+                    }
+                    Err(error) => this
+                        .composer
+                        .pass_note(format!("Couldn\u{2019}t undo \u{201c}{title}\u{201d}: {error}"), cx),
+                }
+                this.refresh_code(cx);
+                cx.notify();
+            }) {
+                log::warn!("wb_subsession_keep_undo: {error}");
+            }
+        })
+        .detach();
+        self.notify_compare_cards(cx);
+    }
+
+    /// Calls `wb_subsession_discard_group` (serialized with keep/undo) and offers one Undo-archive toast.
+    pub(super) fn discard_compare_group(&mut self, parent_id: String, group_id: String, cx: &mut Context<Self>) {
+        if self.code_state.compare.discarding.contains(&group_id)
+            || self.code_state.compare.keeping.contains_key(&group_id)
+        {
+            return;
+        }
+        let Some(runs) = self.runs(&parent_id) else {
+            self.refuse_read_only(cx);
+            return;
+        };
+        self.code_state.compare.discarding.insert(group_id.clone());
+        let scope = self.code_scope.clone();
+        let payload = json!({ "threadId": parent_id, "groupId": group_id });
+        let answer = runs.call("wb_subsession_discard_group", payload);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await.unwrap_or_else(|_| {
+                Err("The command\u{2019}s answer was lost. Read the session before retrying.".into())
+            });
+            if let Err(error) = this.update(cx, |this, cx| {
+                if this.code_scope != scope {
+                    return;
+                }
+                this.code_state.compare.discarding.remove(&group_id);
+                this.code_state.compare.confirm_commit.remove(&group_id);
+                this.code_state.compare.previews.invalidate_all();
+                match answer
+                    .and_then(|value| serde_json::from_value::<DiscardedGroup>(value).map_err(|e| e.to_string()))
+                {
+                    Ok(done) => {
+                        if !done.discarded.is_empty() {
+                            let titles: Vec<String> =
+                                done.discarded.iter().map(|id| this.subsession_title(id)).collect();
+                            this.show_notice(
+                                archived_text(&titles),
+                                Some(("Undo", NoticeDo::Restore(done.discarded))),
+                                notice::UNDO,
+                                cx,
+                            );
+                        }
+                        if !done.discard_errors.is_empty() {
+                            this.composer.pass_note(
+                                format!(
+                                    "Couldn\u{2019}t discard {} attempt{}.",
+                                    done.discard_errors.len(),
+                                    if done.discard_errors.len() == 1 { "" } else { "s" }
+                                ),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => this
+                        .composer
+                        .pass_note(format!("Couldn\u{2019}t discard attempts: {error}"), cx),
+                }
+                this.refresh_code(cx);
+                cx.notify();
+            }) {
+                log::warn!("wb_subsession_discard_group: {error}");
+            }
+        })
+        .detach();
+        self.notify_compare_cards(cx);
     }
 }
 

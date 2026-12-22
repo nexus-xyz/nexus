@@ -15,6 +15,7 @@ fn host(gateway: &str, client: crate::backend::SessionClient) -> GpuiHost {
         source_generation: std::sync::atomic::AtomicU64::new(0),
         draft_admission: Default::default(),
         result_revisions: Default::default(),
+        retries: Default::default(),
         data: PathBuf::new(),
         prices: Arc::default(),
         agent_models: Arc::default(),

@@ -69,6 +69,14 @@ pub enum Block {
     Notice(String),
     /// A watched command ended (a `Notice` of kind `watch`): drawn as its step, not as the sentence the agent got.
     Watched(Box<nexus_workbench::event::WatchNotice>),
+    /// A person-started comparison fan-out (`NoticeKind::CompareStarted`): drawn as the compare card.
+    Compare(Box<nexus_workbench::event::CompareStarted>),
+    /// A comparison resolution notice (`CompareKept` / `CompareUndone`): drawn as a plain notice and replayed into
+    /// active winners across restarts.
+    CompareResolution {
+        text: String,
+        event: Box<CompareResolution>,
+    },
     /// The session runs on another plan account from this turn: the account's id (None: the agent's own login, or the
     /// account every cloud machine gets), and its email when the log says it. The window names it and draws it as a
     /// notice.
@@ -193,6 +201,13 @@ impl HandedOff {
             agent: SessionAgent::parse(answer.get("agent")?.as_str()?)?,
         })
     }
+}
+
+/// Structured payload carried by [`Block::CompareResolution`] so active winners survive restarts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompareResolution {
+    Kept(nexus_workbench::event::CompareKept),
+    Undone(nexus_workbench::event::CompareUndone),
 }
 
 /// One step of the agent's plan.

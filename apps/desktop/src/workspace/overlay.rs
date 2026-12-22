@@ -14,6 +14,7 @@ use super::Workspace;
 use super::chat_menu::ChatMenu;
 use super::chat_rows::RowMenu;
 use super::code_title::TopPanel;
+use super::compare_picker::ComparePickerState;
 use super::feedback_dialog::FeedbackOpen;
 use super::image_viewer::ImageViewer;
 use super::link_menu::LinkPopup;
@@ -87,6 +88,8 @@ pub(super) enum Overlay {
     ConversationList,
     /// A subsession block's ⋯ menu (Open, Discard), by the child's session id (`subsession_card/view.rs`).
     SubsessionMenu(String),
+    /// The "Compare models" picker modal (`compare_picker`).
+    ComparePicker(ComparePickerState),
 }
 
 impl Workspace {
@@ -259,5 +262,6 @@ slots! {
         Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
         NewBot(NewBotOpen): new_bot, new_bot_mut, close_new_bot;
         SubsessionMenu(String): subsession_menu, subsession_menu_mut, close_subsession_menu;
+        ComparePicker(ComparePickerState): compare_picker, compare_picker_mut, close_compare_picker;
     }
 }

@@ -1557,6 +1557,19 @@ impl Live {
     }
 }
 
+type AsyncGates = Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
+fn weak_async_gate(gates: &AsyncGates, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut gates = gates.lock().unwrap_or_else(|p| p.into_inner());
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let gate = gates
+        .get(id)
+        .and_then(std::sync::Weak::upgrade)
+        .unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())));
+    gates.insert(id.to_string(), Arc::downgrade(&gate));
+    gate
+}
+
 struct Inner {
     #[cfg(all(test, unix))]
     close_launch_stderr: std::sync::atomic::AtomicBool,
@@ -1621,7 +1634,9 @@ struct Inner {
     /// a new run's first turn waits for. It outlives the run that armed it.
     checkpoints: Mutex<HashMap<String, watch::Receiver<bool>>>,
     /// Retries of one creation share a lock; unrelated sessions still start concurrently.
-    creations: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    creations: AsyncGates,
+    /// Keep and undo operations on one parent share a lock across merge, archive and notice writes.
+    keeps: AsyncGates,
     settings_gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     /// Each tree's counters since the person last wrote to its root, by the root's id ([`linked`]). Held across a
     /// linked session's checks and its row's insert, so two starts at once count each other.
@@ -2515,6 +2530,7 @@ impl Workbench {
                 reverting: Mutex::new(RevertGate::default()),
                 checkpoints: Mutex::new(HashMap::new()),
                 creations: Mutex::new(HashMap::new()),
+                keeps: Mutex::new(HashMap::new()),
                 settings_gates: Mutex::new(HashMap::new()),
                 trees: Mutex::new(HashMap::new()),
                 subscriptions: Mutex::default(),
@@ -3840,14 +3856,17 @@ impl Workbench {
 
     /// The lock retries of one creation (the session `id`) share.
     fn creation_gate(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut gates = self.inner.creations.lock().unwrap_or_else(|p| p.into_inner());
-        gates.retain(|_, gate| gate.strong_count() > 0);
-        let gate = gates
-            .get(id)
-            .and_then(std::sync::Weak::upgrade)
-            .unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())));
-        gates.insert(id.to_string(), Arc::downgrade(&gate));
-        gate
+        weak_async_gate(&self.inner.creations, id)
+    }
+
+    /// The lock keep and undo operations on one parent session share.
+    pub(crate) fn keep_gate(&self, parent_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        weak_async_gate(&self.inner.keeps, parent_id)
+    }
+
+    /// Whether a revert, move, agent switch, or checked keep currently holds `thread_id`'s file gate.
+    pub(crate) fn is_reverting(&self, thread_id: &str) -> bool {
+        Gated::gate(self).reverting.contains(thread_id)
     }
 
     pub(crate) fn check_creation_guard(&self, guard: Option<&CreationGuard>) -> Result<()> {
@@ -3988,7 +4007,7 @@ impl Workbench {
 
     async fn create_thread_id(
         &self,
-        new: NewThread,
+        mut new: NewThread,
         id: Option<String>,
         context: String,
         guard: Option<CreationGuard>,
@@ -4044,79 +4063,13 @@ impl Workbench {
             Some(link) => self.record(&link.thread_id)?.summary.depth + 1,
             None => 0,
         };
-        let worktree = match new.worktree {
+        let worktree = match new.worktree.take() {
             Some(wanted) if new.provider.is_none() => Some(self.make_worktree(&project, &id, &new.text, wanted).await?),
             _ => None,
         };
         start_timing::mark("worktree");
         self.check_creation_admission(guard.as_ref()).await?;
-        let now = now_ms();
-        let record = ThreadRecord {
-            summary: ThreadSummary {
-                id,
-                project_id: project.id,
-                title: title_of(&mentions::plain(&new.text)),
-                name: new.name,
-                agent: new.agent,
-                model: new.model.filter(|m| !m.is_empty()),
-                permission_mode: new.permission_mode,
-                effort: new.effort,
-                fast: new.fast && driver::fast_allowed(new.agent, new.via),
-                via: new.via,
-                provider: new.provider,
-                account: None,
-                status: ThreadStatus::Idle,
-                cost_usd: 0.0,
-                nexus_sessions: vec![],
-                context_tokens: None,
-                context_window: None,
-                created_at: now,
-                updated_at: now,
-                listed_at: Some(now),
-                acted_at: Some(now),
-                archived: false,
-                pinned: false,
-                worktree,
-                pull_requests: Vec::new(),
-                created_pull_requests: Vec::new(),
-                pending: None,
-                capabilities: None,
-                started_mode: None,
-                parent_thread_id: new.parent.as_ref().map(|link| link.thread_id.clone()),
-                source_thread_id: None,
-                side_chat: false,
-                spawned_by: new.parent.as_ref().map(|link| link.spawned_by.clone()),
-                group_id: new.parent.and_then(|link| link.group_id),
-                depth,
-                cross_project: false,
-                orchestration: new.orchestration,
-                waits_on: vec![],
-                pending_results: 0,
-                start_choices: vec![],
-                action_requests: vec![],
-                halt: None,
-                crew_paused: false,
-                crew_tripped: false,
-                crew_spend_trip: None,
-                in_background: false,
-                background: vec![],
-                background_total: 0,
-                wake: None,
-                at_depth_limit: false,
-                opencode_mcp_reads: None,
-                handoff_from: None,
-                limited: None,
-                aside: Default::default(),
-            },
-            native_id: uuid::Uuid::new_v4().to_string(),
-            native_started: false,
-            scope,
-            fork_from: None,
-            seed: None,
-            automatic_title: true,
-            delivered_seq: 0,
-            halt: None,
-        };
+        let record = Self::initial_record(&new, id, scope, depth, worktree);
         self.check_creation_admission(guard.as_ref()).await?;
         if let Some((_, selection)) = guard.as_ref().and_then(|g| g.selection.as_ref()) {
             self.store()
@@ -4171,6 +4124,82 @@ impl Workbench {
             }
         }
         outcome
+    }
+
+    fn initial_record(
+        new: &NewThread,
+        id: String,
+        scope: String,
+        depth: u32,
+        worktree: Option<Worktree>,
+    ) -> ThreadRecord {
+        let now = now_ms();
+        ThreadRecord {
+            summary: ThreadSummary {
+                id,
+                project_id: new.project_id.clone(),
+                title: title_of(&mentions::plain(&new.text)),
+                name: new.name.clone(),
+                agent: new.agent,
+                model: new.model.clone().filter(|m| !m.is_empty()),
+                permission_mode: new.permission_mode,
+                effort: new.effort,
+                fast: new.fast && driver::fast_allowed(new.agent, new.via),
+                via: new.via,
+                provider: new.provider.clone(),
+                account: None,
+                status: ThreadStatus::Idle,
+                cost_usd: 0.0,
+                nexus_sessions: vec![],
+                context_tokens: None,
+                context_window: None,
+                created_at: now,
+                updated_at: now,
+                listed_at: Some(now),
+                acted_at: Some(now),
+                archived: false,
+                pinned: false,
+                worktree,
+                pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
+                pending: None,
+                capabilities: None,
+                started_mode: None,
+                parent_thread_id: new.parent.as_ref().map(|link| link.thread_id.clone()),
+                source_thread_id: None,
+                side_chat: false,
+                spawned_by: new.parent.as_ref().map(|link| link.spawned_by.clone()),
+                group_id: new.parent.as_ref().and_then(|link| link.group_id.clone()),
+                depth,
+                cross_project: false,
+                orchestration: new.orchestration,
+                waits_on: vec![],
+                pending_results: 0,
+                start_choices: vec![],
+                action_requests: vec![],
+                halt: None,
+                crew_paused: false,
+                crew_tripped: false,
+                crew_spend_trip: None,
+                in_background: false,
+                background: vec![],
+                background_total: 0,
+                wake: None,
+                at_depth_limit: false,
+                opencode_mcp_reads: None,
+                handoff_from: None,
+                limited: None,
+                aside: Default::default(),
+            },
+            native_id: uuid::Uuid::new_v4().to_string(),
+            native_started: false,
+            scope,
+            fork_from: None,
+            seed: None,
+            automatic_title: true,
+            delivered_seq: 0,
+            halt: None,
+        }
     }
 
     /// A new worktree for session `id`, at `<worktrees>/<repository>/<branch>` (a free name: `-2`, `-3`… when taken).
@@ -4966,6 +4995,9 @@ impl Workbench {
     /// Fails mid-turn.
     pub async fn commit(&self, thread_id: &str, repo: Option<&str>, message: &str, push: bool) -> Result<GitState> {
         let record = self.record(thread_id)?;
+        if record.summary.parent_thread_id.is_some() && record.summary.dormant() {
+            return Err("Restore this subsession before committing its changes.".into());
+        }
         let dir = self.git_folder(thread_id, repo)?;
         if self.is_live(thread_id) && record.summary.status != ThreadStatus::Idle {
             return Err("Wait for the agent to finish its turn.".into());
@@ -4980,6 +5012,8 @@ impl Workbench {
         }
         let marked = self.inner.host.marks_commits().await;
         nexus_task::spawn_blocking(move || {
+            let lock = git::worktree_lock(&dir);
+            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
             if !message.is_empty() && !git::commit_all(&dir, &message, marked)? && !push {
                 return Err("Nothing to commit.".to_string());
             }
@@ -5049,7 +5083,7 @@ impl Workbench {
         }
         let name = name.to_string();
         let state = nexus_task::spawn_blocking(move || {
-            git::switch(&dir, &name)?;
+            git::changing_worktrees(&dir, || git::switch(&dir, &name))?;
             Ok::<_, String>(read_git(&dir, false))
         })
         .await

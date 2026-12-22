@@ -33,6 +33,54 @@ fn a_kind_this_build_does_not_know_reads_as_words_only() {
 }
 
 #[test]
+fn compare_notices_serialize_camel_case_and_skip_empty_optional_fields() {
+    let kept = NoticeKind::CompareKept(CompareKept {
+        child: "t_a".into(),
+        branch: "nexus/a".into(),
+        into: "main".into(),
+        group: None,
+        before_head: "111".into(),
+        merge_commit: None,
+        discarded: Vec::new(),
+    })
+    .notice("Already merged.");
+    assert_eq!(
+        serde_json::to_value(&kept).expect("json"),
+        json!({
+            "kind": "notice",
+            "text": "Already merged.",
+            "noticeKind": {
+                "type": "compareKept",
+                "child": "t_a",
+                "branch": "nexus/a",
+                "into": "main",
+                "beforeHead": "111"
+            }
+        })
+    );
+    let undone = read(json!({
+        "kind": "notice",
+        "text": "Undone.",
+        "noticeKind": {
+            "type": "compareUndone",
+            "child": "t_a",
+            "group": "g1",
+            "beforeHead": "111",
+            "mergeCommit": "222"
+        }
+    }));
+    assert_eq!(
+        undone.notice_kind(),
+        Some(NoticeKind::CompareUndone(CompareUndone {
+            child: "t_a".into(),
+            group: Some("g1".into()),
+            before_head: "111".into(),
+            merge_commit: Some("222".into()),
+        }))
+    );
+}
+
+#[test]
 fn old_rows_read_as_the_kinds_their_words_had() {
     let resumed = |after| Some(NoticeKind::Resumed { after });
     let cases = [

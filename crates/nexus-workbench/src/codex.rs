@@ -36,6 +36,7 @@ use crate::provider_retry::Busy;
 mod approvals;
 mod child_turns;
 mod lead_replies;
+mod retry;
 mod steer_echoes;
 mod tool_items;
 
@@ -1325,9 +1326,13 @@ impl Driver {
                 }
                 None => vec![],
             },
-            // Codex retries a failed request by itself (the model at capacity, the stream cut): those errors say
-            // nothing, as Codex handles them. One it will not retry ends the turn; its kind decides whether Nexus runs
-            // the turn again.
+            // Codex owns this retry. Only a terminal failure can trigger a new Nexus turn.
+            "error"
+                if params.get("willRetry").and_then(Value::as_bool) == Some(true)
+                    && self.is_current_turn(params.get("turnId").and_then(Value::as_str)) =>
+            {
+                vec![Out::Event(retry::notice(&params["error"]))]
+            }
             "error"
                 if params.get("willRetry").and_then(Value::as_bool) == Some(false)
                     && matches!(&self.turn, Turn::Running { id }
@@ -2826,7 +2831,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_retries_say_nothing_and_an_overloaded_end_runs_the_turn_again() {
+    fn codex_reports_internal_retries_and_only_a_failed_end_restarts_the_turn() {
         let mut c = codex(false);
         running(&mut c);
         let error = |will: bool| {
@@ -2836,8 +2841,19 @@ mod tests {
         };
         c.say(user("work"));
         lines(&mut c, &[json!({"id":3,"result":{"turn":{"id":"turn_1"}}})]);
-        // Codex retries these by itself: no raw notice.
-        assert_eq!(lines(&mut c, &[error(true), error(true)]), []);
+        let mut stale = error(true);
+        stale["params"]["turnId"] = json!("previous");
+        let mut other = error(true);
+        other["params"]["threadId"] = json!("other");
+        assert!(lines(&mut c, &[stale, other]).is_empty());
+        let expected = Out::Event(
+            crate::event::NoticeKind::CodexRetry {
+                overloaded: true,
+                delay_ms: None,
+            }
+            .notice("Model overloaded · Retrying"),
+        );
+        assert_eq!(lines(&mut c, &[error(true)]), [expected]);
         // The last one ends the turn. The end carries no kind; the error before it says the servers were busy.
         let out = lines(
             &mut c,

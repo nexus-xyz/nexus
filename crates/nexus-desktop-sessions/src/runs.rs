@@ -245,7 +245,16 @@ impl Relay {
     }
 }
 
+pub use crate::retries::Retry;
+
 impl Runs {
+    pub fn retry(&self, thread: &str) -> Option<Retry> {
+        match self {
+            Self::Here(runner) => runner.retry(thread),
+            Self::There(relay) => relay.machines.retry(&relay.machine, thread),
+        }
+    }
+
     pub fn result_revision(&self, thread: &str, seq: i64) -> crate::services::browser_calls::Guard {
         match self {
             Self::Here(runner) => runner.result_revision(thread, seq),

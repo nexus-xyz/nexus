@@ -1309,6 +1309,15 @@ fn read_blocks(
                 // A watched command's end reads as its step, not as the sentence the agent got.
                 let block = match notice_kind {
                     Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch)),
+                    Some(NoticeKind::CompareStarted(started)) => Block::Compare(Box::new(started)),
+                    Some(NoticeKind::CompareKept(kept)) => Block::CompareResolution {
+                        text: text.clone(),
+                        event: Box::new(nexus_desktop_models::code_blocks::CompareResolution::Kept(kept)),
+                    },
+                    Some(NoticeKind::CompareUndone(undone)) => Block::CompareResolution {
+                        text: text.clone(),
+                        event: Box::new(nexus_desktop_models::code_blocks::CompareResolution::Undone(undone)),
+                    },
                     _ => Block::Notice(text.clone()),
                 };
                 let slot = blocks.place((seq, block), None);

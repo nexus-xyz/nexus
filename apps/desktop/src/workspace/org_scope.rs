@@ -257,6 +257,10 @@ impl Workspace {
         self.org_scope.board = None;
         self.cancel_live_chats(cx);
         self.chat_share = None;
+        self.code_state.compare = Default::default();
+        if matches!(self.overlay, Some(super::overlay::Overlay::ComparePicker(_))) {
+            self.overlay = None;
+        }
         self.forget_org_pays(cx);
         self.forget_owner_cloud(cx);
         // Auto's preview and its pending answer were the old sign-in's.

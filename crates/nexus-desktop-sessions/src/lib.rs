@@ -27,6 +27,7 @@ pub mod pull_page;
 pub mod queue_hold;
 pub mod repo_groups;
 mod result_revisions;
+mod retries;
 pub mod runs;
 pub mod send_once;
 pub mod service;

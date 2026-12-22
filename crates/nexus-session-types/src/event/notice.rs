@@ -37,6 +37,14 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// Codex will retry the current request without starting another turn.
+    CodexRetry { overloaded: bool, delay_ms: Option<i64> },
+    /// A person-started comparison fan-out (`linked::compare`).
+    CompareStarted(CompareStarted),
+    /// One attempt of a fan-out was kept and merged into its parent (`linked::merge_checked`).
+    CompareKept(CompareKept),
+    /// A kept fan-out merge was undone and its discarded siblings were restored (`linked::merge_checked`).
+    CompareUndone(CompareUndone),
 }
 
 /// Which stop cut a turn ([`NoticeKind::Cut`]).
@@ -86,6 +94,44 @@ pub enum WatchEnd {
     Stopped,
     /// Its exit status could not be read.
     NoCode,
+}
+
+/// A person-started comparison fan-out (`NoticeKind::CompareStarted`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareStarted {
+    pub group: String,
+    pub prompt: String,
+    pub base: String,
+    pub attempts: Vec<String>,
+}
+
+/// One kept fan-out attempt (`NoticeKind::CompareKept`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareKept {
+    pub child: String,
+    pub branch: String,
+    pub into: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub before_head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discarded: Vec<String>,
+}
+
+/// A reverted fan-out keep (`NoticeKind::CompareUndone`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareUndone {
+    pub child: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub before_head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit: Option<String>,
 }
 
 impl NoticeKind {

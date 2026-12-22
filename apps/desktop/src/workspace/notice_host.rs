@@ -40,6 +40,11 @@ pub enum NoticeDo {
     UndoDrop(Vec<super::session_drop_undo::DropUndo>),
     /// Undo: put a deleted section back, with its sessions, folded again if it was (`sidebar_sections.rs`).
     RestoreSection(crate::project_groups::RemovedSection, bool),
+    /// Undo: revert the merge commit created by `wb_subsession_keep_checked` and restore discarded siblings.
+    UndoCompareKeep {
+        undo: nexus_workbench::linked::merge::KeepUndo,
+        title: String,
+    },
     ForceDelete {
         session: String,
         title: String,
@@ -576,6 +581,7 @@ impl Workspace {
             }
             Some(NoticeDo::UndoDrop(undo)) => self.undo_drop(undo, cx),
             Some(NoticeDo::RestoreSection(removed, folded)) => self.restore_section(removed, folded, cx),
+            Some(NoticeDo::UndoCompareKeep { undo, title }) => self.undo_compare_keep(undo, title, cx),
             Some(NoticeDo::ForceDelete { session, title }) => {
                 let dismiss = cx.focus_handle();
                 window.focus(&dismiss, cx);

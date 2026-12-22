@@ -160,6 +160,7 @@ pub type Links = Arc<dyn Fn(&MachineSetting) -> Arc<dyn Link> + Send + Sync>;
 pub struct Machines {
     state: Mutex<State>,
     result_revisions: crate::result_revisions::Revisions,
+    retries: crate::retries::Retries,
     listeners: Mutex<Vec<UnboundedSender<Changed>>>,
     logins: Logins,
     links: Links,
@@ -413,6 +414,7 @@ impl Sink for MachineSink {
                 | Status::Unreachable { .. }
                 | Status::Closed => {
                     machines.result_revisions.disconnected(&self.machine);
+                    machines.retries.disconnected(&self.machine);
                     self.replies.disconnected();
                 }
             }
@@ -435,6 +437,7 @@ impl Machines {
         Arc::new_cyclic(|me| Machines {
             state: Mutex::new(State::default()),
             result_revisions: Default::default(),
+            retries: Default::default(),
             listeners: Mutex::new(Vec::new()),
             logins: Logins::default(),
             links,
@@ -1049,6 +1052,7 @@ impl Machines {
                     return false;
                 };
                 let invalidated = self.result_revisions.event(machine, &stored);
+                let retry_changed = self.retries.event(machine, &stored);
                 if let Some(message) =
                     crate::notify::message(&stored.event, agents.read(&stored.thread_id, &stored.event).as_deref())
                     && let Some(moment) = crate::notify::moment_of(&stored.event)
@@ -1064,14 +1068,13 @@ impl Machines {
                         followed.events.insert(stored.seq, (stored.at, stored.event));
                         true
                     }
-                    None => invalidated,
+                    None => invalidated || retry_changed,
                 }
             }
             "wb:delta" => {
-                if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone())
-                    && replies.delta(&delta)
-                {
-                    streamed = true;
+                if let Ok(delta) = serde_json::from_value::<Delta>(push.payload.clone()) {
+                    streamed = replies.delta(&delta);
+                    streamed |= self.retries.delta(machine, &delta);
                 }
                 false
             }
@@ -1087,6 +1090,10 @@ impl Machines {
         if known == Some(true) {
             self.changed(machine);
         }
+    }
+
+    pub(crate) fn retry(&self, machine: &str, thread: &str) -> Option<crate::retries::Retry> {
+        self.retries.get(machine, thread)
     }
 
     pub(crate) fn result_revision(

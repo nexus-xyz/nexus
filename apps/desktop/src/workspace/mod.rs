@@ -156,6 +156,7 @@ mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
 mod compare_card;
+mod compare_picker;
 mod composer;
 mod composer_indent;
 #[cfg(test)]
@@ -2405,7 +2406,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The window got the focus: what the unfocused polls skipped, read now.
+    /// Read what the unfocused polls skipped. Overview and transcript changes refresh merge previews.
     fn activated(&mut self, cx: &mut Context<Self>) {
         if let Some(runner) = &self.runner {
             runner.refresh_acp_sidebar_admission();
@@ -3593,6 +3594,7 @@ impl Render for Workspace {
             .children(self.render_library_dialog(cx))
             .children(self.render_artifact_picker(palette, cx))
             .children(self.render_session_share(palette, cx))
+            .children(self.render_compare_picker(palette, cx))
             .child(self.prompts.outside_prompt.clone())
             .children(
                 self.render_image_viewer(palette, window, cx)

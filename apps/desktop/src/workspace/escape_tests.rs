@@ -90,6 +90,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::ProjectMenu("project".into()),
         Overlay::SectionMenu("section".into()),
         Overlay::SubsessionMenu("child".into()),
+        Overlay::ComparePicker(crate::workspace::compare_picker::ComparePickerState::sample()),
         Overlay::SessionMenu(SessionMenu {
             id: "session".into(),
             page: MenuPage::Main,
@@ -141,7 +142,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 28;
+const KINDS: usize = 29;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -173,6 +174,7 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::SubsessionMenu(_) => 25,
         Overlay::NewBot(_) => 26,
         Overlay::BotMenu(_) => 27,
+        Overlay::ComparePicker(_) => 28,
     }
 }
 
