@@ -37,6 +37,8 @@ use super::call::{Call, Command, Timer, VoiceReply, VoiceState};
 use super::ears::{Heard, Hearing};
 use super::latency::Latency;
 use super::mark::VoiceMark;
+use super::notes::{Notes, Reply};
+use super::progress::Progress;
 use super::speaker::Speaker;
 use super::spoken::{VoiceSummary, summarize};
 use super::stream::{Answer, AnswerStream};
@@ -131,6 +133,10 @@ pub struct VoicePane {
     words: Option<usize>,
     /// The relayed turn whose answer streams, and its cut.
     relaying: Option<(u64, AnswerStream)>,
+    /// What a relayed call says besides the answers: the rest of a brief, the agent's step, progress notes.
+    notes: Notes,
+    /// The session's steps, read from its transcript ([`VoicePane::session_moved`]).
+    progress: Progress,
     _hearing: Option<Task<()>>,
     /// The asks in flight, by turn: one the person talked over still lands its answer in the thread.
     _asking: Vec<(u64, Task<()>)>,
@@ -197,6 +203,8 @@ impl VoicePane {
             latency: None,
             words: None,
             relaying: None,
+            notes: Notes::default(),
+            progress: Progress::default(),
             _hearing: None,
             _asking: Vec::new(),
             _speaking: None,
@@ -267,6 +275,9 @@ impl VoicePane {
             self.level.set(level);
         }
         let state = self.call.state();
+        if before.state == VoiceState::Speaking || state == VoiceState::Speaking {
+            self.notes.voiced(now);
+        }
         self.mark.update(cx, |mark, cx| mark.set_state(state, cx));
         if self.shown() != before {
             cx.notify();
@@ -307,6 +318,11 @@ impl VoicePane {
                 let conversation = match &self.target {
                     Target::Assistant { conversation } => conversation.as_deref(),
                     Target::Relay { place } => {
+                        // "Say more" or "status": the call answers it, and the agent never hears it.
+                        let now = self.now(cx);
+                        if let Reply::Say(lines) = self.notes.asked(&words, now) {
+                            return self.call.answer_here(turn, &lines, now);
+                        }
                         self.relaying = Some((turn, AnswerStream::brief(place)));
                         self.latency = Some((turn, Latency::asked(Instant::now())));
                         return cx.emit(VoiceEvent::Relay { turn, words });
@@ -458,6 +474,21 @@ impl VoicePane {
     }
 
     fn heard(&mut self, opening: u64, heard: Heard, cx: &mut Context<Self>) {
+        match &heard {
+            Heard::Words(words) => self.notes.heard(!words.trim().is_empty()),
+            Heard::Turn(said) => {
+                self.notes.heard(false);
+                if !self.call.muted() && self.status_now(said, cx) {
+                    return;
+                }
+                // "Read the rest" shares words with the closing line just said: it is the person's, not its echo.
+                if !self.call.muted() && self.notes.offers_more(said) {
+                    let said = said.clone();
+                    return self.act(cx, |call, now| call.type_words(&said, now));
+                }
+            }
+            Heard::Opened | Heard::Failed(_) | Heard::Level(_) | Heard::Lost => {}
+        }
         self.act(cx, |call, now| match heard {
             Heard::Opened => call.ears_opened(opening, now),
             Heard::Failed(problem) => call.ears_failed(opening, problem),
@@ -486,6 +517,7 @@ impl VoicePane {
         };
         let said = stream.read(answer);
         if said.end.is_some() {
+            self.notes.brief_ended(stream.take_rest());
             self.relaying = None;
         }
         self.note_latency(turn, said.text, !said.sentences.is_empty());
@@ -503,6 +535,41 @@ impl VoicePane {
                 call.relay_ended(turn, reply, now);
             }
         });
+    }
+
+    /// A Code session's transcript moved: its step is ready for "status", and a milestone may be said as a note.
+    pub fn session_moved(&mut self, blocks: &[nexus_desktop_models::code_blocks::Block], cx: &mut Context<Self>) {
+        let reading = self.progress.read(blocks);
+        self.notes.read(reading);
+        let now = self.now(cx);
+        let working = self.call.working_turn();
+        if let Some(note) = self.notes.due(working.is_some(), now)
+            && let Some(turn) = working
+        {
+            self.act(cx, |call, _| {
+                call.note(turn, &note);
+            });
+        }
+    }
+
+    /// Spoken progress notes on or off (Settings › App). Off when the pane opens.
+    pub fn speak_progress_notes(&mut self, on: bool) {
+        self.notes.set_auto(on);
+    }
+
+    /// Words that ask for the agent's step while it works on the call's turn: said now, and the agent is not
+    /// disturbed. Whether they were.
+    fn status_now(&mut self, words: &str, cx: &mut Context<Self>) -> bool {
+        let Some(turn) = self.call.working_turn() else {
+            return false;
+        };
+        let Some(line) = self.notes.during_work(words) else {
+            return false;
+        };
+        self.act(cx, |call, _| {
+            call.note(turn, &line);
+        });
+        true
     }
 
     fn keep(&mut self, conversation: String, cx: &mut Context<Self>) {
@@ -563,12 +630,18 @@ impl VoicePane {
             return;
         }
         field.update(cx, |state, cx| state.set_value("", window, cx));
+        if self.status_now(&words, cx) {
+            return;
+        }
         self.act(cx, |call, now| call.type_words(&words, now));
     }
 
     /// Type, as the tests type it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn type_words(&mut self, words: &str, cx: &mut Context<Self>) {
+        if self.status_now(words, cx) {
+            return;
+        }
         self.act(cx, |call, now| call.type_words(words, now));
     }
 
