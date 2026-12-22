@@ -43,6 +43,7 @@ impl ProjectPage {
         let reveal = dialog_reveal(self.dialog_opened, cx.background_executor().now());
         let away = cx.listener(|this, _, _, cx| this.close_dialog(cx));
         let content: Vec<AnyElement> = match dialog {
+            Dialog::Browse(browse) => self.browse_content(browse, palette, cx),
             Dialog::AddSecret { name, value } => {
                 let typed = name.read(cx).value().trim().to_string();
                 let bad_name = !typed.is_empty() && !secret_name_ok(&typed);
@@ -71,7 +72,7 @@ impl ProjectPage {
                     .into_any_element(),
                     dialog_body(body, palette),
                     footer(
-                        Some("Sealed when you save. Sessions get it; no one can read it back."),
+                        Some("Sealed when you save. Sessions get it; no one can read it back.".into()),
                         "Save",
                         ready,
                         false,
@@ -223,7 +224,7 @@ impl ProjectPage {
                     .into_any_element(),
                     dialog_body(body, palette),
                     footer(
-                        Some("Cloud machines clone it at this branch. Leave it empty for the default branch."),
+                        Some("Cloud machines clone it at this branch. Leave it empty for the default branch.".into()),
                         "Save",
                         ready && writes_on && !saving,
                         false,
@@ -283,7 +284,7 @@ fn failed_line(line: &str, palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn dialog_body(body: Div, palette: Palette) -> AnyElement {
+pub(super) fn dialog_body(body: Div, palette: Palette) -> AnyElement {
     div()
         .px(px(24.))
         .pb(px(20.))
@@ -293,8 +294,8 @@ fn dialog_body(body: Div, palette: Palette) -> AnyElement {
 }
 
 /// The footer: a quiet note on the left, Cancel and the action.
-fn footer(
-    note: Option<&'static str>,
+pub(super) fn footer(
+    note: Option<SharedString>,
     action: &'static str,
     ready: bool,
     danger: bool,

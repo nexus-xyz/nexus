@@ -122,12 +122,13 @@ pub(super) fn repos_in(
         .collect()
 }
 
-/// Gateway project `id`'s set-up dialog on this computer, while minimized and not yet ready. One on a server is that
-/// server's.
-fn setting_up(workspace: &Workspace, id: &str, cx: &App) -> Option<SettingUp> {
+/// Gateway project `id`'s set-up dialog at a place (this computer, or server `server`), while minimized and not yet
+/// ready.
+pub(super) fn setting_up(workspace: &Workspace, id: &str, server: Option<&str>, cx: &App) -> Option<SettingUp> {
     let here = workspace.groups.clone_here.as_ref()?;
     let dialog = here.dialog.read(cx);
-    if dialog.project_id != id || dialog.minimized.is_none() || here.ready || dialog.server.is_some() {
+    let at = dialog.server.as_ref().map(|on| on.id.as_str());
+    if dialog.project_id != id || dialog.minimized.is_none() || here.ready || at != server {
         return None;
     }
     let (now, done, total) = dialog.progress();
@@ -201,7 +202,7 @@ impl Here {
             here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
             if here.folder.is_none() {
                 here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
-                here.setting_up = setting_up(workspace, id, cx);
+                here.setting_up = setting_up(workspace, id, None, cx);
             }
             let blocked = cloud_blocked(mode.offline());
             here.runs = Some(RunsHere {
