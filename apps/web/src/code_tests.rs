@@ -1,10 +1,10 @@
 //! A Code session in the browser, on the protocol's fake server: what shows, what the agent asks, and what the app
 //! sends for each answer.
 
-use gpui_kit::{ClipboardItem, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui_kit::{ClipboardItem, EntityInputHandler, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::code::Side;
+use crate::code::{Side, Terminal};
 
 /// One cloud Code session, `cs_c`, whose first turn ended and whose second one runs.
 fn code_setup() -> Setup {
@@ -565,15 +565,19 @@ fn settle(server: &mut Server, cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn shell_text(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> (String, Option<String>) {
+fn shell(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Entity<Terminal> {
     app.read_with(cx, |app, cx| {
         match app.code.as_ref().expect("a Code session").read(cx).side() {
-            Some(Side::Terminal(terminal)) => {
-                let terminal = terminal.read(cx);
-                (terminal.text(), terminal.says().map(|note| note.to_string()))
-            }
+            Some(Side::Terminal(terminal)) => terminal.clone(),
             _ => panic!("Terminal does not show"),
         }
+    })
+}
+
+fn shell_text(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> (String, Option<String>) {
+    let terminal = shell(app, cx);
+    terminal.read_with(cx, |terminal, _| {
+        (terminal.text(), terminal.says().map(|note| note.to_string()))
     })
 }
 
@@ -598,9 +602,9 @@ fn a_shell_opens_at_the_panes_size_and_takes_the_keys_in_order(cx: &mut TestAppC
         "the pane's own size"
     );
     // The fake shell prints what it reads. Tab is the shell's, not the page's.
-    cx.simulate_keystrokes("l s space - a tab up ctrl-c");
+    cx.simulate_keystrokes("l s space - a tab shift-tab up ctrl-c");
     settle(&mut server, cx);
-    assert_eq!(written(&server), "ls -a\t\u{1b}[A\u{3}");
+    assert_eq!(written(&server), "ls -a\t\u{1b}[Z\u{1b}[A\u{3}");
     assert_eq!(shell_text(&app, cx).0, "ls -a");
 }
 
@@ -656,13 +660,16 @@ fn a_paste_is_marked_for_a_program_that_asks_and_sent_in_parts(cx: &mut TestAppC
     setup.limits.insert("terminalWriteBytes".into(), 8.into());
     let shell = json!({"id": "tm_1", "kind": "shell", "output": "\u{1b}[?2004h$ "});
     setup.sessions.last_mut().expect("cs_c").terminals = vec![serde_json::from_value(shell).expect("a shell")];
-    let (_app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
     draw(cx);
     press("toggle-side-pane", &mut server, cx);
     press("side-tab-Terminal", &mut server, cx);
     settle(&mut server, cx);
     // The browser's paste, as its `paste` event brings it.
-    cx.simulate_input("one\ntwo\n");
+    let terminal = shell(&app, cx);
+    terminal.update_in(cx, |terminal, window, cx| {
+        EntityInputHandler::paste(terminal, ClipboardItem::new_string("one\ntwo\n".into()), window, cx);
+    });
     settle(&mut server, cx);
     cx.write_to_clipboard(ClipboardItem::new_string("three\nfour".into()));
     let at = cx.debug_bounds("terminal-grid").expect("the grid").center();
@@ -670,7 +677,8 @@ fn a_paste_is_marked_for_a_program_that_asks_and_sent_in_parts(cx: &mut TestAppC
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
     press("terminal-paste", &mut server, cx);
     settle(&mut server, cx);
-    assert_eq!(written(&server), "one\rtwo\r\u{1b}[200~three\rfour\u{1b}[201~");
+    let marked = |text: &str| format!("\u{1b}[200~{text}\u{1b}[201~");
+    assert_eq!(written(&server), marked("one\rtwo\r") + &marked("three\rfour"));
     assert!(
         server.calls("writeTerminal").len() > 3,
         "no write is over the server's limit"

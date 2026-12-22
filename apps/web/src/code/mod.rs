@@ -39,7 +39,7 @@ use asks::Dock;
 pub use changes::Changes;
 pub use files::Files;
 use log::{Asks, Log};
-pub use terminal::Terminal;
+pub use terminal::{Terminal, bind_keys};
 
 /// What the session asks of the app around it.
 #[derive(Debug, Clone, PartialEq, Eq)]

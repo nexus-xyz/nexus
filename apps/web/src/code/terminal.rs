@@ -35,6 +35,12 @@ use nexus_protocol_client::{CallError, Client, WatchItem};
 
 use crate::{notice, paste};
 
+/// Tab, Shift+Tab and the copy keys belong to the shell. The page's root would take them first: Tab moves to the next
+/// control, and Ctrl+C copies text that is selected in the conversation instead of stopping the program.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(["tab", "shift-tab", "ctrl-c", "cmd-c"].map(|key| KeyBinding::new(key, NoAction, Some("Terminal"))));
+}
+
 /// Desktop's scrollback.
 const SCROLLBACK_LINES: usize = 10_000;
 /// How long the pane keeps one size before the shell hears of it: a window that is dragged passes through many.
