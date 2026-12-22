@@ -76,6 +76,8 @@ pub mod resources;
 pub mod revoked;
 pub mod runtime;
 pub mod server_notice;
+#[cfg(unix)]
+pub mod service_credentials;
 pub mod settings;
 pub mod single_instance;
 pub mod sounds;
