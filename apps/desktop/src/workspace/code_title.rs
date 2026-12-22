@@ -514,7 +514,7 @@ impl Workspace {
                 None => self.open_new_code(window, cx),
             }
             if !self.new_plain() {
-                self.run_picked(true, cx);
+                self.run_picked(crate::project_groups::RunAt::Cloud, cx);
             }
             self.pick_cloud(window, cx);
         } else if let Some(copy) = move_menu::copy_on(&self.projects, repo.as_deref(), server.as_deref()) {
@@ -524,7 +524,10 @@ impl Workspace {
             if target == move_menu::RunsOn::Here && self.new_plain() {
                 self.leave_cloud(cx);
             } else {
-                self.run_picked(false, cx);
+                let at = server
+                    .clone()
+                    .map_or(crate::project_groups::RunAt::Here, crate::project_groups::RunAt::Server);
+                self.run_picked(at, cx);
                 self.run_on(server.as_deref(), window, cx);
             }
         }
