@@ -1,5 +1,5 @@
-//! Where each PDF was being read, to open it there again: the spot (`pdf_layout::Spot`), the zoom, the layout and the
-//! contents sidebar (open or not, and its width). A
+//! Where each PDF was being read, to open it there again: the spot (`pdf_layout::Spot`), the zoom, the layout, the
+//! contents sidebar (open or not, and its width) and the page theme. A
 //! file view carries it as it moves between panes and windows; files on this computer also keep it beside the app's
 //! settings (`pdf-reading.json`, keyed by the file's full path), so a PDF closed and opened again, even after a
 //! restart, opens at the same passage. Only the most recently read files are kept. A damaged value opens at the top,
@@ -13,12 +13,13 @@ use serde_json::{Map, Value, json};
 
 use crate::file_view::ReadMode;
 use crate::pdf_layout::{Spot, Zoom};
+use crate::pdf_theme::Theme;
 
 /// Files kept: the least recently read past this are forgotten.
 const KEPT: usize = 500;
 
 /// One PDF's reading state. A field missing from a saved one takes its default: the top of page 1, Fit width,
-/// Continuous, the contents closed.
+/// Continuous, the contents closed, Light pages.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Reading {
@@ -26,6 +27,7 @@ pub struct Reading {
     pub zoom: Zoom,
     pub mode: ReadMode,
     pub contents: Sidebar,
+    pub theme: Theme,
 }
 
 impl Default for Reading {
@@ -35,6 +37,7 @@ impl Default for Reading {
             zoom: Zoom::FitWidth,
             mode: ReadMode::Continuous,
             contents: Sidebar::default(),
+            theme: Theme::Light,
         }
     }
 }
@@ -91,8 +94,8 @@ impl Reading {
         Self {
             spot,
             zoom: self.zoom.valid(),
-            mode: self.mode,
             contents: self.contents.valid(),
+            ..self
         }
     }
 }
@@ -167,8 +170,40 @@ mod tests {
             spot: Spot { page, down },
             zoom,
             mode,
-            contents: Sidebar::default(),
+            ..Reading::default()
         }
+    }
+
+    #[test]
+    fn the_page_theme_is_kept_per_file_and_a_reading_saved_before_themes_opens_light() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pdf-reading.json");
+        let dark = Reading {
+            theme: Theme::Dark,
+            ..reading(12, 0.5, Zoom::FitWidth, ReadMode::Continuous)
+        };
+        let sepia = Reading {
+            theme: Theme::Sepia,
+            ..Reading::default()
+        };
+        save_to(&file, "/dark.pdf", dark, 1);
+        save_to(&file, "/sepia.pdf", sepia, 2);
+        assert_eq!(
+            load_from(&file, "/dark.pdf").map(|reading| reading.theme),
+            Some(Theme::Dark)
+        );
+        assert_eq!(
+            load_from(&file, "/sepia.pdf").map(|reading| reading.theme),
+            Some(Theme::Sepia)
+        );
+        assert_eq!(dark.within(40).theme, Theme::Dark, "kept within the pages");
+        let old: Reading =
+            serde_json::from_str(r#"{ "spot": { "page": 9, "down": 0.5 }, "zoom": "fit_page", "mode": "book" }"#)
+                .unwrap();
+        assert_eq!(old.theme, Theme::Light);
+        assert_eq!(old.mode, ReadMode::Book);
+        let unknown: Result<Reading, _> = serde_json::from_str(r#"{ "theme": "neon" }"#);
+        assert!(unknown.is_err(), "a damaged entry reads as none, as any other");
     }
 
     #[test]

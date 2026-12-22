@@ -29,6 +29,8 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use nexus_workbench::output_files::pdf_scale;
 
+use super::pdf_theme::Theme;
+
 /// Pages drawn side by side (one, or a book's two-page spread): each page's image, their size together in logical
 /// pixels, the document's page count, their text, each glyph with its box, and their links. Boxes are from the top
 /// left of the pages together, so a selection can run from the left page onto the right one.
@@ -81,19 +83,33 @@ pub enum LinkTarget {
 /// Draw page `page` (from 1) of the PDF in `bytes`, `width` logical pixels across on a screen of `ratio` (slow: run
 /// it off the UI thread). The error is the reason, for "This PDF could not be displayed."
 pub fn draw(bytes: Arc<Vec<u8>>, page: usize, width: f32, ratio: f32) -> Result<Drawn, String> {
-    draw_pages(bytes, page, 1, width, ratio)
+    draw_pages(bytes, page, 1, width, ratio, Theme::Light)
 }
 
-/// Draw `count` pages from `first` side by side, each fitted to its share of `width`, as `draw` draws one. Pages past
-/// the document's last are left out (a spread whose right page is missing).
-pub fn draw_pages(bytes: Arc<Vec<u8>>, first: usize, count: usize, width: f32, ratio: f32) -> Result<Drawn, String> {
+/// Draw `count` pages from `first` side by side, each fitted to its share of `width`, as `draw` draws one, recoloured
+/// for `theme`. Pages past the document's last are left out (a spread whose right page is missing).
+pub fn draw_pages(
+    bytes: Arc<Vec<u8>>,
+    first: usize,
+    count: usize,
+    width: f32,
+    ratio: f32,
+    theme: Theme,
+) -> Result<Drawn, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        draw_inner(bytes, first, count, width, ratio)
+        draw_inner(bytes, first, count, width, ratio, theme)
     }))
     .unwrap_or_else(|_| Err("It could not be read.".into()))
 }
 
-fn draw_inner(bytes: Arc<Vec<u8>>, first: usize, count: usize, width: f32, ratio: f32) -> Result<Drawn, String> {
+fn draw_inner(
+    bytes: Arc<Vec<u8>>,
+    first: usize,
+    count: usize,
+    width: f32,
+    ratio: f32,
+    theme: Theme,
+) -> Result<Drawn, String> {
     let pdf = Pdf::new(bytes).map_err(|error| match error {
         hayro::hayro_syntax::LoadPdfError::Decryption(_) => "It is encrypted.".to_string(),
         hayro::hayro_syntax::LoadPdfError::Invalid => "It is not a valid PDF.".to_string(),
@@ -126,8 +142,9 @@ fn draw_inner(bytes: Arc<Vec<u8>>, first: usize, count: usize, width: f32, ratio
         );
         let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
         // Opaque on white, so its premultiplied pixels are its plain ones.
-        let rgba = ::image::RgbaImage::from_raw(wide, high, pixmap.data_as_u8_slice().to_vec())
-            .ok_or("The page did not draw.")?;
+        let mut pixels = pixmap.data_as_u8_slice().to_vec();
+        theme.recolour(&mut pixels, false);
+        let rgba = ::image::RgbaImage::from_raw(wide, high, pixels).ok_or("The page did not draw.")?;
         let mut png = Vec::new();
         rgba.write_to(&mut Cursor::new(&mut png), ::image::ImageFormat::Png)
             .map_err(|error| error.to_string())?;
@@ -542,6 +559,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn one_page_at_a_time_draws_in_the_page_theme_too() {
+        let drawn = draw_pages(Arc::new(pdf(1)), 1, 1, 306., 2., Theme::Sepia).expect("the page draws");
+        let png = ::image::load_from_memory(&drawn.sheets[0].image.bytes)
+            .expect("a PNG")
+            .to_rgba8();
+        let close = |pixel: [u8; 4], hex: u32| {
+            let rgb = [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
+            pixel[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 2) && pixel[3] == 255
+        };
+        assert!(
+            close(png.get_pixel(200, 792 - 200).0, Theme::Sepia.ink()),
+            "the square in the ink"
+        );
+        assert!(
+            close(png.get_pixel(10, 10).0, Theme::Sepia.paper()),
+            "the margin in the paper"
+        );
+    }
+
+    #[test]
     fn a_page_gives_its_text_runs_joined_by_spaces_and_a_page_without_text_none() {
         let stream = "BT /F1 18 Tf 72 700 Td (Quarterly report) Tj 0 -24 Td [(Rev) 120 (enue grew)] TJ ET \
                       BT /F1 12 Tf 3 Tr 72 600 Td (Hidden note) Tj ET \
@@ -585,7 +622,7 @@ pub(crate) mod tests {
     #[test]
     fn a_spread_draws_two_pages_side_by_side_and_places_the_right_pages_glyphs_after_the_left_ones() {
         let stream = "BT /F1 18 Tf 72 700 Td (AB) Tj ET";
-        let drawn = draw_pages(Arc::new(pdf_of(3, stream)), 2, 2, 612., 1.).expect("the spread draws");
+        let drawn = draw_pages(Arc::new(pdf_of(3, stream)), 2, 2, 612., 1., Theme::Light).expect("the spread draws");
         let placed: Vec<(usize, f32)> = drawn.sheets.iter().map(|sheet| (sheet.page, sheet.left)).collect();
         assert_eq!(placed, [(2, 0.), (3, 306.)]);
         assert!((drawn.size.0 - 612.).abs() < 0.01 && (drawn.size.1 - 396.).abs() < 0.01);
@@ -597,7 +634,7 @@ pub(crate) mod tests {
         );
         assert_eq!(drawn.text, "AB AB");
         // The last page alone when its spread has no right page.
-        let last = draw_pages(Arc::new(pdf_of(3, stream)), 3, 2, 612., 1.).expect("the last page draws");
+        let last = draw_pages(Arc::new(pdf_of(3, stream)), 3, 2, 612., 1., Theme::Light).expect("the last page draws");
         assert_eq!(last.sheets.len(), 1);
     }
 

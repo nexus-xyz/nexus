@@ -2,8 +2,9 @@
 //! asks for, straight to GPUI's BGRA images (no PNG round trip). A page is asked for at a scale bucket (steps of
 //! 2^(1/4)), so a zoom that lands near a bucket shows sharp at once and the view scales the nearest drawn bucket in
 //! between. The view says which pages it still wants each frame; asks it no longer wants are skipped. Measured on a
-//! 541-page textbook (release build, Apple silicon): ~2.5 ms a page at 2x (p95 10.5 ms), 7.8 MB a page at 2x. Once
-//! find opens it also indexes every page's text (`pdf_find.rs`), a page at a time and only while nothing else waits.
+//! 541-page textbook (release build, Apple silicon): ~2.5 ms a page at 2x (p95 10.5 ms), 7.8 MB a page at 2x. A page
+//! is asked for in a page theme too, and recoloured for it as it draws (`pdf_theme.rs`). Once find opens it also
+//! indexes every page's text (`pdf_find.rs`), a page at a time and only while nothing else waits.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, mpsc};
@@ -19,16 +20,18 @@ use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 use super::pdf::{PageGlyph, PageLink};
 use super::pdf_find::PageIndex;
+use super::pdf_theme::Theme;
 
 /// A page drawn bigger than this many pixels draws at a smaller bucket, scaled up by the GPU (tiles come later):
 /// GPUI's textures stop at 16384 px, and one Letter page at 400% on a Retina screen would be ~124 MB.
 pub const MAX_PIXELS: f32 = 8_000_000.;
 
-/// A page (from 0) at a scale bucket.
+/// A page (from 0) at a scale bucket, in a page theme.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct Key {
     pub page: usize,
     pub bucket: i32,
+    pub theme: Theme,
 }
 
 /// The bucket at or just above `pixels_per_point`, so a page never draws softer than asked.
@@ -276,7 +279,7 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mut
                             },
                         )
                     }));
-                    match drawn.ok().and_then(bgra) {
+                    match drawn.ok().and_then(|pixmap| bgra(pixmap, key.theme)) {
                         Some(image) => Done::Page(key, image),
                         None => Done::Skipped(key),
                     }
@@ -315,13 +318,12 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mut
     }
 }
 
-/// hayro's pixmap as a GPUI image. Opaque on white, so premultiplied is plain: swap red and blue for BGRA.
-fn bgra(pixmap: hayro::vello_cpu::Pixmap) -> Option<Arc<RenderImage>> {
+/// hayro's pixmap as a GPUI image in `theme`. Opaque on white, so premultiplied is plain: recolour, red and blue
+/// swapped for BGRA.
+fn bgra(pixmap: hayro::vello_cpu::Pixmap, theme: Theme) -> Option<Arc<RenderImage>> {
     let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
     let mut pixels = pixmap.data_as_u8_slice().to_vec();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
+    theme.recolour(&mut pixels, true);
     let buffer = ::image::RgbaImage::from_raw(wide, high, pixels)?;
     Some(Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)])))
 }
@@ -347,7 +349,11 @@ mod tests {
         let bytes = super::super::pdf::tests::pdf(2);
         let (mut engine, opened, mut answered) = Engine::open(Arc::new(bytes)).expect("opens");
         assert_eq!(opened.sizes, [(612., 792.), (612., 792.)]);
-        let key = Key { page: 1, bucket: 0 };
+        let key = Key {
+            page: 1,
+            bucket: 0,
+            theme: Theme::Light,
+        };
         engine.want(&[key]);
         engine.text(1);
         let mut drawn = None;
@@ -368,9 +374,120 @@ mod tests {
     }
 
     #[test]
+    fn a_page_asked_in_two_themes_draws_twice_each_recoloured_for_its_own() {
+        let (mut engine, _, mut answered) = Engine::open(Arc::new(super::super::pdf::tests::pdf(1))).expect("opens");
+        let key = |theme| Key {
+            page: 0,
+            bucket: 0,
+            theme,
+        };
+        engine.want(&[key(Theme::Light), key(Theme::Dark)]);
+        let mut drawn = std::collections::HashMap::new();
+        while drawn.len() < 2 {
+            match futures::executor::block_on(futures::StreamExt::next(&mut answered)).expect("an answer") {
+                Done::Page(at, image) => {
+                    drawn.insert(at, image);
+                }
+                Done::Skipped(at) => panic!("skipped {at:?}"),
+                Done::Text(..) | Done::Indexed(..) => {}
+            }
+        }
+        // The page's margin, top left, in BGRA: white as drawn, the dark paper on Dark.
+        let margin = |theme| drawn[&key(theme)].as_bytes(0).expect("one frame")[..4].to_vec();
+        assert_eq!(margin(Theme::Light), [255, 255, 255, 255]);
+        let paper = Theme::Dark.paper();
+        let expected = [paper as u8, (paper >> 8) as u8, (paper >> 16) as u8, 255];
+        assert!(
+            margin(Theme::Dark)
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 2),
+            "{:?}",
+            margin(Theme::Dark)
+        );
+    }
+
+    /// How long recolouring takes on a real PDF, a page at the bucket Fit width draws at in a 380 and a 720 px pane on
+    /// a Retina screen, against drawing it.
+    /// `PDF_BENCH=book.pdf cargo test --release -p nexus-desktop-side -- pdf_engine::tests::theme_bench --ignored --nocapture`.
+    /// Without `PDF_BENCH` it does nothing.
+    #[test]
+    #[ignore]
+    fn theme_bench() {
+        use std::time::Instant;
+        let Ok(path) = std::env::var("PDF_BENCH") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).expect("the PDF reads");
+        let pdf = Pdf::new(Arc::new(bytes)).expect("opens");
+        let pages = pdf.pages();
+        let cache = RenderCache::new();
+        let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.;
+        // The tables are made once, on first use.
+        for theme in [Theme::Sepia, Theme::Dark] {
+            let started = Instant::now();
+            theme.recolour(&mut [255; 4], true);
+            println!("{theme:?} tables made in {:.1} ms", ms(started));
+        }
+        for pane in [380f32, 720.] {
+            let size = pages[0].render_dimensions();
+            let fit = (pane - 2. * super::super::pdf_layout::GAP) / size.0;
+            let at = capped_bucket(size, fit * 2.);
+            let scale = bucket_scale(at);
+            let (mut draw, mut times) = (0., [Vec::new(), Vec::new(), Vec::new()]);
+            let sample: Vec<usize> = (0..pages.len()).step_by((pages.len() / 60).max(1)).collect();
+            let mut pixels_each = 0;
+            for &page in &sample {
+                let started = Instant::now();
+                let pixmap = hayro::render(
+                    &pages[page],
+                    &cache,
+                    &InterpreterSettings::default(),
+                    &RenderSettings::default(),
+                    &PixmapSettings {
+                        x_scale: scale,
+                        y_scale: scale,
+                        bg_color: WHITE,
+                    },
+                );
+                draw += ms(started);
+                let pixels = pixmap.data_as_u8_slice().to_vec();
+                pixels_each = pixels.len() / 4;
+                for (n, theme) in Theme::ALL.into_iter().enumerate() {
+                    let mut copy = pixels.clone();
+                    let started = Instant::now();
+                    theme.recolour(&mut copy, true);
+                    times[n].push(ms(started));
+                }
+            }
+            println!(
+                "{pane} px pane, bucket {at} ({:.2} px/pt, {:.1} MP a page), {} pages: draw {:.2} ms a page",
+                scale,
+                pixels_each as f64 / 1e6,
+                sample.len(),
+                draw / sample.len() as f64
+            );
+            for (theme, mut times) in Theme::ALL.into_iter().zip(times) {
+                times.sort_by(f64::total_cmp);
+                let mean = times.iter().sum::<f64>() / times.len() as f64;
+                let p95 = times[(times.len() * 95 / 100).min(times.len() - 1)];
+                println!(
+                    "  {theme:?}: recolour {mean:.2} ms a page (p95 {p95:.2}, max {:.2})",
+                    times[times.len() - 1]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_ask_no_longer_wanted_is_skipped() {
         let (mut engine, _, mut answered) = Engine::open(Arc::new(super::super::pdf::tests::pdf(3))).expect("opens");
-        let (first, second) = (Key { page: 0, bucket: 0 }, Key { page: 2, bucket: 0 });
+        let key = |page| Key {
+            page,
+            bucket: 0,
+            theme: Theme::Light,
+        };
+        let (first, second) = (key(0), key(2));
         // Hold the thread on a page while the view changes its mind.
         engine.want(&[first, second]);
         engine.want(&[first]);
@@ -393,7 +510,11 @@ mod tests {
         engine.index(150);
         engine.index(0);
         // Asked once the index has started: drawn between two pages of it, long before its end.
-        let key = Key { page: 7, bucket: 0 };
+        let key = Key {
+            page: 7,
+            bucket: 0,
+            theme: Theme::Light,
+        };
         engine.want(&[key]);
         let mut order = Vec::new();
         let mut drawn_after = None;

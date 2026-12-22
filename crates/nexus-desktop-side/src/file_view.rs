@@ -31,6 +31,7 @@ use super::language_server::{Servers, text as server_text};
 use super::{INSET, Place, icon_button};
 use crate::code_media::{self, Media};
 use crate::palette::Palette;
+use crate::pdf_theme::Theme;
 use crate::web::WebView;
 
 pub(super) mod completion;
@@ -136,10 +137,21 @@ const FLIP: std::time::Duration = crate::motion::SLOW;
 /// How long a PDF's view stays still before where it is being read is saved.
 const PDF_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Text selected on a PDF page: a clear blue over the white paper, as macOS selects, in either app theme (the theme's
-/// focus colour faded too far on paper).
-fn selection_tint() -> Hsla {
-    hsla(211. / 360., 0.95, 0.55, 0.36)
+/// The ground around a PDF's pages in `theme`: the app's own in Light; under Sepia pages in a light app a warm one, a
+/// shade of the paper; under Dark pages the dark app's ground, in either app theme.
+fn page_ground(theme: Theme, palette: Palette) -> Hsla {
+    match theme {
+        Theme::Light => palette.menu_hover,
+        Theme::Sepia if palette.dark => palette.menu_hover,
+        Theme::Sepia => rgb(0xE6DCC5).into(),
+        Theme::Dark => Palette::solid_for(true).background,
+    }
+}
+
+/// A Dark page's edge: the dark app's line, 1 px, so the page stands out from a ground nearly as dark (no shadow on a
+/// flat surface). None on the lighter themes, whose paper stands out by itself.
+fn page_edge(theme: Theme) -> Option<Hsla> {
+    (theme == Theme::Dark).then(|| Palette::solid_for(true).border)
 }
 
 /// A page turning over: the pages it leaves, whether it goes forward, and a number that starts its animation afresh.
@@ -174,13 +186,15 @@ struct PdfPages {
     /// The shown page's text, for a screen reader.
     text: SharedString,
     error: Option<String>,
-    /// The first page, page count, width and screen ratio last asked for: a change draws again.
-    asked: Option<(usize, usize, u32, u32)>,
+    /// The first page, page count, width, screen ratio and page theme last asked for: a change draws again.
+    asked: Option<(usize, usize, u32, u32, Theme)>,
     _draw: Option<Task<()>>,
     /// PDF reader: the layout and the canvas's zoom, and for Continuous and Book the canvas that scrolls and zooms
     /// (`pdf_canvas.rs`), opening while its render thread starts.
     mode: ReadMode,
     zoom: super::pdf_layout::Zoom,
+    /// The pages' colours, in every layout (`pdf_theme.rs`).
+    theme: Theme,
     canvas: Option<pdf_canvas::Canvas>,
     _opening: Option<Task<()>>,
     /// The pages shown before a turn, and whether it went forward: kept on screen until the next ones draw, then
@@ -239,6 +253,7 @@ impl PdfPages {
             find: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
+            theme: Theme::Light,
             canvas: None,
             _opening: None,
             leaving: None,
@@ -275,13 +290,14 @@ impl PdfPages {
             .unwrap_or(super::pdf_layout::Spot::top(self.page))
     }
 
-    /// The reading state to open the PDF at again: the spot, the zoom, the layout and the contents sidebar.
+    /// The reading state to open the PDF at again: the spot, the zoom, the layout, the contents sidebar and the theme.
     fn reading(&self, width: f32) -> super::pdf_reading::Reading {
         super::pdf_reading::Reading {
             spot: self.spot(width),
             zoom: self.zoom,
             mode: self.mode,
             contents: self.contents.sidebar,
+            theme: self.theme,
         }
     }
 
@@ -319,7 +335,7 @@ impl PdfPages {
     /// Ask for the first page, page count, width and ratio `asked`. Another one forgets the page shown, its text,
     /// glyphs, selection and error until it draws, so a screen reader never reads one page's text under another's
     /// name. Answers whether to draw.
-    fn ask(&mut self, asked: (usize, usize, u32, u32)) -> bool {
+    fn ask(&mut self, asked: (usize, usize, u32, u32, Theme)) -> bool {
         if self.asked == Some(asked) {
             return false;
         }
@@ -1083,6 +1099,7 @@ impl FileView {
                                 pdf.mode = resume.mode;
                                 pdf.zoom = resume.zoom.valid();
                                 pdf.contents.sidebar = resume.contents.valid();
+                                pdf.theme = resume.theme;
                             }
                         }
                         State::Ready { preview, body }
@@ -1711,7 +1728,8 @@ impl FileView {
             .max(100.);
         let ratio = window.scale_factor().clamp(1., 2.);
         let (page, count) = super::reader::shown_with(pdf.page, pdf.spread_on(width));
-        let asked = (page, count, width as u32, (ratio * 100.) as u32);
+        let theme = pdf.theme;
+        let asked = (page, count, width as u32, (ratio * 100.) as u32, theme);
         if self.width <= 0. {
             return;
         }
@@ -1730,12 +1748,12 @@ impl FileView {
                 .spawn(async move { read.await.expect("fixture PDF reply must be completed") }),
             None => cx
                 .background_executor()
-                .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio) }),
+                .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) }),
         };
         #[cfg(not(test))]
         let draw = cx
             .background_executor()
-            .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio) });
+            .spawn(async move { super::pdf::draw_pages(bytes, page, count, width, ratio, theme) });
         pdf._draw = Some(cx.spawn(async move |this, cx| {
             let drawn = draw.await;
             let _ = this.update(cx, |this, cx| {
@@ -1892,6 +1910,27 @@ impl FileView {
             }
             cx.notify();
         }
+    }
+
+    /// Colour the PDF's pages as `theme`, in every layout: the pages in view draw again in it, and the drawings in
+    /// another theme are let go.
+    pub(super) fn set_page_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if pdf.theme == theme {
+            return;
+        }
+        pdf.theme = theme;
+        pdf.asked = None;
+        pdf.leaving = None;
+        if let Some(canvas) = pdf.canvas.as_mut() {
+            canvas.retheme(theme, cx);
+        }
+        cx.notify();
     }
 
     /// Enter follows a printed label or page number. Leaving the field cancels the jump.
@@ -2271,10 +2310,10 @@ fn selectable_page(
         .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
         .unwrap_or_default();
     // The find's matches on the page, under the selection.
-    let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs);
+    let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs, pdf.theme);
     let tints = found
         .into_iter()
-        .chain(boxes.into_iter().map(|line| (line, selection_tint())))
+        .chain(boxes.into_iter().map(|line| (line, pdf.theme.selection())))
         .map(|([left, top, right, bottom], colour)| {
             div()
                 .absolute()
@@ -2327,6 +2366,7 @@ fn selectable_page(
         .flex_none()
         .cursor(CursorStyle::IBeam)
         .child(picture)
+        .children(page_edge(pdf.theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
         .children(tints)
         .children(links)
         .child(
@@ -2718,6 +2758,7 @@ impl Render for FileView {
                     .gap(px(2.))
                     .children(pdf_canvas::zoom_tools(pdf, palette, cx))
                     .child(pdf_canvas::mode_tools(pdf.mode, palette, cx))
+                    .child(pdf_canvas::theme_button(pdf.theme, palette, cx))
                     .child(pdf_find::find_button(pdf, palette, cx));
                 let contents_button = pdf_contents::contents_button(pdf, palette, cx);
                 let turn = |id: &'static str, label: &'static str, off: bool, step: isize| {
@@ -2758,7 +2799,17 @@ impl Render for FileView {
                     selectable_page(pdf, picture, (width, height), cx)
                 });
                 let text = pdf.text.clone();
-                let area = div().relative().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col();
+                let area = div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    // Light keeps the pane's own ground, as before themes.
+                    .when(pdf.theme != Theme::Light, |area| {
+                        area.bg(page_ground(pdf.theme, palette))
+                    });
                 let pages = scroller("file-pdf").child(
                     div()
                         .id("file-pdf-page")
@@ -3024,6 +3075,7 @@ mod tests {
                     open: true,
                     width: 300.,
                 },
+                theme: Theme::Dark,
             }),
             ..Default::default()
         };
@@ -3038,17 +3090,18 @@ mod tests {
         let mut pdf = PdfPages {
             pages: Some(2),
             text: "Quarterly report".into(),
-            asked: Some((1, 1, 400, 100)),
+            asked: Some((1, 1, 400, 100, Theme::Light)),
             selection: Some((0, 3)),
             ..PdfPages::new(Arc::new(Vec::new()))
         };
-        assert!(!pdf.ask((1, 1, 400, 100)));
+        assert!(!pdf.ask((1, 1, 400, 100, Theme::Light)));
         assert_eq!(pdf.text.as_ref(), "Quarterly report");
-        assert!(pdf.ask((2, 1, 400, 100)));
+        assert!(pdf.ask((2, 1, 400, 100, Theme::Light)));
         assert_eq!(pdf.text.as_ref(), "");
         assert!(pdf.drawn.is_none() && pdf.error.is_none() && pdf.selection.is_none());
-        // Two pages side by side are another drawing.
-        assert!(pdf.ask((2, 2, 400, 100)));
+        // Two pages side by side are another drawing, and so is the same page in another theme.
+        assert!(pdf.ask((2, 2, 400, 100, Theme::Light)));
+        assert!(pdf.ask((2, 2, 400, 100, Theme::Sepia)));
     }
 
     #[test]
