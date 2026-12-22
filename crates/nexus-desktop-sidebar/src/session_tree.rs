@@ -21,9 +21,9 @@ use nexus_session_types::code_sessions::CodeSession;
 /// stays at the top after a restart. Changed only by [`detach`].
 static DETACHED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| {
     // The browser keeps none yet: a detached row returns under its parent when the page loads again.
-    #[cfg(target_family = "wasm")]
+    #[cfg(not(feature = "native"))]
     return RwLock::new(HashSet::new());
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(feature = "native")]
     RwLock::new(if cfg!(test) {
         HashSet::new()
     } else {
@@ -46,11 +46,11 @@ pub fn detached(id: &str) -> bool {
 pub fn detach(id: &str) {
     match DETACHED.write() {
         Ok(mut set) => {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(feature = "native")]
             if set.insert(id.to_string()) && !cfg!(test) {
                 nexus_desktop_services::paths::save_detached_session(id);
             }
-            #[cfg(target_family = "wasm")]
+            #[cfg(not(feature = "native"))]
             set.insert(id.to_string());
         }
         Err(error) => eprintln!("nexus-desktop-gpui: could not detach the subsession: {error}"),
@@ -110,7 +110,7 @@ pub fn row_height(session: &CodeSession) -> f32 {
 
 /// The line under a session that another one handed its work to: "from a Claude session". Desktop's only: the agent's
 /// short name is in `nexus-desktop-agents`.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(feature = "native")]
 pub fn handoff_line(session: &CodeSession) -> Option<String> {
     let from = session.handoff_from.as_ref()?;
     Some(format!(
