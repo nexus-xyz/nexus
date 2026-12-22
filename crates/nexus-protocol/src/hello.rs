@@ -87,6 +87,7 @@ open_enum! {
         Consent = "consent",
         Workspace = "workspace",
         Terminals = "terminals",
+        ChatSettings = "chatSettings",
     }
 }
 

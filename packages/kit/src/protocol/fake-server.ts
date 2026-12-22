@@ -482,7 +482,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals"],
+      features: ["sessions", "workspace", "terminals", "chatSettings"],
       limits: this.limits,
       now: this.now(),
     };
@@ -664,6 +664,10 @@ export class FakeServer implements Target {
     const sessionId = String(args.session);
     switch (name) {
       case "sendSessionMessage": {
+        const setting = ["team", "webSearch"].find((name) => args[name] !== undefined);
+        if (setting && session.row.kind !== "chat") {
+          throw new Refusal("invalid_request", `Only a chat takes ${setting}.`, setting);
+        }
         if (args.turn !== undefined && !this.connectsOut) {
           throw new Refusal("invalid_request", "Only Gateway names a message's turn.", "turn");
         }
@@ -1301,6 +1305,12 @@ export class FakeServer implements Target {
     const turnId = turn ?? (event.kind === "turnStart" ? String(event.turnId) : session.running);
     const stored: JsonObject = { seq, at, event };
     if (turnId) stored.turn = turnId;
+    // A chat is kept as messages: the question is one, and the whole answer is the next. A tool that only started is in
+    // none yet.
+    const started = event.kind === "tool" && Object.keys(event.input ?? {}).length === 0;
+    if (session.row.kind === "chat" && event.turnId === undefined && !started) {
+      stored.messageId = `msg_${event.kind !== "user" && turnId ? turnId : seq}`;
+    }
     session.events.push(stored);
     if (event.kind === "turnEnd" || event.kind === "approval") session.row.attentionAt = at;
     switch (event.kind) {

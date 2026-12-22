@@ -126,6 +126,16 @@ impl Session {
         if let Some(turn) = &turn {
             stored["turn"] = turn.clone().into();
         }
+        // A chat is kept as messages: the question is one, and the whole answer is the next. A tool that only started is
+        // in none yet.
+        let started = kind == "tool" && event.get("input") == Some(&json!({}));
+        if self.row.get("kind").is_some_and(|kind| kind == "chat") && event.get("turnId").is_none() && !started {
+            let message = match turn.as_ref().filter(|_| kind != "user") {
+                Some(turn) => format!("msg_{turn}"),
+                None => format!("msg_{}", self.head() + 1),
+            };
+            stored["messageId"] = message.into();
+        }
         if matches!(kind.as_str(), "turnEnd" | "approval") {
             self.row.insert("attentionAt".into(), at.into());
         }
