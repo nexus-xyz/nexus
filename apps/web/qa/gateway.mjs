@@ -101,6 +101,7 @@ export class Gateway {
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
+    if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
     const summary = ({ id, title, updatedAt }) => ({ id, title, updatedAt });
     if (route === "/v1/chat/sessions" && req.method === "GET") return json(200, { sessions: asked.map(summary) });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
