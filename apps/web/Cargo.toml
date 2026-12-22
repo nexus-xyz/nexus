@@ -16,7 +16,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Without `tree-sitter-languages`: tree-sitter's grammars are C, and gpui-component's highlighter does not build for
 # wasm yet (README.md, "What is left").
-gpui-kit = "=0.9.0"
+# Without `web-threads` (on by default): GPUI's browser platform then builds without `wasm_thread`, which needs nightly
+# Rust, and the page needs no cross-origin isolation headers.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 # Gateway's paths, answers, errors and chat stream, shared with Desktop; this crate adds the `fetch` transport.
 nexus-client-core = { workspace = true }
 # Desktop's palette, tokens and widgets (`nexus-desktop-ui` builds for WebAssembly without its Code-session modules).
@@ -31,12 +33,15 @@ futures = { workspace = true }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
-web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "ReadableStream", "ReadableStreamDefaultReader", "UrlSearchParams", "Url"] }
+web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "ReadableStream", "ReadableStreamDefaultReader", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage"] }
 # Randomness in the browser comes from `crypto.getRandomValues`. Each getrandom line the graph holds needs its flag.
-getrandom02 = { package = "getrandom", version = "=0.2.17", features = ["js"] }
 getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
-getrandom04 = { package = "getrandom", version = "=0.4.3", features = ["wasm_js"] }
 uuid = { version = "=1.28.0", features = ["js"] }
+
+[dev-dependencies]
+# fonts.rs checks each fallback font file against the content hash in its name.
+hex = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true

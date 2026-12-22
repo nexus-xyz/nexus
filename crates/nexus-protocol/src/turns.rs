@@ -40,7 +40,7 @@ open_enum! {
 pub struct TurnResult {
     /// One page of the answer. Long text comes in pages: see `nextOffset`.
     pub text: Option<String>,
-    /// The whole answer's length, in UTF-16 units.
+    /// The whole answer's length, in UTF-16 units. A page never cuts a character in two.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_length: Option<u32>,
     /// Call `getTurn` again with this `offset` for the next page. `null` on the last page.
@@ -67,7 +67,8 @@ pub struct Usage {
 }
 
 /// A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.
-/// A `ui` prompt waits for an app that offers its `feature`.
+/// A `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here
+/// with `deny`, the one option.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPrompt {

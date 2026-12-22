@@ -21,6 +21,7 @@ pub(super) fn session(thread: CustomThread) -> LocalSession {
             .into(),
         ),
         identity,
+        profile_icon: None,
         summary: ThreadSummary {
             id: thread.id,
             project_id: thread.project_id,

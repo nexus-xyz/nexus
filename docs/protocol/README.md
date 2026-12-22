@@ -71,7 +71,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession` and `updateSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession` and `deleteSession` |
 | A session's workspace changes | `writeSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
@@ -95,7 +95,7 @@ The server answers:
   "protocol": 2,
   "server": {"kind": "gateway", "version": "2026.12.21", "connection": "co_8f2a…"},
   "features": ["sessions", "account", "actions"],
-  "limits": {"frameBytes": 1048576, "pingIntervalMs": 20000, "quietTimeoutMs": 45000},
+  "limits": {"frameBytes": 1048576, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1000, "reconnectMaxMs": 30000},
   "auth": {"person": "…", "org": "…", "expiresAt": "2026-12-21T08:00:00Z"},
   "now": "2026-12-21T07:00:00Z"
 }}
@@ -153,6 +153,8 @@ The Scope column names the OAuth scope that a third-party token needs.
 A Nexus app's token carries the person's own permissions.
 New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 
+<!-- protocol.json: operations -->
+
 | Operation | What it does | Servers | Scope | Level |
 | --- | --- | --- | --- | --- |
 | `ping` | Answers `{now}`. | both | none | stable |
@@ -188,7 +190,11 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
 
+<!-- /protocol.json -->
+
 Workspace operations, under the `workspace` feature:
+
+<!-- protocol.json: workspace -->
 
 | Operation | What it does | Scope | Level |
 | --- | --- | --- | --- |
@@ -202,8 +208,14 @@ Workspace operations, under the `workspace` feature:
 | `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests. | `workspace.read` | beta |
 | `runSessionGit` | Commits, fetches, pulls, creates a branch or switches branch. | none | internal |
 
+<!-- /protocol.json -->
+
+<!-- protocol.json: terminals -->
+
 Terminal operations, under the `terminals` feature, are all internal:
 `listTerminals`, `openTerminal`, `watchTerminal`, `writeTerminal`, `resizeTerminal`, `closeTerminal` and `changeTerminal`.
+
+<!-- /protocol.json -->
 
 - A server that does not offer an operation answers `unknown_call`.
 - A server asked about a session it does not hold answers `session_not_found`.
@@ -320,11 +332,20 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - Send an intent. Only `project` and `text` are required.
   Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
-- In `start`, each field says where its value came from: `asked`, `project`, `person`, `policy` or `default`.
-- `choices` lists the values that this caller may pick for each field.
-- `createSession` takes the same intent and the same rules. It answers the row and the `start` it used.
-- Upload attachments first with `uploadAttachment`. Name them by id in `attachments`.
+  `text` may be empty there, while the person still types.
+- In `start`, each field is `{value, from}`. `from` says where the value came from:
+  `asked`, `project`, `person`, `policy` or `default`.
+  `start` leaves out `project`, `text` and `attachments`: they are always the caller's own.
+- `choices` lists the values that this caller may pick for each field, for the start beside it.
+  An empty list means: leave the field out. `branch` and `review` take any text, so they have no list.
+  `moreBases` says that the repository has more branches than `base` lists. The caller may name those too.
+- `base` and `branch` need a worktree. `review` is the URL of a pull request.
+- `createSession` takes the same intent and the same rules.
+  It answers the row, the `start` it used and the first message's `turn`.
+- Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
+  The server never puts another value in the place of one that was asked for.
+- When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
 
 ## Turns and prompts
 
@@ -335,10 +356,14 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `getTurn` works on any turn the token may read. It needs no parent session.
 - Long `result.text` comes in pages. The answer carries `textLength` and `nextOffset`.
   Call again with `offset` until `nextOffset` is `null`.
-- `waitMs` makes `getTurn` answer when the turn ends or the wait passes.
+  `offset` counts UTF-16 units. A page never cuts a character in two.
+  Any other `offset` inside a character, or past the end, gets `invalid_request`.
+- `waitMs` makes `getTurn` answer when the turn ends or the wait passes. It waits `limits.turnWaitMs` at most.
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
+  `options` holds only the decisions that the agent takes. `allowSession` needs a rule of the agent's for the session.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
+  Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
 
@@ -349,13 +374,21 @@ A sleeping machine cannot answer, so Gateway answers `host_offline`. The session
 
 - A path is relative to the session's folder. The engine resolves links first.
   A path outside the folder gets `path_outside_session`. A write under `.git` gets `path_protected`.
+- Folders, searches and changed files come in pages, like the session rows: call again with `cursor` set to `next`.
+- `readSessionFile` answers a range: `content`, `encoding`, the file's `size` and `sha256`, and `nextOffset`.
+  Call again with `offset` until `nextOffset` is `null`. If the `sha256` differs between two ranges, start again.
 - `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
   If the file changed since, the answer is `file_changed`.
+- `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
+- `watchSessionChanges` sends `sessionChanges` pushes: the whole list in pages, `reset: true` on the first and
+  `more: true` until the last. After a change, the whole list comes again.
 - `runSessionGit` takes an `action` with a `kind`: `commit`, `fetch`, `pull`, `createBranch` or `switchBranch`.
   Git's own failures answer `git_failed`.
 - A terminal's `kind` is `shell` or `command`.
 - `watchTerminal` takes `after`, a byte cursor, and sends `terminalOutput` pushes: `{terminal, at, data, truncated}`.
   `data` is base64. `at` is the cursor of its first byte. After a drop, watch again from your cursor.
+  `truncated` is true when the server no longer keeps some bytes after your cursor.
+  A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
 
 Access:
@@ -363,9 +396,14 @@ Access:
 - A file write, a git action or a terminal can run code.
   A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
 - So `writeSessionFile`, `runSessionGit` and every terminal operation are internal, and owner-only, in this version.
+  Anyone else gets `owner_only`, before any other check.
+  Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - A person the owner shares the session with may read files, changes and git state.
 - For that person, the workspace operations skip git-ignored files.
+  In a folder without a git repository, they skip every file.
   Lists and searches leave them out. A read gets `path_private`. The owner sees every file.
+- Untracked files that git does not ignore stay readable for that person.
+  They are usually the agent's new files, and they show in the session's changes.
 
 ## App actions
 
@@ -381,12 +419,16 @@ Some tools need a screen and a person. An app offers that work in its hello `fea
 `browser`, `secret`, `window` and `consent`.
 
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
-  `available` is false while no connected app offers a required feature.
-- The engine sends a `uiRequest` push, `{id, feature, command, args}`, to one app that listed the feature.
+  `available` is false while no connected app offers a required feature. A long list comes in pages.
+- The engine sends a `uiRequest` push, `{id, session, feature, command, args}`, to one app that listed the feature.
+  `id` is the prompt's `requestId`.
+- Only the owner's Nexus apps take requests. A third-party app, or a person the session is shared with, gets none.
 - The app answers with `answerUiRequest`. A secret goes only to the engine. No event stores it.
+- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
 - While the request waits, it is an open prompt of kind `ui`. An app with the feature that connects meanwhile gets it.
 - For a cloud session, Gateway sends the request to the person's Nexus apps, and returns the answer.
 - With no app for the feature after the tool's wait, the caller gets `ui_unavailable`.
+  The prompt closes with `deny`, and `ui_unavailable` as its message.
 
 ## Errors
 
@@ -413,18 +455,23 @@ An error is the object that Gateway's REST API returns under `error`:
 | `prompt_not_open` | The prompt already has an answer, or it closed. |
 | `turn_not_found` | No such turn in the session. |
 | `ui_unavailable` | No app can take the request. |
+| `feature_required` | Only the owner's Nexus app that offers the prompt's feature may answer it. |
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
 | `engine_signed_out` | The local engine has no sign-in. |
 | `access_revoked` | The person lost access to the session. It ends a subscription. |
 | `session_deleted` | The session was deleted. It ends a subscription. |
 | `path_outside_session` | The path leaves the session's folder. |
 | `path_protected` | The path is inside `.git`. |
-| `path_private` | The file is git-ignored, and only the owner reads such files. |
+| `path_private` | The file is git-ignored, or the folder has no git repository. Only the owner reads such files. |
 | `file_changed` | The file changed after the app read it. |
+| `file_not_found` | No such file or folder in the session. |
 | `file_too_large` | The write is over the limit. |
-| `diff_too_large` | The diff is over the limit. The answer still carries its line counts. |
+| `diff_too_large` | The diff is over the limit. The answer still carries its line counts, in `nexus`. |
 | `git_failed` | Git refused the action. `nexus.output` holds its message. |
 | `terminal_not_found` | No such terminal in the session. |
+| `terminal_limit` | The session has too many open terminals. |
+| `terminal_wrong_state` | The terminal's state does not allow this, such as keys after it ended. |
+| `owner_only` | Only the session's owner may do this. |
 | `unknown_call` | This server has no such operation. |
 | `invalid_request` | The arguments do not match the schema. `param` names the field. |
 | `session_not_found` | This server holds no such session. |
@@ -450,12 +497,15 @@ An error is the object that Gateway's REST API returns under `error`:
 | 1013 | Try again later. | Reconnect after a wait. |
 | 4001 | The token expired. | Get a new token, then reconnect. |
 
-- Reconnect with exponential backoff and jitter.
+- Reconnect with exponential backoff and full jitter.
+  The first wait is a random time up to `limits.reconnectBaseMs`. Each later wait doubles, up to `limits.reconnectMaxMs`.
+  Use the limits from the last hello. Reset the wait after a connection stays up for `limits.reconnectMaxMs`.
+  So clients spread out after a server restart, and do not reconnect at the same time.
 - After a reconnect, watch each subscription again: sessions from their last `seq`, lists from the start.
 - The server sends a WebSocket ping every `limits.pingIntervalMs`.
 - The server closes a connection that reads nothing, or answers no ping, for `limits.quietTimeoutMs`.
 - A browser cannot see pings. An app that receives nothing for longer than the ping interval calls `ping`.
-  With no answer, it reconnects.
+  With no answer within `limits.pingIntervalMs`, it reconnects.
 
 ## Compatibility
 
@@ -494,7 +544,8 @@ An error is the object that Gateway's REST API returns under `error`:
 - The engine keeps workspace paths inside the session's folder, even for calls that Gateway forwards.
 - File writes, git actions and terminals can run code. Only a session's owner may use them in this version.
 - A person a session is shared with reads its events, so they see anything the agent read or printed.
-  They also read its tracked files, and any secret committed in them. They never read git-ignored files.
+  They also read its tracked files and its untracked files that git does not ignore, and any secret in them.
+  They never read git-ignored files, or any file in a folder without a git repository.
   Share a session only with people who may see its repository.
 
 ## Not in version 2
