@@ -220,6 +220,13 @@ impl FakeServer {
         match name {
             "sendSessionMessage" => {
                 let args: SendSessionMessageArgs = parse(args)?;
+                if self.session(&args.session)?.row["kind"] != "chat" {
+                    let param = args.team.as_ref().map(|_| "team");
+                    if let Some(param) = param.or(args.web_search.map(|_| "webSearch")) {
+                        let error = ErrorObject::new("invalid_request", format!("Only a chat takes {param}."));
+                        return Err(error.with_param(param));
+                    }
+                }
                 let given = self.given_turn(args.turn)?;
                 let id = given.unwrap_or_else(|| format!("tu_{}", self.turn_counter));
                 let now = self.now();

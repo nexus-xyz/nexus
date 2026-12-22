@@ -151,6 +151,7 @@ fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: 
             seq: Seq(stored.seq.unsigned_abs()),
             at: wire_time(stored.at),
             turn,
+            message_id: None,
             event: if length > size.event_bytes {
                 EventBody::Omitted {
                     bytes: u32::try_from(length).unwrap_or(u32::MAX),
