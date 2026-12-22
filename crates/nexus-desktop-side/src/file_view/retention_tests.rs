@@ -786,6 +786,164 @@ fn a_drag_held_below_the_view_scrolls_it_and_carries_the_selection_onto_the_next
     );
 }
 
+/// Forty pages; on the first a reference to page 30 that lands 400 points up it, and a web link under it.
+fn linked_pdf() -> Vec<u8> {
+    let links = "/Annots [\
+         << /Type /Annot /Subtype /Link /Rect [72 600 300 620] /Dest [61 0 R /XYZ 0 400 null] >> \
+         << /Type /Annot /Subtype /Link /Rect [72 500 300 520] /A << /S /URI /URI (https://udlbook.github.io) >> >> ]";
+    super::super::pdf::tests::pdf_built(40, "", "", links)
+}
+
+#[gpui_kit::test]
+fn resting_on_a_link_previews_the_band_of_the_page_it_lands_on_and_a_click_still_jumps_and_records_history(
+    cx: &mut TestAppContext,
+) {
+    use super::pdf_canvas::{PREVIEW_DELAY, PREVIEW_GRACE};
+    use gpui_kit::{Bounds, point, px, size};
+    use std::time::Duration;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), linked_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let drawn_30 = |view: &mut FileView| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        canvas.drawings_of(29)
+    };
+    // Resting on the reference: nothing until the delay has passed, then the preview of page 30.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY - Duration::from_millis(50));
+    draw(cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert_eq!(canvas.preview_page(), None, "not before the delay");
+        assert_eq!(drawn_30(view), 0, "and page 30 is not asked for");
+    });
+    cx.executor().advance_clock(Duration::from_millis(100));
+    for _ in 0..3 {
+        draw(cx);
+    }
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert_eq!(canvas.preview_page(), Some(29));
+        assert_eq!(canvas.previewed().map(|(_, link)| link.lands), Some(Some(392.)));
+        assert!(canvas.preview.is_some(), "page 30 drawn for the popover");
+        assert_eq!(drawn_30(view), 1);
+    });
+    // Leaving the link for the popover keeps it; leaving both closes it after the grace.
+    view.update(cx, |view, cx| {
+        view.hover_link(0, 0, false, cx);
+        view.hover_preview(true, cx);
+    });
+    cx.executor().advance_clock(PREVIEW_GRACE * 2);
+    draw(cx);
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().preview_page()),
+        Some(29)
+    );
+    view.update(cx, |view, cx| view.hover_preview(false, cx));
+    cx.executor().advance_clock(PREVIEW_GRACE + Duration::from_millis(10));
+    draw(cx);
+    assert_eq!(
+        view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().preview_page()),
+        None
+    );
+    // Shown again, a click on the link closes it, jumps to page 30 and offers the way back, as before.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY);
+    draw(cx);
+    let press = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        assert_eq!(canvas.preview_page(), Some(29));
+        canvas
+            .view
+            .set(Some(Bounds::new(point(px(0.), px(0.)), size(px(640.), px(800.)))));
+        let (x, y) = canvas.layout.as_ref().unwrap().place(0, 186., 182.);
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        point(px(x - scroll_x), px(y - scroll_y))
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.select_on_canvas(press, true, false, window, cx);
+        assert_eq!(
+            pdf_of(view).canvas.as_ref().unwrap().preview_page(),
+            None,
+            "a press closes it"
+        );
+        view.select_on_canvas(press, false, true, window, cx);
+    });
+    draw(cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!((pdf.page, pdf.back_label()), (30, Some("Back to page 1".to_string())));
+    });
+}
+
+#[gpui_kit::test]
+fn leaving_a_link_before_its_preview_shows_asks_for_nothing_and_a_web_link_previews_its_address(
+    cx: &mut TestAppContext,
+) {
+    use super::super::pdf::LinkTarget;
+    use super::pdf_canvas::PREVIEW_DELAY;
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), linked_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    // Passing over the reference: its timer comes due after the pointer left, and shows and asks for nothing.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY / 2);
+    view.update(cx, |view, cx| view.hover_link(0, 0, false, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY * 2);
+    draw(cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        assert!(canvas.previewed().is_none());
+        assert_eq!(canvas.drawings_of(29), 0, "page 30 never asked for");
+    });
+    // From the reference straight onto the web link: only the web link's preview shows, with its address.
+    view.update(cx, |view, cx| view.hover_link(0, 0, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY / 2);
+    view.update(cx, |view, cx| {
+        view.hover_link(0, 0, false, cx);
+        view.hover_link(0, 1, true, cx);
+    });
+    cx.executor().advance_clock(PREVIEW_DELAY);
+    draw(cx);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let target = canvas.previewed().map(|(_, link)| link.target.clone());
+        assert_eq!(target, Some(LinkTarget::Web("https://udlbook.github.io".into())));
+        assert_eq!(canvas.preview_page(), None, "no page drawn for a web link");
+        assert_eq!(canvas.drawings_of(29), 0);
+    });
+    // Escape closes it, and a scroll or a zoom closes one too.
+    view.update(cx, |view, cx| assert!(view.close_preview(cx)));
+    view.update(cx, |view, cx| view.hover_link(0, 1, true, cx));
+    cx.executor().advance_clock(PREVIEW_DELAY);
+    view.update(cx, |view, cx| {
+        view.zoom_canvas(super::super::pdf_layout::Zoom::Scale(2.), None, cx);
+        assert!(pdf_of(view).canvas.as_ref().unwrap().previewed().is_none());
+    });
+}
+
 /// Draw until the first page's text has come.
 fn first_page_read(view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext) {
     for _ in 0..400 {

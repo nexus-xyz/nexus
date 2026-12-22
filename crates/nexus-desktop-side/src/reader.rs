@@ -556,6 +556,7 @@ mod tests {
         let links = [PageLink {
             rect: [10., 20., 110., 32.],
             target: LinkTarget::Page(73),
+            lands: None,
         }];
         assert_eq!(
             link_at(&links, 50., 25.).map(|link| &link.target),
