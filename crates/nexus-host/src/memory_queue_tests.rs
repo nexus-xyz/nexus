@@ -123,6 +123,70 @@ fn with_an_app_connected_only_a_note_that_waits_stays_here() {
     assert_eq!(shown(&kept), ["Final"]);
 }
 
+/// The app reads any form of a UUID, so an edit that names a waiting note in another form waits behind it too (#2118).
+#[test]
+fn an_edit_naming_a_waiting_note_in_another_uuid_form_stays_here() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let saved = kept
+        .answer("t1", &message("remember", json!({"text": "Draft"})), false)
+        .expect("kept");
+    let id = nexus_agent_memory::Uuid::parse_str(result(&saved).0["id"].as_str().expect("an id")).expect("a UUID");
+    let edit = message("edit", json!({"id": id.simple().to_string(), "text": "Final"}));
+    let answer = kept
+        .answer("t1", &edit, true)
+        .expect("it waits behind the first change");
+    assert!(!result(&answer).1, "{answer}");
+    assert_eq!(shown(&kept), ["Final"]);
+    // An edit that names no note is refused here, as the app would refuse it.
+    let unnamed = kept
+        .answer("t1", &message("edit", json!({"text": "Final"})), true)
+        .expect("answered here");
+    assert!(result(&unnamed).1, "{unnamed}");
+}
+
+/// A queue that does not read refuses a change for sure: nothing was written, so its outcome is not unknown.
+#[test]
+fn a_queue_that_does_not_read_is_a_refusal_not_an_unknown_outcome() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    std::fs::write(tmp.path().join("memory-queue.json"), b"not json").expect("damage");
+    let answer = kept
+        .answer("t1", &message("remember", json!({"text": "Draft"})), false)
+        .expect("answered here");
+    let (value, failed) = result(&answer);
+    assert!(failed, "{answer}");
+    assert_ne!(value["message"], UNKNOWN_RETRY, "{answer}");
+}
+
+/// A push whose folder sync failed after the rename still queued the change: it is kept, and shows (#2119).
+#[test]
+fn a_change_queued_before_a_failed_folder_sync_is_answered_as_kept() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Box::new(fakes::SyncFails(ChangeQueue::new(tmp.path().join("memory-queue.json"))));
+    let kept = queue_on(tmp.path(), changes, Arc::new(ports::Files));
+    let answer = kept.answer("t1", &write("op-1", true), false).expect("answered here");
+    let (value, failed) = result(&answer);
+    assert!(!failed, "{answer}");
+    assert_eq!(value["kept"], tools::QUEUED);
+    assert_eq!(shown(&kept), ["Use the VPN"]);
+    // Its retry gets the same answer.
+    let retry = kept.answer("t1", &write("op-1", false), false).expect("answered here");
+    assert_eq!(result(&retry), result(&answer));
+}
+
+/// A push that fails before its rename changed nothing: the agent is told so, even when the queue does not read after.
+#[test]
+fn a_push_that_fails_before_its_rename_is_a_refusal_even_when_the_queue_then_does_not_read() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Box::new(fakes::DiskFails(tmp.path().join("memory-queue.json")));
+    let kept = queue_on(tmp.path(), changes, Arc::new(ports::Files));
+    let answer = kept.answer("t1", &write("op-1", true), false).expect("answered here");
+    let (value, failed) = result(&answer);
+    assert!(failed, "{answer}");
+    assert_eq!(value["message"], "The note was not saved: the disk failed");
+}
+
 /// `recall` on the host's socket is the host's own: with no app connected it reads the copy with what waits on top, and
 /// a write still waits as before, with the operation id it left with.
 #[test]
