@@ -156,7 +156,7 @@ Object.assign(cases, {
     t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 3000 });
     const app = await t.open("/acme");
     await app.openChat("cs_1"); await app.wait(900); await t.shot("waiting");
-    const empty = await app.lines({ x: 300, y: 70, width: 940, height: 600 });
+    const empty = await app.lines({ x: 300, y: 70, width: 940, height: 600, ink: 12 });
     t.check(empty.length > 0, "something says the chat is loading; the pane is blank");
     t.check((await app.until(answered(12), 6000)).messages.length === 12, "the chat comes");
   },
