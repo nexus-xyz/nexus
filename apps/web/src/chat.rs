@@ -16,6 +16,8 @@ use nexus_desktop_ui::{chat_message, code_block, external_link, frost, motion};
 use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 use crate::app::{NexusWeb, narrow};
+use crate::composer::{PageDown, PageUp};
+use crate::transcript::Move;
 use crate::{direction, fonts};
 
 /// What the composer asks for in an empty chat, and in one with messages (Desktop's word for it).
@@ -53,7 +55,14 @@ impl NexusWeb {
 
     /// The main pane: the open chat, an empty one, or the page for a chat that is not there.
     pub(crate) fn render_chat(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let chat = v_flex().relative().flex_1().min_w(px(0.)).h_full();
+        let chat = v_flex()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .on_key_down(cx.listener(Self::scroll_by_key))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll(Move::PageUp, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll(Move::PageDown, cx)));
         if self.open().missing {
             return chat.child(self.not_found(palette, cx)).into_any_element();
         }
@@ -61,7 +70,7 @@ impl NexusWeb {
             return chat.child(self.render_empty(palette, window, cx)).into_any_element();
         }
         let gutter = gutter(window);
-        let away = !self.open().loading && !chat_message::near_bottom(&self.transcript);
+        let away = !self.open().loading && self.transcript.is_away();
         let dock = column(gutter)
             // The dock floats over the transcript: a press on the composer must not reach it, or it takes the focus.
             .block_mouse_except_scroll()
@@ -72,65 +81,35 @@ impl NexusWeb {
             .when_some(motion::presence("chat-jump", away, cx), |chat, phase| {
                 let jump =
                     focusable(chat_message::jump_button(palette), palette).on_click(cx.listener(|this, _, _, cx| {
-                        this.transcript.scroll_to_bottom();
+                        this.transcript.to_end();
                         cx.notify();
                     }));
                 let row = chat_message::jump_row(phase.menu("chat-jump", 6., jump));
                 chat.child(chat_message::over_dock(self.dock.room(), row))
             })
-            .child(floating_dock(dock, self.dock.clone(), palette, cx, |this, _| {
-                // The transcript has not been laid out with the new room yet: one read to its end stays at its end.
-                if chat_message::near_bottom(&this.transcript) {
-                    this.transcript.scroll_to_bottom();
-                }
+            .child(floating_dock(dock, self.dock.clone(), palette, cx, |app, _| {
+                app.transcript.tail_changed();
             }))
             .into_any_element()
     }
 
     fn render_transcript(&self, gutter: Pixels, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.open();
-        let answering = open.streaming.is_some();
-        let last = open.messages.len().saturating_sub(1);
-        let rows = open.messages.iter().enumerate().map(|(index, message)| {
-            if message.role == "user" {
-                self.render_question(index, &message.content, palette, cx)
+        let item = cx.processor(move |app: &mut Self, ix: usize, _, cx| {
+            let row = column(gutter).debug_selector(|| group(ix).to_string());
+            let row = if ix < app.open().rows() {
+                let row = row.pt(chat_message::space_over(ix == 0));
+                row.child(app.render_message(ix, palette, cx))
             } else {
-                let actions = self.render_actions(index, index == last && !answering, palette, cx);
-                v_flex()
-                    .group(group(index))
-                    .w_full()
-                    .gap(px(8.))
-                    .child(answer(index, &message.content, false, palette))
-                    .child(actions)
-                    .into_any_element()
-            }
+                row.child(app.render_tail(palette))
+            };
+            // The list lays an item out by itself, where the column's own margins do not center it.
+            div().w_full().child(row).into_any_element()
         });
-        let streaming = open.streaming.as_ref().map(|text| {
-            let index = open.messages.len();
-            if text.is_empty() {
-                chat_message::thinking(index, palette).into_any_element()
-            } else {
-                answer(index, text, true, palette).into_any_element()
-            }
-        });
-        let loading = open.loading.then(|| chat_message::loading(palette).into_any_element());
-        let error = self
-            .error
-            .clone()
-            .map(|error| error_row(error, palette).into_any_element());
-        let rows = rows
-            .chain(streaming)
-            .chain(loading)
-            .chain(error)
-            .enumerate()
-            .map(|(ix, row)| div().w_full().pt(chat_message::space_over(ix == 0)).child(row))
-            .collect::<Vec<_>>();
         div()
             .id("transcript")
+            .debug_selector(|| "transcript".into())
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scroll()
-            .track_scroll(&self.transcript)
             // A press on an answer focuses its text view. A press between messages focuses the transcript: with the
             // composer focused, Ctrl or Cmd + C would copy the composer's empty selection instead. The window's Copy
             // then copies what the drag selected.
@@ -143,12 +122,69 @@ impl NexusWeb {
                     }
                 }),
             )
-            .child(
-                column(gutter)
-                    // Room for the composer floating over the transcript's foot.
-                    .pb(px(chat_message::TAIL) + self.dock.room())
-                    .children(rows),
+            .child(list(self.transcript.list.clone(), item).size_full())
+    }
+
+    /// Message `index`, or the answer that streams after the last one.
+    fn render_message(&self, index: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.open();
+        let Some(message) = open.messages.get(index) else {
+            let text = open.streaming.as_deref().unwrap_or_default();
+            return if text.is_empty() {
+                chat_message::thinking(index, palette).into_any_element()
+            } else {
+                answer(index, text, true, palette).into_any_element()
+            };
+        };
+        if message.role == "user" {
+            return self.render_question(index, &message.content, palette, cx);
+        }
+        let latest = index + 1 == open.messages.len() && open.streaming.is_none();
+        v_flex()
+            .group(group(index))
+            .w_full()
+            .gap(px(8.))
+            .child(answer(index, &message.content, false, palette))
+            .child(self.render_actions(index, latest, palette, cx))
+            .into_any_element()
+    }
+
+    /// What follows the last message: the loading lines, a failure, and the room for the composer over the
+    /// transcript's foot.
+    fn render_tail(&self, palette: Palette) -> impl IntoElement {
+        let open = self.open();
+        let over = |first| div().w_full().pt(chat_message::space_over(first));
+        let first = open.rows() == 0;
+        v_flex()
+            .pb(px(chat_message::TAIL) + self.dock.room())
+            .when(open.loading, |tail| {
+                let lines = over(first).debug_selector(|| "loading".into());
+                tail.child(lines.child(chat_message::loading(palette)))
+            })
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| over(first).child(error_row(error, palette))),
             )
+    }
+
+    /// Page Up, Page Down, Home and End scroll the open chat, as in any web page. Home and End belong to the message while
+    /// the composer has focus, and its Page Up and Page Down come as actions.
+    fn scroll_by_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.modified() || self.composer.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if let Some(key) = Move::of(&keystroke.key) {
+            hold_focus(&self.transcript_focus, window, cx);
+            self.scroll(key, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn scroll(&mut self, key: Move, cx: &mut Context<Self>) {
+        self.transcript.scroll(key);
+        cx.notify();
     }
 
     /// The person's message in its bubble on the right, with Copy under it on hover.
@@ -253,6 +289,14 @@ impl NexusWeb {
         };
         let shell = composer::composer_shell(false, palette).children(composer::composer_body(true, body));
         crate::composer::keys().child(composer::composer_frame(shell, focused, palette))
+    }
+}
+
+/// Moves the focus from an answer to the transcript. A press on an answer focuses it, and an answer that scrolls out of
+/// sight is not drawn: the keys would then go nowhere. What the person selected stays selected.
+pub(crate) fn hold_focus(transcript: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if transcript.contains_focused(window, cx) && !transcript.is_focused(window) {
+        transcript.focus(window, cx);
     }
 }
 

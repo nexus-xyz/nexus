@@ -118,9 +118,12 @@ fn the_end_of_the_chat_stays_in_view_as_the_composer_grows(cx: &mut TestAppConte
         .debug_bounds("composer-surface")
         .expect("an open chat has a composer");
     assert!(tall.size.height > short.size.height + px(40.), "{short:?} {tall:?}");
-    let (offset, end) = app.read_with(cx, |app, _| (app.transcript.offset().y, app.transcript.max_offset().y));
-    assert!(end > px(0.), "the chat scrolls");
-    assert_eq!(-offset, end);
+    let (last, away) = app.read_with(cx, |app, _| (app.open().rows() - 1, app.transcript.is_away()));
+    assert!(!away, "the chat is still at its end");
+    let answer = cx
+        .debug_bounds(["message-0", "message-1", "message-2", "message-3"][last])
+        .expect("the last answer is in view");
+    assert!(answer.bottom() <= tall.top(), "{answer:?} {tall:?}");
 }
 
 #[gpui_kit::test]

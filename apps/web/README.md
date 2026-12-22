@@ -77,7 +77,10 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
 - Enter sends and Shift + Enter starts a line. Each chat keeps its own unsent text while the page is open
   (`src/composer.rs`).
-- Tab moves between the composer and the sidebar's rows, and Enter presses a row.
+- Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
+  the open chat.
+- A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
+  end shows.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
   in the composer.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
@@ -130,6 +133,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/app.rs` | The one view and its state: the sign-in, the chats, the open chat. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
+| `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |

@@ -2,7 +2,8 @@
 
 use super::*;
 use gpui_kit::{
-    Bounds, ClipboardItem, Focusable as _, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext, VisualTestContext,
+    Bounds, ClipboardItem, Focusable as _, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
+    VisualTestContext, point,
 };
 
 /// The app's window with the sample chats, and the composer focused.
@@ -42,6 +43,21 @@ fn draft(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> String {
     app.read_with(cx, |app, cx| app.composer.read(cx).value().to_string())
 }
 
+/// A chat with `count` messages, each one line.
+fn long_chat(app: &Entity<NexusWeb>, count: usize, cx: &mut VisualTestContext) {
+    app.update(cx, |app, cx| {
+        app.open.messages = (0..count)
+            .map(|index| Message {
+                role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
+                content: format!("Message {index}"),
+            })
+            .collect();
+        app.transcript.show(app.open.rows());
+        cx.notify();
+    });
+    draw(cx);
+}
+
 #[gpui_kit::test]
 fn an_opened_chat_takes_typing_with_no_click_first(cx: &mut TestAppContext) {
     let (app, cx) = preview(cx);
@@ -50,6 +66,37 @@ fn an_opened_chat_takes_typing_with_no_click_first(cx: &mut TestAppContext) {
     open_chat(&app, "preview-1", cx);
     cx.simulate_keystrokes("b");
     assert_eq!(draft(&app, cx), "b", "a chat from the list");
+}
+
+#[gpui_kit::test]
+fn messages_line_up_with_the_composer(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    open_chat(&app, "preview-1", cx);
+    let message = bounds("message-0", cx);
+    let composer = bounds("composer-surface", cx);
+    assert_eq!(message.center().x, composer.center().x);
+}
+
+#[gpui_kit::test]
+fn a_person_can_copy_what_they_wrote(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    open_chat(&app, "preview-1", cx);
+    let question = bounds("message-0", cx);
+    // The bubble hugs the column's right edge, over its row of actions; the drag stays on its one line.
+    let at = |x: f32| point(question.right() - px(x), question.bottom() - px(28. + 4. + 8. + 11.));
+    cx.simulate_mouse_down(at(120.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(60.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(60.), MouseButton::Left, Modifiers::default());
+    draw(cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert!(
+        !copied.is_empty() && "What should we ship first in launch week?".contains(&copied),
+        "got {copied:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -153,4 +200,113 @@ fn a_press_elsewhere_or_escape_closes_the_person_menu(cx: &mut TestAppContext) {
         draw(cx);
         assert!(!menu(cx), "{close} closes it");
     }
+}
+
+#[gpui_kit::test]
+fn a_chat_that_loads_shows_grey_lines_not_the_greeting(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    assert!(cx.debug_bounds("greeting").is_some(), "a new chat greets");
+    app.update(cx, |app, _| app.preview = false);
+    open_chat(&app, "far-away", cx);
+    assert!(cx.debug_bounds("greeting").is_none());
+    assert!(cx.debug_bounds("loading").is_some());
+    app.update(cx, |app, cx| {
+        app.open.loading = false;
+        cx.notify();
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("greeting").is_none(),
+        "a chat that did not load is not a new chat"
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_chat_opens_at_its_end_and_draws_only_what_shows(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    long_chat(&app, 500, cx);
+    let transcript = bounds("transcript", cx);
+    let last = cx.debug_bounds("message-499").expect("the last message shows");
+    assert!(last.bottom() <= transcript.bottom() + px(1.));
+    assert!(
+        cx.debug_bounds("message-0").is_none(),
+        "a message far above is not drawn"
+    );
+}
+
+#[gpui_kit::test]
+fn an_answer_that_grows_leaves_a_reader_in_place(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    long_chat(&app, 100, cx);
+    let grow = |cx: &mut VisualTestContext| {
+        for _ in 0..20 {
+            app.update(cx, |app, cx| {
+                app.open
+                    .streaming
+                    .get_or_insert_default()
+                    .push_str("One more line.\n\n");
+                app.transcript.changed(app.open.rows());
+                cx.notify();
+            });
+            draw(cx);
+        }
+    };
+    let bottom = |cx: &mut VisualTestContext| {
+        let answer = cx.debug_bounds("message-100")?;
+        Some(answer.bottom() <= bounds("transcript", cx).bottom() + px(1.))
+    };
+    grow(cx);
+    assert_eq!(bottom(cx), Some(true), "at the end, the answer's last line shows");
+    app.update_in(cx, |app, window, cx| {
+        app.composer.update(cx, |field, cx| field.focus(window, cx))
+    });
+    cx.simulate_keystrokes("pageup pageup");
+    draw(cx);
+    let place = app.read_with(cx, |app, _| app.transcript.list.logical_scroll_top());
+    grow(cx);
+    let after = app.read_with(cx, |app, _| app.transcript.list.logical_scroll_top());
+    assert_eq!(
+        (place.item_ix, place.offset_in_item),
+        (after.item_ix, after.offset_in_item)
+    );
+    cx.simulate_keystrokes("pagedown pagedown pagedown pagedown pagedown pagedown");
+    draw(cx);
+    grow(cx);
+    assert_eq!(bottom(cx), Some(true), "back at the end, it follows again");
+}
+
+#[gpui_kit::test]
+fn home_and_end_belong_to_the_message_while_it_has_focus(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    long_chat(&app, 200, cx);
+    app.update_in(cx, |app, window, cx| {
+        app.composer.update(cx, |field, cx| field.focus(window, cx))
+    });
+    cx.simulate_keystrokes("a b home c");
+    assert_eq!(draft(&app, cx), "cab");
+    let transcript = bounds("transcript", cx);
+    cx.simulate_click(transcript.origin + point(px(4.), px(4.)), Modifiers::default());
+    cx.simulate_keystrokes("home");
+    draw(cx);
+    assert!(cx.debug_bounds("message-0").is_some(), "Home shows the first message");
+    cx.simulate_keystrokes("end");
+    draw(cx);
+    assert!(cx.debug_bounds("message-199").is_some(), "End shows the last one");
+}
+
+#[gpui_kit::test]
+fn keys_still_scroll_after_a_pressed_answer_scrolls_away(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    long_chat(&app, 200, cx);
+    let answer = bounds("message-199", cx);
+    // On the answer's text, under the space over it.
+    cx.simulate_click(answer.origin + point(px(60.), px(24. + 11.)), Modifiers::default());
+    for _ in 0..3 {
+        cx.simulate_keystrokes("pageup");
+        draw(cx);
+    }
+    assert!(cx.debug_bounds("message-199").is_none(), "the answer is out of sight");
+    cx.simulate_keystrokes("home");
+    draw(cx);
+    assert!(cx.debug_bounds("message-0").is_some());
 }

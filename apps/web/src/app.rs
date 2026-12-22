@@ -13,18 +13,20 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TaskExt as _, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt as _, Window, div, px,
 };
 
 #[cfg(target_family = "wasm")]
 use crate::browser;
-use crate::chat::ASK;
+use crate::chat::{ASK, hold_focus};
 use crate::composer::Drafts;
+use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
 use crate::gateway::{ChatSummary, Failure, Message, Session};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::transcript::Transcript;
 #[cfg(target_family = "wasm")]
 use nexus_client_core::sse;
 use nexus_desktop_ui::floating_dock::DockHeight;
@@ -60,10 +62,15 @@ pub struct OpenChat {
 }
 
 impl OpenChat {
-    /// A new chat, before its first message: the page draws its question and the composer in the middle. A chat with an
-    /// id is not one, even with no messages: it may have failed to load.
+    /// A new chat with nothing sent yet: the page draws its question and the composer in the middle. A chat that did not
+    /// load is not one.
     pub fn is_empty(&self) -> bool {
-        self.id.is_none() && self.messages.is_empty() && self.streaming.is_none()
+        self.id.is_none() && self.rows() == 0
+    }
+
+    /// The rows of the transcript: the messages, and the answer that streams.
+    pub fn rows(&self) -> usize {
+        self.messages.len() + usize::from(self.streaming.is_some())
     }
 }
 
@@ -102,10 +109,10 @@ pub struct NexusWeb {
     pub(crate) composer_stacked: Rc<Cell<bool>>,
     /// The unsent text of the other chats.
     pub(crate) drafts: Drafts,
+    pub(crate) transcript: Transcript,
     /// The next frame puts the caret in the composer: a chat opened, so typing goes to it with no click first. Not in
     /// a narrow window, where it would raise a phone's keyboard over the chat.
     wants_caret: bool,
-    pub(crate) transcript: ScrollHandle,
     /// The height of the composer floating over the transcript's foot.
     pub(crate) dock: DockHeight,
     /// The message just copied: its button shows a check until the reset runs.
@@ -138,6 +145,12 @@ impl NexusWeb {
             },
         );
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
+        let transcript = Transcript::new();
+        let transcript_focus = cx.focus_handle();
+        let focus = transcript_focus.clone();
+        transcript
+            .list
+            .set_scroll_handler(move |_, window, cx| hold_focus(&focus, window, cx));
         let (base, route, links) = address();
         let list_open = route.chat.is_none();
         let mut this = NexusWeb {
@@ -160,13 +173,13 @@ impl NexusWeb {
             placeholder: ASK,
             composer_stacked: Rc::default(),
             drafts: Drafts::default(),
+            transcript,
             wants_caret: false,
-            transcript: ScrollHandle::new(),
             dock: DockHeight::default(),
             copied: None,
             _copied_reset: None,
-            transcript_focus: cx.focus_handle(),
             shell,
+            transcript_focus,
             _subscriptions: vec![subscription, sidebar_events],
         };
         this.follow_history(cx);
@@ -406,6 +419,7 @@ impl NexusWeb {
             title: "New chat".into(),
             ..OpenChat::default()
         };
+        self.transcript.show(0);
         self.wants_caret = true;
     }
 
@@ -486,7 +500,7 @@ impl NexusWeb {
                 missing,
                 ..OpenChat::default()
             };
-            self.transcript.scroll_to_bottom();
+            self.transcript.show(self.open.rows());
             cx.notify();
             return;
         }
@@ -496,6 +510,7 @@ impl NexusWeb {
             loading: true,
             ..OpenChat::default()
         };
+        self.transcript.show(0);
         cx.notify();
         self.fetch_chat(id, cx);
     }
@@ -514,7 +529,7 @@ impl NexusWeb {
                     Ok(chat) => {
                         this.open.title = chat.summary.title;
                         this.open.messages = chat.messages;
-                        this.transcript.scroll_to_bottom();
+                        this.transcript.show(this.open.rows());
                     }
                     // A page of its own, at the same address, as a missing page on the web keeps its URL.
                     Err(Failure::Missing) => {
@@ -551,7 +566,7 @@ impl NexusWeb {
             content: text.clone(),
         });
         self.open.streaming = Some(String::new());
-        self.transcript.scroll_to_bottom();
+        self.transcript.sent(self.open.rows());
         cx.notify();
         if self.preview {
             self.write_preview_answer(cx);
@@ -576,7 +591,7 @@ impl NexusWeb {
                         if let Some(answer) = this.open.streaming.as_mut() {
                             answer.push_str(&word);
                         }
-                        this.transcript.scroll_to_bottom();
+                        this.transcript.changed(this.open.rows());
                         cx.notify();
                         true
                     })
@@ -600,6 +615,7 @@ impl NexusWeb {
                 content: answer,
             });
         }
+        self.transcript.changed(self.open.rows());
         cx.notify();
     }
 
@@ -633,6 +649,7 @@ impl NexusWeb {
                         this.update(cx, |this, cx| {
                             if this.turn == turn {
                                 this.open.streaming = None;
+                                this.transcript.changed(this.open.rows());
                                 this.fail(error);
                             }
                             cx.notify();
@@ -665,7 +682,7 @@ impl NexusWeb {
                         }
                     }
                     if here {
-                        this.transcript.scroll_to_bottom();
+                        this.transcript.changed(this.open.rows());
                     }
                     cx.notify();
                 })
@@ -753,6 +770,7 @@ impl Render for NexusWeb {
                 self.composer.update(cx, |composer, cx| composer.focus(window, cx));
             }
         }
+        self.transcript.settle(fonts::loaded(), self.open.loading, &self.error);
         let title = match self.phase {
             Phase::Ready => route::title(Some(self.open.title.as_str())),
             _ => route::title(self.no_access_title().as_deref()),

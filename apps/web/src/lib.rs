@@ -21,6 +21,7 @@ mod preview;
 pub mod route;
 pub mod saved;
 mod shell;
+mod transcript;
 
 /// The fonts the app draws with, Desktop's weights of them. The browser exposes no system fonts to GPUI; [`fonts`]
 /// fetches the rest on need.

@@ -1,5 +1,5 @@
-//! What the composer does beyond Desktop's field: Tab leaves it, and each chat keeps its own unsent text while the
-//! page is open.
+//! What the composer does beyond Desktop's field: Tab leaves it, Page Up and Page Down scroll the chat, and each chat
+//! keeps its own unsent text while the page is open.
 
 use std::collections::HashMap;
 
@@ -7,17 +7,20 @@ use gpui_kit::component::input::TextareaState;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, KeyBinding, Window, actions, div};
 
-actions!(composer, [NextControl, PreviousControl]);
+actions!(composer, [NextControl, PreviousControl, PageUp, PageDown]);
 
 const KEYS: &str = "Composer";
 
 /// Tab leaves the message for the next control, as in any web page. The field alone would type a tab, and a person
-/// with only a keyboard could never leave it.
+/// with only a keyboard could never leave it. The field keeps Page Up and Page Down for itself too, where they do
+/// nothing in a short message; `chat.rs` scrolls the chat with them.
 pub fn bind_keys(cx: &mut App) {
     let field = Some("Composer > Input");
     cx.bind_keys([
         KeyBinding::new("tab", NextControl, field),
         KeyBinding::new("shift-tab", PreviousControl, field),
+        KeyBinding::new("pageup", PageUp, field),
+        KeyBinding::new("pagedown", PageDown, field),
     ]);
 }
 
