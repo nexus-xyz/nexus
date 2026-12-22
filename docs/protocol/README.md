@@ -461,6 +461,7 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
   `options` holds only the decisions that the agent takes. `allowSession` needs a rule of the agent's for the session.
+  `allowAlways` needs a rule that the agent saves for later sessions. Its option shows that `rule`.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.

@@ -13,6 +13,15 @@
       ]
     },
     {
+      "name": "Japanese text, and an emoji that arrives in two pieces",
+      "steps": [
+        {"at": 0, "add": "こんにちは", "paragraph": ["", 800], "whole": ["", null], "word": ["こんにちは", null]},
+        {"at": 400, "add": "世界。\n\n👩", "paragraph": ["こんにちは世界。\n\n", 1200], "whole": ["", null], "word": ["こんにちは世界。\n\n👩", null]},
+        {"at": 800, "add": "\u200d💻 絵", "paragraph": ["こんにちは世界。\n\n", 1600], "whole": ["", null], "word": ["こんにちは世界。\n\n👩\u200d💻 絵", null]},
+        {"at": 900, "end": true, "paragraph": ["こんにちは世界。\n\n👩\u200d💻 絵", null], "whole": ["こんにちは世界。\n\n👩\u200d💻 絵", null], "word": ["こんにちは世界。\n\n👩\u200d💻 絵", null]}
+      ]
+    },
+    {
       "name": "nothing shows before the first paragraph ends",
       "steps": [
         {"at": 0, "add": "Just one line", "paragraph": ["", 800], "whole": ["", null], "word": ["Just one line", null]},

@@ -35,6 +35,9 @@ mod device_link;
 #[path = "device_link/consent_storage.rs"]
 mod remote_consent;
 
+#[path = "device_link/turn_on_storage.rs"]
+pub(crate) mod turn_on;
+
 #[path = "device_link/serve_storage.rs"]
 mod session_server;
 pub(crate) use session_server::{Kept, Served};
@@ -80,6 +83,8 @@ mod pushed_branches;
 #[path = "store/reach.rs"]
 mod reach;
 
+#[path = "store/command_answers.rs"]
+mod command_answers;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 
@@ -903,6 +908,7 @@ impl Store {
         db.execute_batch(control_asks::SCHEMA).map_err(sql)?;
         control_asks::migrate(&db, crate::now_ms())?;
         db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
+        db.execute_batch(turn_on::SCHEMA).map_err(sql)?;
         db.execute_batch(session_server::SCHEMA).map_err(sql)?;
         db.execute_batch(desktop_sessions::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
@@ -918,6 +924,7 @@ impl Store {
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(command_answers::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;

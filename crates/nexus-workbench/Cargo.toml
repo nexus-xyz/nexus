@@ -46,6 +46,8 @@ grok = ["nexus-agents/grok", "nexus-session-types/grok"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
 local-acp-test-support = ["tokio/test-util"]
+# Let the host play the core protocol's scenarios on a session with no agent process (src/core_test.rs).
+core-test-support = []
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

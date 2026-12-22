@@ -660,6 +660,10 @@ impl Host for HeadlessHost {
         &self.local_providers_opt_in
     }
 
+    fn moved(&self, moved: nexus_workbench::session_feed::Moved) {
+        self.hub.moved(moved);
+    }
+
     fn shows_account_free_sessions(&self) -> bool {
         !self.on_server && self.local_providers_opt_in.enabled()
     }
@@ -1346,6 +1350,14 @@ impl Host for HeadlessHost {
 
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
+    }
+
+    fn wants_raw_deltas(&self) -> bool {
+        self.hub.wants_raw_deltas()
+    }
+
+    fn emit_raw_delta(&self, delta: nexus_workbench::event::Delta) {
+        self.hub.publish_raw_delta(delta);
     }
 }
 
