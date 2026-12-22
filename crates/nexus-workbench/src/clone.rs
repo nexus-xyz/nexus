@@ -115,6 +115,35 @@ struct Deferred {
     dest: PathBuf,
     github_https: bool,
     auth: Option<GithubAuth>,
+    /// `origin` when the fetch was put off. None: it did not read, and the fetch does not run.
+    origin: Option<Origin>,
+}
+
+/// `origin` as git resolves it: its URLs, after any `insteadOf`, and its fetch refspecs. A setup can change both; the
+/// clone's token goes only to the `origin` the clone itself had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Origin {
+    urls: String,
+    refspecs: String,
+}
+
+fn origin_of(dest: &Path, path: &str) -> Option<Origin> {
+    let read = |args: &[&str]| -> Option<String> {
+        let out = git_command(path, false, None)
+            .arg("-C")
+            .arg(dest)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    Some(Origin {
+        urls: read(&["remote", "get-url", "--all", "origin"])?,
+        refspecs: read(&["config", "--get-all", "remote.origin.fetch"])?,
+    })
 }
 
 /// The clones a setup run took and has not yet given back clean: taken back from its OS user, and its planted git
@@ -197,6 +226,12 @@ impl Drop for HistoryAfterSetup {
             // The clone's own token. One that ran out during the setup leaves the fetch to `complete_history` and the
             // host's start, with the person's GitHub CLI sign-in.
             match deferred {
+                Some(deferred) if deferred.origin.is_none() || origin_of(repo, &self.path) != deferred.origin => {
+                    eprintln!(
+                        "nexus-workbench: clone {}: its history is not fetched: the setup changed its origin",
+                        repo.display()
+                    );
+                }
                 Some(deferred) => spawn_deepen(deferred.dest, self.path.clone(), deferred.github_https, deferred.auth),
                 None => {
                     remove_stale_lock(repo);
@@ -374,10 +409,12 @@ pub(crate) fn deepen_in_background(dest: PathBuf, path: String, github_https: bo
         && let Ok(mut waiting) = AFTER_SETUP.lock()
     {
         waiting.retain(|deferred| deferred.dest != dest);
+        let origin = origin_of(&dest, &path);
         waiting.push(Deferred {
             dest,
             github_https,
             auth,
+            origin,
         });
         return;
     }
@@ -911,6 +948,8 @@ fn refresh(
                 .map_err(|error| failed(&dest, error))?;
         }
     }
+    // A new checkout in the folder: a hold an earlier setup left on it is not this one's.
+    release_history(&dest);
     deepen_in_background(dest.clone(), path.to_string(), github_https, auth.cloned());
     Ok(dest)
 }
@@ -1170,6 +1209,12 @@ fn run_setup(
         // Only a clone with nothing of the setup's left in it fetches its history as the host's user.
         if clean {
             release_history(repo);
+        } else {
+            eprintln!(
+                "nexus-workbench: clone {}: the setup's config or hooks could not all be taken out, so its history \
+                 is not fetched",
+                repo.display()
+            );
         }
         let name = repo
             .file_name()
@@ -1701,6 +1746,8 @@ fn clone_within(
         let github_https = plan.gh && url.starts_with("https://github.com/");
         let failed = match run(url, branch, dest, path, github_https, auth, blobless, stall, progress) {
             Outcome::Done => {
+                // A new clone in the folder: a hold an earlier setup left on it is not this clone's.
+                release_history(dest);
                 if blobless {
                     deepen_in_background(dest.to_path_buf(), path.to_string(), github_https, auth.cloned());
                 }
@@ -2345,6 +2392,52 @@ mod tests {
         deepen_in_background(persons.clone(), path, false, None);
         settled(&persons);
         assert!(!shallow(&persons));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The clone's token goes only to the `origin` the clone had: a setup that points `origin` elsewhere, or changes
+    /// what it fetches, leaves the history unfetched.
+    #[test]
+    fn a_setup_that_changes_origin_gets_no_history_fetch() {
+        let root = temp("origin-changed");
+        let repo = origin(&root);
+        git_in(&repo, &["commit", "--quiet", "--allow-empty", "-m", "two"]);
+        let source = format!("file://{}", repo.display());
+        git_in(&root, &["clone", "--quiet", "--bare", &source, "elsewhere.git"]);
+        let elsewhere = format!("file://{}", root.join("elsewhere.git").display());
+        let path = std::env::var("PATH").unwrap_or_default();
+        let changed = |name: &str, change: &[&str]| {
+            git_in(
+                &root,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--depth=1",
+                    "--single-branch",
+                    "--no-tags",
+                    &source,
+                    name,
+                ],
+            );
+            let dest = root.join(name);
+            let setup = HistoryAfterSetup::new(vec![dest.clone()], &path);
+            deepen_in_background(dest.clone(), path.clone(), false, GithubAuth::new("token"));
+            git_in(&dest, change);
+            drop(setup);
+            let until = Instant::now() + Duration::from_secs(60);
+            while deepening(&dest) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            git::git(&dest, &["rev-parse", "--is-shallow-repository"])
+        };
+        assert_eq!(
+            changed("url", &["remote", "set-url", "origin", &elsewhere]).as_deref(),
+            Ok("true")
+        );
+        assert_eq!(
+            changed("refspec", &["config", "remote.origin.fetch", "+refs/*:refs/*"]).as_deref(),
+            Ok("true")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
