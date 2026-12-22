@@ -896,6 +896,21 @@ impl Workspace {
         sheet.update(cx, |sheet, cx| sheet.refresh(inputs, cx));
     }
 
+    /// The projects model changed. A rename's answer or a made project changes the loaded list without `Listed`: an
+    /// open sheet in Review plans again when its list is not the loaded one.
+    pub(super) fn follow_list_for_import(&mut self, cx: &mut Context<Self>) {
+        let changed = self.groups.import_sheet.as_ref().is_some_and(|(sheet, _)| {
+            self.org_scope
+                .projects_mode
+                .read(cx)
+                .gateway_projects()
+                .is_some_and(|listed| sheet.read(cx).list_changed(&listed.projects))
+        });
+        if changed {
+            self.refresh_import_sheet(cx);
+        }
+    }
+
     /// How many projects here the one-time offer says can join: online, not dismissed for this account and mode
     /// (`ProjectsMode::offer_scope`), and the linked repositories read (once per account). None: no offer.
     fn import_offer(&self, cx: &App) -> Option<usize> {

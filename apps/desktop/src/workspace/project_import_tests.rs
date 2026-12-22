@@ -358,6 +358,53 @@ fn a_list_read_while_the_sheet_is_open_plans_it_again(cx: &mut TestAppContext) {
     run(&workspace, cx);
     assert!(!writes(&backend, PROBE_PATH));
     sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
+    // Judge round 1, item 1: Infra leaves too, so Web App is shared-ui's only project. The person never chose it, so
+    // the row still waits, and its picker asks for the pick.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(
+        &backend,
+        PROBE_PATH,
+        Ok(json!({"data": [
+            {"id": "web", "name": "Web App", "role": "admin", "ownerKind": "org",
+             "repos": [{"repoKey": "github:1", "fullName": "acme/web"}, {"repoKey": "github:5", "fullName": "acme/shared-ui"}]}
+        ]})),
+        cx,
+    );
+    sheet(&workspace, cx).read_with(cx, |sheet, _| {
+        assert_eq!((sheet.pick("shared-ui"), sheet.unpicked()), (None, 1));
+    });
+    assert!(drawn(cx, "import-pick-label: Pick Web App"));
+    run(&workspace, cx);
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
+}
+
+/// Judge round 1, item 2: a rename's answer changes the loaded list without a new read. The open sheet's picker
+/// names the project as it is now.
+#[gpui_kit::test]
+fn a_rename_while_the_sheet_is_open_shows_on_its_picker(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    start(
+        &workspace,
+        &backend,
+        "import-rename",
+        vec![folder("shared-ui", Some("git@github.com:acme/shared-ui.git"))],
+        cx,
+    );
+    workspace.update_in(cx, |workspace, _, cx| workspace.hide_gateway_project("pay", true, cx));
+    answer(&backend, LINKED_REPOS, Ok(linked()), cx);
+    open_sheet(&workspace, cx);
+    assert!(drawn(cx, "import-pick-label: Pick Web App"));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.rename_gateway_project("web", "Web Platform".into(), cx)
+    });
+    write(
+        &backend,
+        &nexus_client::projects::one("web"),
+        Ok(json!({"id": "web", "name": "Web Platform", "ownerKind": "org", "repos": []})),
+        cx,
+    );
+    assert!(drawn(cx, "import-pick-label: Pick Web Platform"));
 }
 
 /// #2069 item 4, drawn: a repository in one shown and one hidden project names the shown one on its picker, with the

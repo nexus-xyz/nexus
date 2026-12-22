@@ -25,7 +25,7 @@ use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::project_create::{
     LinkedRepo, Owner, Step, create_body, create_error, name_taken, new_key, parse_linked, step_call, step_error,
 };
-use crate::models::project_import::{Inputs, Outcome, Plan, carry};
+use crate::models::project_import::{Choices, Inputs, Outcome, Plan, carry, row_pick};
 use crate::models::project_writes::StepState;
 use crate::models::projects_mode::ProjectsMode;
 
@@ -81,6 +81,8 @@ pub(super) struct ImportSheet {
     pub checked: HashSet<String>,
     /// A row's picked project, when its repository is in several.
     pub picks: HashMap<String, String>,
+    /// Rows whose picked project left the list in a refresh: they wait for a new pick (`Choices::repick`).
+    repick: HashSet<String>,
     /// A new project's owner, by local id; Company unless set.
     pub owners: HashMap<String, Owner>,
     pub runs: HashMap<String, RowRun>,
@@ -127,6 +129,7 @@ impl ImportSheet {
             plan: Plan::default(),
             checked: HashSet::new(),
             picks: HashMap::new(),
+            repick: HashSet::new(),
             owners: HashMap::new(),
             runs: HashMap::new(),
             names: HashMap::new(),
@@ -160,15 +163,15 @@ impl ImportSheet {
         !self.mode.read(cx).mode().gateway()
     }
 
-    /// A Link row's project: the pick, else its only choice. A repository in several projects has none until picked.
+    /// A Link row's project (`project_import::row_pick`).
     pub fn pick(&self, local: &str) -> Option<String> {
-        self.picks.get(local).cloned().or_else(|| {
-            self.plan
-                .rows
-                .iter()
-                .find(|row| row.local == local)
-                .and_then(|row| row.outcome.default_pick().map(str::to_owned))
-        })
+        let row = self.plan.rows.iter().find(|row| row.local == local)?;
+        row_pick(row, &self.picks, &self.repick)
+    }
+
+    /// Whether the window's loaded list differs from the one this sheet planned from, while it can still change.
+    pub fn list_changed(&self, projects: &[crate::models::project_store::ProjectSummary]) -> bool {
+        self.phase == Phase::Review && self.inputs.projects != projects
     }
 
     /// How many checked Link rows wait for the person to pick a project: Import waits for them.
@@ -220,7 +223,16 @@ impl ImportSheet {
         if plan == self.plan {
             return;
         }
-        (self.checked, self.picks) = carry(&self.plan, &plan, &self.checked, &self.picks);
+        let carried = carry(
+            &self.plan,
+            &plan,
+            &Choices {
+                checked: std::mem::take(&mut self.checked),
+                picks: std::mem::take(&mut self.picks),
+                repick: std::mem::take(&mut self.repick),
+            },
+        );
+        (self.checked, self.picks, self.repick) = (carried.checked, carried.picks, carried.repick);
         let kept = |local: &String| plan.rows.iter().any(|row| &row.local == local);
         self.owners.retain(|local, _| kept(local));
         // A row that is a new project only now gets its name field at the next draw (`fill_names`).

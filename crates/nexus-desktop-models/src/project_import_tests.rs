@@ -228,25 +228,54 @@ fn a_newer_list_keeps_the_choices_that_still_apply() {
         {"id": "ops", "name": "Ops", "repos": [{"fullName": "acme/ops"}]}
     ]}));
     // The person picked Payments API for shared-ui and unchecked ops; checkout is a new project.
-    let checked: HashSet<String> = ["shared-ui", "checkout"].map(String::from).into();
-    let picks: HashMap<String, String> = [("shared-ui".to_string(), "pay".to_string())].into();
+    let chosen = Choices {
+        checked: ["shared-ui", "checkout"].map(String::from).into(),
+        picks: [("shared-ui".to_string(), "pay".to_string())].into(),
+        repick: HashSet::new(),
+    };
     // Payments API leaves; Infra now lists shared-ui, and Ops lists tools.
     let after = planned(json!({"data": [
         {"id": "web", "name": "Web App", "repos": [{"fullName": "acme/shared-ui"}]},
         {"id": "infra", "name": "Infra", "repos": [{"fullName": "acme/shared-ui"}]},
         {"id": "ops", "name": "Ops", "repos": [{"fullName": "acme/ops"}, {"fullName": "acme/tools"}]}
     ]}));
-    let (checked, picks) = carry(&before, &after, &checked, &picks);
-    let mut checked: Vec<&str> = checked.iter().map(String::as_str).collect();
+    let carried = carry(&before, &after, &chosen);
+    let mut checked: Vec<&str> = carried.checked.iter().map(String::as_str).collect();
     checked.sort();
     // ops stays unchecked; tools moves only now, so it starts checked.
     assert_eq!(checked, ["checkout", "shared-ui", "tools"]);
-    assert!(picks.is_empty(), "Payments API left: shared-ui waits for a new pick");
-    let row = after.rows.iter().find(|row| row.local == "shared-ui").unwrap();
-    assert_eq!(row.outcome.default_pick(), None);
+    let shared_row = |plan: &Plan| plan.rows.iter().find(|row| row.local == "shared-ui").unwrap().clone();
+    assert_eq!(
+        row_pick(&shared_row(&after), &carried.picks, &carried.repick),
+        None,
+        "Payments API left: shared-ui waits for a new pick"
+    );
+
+    // Judge round 1, item 1: two projects to one. Infra leaves too, so Web App is the only choice, yet the person
+    // never chose it: shared-ui still waits, through each later refresh, until they pick.
+    let one = planned(json!({"data": [
+        {"id": "web", "name": "Web App", "repos": [{"fullName": "acme/shared-ui"}]},
+        {"id": "ops", "name": "Ops", "repos": [{"fullName": "acme/ops"}, {"fullName": "acme/tools"}]}
+    ]}));
+    let direct = carry(&before, &one, &chosen);
+    assert_eq!(row_pick(&shared_row(&one), &direct.picks, &direct.repick), None);
+    let later = carry(&after, &one, &carried);
+    assert_eq!(row_pick(&shared_row(&one), &later.picks, &later.repick), None);
+    // A row nobody picked for keeps its only choice.
+    assert_eq!(
+        row_pick(&shared_row(&one), &HashMap::new(), &HashSet::new()).as_deref(),
+        Some("web")
+    );
 
     // A pick whose project is still offered stays.
     let picks: HashMap<String, String> = [("shared-ui".to_string(), "web".to_string())].into();
-    let (_, kept) = carry(&before, &after, &HashSet::new(), &picks);
-    assert_eq!(kept, picks);
+    let kept = carry(
+        &before,
+        &after,
+        &Choices {
+            picks: picks.clone(),
+            ..Choices::default()
+        },
+    );
+    assert_eq!((kept.picks, kept.repick), (picks, HashSet::new()));
 }

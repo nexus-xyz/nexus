@@ -549,6 +549,7 @@ impl Workspace {
             cx.observe(projects_mode, |this, _, cx| {
                 // A bot's Overview names projects from the list: it follows each change.
                 this.sync_bot_projects(cx);
+                this.follow_list_for_import(cx);
                 cx.notify();
             }),
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
