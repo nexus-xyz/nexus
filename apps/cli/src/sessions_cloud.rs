@@ -641,6 +641,8 @@ impl Cloud {
                 text: body["text"].as_str().unwrap_or_default().to_owned(),
                 attachments: Vec::new(),
                 turn: None,
+                team: None,
+                web_search: None,
                 idempotency_key: Core::new_key(),
             };
             if changed(link.call::<SendSessionMessage>(&args, ANSWER))?.is_some() {
