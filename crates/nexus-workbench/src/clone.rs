@@ -2424,10 +2424,7 @@ mod tests {
             &repo,
             &[&allow[..], &["submodule", "add", "--quiet", &sub_url, "sub"]].concat(),
         );
-        git_in(&repo.join("sub"), &["checkout", "--quiet", "other"]);
-        git_in(&repo, &["commit", "--quiet", "-am", "two: sub at x"]);
-        git_in(&repo.join("sub"), &["checkout", "--quiet", "main"]);
-        git_in(&repo, &["commit", "--quiet", "-am", "three: sub at s1"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "two: sub at s1"]);
         let source = format!("file://{}", repo.display());
         let args = [
             "clone",
@@ -2454,6 +2451,9 @@ mod tests {
             .concat(),
         );
         git_in(&dest.join("sub"), &["config", "protocol.file.allow", "always"]);
+        // Meanwhile `origin` moves the submodule to a commit the clone lacks: git's default fetch would follow it.
+        git_in(&repo.join("sub"), &["checkout", "--quiet", "other"]);
+        git_in(&repo, &["commit", "--quiet", "-am", "three: sub at x"]);
         drop(setup);
         let until = Instant::now() + Duration::from_secs(60);
         while deepening(&dest) && Instant::now() < until {
