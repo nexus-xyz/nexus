@@ -869,7 +869,12 @@ async fn a_create_with_no_sure_answer_is_no_refusal() {
 
     let plan = start(SESSION_4);
     let key = project_start::ask(&plan, &plan.run).key;
-    for (status, code) in [(504, "gateway_timeout"), (409, "idempotency_in_progress")] {
+    for (status, code) in [
+        (504, "gateway_timeout"),
+        (409, "idempotency_in_progress"),
+        (502, ""),
+        (500, ""),
+    ] {
         gateway.refuse(Some((status, code)));
         let unsure = project_start::start(&machines, &cloud, &settings, &plan).await;
         assert!(unsure.is_err(), "{code}: {unsure:?}");

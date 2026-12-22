@@ -25,13 +25,18 @@ const UNCONFIRMED: [&str; 5] = [
     "gateway_timeout",
 ];
 
-/// Whether a create that failed with `error` may still have made the session: no answer came back (the network, a
-/// 408 or a 504), or Gateway says it is still making it ([`UNCONFIRMED`]). Such a start is not refused: it stays a
-/// cloud start, and Try again sends the same key.
+/// Whether a create that failed with `error` may still have made the session: no answer of Gateway's came back (the
+/// network, a 408, a proxy's 502 or 504, or any 5xx without Gateway's code), or Gateway says it is still making it
+/// ([`UNCONFIRMED`]). Such a start is not refused: it stays a cloud start, and Try again sends the same key. A 5xx with
+/// Gateway's own code (`cloud_unavailable`) is Gateway's refusal.
 pub fn unconfirmed(error: &Error) -> bool {
     match error {
         Error::Network(_) => true,
-        Error::Api { status, code, .. } => matches!(status, 408 | 504) || UNCONFIRMED.contains(&code.as_str()),
+        Error::Api { status, code, .. } => {
+            matches!(status, 408 | 502 | 504)
+                || (*status >= 500 && code.is_empty())
+                || UNCONFIRMED.contains(&code.as_str())
+        }
         _ => false,
     }
 }
