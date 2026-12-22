@@ -251,6 +251,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         policy_notice: Cow::Borrowed(ACCOUNT_POLICY_NOTICE),
         notice_for: full_access_follows_account_policy,
     }),
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
     reports_auto_offered: true,
     levels: Some(ThinkingLevels {
         option: "thought_level",

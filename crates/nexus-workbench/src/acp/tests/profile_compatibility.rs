@@ -1,0 +1,100 @@
+use super::*;
+
+#[test]
+fn existing_profiles_keep_their_mode_requests_and_usage() {
+    for (profile, opening_mode, live_mode) in [
+        (crate::harness::grok::ACP_PROFILE, Some("ask"), Some("plan")),
+        (crate::harness::opencode::ACP_PROFILE, Some("build"), Some("plan")),
+        (ACP_PROFILE, Some("default"), Some("plan")),
+        (Profile::generic("Custom agent".into()), None, None),
+    ] {
+        let mut driver = Driver::new(&start(), profile);
+        let initialize = sent(&driver.open()).remove(0);
+        assert_eq!(initialize["method"], "initialize");
+        let open = sent(&reply(
+            &mut driver,
+            &initialize,
+            json!({"protocolVersion":1, "authMethods":[{"id":"grok.com"}]}),
+        ))
+        .remove(0);
+        assert_eq!(open["method"], "session/new");
+
+        assert!(
+            driver
+                .say(Say::User {
+                    text: "one".into(),
+                    images: vec![]
+                })
+                .is_empty()
+        );
+        let opened = reply(
+            &mut driver,
+            &open,
+            json!({"sessionId": SESSION, "modes": {"currentModeId":"plan"}}),
+        );
+        let prompt = match opening_mode {
+            Some(mode) => {
+                assert_eq!(methods(&opened), ["session/set_mode"]);
+                let set = sent(&opened).remove(0);
+                assert_eq!(set["params"], json!({"sessionId": SESSION, "modeId": mode}));
+                reply(&mut driver, &set, json!({}))
+            }
+            None => opened,
+        };
+        assert_eq!(methods(&prompt), ["session/prompt"]);
+        let turn = reply(
+            &mut driver,
+            &sent(&prompt)[0],
+            json!({"stopReason":"end_turn", "usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":30}}),
+        );
+        let calls: Vec<_> = turn
+            .iter()
+            .filter_map(|out| match out {
+                Out::Call {
+                    model,
+                    usage,
+                    parent: None,
+                } => Some((model.as_str(), *usage)),
+                _ => None,
+            })
+            .collect();
+        if opening_mode.is_some() {
+            assert_eq!(
+                calls,
+                [(
+                    "unknown",
+                    Usage {
+                        input_tokens: 90,
+                        output_tokens: 10,
+                        cache_read_tokens: 30,
+                        cache_write_tokens: 0,
+                        cache_writes: None,
+                    }
+                )]
+            );
+        } else {
+            assert!(calls.is_empty());
+        }
+
+        let change = driver.say(Say::Mode {
+            request: "plan".into(),
+            mode: PermissionMode::Plan,
+        });
+        if let Some(mode) = live_mode {
+            assert_eq!(methods(&change), ["session/set_mode"]);
+            let set = sent(&change).remove(0);
+            assert_eq!(set["params"], json!({"sessionId": SESSION, "modeId": mode}));
+            assert!(reply(&mut driver, &set, json!({})).contains(&Out::Ack {
+                request_id: "plan".into(),
+                error: None,
+            }));
+        } else {
+            assert!(sent(&change).is_empty());
+            assert!(matches!(&change[..], [Out::Ack { request_id, error: Some(_) }] if request_id == "plan"));
+        }
+    }
+}
+
+fn reply(driver: &mut Driver, request: &Value, result: Value) -> Vec<Out> {
+    driver.read(&json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string())
+}

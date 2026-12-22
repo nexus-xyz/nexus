@@ -29,6 +29,8 @@ impl Profile {
             gateway_provider: None,
             app_http: None,
             modes: None,
+            mode_option: None,
+            usage: super::UsageCounts::PER_TURN,
             auto: None,
             reports_auto_offered: false,
             levels: None,
