@@ -313,6 +313,7 @@ fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Op
     for name in agent.entry().billing.plan_overrides {
         command.env_remove(name);
     }
+    #[cfg(feature = "copilot")]
     if agent == Agent::Copilot {
         for name in agents::copilot::APPROVAL_ENV {
             command.env_remove(name);
@@ -372,6 +373,7 @@ fn settled_login(agent: Agent, home: Option<&str>) -> Option<Login> {
 /// [`settled_login`] for a caller that knows the environment. Grok reads its sign-in from `GROK_HOME` when that is
 /// set, so its folder comes from the environment, not from `home` alone.
 fn settled_login_in(agent: Agent, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+    #[cfg(feature = "copilot")]
     if agent == Agent::Copilot {
         return agents::copilot::login_in(home, env);
     }

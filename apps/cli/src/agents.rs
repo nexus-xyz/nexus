@@ -2051,7 +2051,14 @@ fn run(
     cwd: &Path,
     interactive: bool,
 ) -> std::io::Result<(i32, Option<String>)> {
+    #[cfg(not(feature = "copilot"))]
+    let environment = {
+        let _ = agent;
+        env
+    };
+    #[cfg(feature = "copilot")]
     let mut environment = std::borrow::Cow::Borrowed(env);
+    #[cfg(feature = "copilot")]
     let _copilot_files = (agent == Agent::Copilot)
         .then(|| nexus_client::local_agents::prepare_copilot_run(environment.to_mut()))
         .transpose()
