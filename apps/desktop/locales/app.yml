@@ -1648,6 +1648,33 @@ _version: 2
 "Skipped":
   es: "Omitido"
   pt-BR: "Ignorado"
+"Message it, or wait for a trigger. It keeps one conversation.":
+  es: "Escríbele o espera un disparador. Mantiene una sola conversación."
+  pt-BR: "Mande uma mensagem ou aguarde um gatilho. Ele mantém uma só conversa."
+"Message it, or wait for a trigger. Each message starts a run.":
+  es: "Escríbele o espera un disparador. Cada mensaje inicia una ejecución."
+  pt-BR: "Mande uma mensagem ou aguarde um gatilho. Cada mensagem inicia uma execução."
+"Nexus couldn't confirm that this turn stopped":
+  es: "Nexus no pudo confirmar que este turno se detuvo"
+  pt-BR: "O Nexus não conseguiu confirmar que este turno parou"
+"Part of it may have run.":
+  es: "Puede que una parte se haya ejecutado."
+  pt-BR: "Parte dele pode ter sido executada."
+"Nexus can't tell if the bot got this message":
+  es: "Nexus no sabe si el bot recibió este mensaje"
+  pt-BR: "O Nexus não sabe se o bot recebeu esta mensagem"
+"Send it again if you still need it.":
+  es: "Envíalo de nuevo si todavía lo necesitas."
+  pt-BR: "Envie de novo se ainda precisar."
+"This turn couldn't finish: cloud history was turned off":
+  es: "Este turno no pudo terminar: se desactivó el historial en la nube"
+  pt-BR: "Este turno não pôde terminar: o histórico na nuvem foi desativado"
+"The bot was busy, so these were not skipped. Try again.":
+  es: "El bot estaba ocupado, así que no se omitieron. Inténtalo de nuevo."
+  pt-BR: "O bot estava ocupado, então eles não foram ignorados. Tente de novo."
+"It already started, so it was not skipped.":
+  es: "Ya empezó, así que no se omitió."
+  pt-BR: "Já começou, então não foi ignorado."
 "The bot is paused. These start when you resume it.":
   es: "El bot está en pausa. Estos empiezan cuando lo reanudes."
   pt-BR: "O bot está pausado. Estes começam quando você retomá-lo."

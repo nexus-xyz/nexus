@@ -133,6 +133,10 @@ fn skip(f: &Fixture, cx: &mut TestAppContext, answers: Vec<nexus_client::Result<
 fn a_skip_gateway_finds_the_bot_busy_for_is_sent_again_and_goes_through(cx: &mut TestAppContext) {
     let f = waiting(cx);
     assert_eq!(skip(&f, cx, vec![busy(), busy(), Ok(json!({}))]), 3);
+    // Gateway keeps a keyed answer: a try sent with an earlier try's key could only get `bot_busy` back.
+    let keys = f.gateway.keys(SKIP);
+    let fresh: std::collections::HashSet<_> = keys.iter().collect();
+    assert_eq!(fresh.len(), keys.len(), "a try reused a key: {keys:?}");
     f.bots.read_with(cx, |bots, _| {
         assert!(!matches!(bots.sending("bot_a"), WriteState::Failed(_)))
     });

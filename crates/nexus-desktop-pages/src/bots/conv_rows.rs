@@ -19,6 +19,23 @@ use super::conv_words::{clock, fold_title, kind_words, source_name};
 use crate::palette::Palette;
 use crate::ui;
 
+/// A line the model wrote in English for a conversation (a note on a turn, why a skip failed), in the person's
+/// language. Any other line, such as Gateway's own message, shows as it came.
+pub(super) fn said(line: &str) -> SharedString {
+    use nexus_desktop_models::bots::{SKIP_BUSY, SKIP_STARTED};
+    use nexus_desktop_models::bots_run_state as words;
+    match line {
+        _ if line == words::STOP_UNCERTAIN => tr("Nexus couldn't confirm that this turn stopped"),
+        _ if line == words::STOP_UNCERTAIN_DETAIL => tr("Part of it may have run."),
+        _ if line == words::DELIVERY_UNCERTAIN => tr("Nexus can't tell if the bot got this message"),
+        _ if line == words::DELIVERY_UNCERTAIN_DETAIL => tr("Send it again if you still need it."),
+        _ if line == words::HISTORY_OFF => tr("This turn couldn't finish: cloud history was turned off"),
+        _ if line == SKIP_BUSY => tr("The bot was busy, so these were not skipped. Try again."),
+        _ if line == SKIP_STARTED => tr("It already started, so it was not skipped."),
+        _ => SharedString::from(line.to_string()),
+    }
+}
+
 /// The event's kind tile, and the room its lines leave on their left.
 const TILE: f32 = 28.;
 /// A row's text: the meta size of the design system, on a 20 px line.
@@ -209,7 +226,13 @@ impl BotPage {
     }
 
     /// The faint lines under a turn: why the bot said nothing, and where else its answer went.
-    pub(super) fn turn_lines(quiet: Option<&str>, posted: &[String], p: Palette, cx: &App) -> Vec<AnyElement> {
+    pub(super) fn turn_lines(
+        run: &str,
+        quiet: Option<&str>,
+        posted: &[String],
+        p: Palette,
+        cx: &App,
+    ) -> Vec<AnyElement> {
         let quiet = quiet.map(|reason| {
             let words = match reason {
                 "" => tr("Nothing to report.").to_string(),
@@ -239,11 +262,12 @@ impl BotPage {
                     .text_color(p.faint)
                     .child(div().size(px(4.)).flex_none().rounded_full().bg(p.faint))
                     .child(words);
-                // It fades in over `HOVER`; nothing moves.
+                // It fades in over `HOVER`; nothing moves. Each turn's line has its own animation.
                 if cx.reduce_motion() {
                     line.into_any_element()
                 } else {
-                    line.with_animation(id, Animation::new(motion::HOVER), |line, t| line.opacity(t))
+                    let key = SharedString::from(format!("{id}-{run}"));
+                    line.with_animation(key, Animation::new(motion::HOVER), |line, t| line.opacity(t))
                         .into_any_element()
                 }
             })

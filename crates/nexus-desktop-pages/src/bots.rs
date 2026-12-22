@@ -14,6 +14,7 @@ use nexus_desktop_ui::facet::{Look, facet};
 use nexus_desktop_ui::floating_dock::{DockHeight, floating_dock};
 use nexus_desktop_ui::frost::top_fade;
 use nexus_desktop_ui::glass::jump_circle;
+use nexus_desktop_ui::i18n::tr;
 
 #[path = "bots_history.rs"]
 mod history;
@@ -263,7 +264,7 @@ impl BotPage {
     }
 
     /// The bot's mark, name and job: an empty chat, and the Overview until it has its own page.
-    fn render_intro(&self, bot: &Bot, detail: Option<&'static str>, palette: Palette, selectable_job: bool) -> Div {
+    fn render_intro(&self, bot: &Bot, detail: Option<SharedString>, palette: Palette, selectable_job: bool) -> Div {
         let look = Look::of(bot.avatar.as_deref(), &bot.id);
         let summary = if selectable_job {
             v_flex()
@@ -333,9 +334,9 @@ impl BotPage {
                 .render_intro(
                     bot,
                     Some(if self.bots.read(cx).is_conversation(&self.id) {
-                        "Message it, or wait for a trigger. It keeps one conversation."
+                        tr("Message it, or wait for a trigger. It keeps one conversation.")
                     } else {
-                        "Message it, or wait for a trigger. Each message starts a run."
+                        tr("Message it, or wait for a trigger. Each message starts a run.")
                     }),
                     palette,
                     false,

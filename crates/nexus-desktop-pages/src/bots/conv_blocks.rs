@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::run_blocks::{ChatBlocks, Segment, answer, answered_at, base, chat_blocks, message, ms, push_run};
 
-/// The faint line of an event the person skipped while it waited (B40).
+/// The faint line of an event the person skipped while it waited.
 pub const SKIPPED: &str = "Skipped";
 
 /// The most of an event's payload its row opens to.

@@ -155,7 +155,7 @@ impl BotPage {
             let run = id.clone();
             small_icon_button(SharedString::from(selector.clone()), Lucide::X, palette)
                 .debug_selector(move || selector.clone())
-                .tip_icon("Skip")
+                .tip_icon(tr("Skip"))
                 .when(!busy, |button| {
                     button.on_click(cx.listener(move |this, _, _, cx| {
                         let id = this.id.clone();

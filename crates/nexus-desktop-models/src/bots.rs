@@ -55,6 +55,7 @@ pub mod chat;
 pub mod compose;
 #[path = "bots_queue.rs"]
 mod queue;
+pub use queue::{SKIP_BUSY, SKIP_STARTED};
 #[path = "bots_runs.rs"]
 pub mod runs;
 #[path = "bots_turns.rs"]

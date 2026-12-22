@@ -124,6 +124,10 @@ pub const HISTORY_OFF: &str = "This turn couldn't finish: cloud history was turn
 
 /// A conversation's turn whose Stop the machine never confirmed (`stopped_uncertain`).
 pub const STOP_UNCERTAIN: &str = "Nexus couldn't confirm that this turn stopped";
+/// The line under [`STOP_UNCERTAIN`].
+pub const STOP_UNCERTAIN_DETAIL: &str = "Part of it may have run.";
+/// The line under [`DELIVERY_UNCERTAIN`].
+pub const DELIVERY_UNCERTAIN_DETAIL: &str = "Send it again if you still need it.";
 
 /// What a conversation's turn that ended in doubt says: it may have run in part, or not reached the bot. None for
 /// any other run.
@@ -131,10 +135,10 @@ fn turn_doubt(card: &RunCard) -> Option<Note> {
     let turn = card.turn.as_ref()?;
     let code = card.reason.as_ref().map(|reason| reason.code);
     let (title, detail, act) = if turn.state == TurnState::StoppedUncertain {
-        (STOP_UNCERTAIN, Some("Part of it may have run."), None)
+        (STOP_UNCERTAIN, Some(STOP_UNCERTAIN_DETAIL), None)
     } else if code == Some(RunReasonCode::DeliveryUncertain) {
         let again = card.message.is_some().then_some(Act::SendAgain);
-        (DELIVERY_UNCERTAIN, Some("Send it again if you still need it."), again)
+        (DELIVERY_UNCERTAIN, Some(DELIVERY_UNCERTAIN_DETAIL), again)
     } else if code == Some(RunReasonCode::HistoryOff) {
         (HISTORY_OFF, None, None)
     } else {

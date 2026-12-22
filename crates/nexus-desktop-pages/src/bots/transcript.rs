@@ -37,6 +37,7 @@ use nexus_workbench::plans::PlanUsage;
 use super::BotPage;
 use super::closed_line::closed_line;
 use super::conv_blocks;
+use super::conv_rows::said;
 use super::run_blocks::{ChatBlocks, ms};
 use super::who_pays::PlanFix;
 use crate::palette::Palette;
@@ -411,7 +412,7 @@ impl BotPage {
         });
         let note = foot.note.map(|note| self.render_note(&run, note, p, cx));
         let marks = render_marks(&run, foot.marks, p);
-        let lines = BotPage::turn_lines(foot.quiet.as_deref(), &foot.posted, p, cx);
+        let lines = BotPage::turn_lines(&run, foot.quiet.as_deref(), &foot.posted, p, cx);
         let only_lines = foot.answer.is_none() && note.is_none() && closed.is_none() && row.is_none();
         v_flex()
             .debug_selector(move || format!("bot-run-foot-{run}"))
@@ -487,8 +488,8 @@ impl BotPage {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
-                    .child(div().text_color(p.foreground).child(note.title))
-                    .children(detail.map(|line| div().text_color(p.muted).child(line))),
+                    .child(div().text_color(p.foreground).child(said(&note.title)))
+                    .children(detail.map(|line| div().text_color(p.muted).child(said(&line)))),
             )
             .children(act)
             .into_any_element()

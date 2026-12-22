@@ -13,6 +13,8 @@ use crate::bots_rows::NewBot;
 #[derive(Default)]
 struct FakeGateway {
     sent: RefCell<Vec<(Verb, String, Option<Value>)>>,
+    /// Each write's idempotency key, by path, in the order they were sent.
+    keys: RefCell<Vec<(String, String)>>,
     waiting: RefCell<Vec<(String, oneshot::Sender<nexus_client::Result<Value>>)>>,
 }
 
@@ -38,6 +40,16 @@ impl FakeGateway {
         let _ = tx.send(answer);
     }
 
+    /// The keys the writes on `path` were sent with.
+    fn keys(&self, path: &str) -> Vec<String> {
+        self.keys
+            .borrow()
+            .iter()
+            .filter(|(sent, _)| sent == path)
+            .map(|(_, key)| key.clone())
+            .collect()
+    }
+
     fn paths(&self) -> Vec<String> {
         self.sent.borrow().iter().map(|(_, path, _)| path.clone()).collect()
     }
@@ -48,7 +60,8 @@ impl BotsGateway for FakeGateway {
         self.request(Verb::Get, path, None)
     }
 
-    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, _key: String) -> DetailedRequest {
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        self.keys.borrow_mut().push((path.clone(), key));
         self.request(verb, path, body)
     }
 }
