@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use nexus_agent_memory::{ChangeQueue, CloudNotes, QueuedChange, Repository, Store, tools};
+use nexus_agent_memory::{ChangeQueue, CloudNotes, PushError, QueuedChange, Repository, Store, tools};
 use nexus_workbench::memory::{OPERATION_ID, OPERATION_NEW};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -256,21 +256,18 @@ impl MemoryQueue {
         let id = change.id;
         let changes = match self.queue.push(change) {
             Ok(()) => self.queue.changes(),
-            // The queue's bounds refuse before anything is written.
-            Err(error) if error == tools::TOO_LARGE || error == tools::QUEUE_FULL => {
-                return Err(self.refused(error));
-            }
-            // A push can fail after its rename, at the folder sync: then the change waits all the same.
-            Err(error) => match self.queue.changes() {
+            // Before the rename: the queue did not change.
+            Err(PushError::Refused(error)) => return Err(self.refused(error)),
+            // After the rename, at the folder sync: the change waits all the same, if the queue shows it.
+            Err(PushError::Unsynced(error)) => match self.queue.changes() {
                 Ok(changes) if changes.iter().any(|change| change.id == id) => {
                     eprintln!("nexus-host: a kept change may not outlive a machine crash: {error}");
                     Ok(changes)
                 }
                 Ok(_) => return Err(self.refused(error)),
-                // The queue read just before, so the write failed: it may have renamed the queue first. Its record
-                // stays, so a retry is told the same.
+                // Its record stays, so a retry is told the same.
                 Err(read) => {
-                    eprintln!("nexus-host: a change's push failed ({error}) and the queue did not read: {read}");
+                    eprintln!("nexus-host: a change's push did not sync ({error}) and the queue did not read: {read}");
                     return Err(UNKNOWN_RETRY.to_string());
                 }
             },

@@ -175,6 +175,18 @@ fn a_change_queued_before_a_failed_folder_sync_is_answered_as_kept() {
     assert_eq!(result(&retry), result(&answer));
 }
 
+/// A push that fails before its rename changed nothing: the agent is told so, even when the queue does not read after.
+#[test]
+fn a_push_that_fails_before_its_rename_is_a_refusal_even_when_the_queue_then_does_not_read() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let changes = Box::new(fakes::DiskFails(tmp.path().join("memory-queue.json")));
+    let kept = queue_on(tmp.path(), changes, Arc::new(ports::Files));
+    let answer = kept.answer("t1", &write("op-1", true), false).expect("answered here");
+    let (value, failed) = result(&answer);
+    assert!(failed, "{answer}");
+    assert_eq!(value["message"], "The note was not saved: the disk failed");
+}
+
 /// `recall` on the host's socket is the host's own: with no app connected it reads the copy with what waits on top, and
 /// a write still waits as before, with the operation id it left with.
 #[test]
