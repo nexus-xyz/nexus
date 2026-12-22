@@ -1,5 +1,6 @@
 use super::{Declaration, Entry, LocalProfile, LocalScope, ProfileId, Profiles};
-use crate::acp_profile::Profile;
+use crate::acp_profile::setup::SaveError;
+use crate::acp_profile::{Profile, icon};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
@@ -24,9 +25,9 @@ fn checked_database(path: &Path, flags: OpenFlags) -> Result<Connection, &'stati
 
 fn open_database(path: &Path) -> Result<Connection, &'static str> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let db = checked_database(path, OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_URI))?;
+    let mut db = checked_database(path, OpenFlags::default().difference(OpenFlags::SQLITE_OPEN_URI))?;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let db = Connection::open(path).map_err(|_| STORAGE)?;
+    let mut db = Connection::open(path).map_err(|_| STORAGE)?;
     db.execute_batch(
         "create table if not exists acp_approvals (
                 scope text not null,
@@ -36,12 +37,36 @@ fn open_database(path: &Path) -> Result<Connection, &'static str> {
                 profile text not null,
                 revision blob not null,
                 approved blob,
+                icon_bytes blob,
+                icon_digest blob,
                 primary key (scope,installation,owner,id)
             )",
     )
     .map_err(|_| STORAGE)?;
+    if !has_icons(&db)? {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| STORAGE)?;
+        if !has_icons(&tx)? {
+            tx.execute_batch(
+                "alter table acp_approvals add column icon_bytes blob;
+                 alter table acp_approvals add column icon_digest blob;",
+            )
+            .map_err(|_| STORAGE)?;
+        }
+        tx.commit().map_err(|_| STORAGE)?;
+    }
     scope_move::schema(&db)?;
     Ok(db)
+}
+
+fn has_icons(db: &Connection) -> Result<bool, &'static str> {
+    db.query_row(
+        "select exists(select 1 from pragma_table_info('acp_approvals') where name='icon_digest')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|_| STORAGE)
 }
 
 impl Profiles {
@@ -103,11 +128,25 @@ impl Profiles {
             return Err(scope_move::MOVING);
         }
         {
+            let icons = if has_icons(&db)? {
+                "icon_digest, case when length(icon_bytes) <= ?4 then icon_bytes end"
+            } else {
+                // Older registries also open through the read-only profile listing.
+                "null, case when ?4 then null end"
+            };
             let mut query = db
-                .prepare("select id,profile,revision,approved from acp_approvals where scope=?1 and installation=?2 and owner=?3")
+                .prepare(&format!(
+                    "select id,profile,revision,approved,{icons} from acp_approvals
+                     where scope=?1 and installation=?2 and owner=?3"
+                ))
                 .map_err(|_| STORAGE)?;
             let mut rows = query
-                .query(params![scope, owner.installation.as_bytes(), owner.user.as_bytes()])
+                .query(params![
+                    scope,
+                    owner.installation.as_bytes(),
+                    owner.user.as_bytes(),
+                    icon::MAX_BYTES as i64
+                ])
                 .map_err(|_| STORAGE)?;
             while let Some(row) = rows.next().map_err(|_| STORAGE)? {
                 let id = ProfileId::parse(row.get_ref(0).map_err(|_| STORAGE)?.as_str().map_err(|_| STORAGE)?)
@@ -131,6 +170,16 @@ impl Profiles {
                 });
                 entry.revision = revision;
                 entry.fingerprint = fingerprint;
+                entry.icon_digest = row
+                    .get_ref(4)
+                    .ok()
+                    .and_then(|value| value.as_blob().ok()?.try_into().ok());
+                if let (Some(digest), Ok(value)) = (entry.icon_digest, row.get_ref(5))
+                    && let Ok(bytes) = value.as_blob()
+                    && Sha256::digest(bytes).as_slice() == digest
+                {
+                    entry.icon_bytes = Some(bytes.into());
+                }
                 profiles.entries.insert(id, entry);
             }
         }
@@ -216,8 +265,46 @@ impl Storage {
 
     pub(super) fn insert(&self, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
         let gate = self.write_gate()?;
+        self.insert_row(&gate, id, entry)?;
+        gate.commit().map_err(|_| STORAGE)
+    }
+
+    pub(super) fn insert_approved(&self, id: ProfileId, entry: &Entry, resolved: &Path) -> Result<(), SaveError> {
+        let gate = self.write_gate().map_err(SaveError::Retryable)?;
+        self.check_conflict(&gate, entry.local.profile(), resolved)?;
+        self.insert_row(&gate, id, entry).map_err(SaveError::Retryable)?;
+        gate.commit().map_err(|_| SaveError::Retryable(STORAGE))
+    }
+
+    fn check_conflict(&self, gate: &Connection, profile: &Profile, resolved: &Path) -> Result<(), SaveError> {
+        let storage_error = |_| SaveError::Retryable(STORAGE);
+        let mut query = gate
+            .prepare(
+                "select profile from acp_approvals
+             where scope=?1 and installation=?2 and owner=?3 and approved is not null order by id",
+            )
+            .map_err(storage_error)?;
+        let mut rows = query
+            .query(params![
+                self.scope,
+                self.owner.installation.as_bytes(),
+                self.owner.user.as_bytes()
+            ])
+            .map_err(storage_error)?;
+        let mut saved = Vec::new();
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let json: String = row.get(0).map_err(storage_error)?;
+            saved.push(Profile::parse(&json).map_err(|_| SaveError::Retryable(STORAGE))?);
+        }
+        match super::conflict::find(profile, Some(resolved), &saved) {
+            Some(conflict) => Err(SaveError::Conflict(conflict)),
+            None => Ok(()),
+        }
+    }
+
+    fn insert_row(&self, gate: &Connection, id: ProfileId, entry: &Entry) -> Result<(), &'static str> {
         let inserted = gate.execute(
-            "insert into acp_approvals(scope,installation,owner,id,profile,revision,approved) values (?1,?2,?3,?4,?5,?6,?7)",
+            "insert into acp_approvals(scope,installation,owner,id,profile,revision,approved,icon_bytes,icon_digest) values (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 self.scope,
                 self.owner.installation.as_bytes(),
@@ -225,14 +312,16 @@ impl Storage {
                 id.to_string(),
                 entry.local.profile().persisted_json()?,
                 entry.revision.as_bytes(),
-                entry.fingerprint.as_ref().map(<[u8; 32]>::as_slice)
+                entry.fingerprint.as_ref().map(<[u8; 32]>::as_slice),
+                entry.icon_bytes.as_deref(),
+                entry.icon_digest.as_ref().map(<[u8; 32]>::as_slice),
             ],
         )
         .map_err(|_| STORAGE)?;
         if inserted != 1 {
             return Err(STORAGE);
         }
-        gate.commit().map_err(|_| STORAGE)
+        Ok(())
     }
 
     pub(super) fn change(&self, id: ProfileId, old: Uuid, entry: Option<&Entry>) -> Result<(), &'static str> {
@@ -243,7 +332,7 @@ impl Storage {
         let gate = self.write_gate()?;
         let changed = if let Some(entry) = entry {
             gate.execute(
-                "update acp_approvals set profile=?6,revision=?7,approved=?8
+                "update acp_approvals set profile=?6,revision=?7,approved=?8,icon_bytes=?9,icon_digest=?10
                  where scope=?1 and installation=?2 and owner=?3 and id=?4 and revision=?5",
                 params![
                     self.scope,
@@ -253,7 +342,9 @@ impl Storage {
                     old.as_bytes(),
                     entry.local.profile().persisted_json()?,
                     entry.revision.as_bytes(),
-                    entry.fingerprint.as_ref().map(<[u8; 32]>::as_slice)
+                    entry.fingerprint.as_ref().map(<[u8; 32]>::as_slice),
+                    entry.icon_bytes.as_deref(),
+                    entry.icon_digest.as_ref().map(<[u8; 32]>::as_slice),
                 ],
             )
         } else {
@@ -299,7 +390,7 @@ impl Storage {
     }
 }
 
-pub(super) fn fingerprint(local: &LocalProfile, declaration: &Declaration) -> [u8; 32] {
+pub(super) fn fingerprint(local: &LocalProfile, declaration: &Declaration, icon_digest: Option<&[u8; 32]>) -> [u8; 32] {
     let mut hash = Sha256::new();
     let mut add = |field: &[u8]| {
         hash.update((field.len() as u64).to_le_bytes());
@@ -310,6 +401,9 @@ pub(super) fn fingerprint(local: &LocalProfile, declaration: &Declaration) -> [u
     for (key, value) in &declaration.environment {
         add(key.as_bytes());
         add(value.as_bytes());
+    }
+    if let Some(digest) = icon_digest {
+        add(digest);
     }
     hash.finalize().into()
 }

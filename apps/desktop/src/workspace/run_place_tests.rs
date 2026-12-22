@@ -121,7 +121,12 @@ fn pick(workspace: &Entity<Workspace>, selector: &'static str, cx: &mut VisualTe
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Machine));
         cx.notify();
     });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // A menu opens below its chip on its first frame and takes its measured side after (`menu_side.rs`): a menu that
+    // doesn't fit below moves above it, so the click waits for the settled frame.
+    for _ in 0..3 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
     let row = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"));
     cx.simulate_click(row.center(), Modifiers::none());
     cx.run_until_parked();
@@ -315,4 +320,21 @@ fn a_server_says_when_it_has_a_copy(cx: &mut TestAppContext) {
             assert!(hint.ends_with(says), "{picked}: {hint}");
         });
     }
+}
+
+#[test]
+fn in_a_gateway_project_a_server_row_says_whether_it_is_set_up_there() {
+    use super::super::project_settings_servers::Reach;
+    use super::set_up_hint;
+    let hint = |reach: Reach, folder: Option<&str>| set_up_hint(&reach, "Online", "me@box", "Web", folder);
+    assert_eq!(
+        hint(Reach::Ready, Some("/home/me/web")),
+        ("Set up · ~/web".to_string(), false)
+    );
+    assert_eq!(hint(Reach::Ready, None), ("Not set up for Web".to_string(), true));
+    assert_eq!(
+        hint(Reach::CantConnect("It is offline.".into()), Some("/home/me/web")),
+        ("Can't connect".to_string(), false)
+    );
+    assert_eq!(hint(Reach::Connecting, None), ("Online · me@box".to_string(), false));
 }

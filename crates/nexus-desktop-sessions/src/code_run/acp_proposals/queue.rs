@@ -52,7 +52,7 @@ impl Run {
 
     #[cfg(test)]
     pub(super) fn recorded(&self) -> Option<Outcome> {
-        self.receipt.get().copied()
+        self.receipt.get().cloned()
     }
 
     pub(super) fn record(&self, outcome: Outcome) {
@@ -101,7 +101,7 @@ impl Receipts {
     pub(super) fn status(&self, origin: &Origin) -> Outcome {
         // The queue can finish a decision before the run records its outcome.
         match self.0.get(origin) {
-            Some(receipt) => receipt.get().copied().unwrap_or(Outcome::Pending),
+            Some(receipt) => receipt.get().cloned().unwrap_or(Outcome::Pending),
             None => Outcome::Unavailable,
         }
     }
@@ -112,6 +112,7 @@ pub(super) fn message(error: SaveError) -> &'static str {
         SaveError::Stale => STALE,
         SaveError::PreviewChanged => "The executable changed. Review the profile again.",
         SaveError::Retryable(reason) => reason,
+        SaveError::Conflict(_) => "This custom ACP profile conflicts with a saved profile or built-in agent.",
     }
 }
 

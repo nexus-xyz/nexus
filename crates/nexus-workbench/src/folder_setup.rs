@@ -12,6 +12,10 @@ use crate::default_setup::{LocalSetup, PROJECT_ROOT};
 use crate::event::SetupStatus;
 use crate::process::Shell;
 
+/// What a core that runs a folder's setup when asked (`wb_folder_setup_run`) says in its features. The app sets up a
+/// Gateway project on a server through it; an older host lacks it, and the set-up skips the setup there.
+pub const FEATURE: &str = "folder-setup-run";
+
 /// The most output a run keeps: its end, where a failure says why.
 const KEPT: usize = 16 * 1024;
 

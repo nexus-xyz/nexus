@@ -1,26 +1,27 @@
 // @vitest-environment happy-dom
 import type { PageComment } from "@nexus/kit";
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sent = vi.hoisted(() => [] as unknown[]);
+const createPageComment = vi.hoisted(() => vi.fn(async () => ({})));
 const hidden = vi.hoisted(() => ({ list: [] as { key: string; label: string; hiddenAt: string; report?: string; unsent?: unknown; aliases?: string[] }[] }));
 
-type Props = { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; testID?: string };
+type Props = { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; testID?: string; disabled?: boolean };
 vi.mock("react-native", () => ({
   View: ({ children }: Props) => createElement("div", null, children),
   Text: ({ children }: Props) => createElement("span", null, children),
   ScrollView: ({ children }: Props) => createElement("div", null, children),
-  Pressable: ({ children, onPress, accessibilityLabel, testID }: Props) =>
-    createElement("button", { onClick: onPress, "aria-label": accessibilityLabel, "data-testid": testID }, children),
+  Pressable: ({ children, onPress, accessibilityLabel, testID, disabled }: Props) =>
+    createElement("button", { onClick: onPress, "aria-label": accessibilityLabel, "data-testid": testID, disabled }, children),
   StyleSheet: { create: <T,>(styles: T) => styles },
   Keyboard: { addListener: () => ({ remove: () => undefined }) },
   useWindowDimensions: () => ({ height: 800, fontScale: 1 }),
 }));
 const wire = vi.hoisted(() => ({ fail: false, members: [] as { email?: string; name?: string }[], toasts: [] as { text: string; action?: { label: string; onPress: () => void } }[] }));
 vi.mock("@/auth", () => ({
-  useArtifacts: () => ({}),
+  useArtifacts: () => ({ createPageComment }),
   useCore: () => ({
     sendFeedback: async (body: unknown) => {
       sent.push(body);
@@ -46,7 +47,14 @@ vi.mock("@/use-hidden-authors", () => ({
   },
 }));
 vi.mock("@/reporting", () => ({ device: { appVersion: "1.0.0", appBuild: "1", platform: "ios", osVersion: "26.1" } }));
-vi.mock("@/controls", () => ({ TextInput: () => null }));
+vi.mock("@/controls", () => ({
+  TextInput: ({ value, onChangeText, accessibilityLabel }: Props & { value: string; onChangeText: (text: string) => void }) =>
+    createElement("input", {
+      value,
+      onChange: (e: { target: { value: string } }) => onChangeText(e.target.value),
+      "aria-label": accessibilityLabel,
+    }),
+}));
 vi.mock("@/icon", () => ({ Icon: () => null }));
 vi.mock("@/haptics", () => ({ haptic: () => undefined }));
 vi.mock("@/toast", () => ({ useToast: () => (toast: (typeof wire.toasts)[number]) => void wire.toasts.push(toast) }));
@@ -62,6 +70,7 @@ let root: Root;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   sent.length = 0;
+  createPageComment.mockClear();
   hidden.list = [];
   wire.fail = false;
   wire.members = [];
@@ -75,9 +84,17 @@ afterEach(() => {
   host.remove();
 });
 
-const render = (comments: PageComment[]) =>
-  act(() => root.render(createElement(PageCommentsSheet, { pageId: "pag_1", visible: true, comments, owner: false, onChanged: async () => undefined, onClose: () => undefined })));
+const render = (comments: PageComment[], props: Partial<ComponentProps<typeof PageCommentsSheet>> = {}) =>
+  act(() => root.render(createElement(PageCommentsSheet, { pageId: "pag_1", visible: true, comments, owner: false, onChanged: async () => undefined, onClose: () => undefined, ...props })));
 const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === text);
+const input = () => host.querySelector("input") as HTMLInputElement;
+const typeDraft = (text: string) =>
+  act(() => {
+    const field = input();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const send = () => act(async () => host.querySelector<HTMLButtonElement>("button[aria-label=Send]")!.click());
 
 describe("a page's comments", () => {
   it("offers Report only on someone else's comment", () => {
@@ -130,5 +147,64 @@ describe("a page's comments", () => {
     expect(sent).toHaveLength(2);
     expect(hidden.list[0]).toMatchObject({ report: "sent" });
     expect(hidden.list[0]!.unsent).toBeUndefined();
+  });
+
+  it.each([2, 1])("sends the saved reply to its thread when Comments reopens on v%i", async (version) => {
+    const comments = [{ ...comment("pcm_1", "Bo", false), version: 2 }];
+    render(comments, { owner: true, version: 2 });
+    act(() => button("Reply")!.click());
+    typeDraft("My reply");
+    render(comments, { owner: true, version: 2, visible: false });
+    render(comments, { owner: true, version });
+    expect(input().value).toBe("My reply");
+    await send();
+    expect(createPageComment.mock.calls).toStrictEqual([["pag_1", { body: "My reply", threadId: "pcm_1" }]]);
+    expect(input().value).toBe("");
+    expect(input().getAttribute("aria-label")).toBe("Comment");
+  });
+
+  const target = comment("pcm_1", "Bo", false);
+  it.each([
+    { reason: "missing", pageId: "pag_1", current: [] },
+    { reason: "resolved", pageId: "pag_1", current: [{ ...target, resolvedAt: target.createdAt }] },
+    { reason: "on another page", pageId: "pag_2", current: [{ ...target, pageId: "pag_2" }] },
+  ])("keeps the reply without sending it while its thread is $reason", async ({ pageId, current }) => {
+    const comments = [target];
+    render(comments);
+    act(() => button("Reply")!.click());
+    typeDraft("My reply");
+    render(comments, { visible: false });
+    render(current, { pageId });
+    await send();
+    expect(createPageComment).not.toHaveBeenCalled();
+    render(comments);
+    expect(input().value).toBe("My reply");
+    await send();
+    expect(createPageComment).toHaveBeenCalledWith("pag_1", { body: "My reply", threadId: "pcm_1" });
+  });
+
+  it("lets the author start a new comment after clearing an unavailable reply", async () => {
+    render([target]);
+    act(() => button("Reply")!.click());
+    typeDraft("My reply");
+    render([target], { visible: false });
+    render([], { version: 2 });
+    typeDraft("");
+    typeDraft("New comment");
+    await send();
+    expect(createPageComment).toHaveBeenCalledWith("pag_1", { body: "New comment", version: 2 });
+  });
+
+  it("lets an empty Reply dismissal return to a root comment", async () => {
+    const threads = [comment("pcm_1", "Me", true)];
+    render(threads, { owner: true, version: 2 });
+    act(() => button("Reply")!.click());
+    expect(input().getAttribute("aria-label")).toBe("Reply");
+    render(threads, { owner: true, version: 2, visible: false });
+    render(threads, { owner: true, version: 2, visible: true });
+    expect(input().getAttribute("aria-label")).toBe("Comment");
+    typeDraft("New comment");
+    await send();
+    expect(createPageComment).toHaveBeenCalledWith("pag_1", { body: "New comment", version: 2 });
   });
 });

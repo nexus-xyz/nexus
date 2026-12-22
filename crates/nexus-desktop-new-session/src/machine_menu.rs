@@ -1,14 +1,19 @@
-//! "Runs on", the machine chip's menu: this computer, Cloud (a machine of its own, made when the session starts), the
-//! project's own default, then the person's servers with their status, the other sessions' running machines, and Add a
-//! server. The window reads what it shows into a [`MachineMenu`]; a click asks the window to
-//! [`NewSessionHost::pick_machine`]. The checked row is the [`RunPlace`] the chip names.
+//! "Runs on", the machine chip's menu (design `pag_KuDu8uxRXNPV`): only places. This computer, Cloud (a machine of its
+//! own, made when the session starts), the person's servers with their status, the other sessions' running machines,
+//! and Add a server. A "Default" tag marks the place the project's default picks. In a Gateway project a footer holds
+//! Set default…, which opens the setting itself (Project settings › This computer). The window reads what it shows
+//! into a [`MachineMenu`]; a click asks the window to [`NewSessionHost::pick_machine`]. The checked row is the
+//! [`RunPlace`] the chip names.
 
-use gpui_kit::component::v_flex;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::i18n::tr;
-use nexus_desktop_ui::menu::{UNAVAILABLE, menu_item_hover, menu_label, menu_row, menu_row_marked, menu_row_still};
+use nexus_desktop_ui::menu::{
+    UNAVAILABLE, menu_divider, menu_item_hover, menu_label, menu_row_marked, menu_row_still_marked, menu_row_tagged,
+};
 use nexus_desktop_ui::palette::Palette;
 
 use crate::chips::{CLOUD_HINT, cloud_closed_note};
@@ -28,14 +33,38 @@ pub enum MachinePick {
     Running(String),
     /// Add a server: Settings › Servers.
     AddServer,
+    /// Set default…: the project's settings on This computer, with the focus on where new sessions run.
+    SetDefault,
 }
 
-/// A server's row: its name, and its status and address as the hint.
+/// The place a Gateway project's default picks: its row carries the "Default" tag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultPlace {
+    Here,
+    Cloud,
+    /// The server with this id.
+    Server(String),
+}
+
+/// The footer's Set default….
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SetDefault {
+    /// No Gateway project: there is no default to set.
+    #[default]
+    Hidden,
+    /// In a Gateway project, with why its default can't apply now (offline), under the footer.
+    Shown { why: Option<SharedString> },
+}
+
+/// A server's row: its name, and its status and address as the hint. In a Gateway project the hint says whether the
+/// project is set up there (design `pag_CAq2QUD3PExg`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerRow {
     pub id: String,
     pub name: String,
     pub hint: String,
+    /// The Gateway project is not set up there: the row carries "Set up…", and a pick opens its set-up.
+    pub set_up: bool,
 }
 
 /// A row of "Running machines": the cloud machine of another session, named by that session.
@@ -50,19 +79,28 @@ pub struct RunningRow {
 pub struct MachineMenu {
     /// Where the session runs: its row is checked.
     pub place: RunPlace,
-    /// The session follows its project's default, whose row is checked instead of Cloud.
-    pub following: bool,
+    /// The place the project's default picks, tagged "Default". None outside a Gateway project, and while the
+    /// default can't apply.
+    pub default: Option<DefaultPlace>,
     pub servers: Vec<ServerRow>,
     /// The other sessions' machines that run now and have a checkout to branch from.
     pub running: Vec<RunningRow>,
     /// Why cloud machines are unavailable (`chips::cloud_closed`): Cloud is greyed and inert with this line.
     pub cloud_closed: Option<&'static str>,
+    pub set_default: SetDefault,
 }
 
 impl MachineMenu {
-    /// Cloud is checked, unless the project's default row stands for it.
-    pub fn cloud_picked(&self) -> bool {
-        self.place == RunPlace::Cloud && !self.following
+    /// The tag on the row of `place`, when the project's default picks it.
+    fn tag(&self, place: DefaultPlace) -> Option<SharedString> {
+        (self.default == Some(place)).then(|| tr("Default"))
+    }
+
+    /// A server row's tag: "Default" when the project's default picks it, else "Set up…" while the project is not set
+    /// up there.
+    pub fn server_tag(&self, server: &ServerRow) -> Option<SharedString> {
+        self.tag(DefaultPlace::Server(server.id.clone()))
+            .or_else(|| server.set_up.then(|| tr("Set up…")))
     }
 
     /// Server `id` is checked.
@@ -88,12 +126,13 @@ pub fn here_hint() -> SharedString {
     }
 }
 
-/// The menu, in the host's launch box. `default_row` is the project's own choice (`projects_mode.rs` in the app),
-/// drawn after Cloud.
+/// Add a server's hint.
+const ADD_SERVER_HINT: &str = "Run sessions on a machine of yours";
+
+/// The menu, in the host's launch box.
 pub fn render_machine_menu<H: NewSessionHost>(
     host: &H,
     menu: &MachineMenu,
-    default_row: Option<AnyElement>,
     palette: Palette,
     cx: &mut Context<H>,
 ) -> AnyElement {
@@ -107,17 +146,20 @@ pub fn render_machine_menu<H: NewSessionHost>(
             .focus_visible(|style| menu_item_hover(style, palette))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
     };
-    let row = |id: String, place: RunPlace, hint: SharedString, picked: bool| {
-        reached(menu_row_marked(
+    let mark = |icon: Lucide| glyph(icon, palette.icon).size(px(14.)).into_any_element();
+    let tagged = |id: String, place: RunPlace, tag: Option<SharedString>, hint: SharedString, picked: bool| {
+        reached(menu_row_tagged(
             SharedString::from(id.clone()),
             place.name(),
+            tag,
             Some(hint),
             picked,
-            Some(glyph(place.icon(), palette.icon).size(px(14.)).into_any_element()),
+            Some(mark(place.icon())),
             palette,
         ))
         .debug_selector(move || id.clone())
     };
+    let row = |id: String, place: RunPlace, hint: SharedString, picked: bool| tagged(id, place, None, hint, picked);
     let servers: Vec<_> = menu
         .servers
         .iter()
@@ -126,9 +168,10 @@ pub fn render_machine_menu<H: NewSessionHost>(
                 id: server.id.clone(),
                 name: server.name.clone(),
             };
-            row(
+            tagged(
                 format!("launch-machine-{}", server.id),
                 place,
+                menu.server_tag(server),
                 server.hint.clone().into(),
                 menu.server_picked(&server.id),
             )
@@ -155,23 +198,24 @@ pub fn render_machine_menu<H: NewSessionHost>(
     frame
         .child(menu_label(tr("Runs on"), palette))
         .child(
-            row(
+            tagged(
                 "launch-machine-here".into(),
                 RunPlace::ThisComputer,
+                menu.tag(DefaultPlace::Here),
                 here_hint(),
                 menu.place == RunPlace::ThisComputer,
             )
             .on_click(pick(MachinePick::Here)),
         )
         .child(match menu.cloud_closed {
-            // Cloud machines are unavailable: the row stays, greyed and inert, with why. No pick, no repository menu.
+            // Cloud machines are unavailable: the row stays, muted and inert, with why. No pick, no repository menu.
             Some(reason) => v_flex()
                 .child(
-                    menu_row_still(
+                    menu_row_still_marked(
                         "launch-machine-cloud-off",
                         tr("Cloud"),
                         Some(tr(CLOUD_HINT)),
-                        false,
+                        mark(Lucide::Cloud),
                         palette,
                     )
                     .debug_selector(|| "launch-machine-cloud-off".into())
@@ -181,31 +225,75 @@ pub fn render_machine_menu<H: NewSessionHost>(
                 )
                 .child(cloud_closed_note(reason, palette))
                 .into_any_element(),
-            None => row(
+            None => tagged(
                 "launch-machine-cloud".into(),
                 RunPlace::Cloud,
+                menu.tag(DefaultPlace::Cloud),
                 tr(CLOUD_HINT),
-                menu.cloud_picked(),
+                menu.place == RunPlace::Cloud,
             )
             .on_click(pick(MachinePick::Cloud))
             .into_any_element(),
         })
-        // A project's own choice: greyed while projects are off. Cloud above still runs a repository in the cloud in
-        // both modes.
-        .children(default_row)
         .children(servers)
         .when(!running.is_empty(), |menu| {
             menu.child(div().h(px(8.)))
                 .child(menu_label(tr("Running machines"), palette))
                 .children(running)
         })
-        .child(div().h(px(8.)))
+        // An action, not a place: a full row with its plus, in muted text.
         .child(
-            reached(menu_row("launch-add-server", tr("Add a server…"), None, false, palette))
-                .debug_selector(|| "launch-add-server".into())
-                .on_click(pick(MachinePick::AddServer)),
+            reached(menu_row_marked(
+                "launch-add-server",
+                tr("Add a server…"),
+                Some(tr(ADD_SERVER_HINT)),
+                false,
+                Some(mark(Lucide::Plus)),
+                palette,
+            ))
+            .debug_selector(|| "launch-add-server".into())
+            .text_color(palette.muted)
+            .on_click(pick(MachinePick::AddServer)),
         )
+        .map(|frame| match &menu.set_default {
+            SetDefault::Hidden => frame,
+            SetDefault::Shown { why } => frame
+                .child(menu_divider(palette))
+                .child(set_default_button(reached, palette).on_click(pick(MachinePick::SetDefault)))
+                .when_some(why.clone(), |frame, why| frame.child(footer_note(why, palette))),
+        })
         .into_any_element()
+}
+
+/// The footer's one button: it opens the setting, so it is a quiet text button, not a row like the places.
+fn set_default_button(reached: impl Fn(Stateful<Div>) -> Stateful<Div>, palette: Palette) -> Stateful<Div> {
+    reached(
+        h_flex()
+            .id("launch-set-default")
+            .debug_selector(|| "launch-set-default".into())
+            .h(px(28.))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(px(8.))
+            .text_size(px(12.5))
+            .text_color(palette.muted)
+            .cursor_pointer()
+            .hover(|style| menu_item_hover(style, palette).text_color(palette.foreground))
+            .child(glyph(Lucide::SlidersHorizontal, palette.icon).size(px(14.)))
+            .child(tr("Set default…")),
+    )
+}
+
+/// Why the project's default can't apply now, under the footer.
+fn footer_note(why: SharedString, palette: Palette) -> impl IntoElement {
+    div()
+        .debug_selector(|| "launch-set-default-why".into())
+        .px(px(10.))
+        .pb(px(6.))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(palette.muted)
+        .child(why)
 }
 
 #[cfg(test)]

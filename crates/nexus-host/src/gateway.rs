@@ -245,31 +245,6 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
     })
 }
 
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path, shell: &Shell) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
-    }
-    let found = version_of(path, shell);
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
-    }
-    found
-}
-
-fn version_of(path: &Path, shell: &Shell) -> Option<String> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env(shell).get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
-    // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
-}
-
 /// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.
 fn end_refused(error: &nexus_client::Error) -> bool {
     matches!(error, nexus_client::Error::Core(core)
@@ -320,9 +295,8 @@ pub struct HeadlessHost {
     on_server: bool,
     local_providers_opt_in: LocalProvidersOptIn,
     program_override: OnceLock<PathBuf>,
-    /// The agents' own empty CLI config, in `data`: on a server with [`agent_cli_config::HOST_FLAG`] on, on the app's
-    /// service with the app's [`agent_cli_config::FLAG`]. Never on a cloud machine, whose agents' `NEXUS_CONFIG`
-    /// already names a config of the session's own ([`AgentFiles::nexus_cli`]).
+    /// A server uses [`agent_cli_config::HOST_FLAG`]. The Desktop service uses [`agent_cli_config::FLAG`].
+    /// A cloud machine keeps the session's own config ([`AgentFiles::nexus_cli`]).
     empty_cli_config: bool,
     /// How long a plan launch on a cloud machine waits for the person's sign-in ([`PLAN_SIGN_IN_WAIT`]); shorter in
     /// tests.
@@ -459,13 +433,33 @@ impl HeadlessHost {
         }
     }
 
+    fn is_cloud_machine(&self) -> bool {
+        self.cloud_tools.get().is_some() || self.runners.get().is_some_and(|runners| runners.is_cloud_machine())
+    }
+
+    fn uses_desktop_nexus_state(&self) -> bool {
+        self.empty_cli_config && !self.on_server && !self.is_cloud_machine()
+    }
+
+    async fn prepare_desktop_nexus_state(
+        &self,
+        spawn: &mut process::Spawn,
+        home: PathBuf,
+        sandbox: bool,
+    ) -> Result<Option<agent_cli_config::desktop::ContextReset>, String> {
+        if !self.uses_desktop_nexus_state() {
+            return Ok(None);
+        }
+        agent_cli_config::desktop::prepare_launch(spawn, home, self.data.clone(), sandbox).await
+    }
+
     /// The environment a launch reads the machine's own sign-ins in: a test's, else the agents'.
     fn sign_in_env(&self) -> HashMap<String, String> {
         self.plan_sign_in_env.clone().unwrap_or_else(|| agent_env(&self.shell))
     }
 
     /// Gives the agents their own empty CLI config, or not, whatever the switches say.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_empty_cli_config(mut self, on: bool) -> HeadlessHost {
         self.empty_cli_config = on;
         self
@@ -741,7 +735,11 @@ impl Host for HeadlessHost {
             nexus_workbench::computer::settings::native_choices_by_account(client, infos, env, profiles).await
         })
     }
+    /// None while the build has session sync off (`session_sync::AVAILABLE`), whatever device key the app handed over.
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
+        if !nexus_workbench::session_sync::AVAILABLE {
+            return None;
+        }
         self.sync.current().or_else(|| {
             let current = self.current();
             self.local_sync
@@ -879,9 +877,11 @@ impl Host for HeadlessHost {
         let program_override = self.program_override.get().cloned();
         let owner_sign_in = self.sign_in.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        let cloud_machine = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
-        let empty_cli_config = (self.empty_cli_config && !cloud_machine).then(|| self.data.join(agent_cli_config::DIR));
+        let cloud_machine = self.is_cloud_machine();
         let agent_kind = request.agent;
+        let desktop_nexus = agent_kind == SessionAgent::Nexus && self.uses_desktop_nexus_state();
+        let empty_cli_config =
+            (self.empty_cli_config && !cloud_machine && !desktop_nexus).then(|| self.data.join(agent_cli_config::DIR));
         let plan_sign_in_wait = self.plan_sign_in_wait;
         let device_sign_in_wait = self.device_sign_in_wait;
         let plan_sign_in_env = self.plan_sign_in_env.clone();
@@ -1314,6 +1314,20 @@ impl Host for HeadlessHost {
         })
     }
 
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        Box::pin(async move {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            self.prepare_desktop_nexus_state(spawn, home, nexus_desktop_core::agent_sandbox::enabled())
+                .await
+        })
+    }
+
     fn end_local_run(&self, run: &str) {
         if let Some(relay) = self.app_tools().and_then(|tools| tools.relay.clone()) {
             relay.end_local_run(run);
@@ -1395,18 +1409,8 @@ impl Machine for HeadlessMachine {
     }
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
-        if agent == SessionAgent::Nexus {
-            return nexus_runtime::info(&nexus_runtime::select(&agent_env(&self.host.shell)));
-        }
-        let path = find(agent, &self.host.shell);
-        let version = path.as_deref().and_then(|path| version(path, &self.host.shell));
-        AgentInfo {
-            agent,
-            path: path.map(|p| p.to_string_lossy().to_string()),
-            version,
-            models: None,
-            problem: None,
-        }
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        nexus_workbench::agent_launch::agent_info(agent, &agent_env(&self.host.shell), &cwd)
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
@@ -1492,11 +1496,12 @@ fn host_binary() -> String {
 #[path = "gateway_tools_key_tests.rs"]
 mod tools_key_tests;
 
-#[cfg(test)]
+// These start a fake agent: a shell script (`write_fake_script`), Unix only.
+#[cfg(all(test, unix))]
 #[path = "gateway_plan_sign_in_tests.rs"]
 mod plan_sign_in_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "gateway_cli_config_tests.rs"]
 mod cli_config_tests;
 
@@ -1583,6 +1588,7 @@ mod tests {
         assert_eq!(answer(true), Ok(true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn resume_hook_runs_with_a_plan_only_file_without_its_sign_in() {
         let dir = tempfile::tempdir().expect("create resume test directory");

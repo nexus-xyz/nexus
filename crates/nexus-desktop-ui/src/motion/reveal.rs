@@ -9,7 +9,7 @@
 //! The content's height is measured while the area is open, and kept while it closes: content that has already gone
 //! (an `Option` the caller no longer has) closes as an empty area of the same height, never as a jump.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::*;
 
@@ -57,14 +57,6 @@ fn shape(value: f32, moving: bool) -> Shape {
         (false, value) if value >= 1. => Shape::Open,
         (false, _) => Shape::Closed,
         (true, value) => Shape::Moving(value),
-    }
-}
-
-impl IntoElement for Reveal {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

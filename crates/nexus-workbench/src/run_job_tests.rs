@@ -23,7 +23,9 @@ fn ended(child: &mut std::process::Child) -> bool {
 /// A long-running command: `ping` waits about a second between its 60 echoes.
 #[cfg(windows)]
 fn long_running() -> std::process::Child {
-    crate::process::command("ping")
+    let mut command = crate::process::command("ping");
+    nexus_process_tree::Job::suspend(&mut command);
+    command
         .args(["-n", "60", "127.0.0.1"])
         .stdout(std::process::Stdio::null())
         .spawn()
@@ -34,7 +36,7 @@ fn long_running() -> std::process::Child {
 #[test]
 fn ending_a_held_agents_job_ends_the_agent() {
     let mut child = long_running();
-    hold(child.id());
+    hold_suspended(child.id()).expect("assign the suspended process");
     assert!(end(child.id()));
     assert!(ended(&mut child), "the agent outlived its job's end");
     assert!(release(child.id()));
@@ -45,7 +47,7 @@ fn ending_a_held_agents_job_ends_the_agent() {
 #[test]
 fn letting_go_of_a_job_ends_what_is_still_in_it() {
     let mut child = long_running();
-    hold(child.id());
+    hold_suspended(child.id()).expect("assign the suspended process");
     assert!(release(child.id()));
     assert!(ended(&mut child), "a process outlived its closed job");
 }

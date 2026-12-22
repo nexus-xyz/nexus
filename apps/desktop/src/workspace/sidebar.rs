@@ -44,6 +44,10 @@ mod project_row_count_tests;
 // The new design's rail and its lists (Settings › Appearance › New design).
 #[path = "sidebar_rail.rs"]
 mod rail;
+#[path = "sidebar_rail_account.rs"]
+pub(super) mod rail_account;
+#[path = "sidebar_rail_chat.rs"]
+mod rail_chat;
 #[cfg(test)]
 #[path = "sidebar_rail_tests.rs"]
 mod rail_tests;
@@ -145,10 +149,31 @@ pub(super) const NEW_CONVERSATION_HINT: &str = if cfg!(target_os = "macos") {
 impl Workspace {
     /// What the sidebar asked for (`SidebarEvent`): the window does it, as the sidebar's own update has ended.
     pub(super) fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event, SidebarEvent::OpenAssistant)
+            && let Some(board) = self.org_scope.active_board()
+            && board.has_private_pane(cx)
+        {
+            board.toggle_nexus(window, cx);
+            return;
+        }
+        if matches!(
+            event,
+            SidebarEvent::NewSession
+                | SidebarEvent::OpenInbox
+                | SidebarEvent::OpenLibrary
+                | SidebarEvent::OpenBot(_)
+                | SidebarEvent::OpenChat(_)
+                | SidebarEvent::OpenResources
+        ) {
+            self.org_scope.board_active = false;
+        }
         match event {
             SidebarEvent::OpenAssistant => self.open_agent(None, window, cx),
             SidebarEvent::NewSession => self.start_new_session(window, cx),
             SidebarEvent::OpenSearch => self.open_palette(window, cx),
+            SidebarEvent::OpenChannels => super::channels::ChannelsOpen::open(self, window, cx),
+            SidebarEvent::ResumeChat => rail_chat::resume(self, window, cx),
+            SidebarEvent::LeaveChannels => rail_chat::leave(self, cx),
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
@@ -209,7 +234,13 @@ impl Workspace {
             .relative()
             .h_full()
             .flex_none()
-            .overflow_hidden()
+            .overflow_hidden();
+        // Padding on the clipping frame would impose a minimum width even at
+        // zero. Clip the fixed panel with both its gutters inside the frame.
+        let content = div()
+            .relative()
+            .w(px(sidebar_width + crate::frost::GUTTER))
+            .h_full()
             .pl(px(crate::frost::INSET))
             .pr(px(crate::frost::INSET))
             .pb(px(crate::frost::INSET))
@@ -225,6 +256,7 @@ impl Workspace {
                 frame.child(marks).child(edge_cue)
             })
             .when(open, |frame| frame.child(self.render_sidebar_resize(cx)));
+        let frame = frame.child(content);
         let width = move |delta: f32| (sidebar_width + crate::frost::GUTTER) * if open { delta } else { 1. - delta };
         if self.sidebar.toggles == 0 {
             frame.w(px(width(1.))).into_any_element()
@@ -237,6 +269,36 @@ impl Workspace {
                 )
                 .into_any_element()
         }
+    }
+
+    /// Keep a continuous background behind the native sidebar and title
+    /// controls throughout the Board-enabled workspace.
+    pub(super) fn render_board_sidebar_ground(&self, palette: Palette) -> Option<AnyElement> {
+        let open = self.sidebar.open;
+        if !open && self.sidebar.toggles == 0 {
+            return None;
+        }
+        let palette = palette.solid();
+        let width = self.sidebar_room();
+        let surface = div().absolute().top_0().bottom_0().left_0().overflow_hidden().child(
+            div()
+                .h_full()
+                .w(px(width))
+                .bg(palette.sidebar)
+                .border_r_1()
+                .border_color(palette.control_ring(false)),
+        );
+        Some(if self.sidebar.toggles == 0 {
+            surface.w(px(width)).into_any_element()
+        } else {
+            surface
+                .with_animation(
+                    ("board-sidebar-ground", self.sidebar.toggles),
+                    Animation::new(motion::PANEL).with_easing(motion::ease_out),
+                    move |surface, delta| surface.w(px(width * if open { delta } else { 1. - delta })),
+                )
+                .into_any_element()
+        })
     }
 
     /// The sidebar's card (Frost): from under the window's head to the window's foot, `frost::INSET` in from its top,
@@ -336,9 +398,12 @@ impl Workspace {
         if crate::paths::new_design() {
             return rail::panel(self, sb, palette, window, cx);
         }
-        let chat_selected = (matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none())
-            || matches!(self.view, View::NewCode);
-        let library_selected = matches!(self.view, View::Library);
+        let on_board = self.org_scope.active_board().is_some();
+        let board_workspace = super::channels::ChannelsOpen::available(self, cx);
+        let chat_selected = !on_board
+            && ((matches!(self.view, View::Chat) && self.open_chat.head(cx).id().is_none())
+                || matches!(self.view, View::NewCode));
+        let library_selected = !on_board && matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         let selecting = self.selecting(sb);
         // Each place by its id (`theme_layout::PLACES`), in Nexus's order; a theme may arrange them.
@@ -354,7 +419,7 @@ impl Workspace {
                     "your-agent",
                     assistant_mark(row.thinking, palette),
                     tr("Nexus"),
-                    matches!(self.view, View::Page(crate::pages::PageId::Agent)),
+                    !on_board && matches!(self.view, View::Page(crate::pages::PageId::Agent)),
                     palette,
                 )
                 .child(assistant_state(row, self.assistant.paused, palette))
@@ -375,20 +440,22 @@ impl Workspace {
             .on_click(sb.ask(SidebarEvent::NewSession))
             .into_any_element(),
         ));
-        // Search, third among the places; the same palette the head's icon opens.
-        places.push((
-            "search",
-            place_row(
+        // Search stays in the title bar throughout a Board workspace.
+        if !board_workspace {
+            places.push((
                 "search",
-                Lucide::Search,
-                tr("Search"),
-                self.overlay.palette().is_some(),
-                palette,
-            )
-            .child(shortcut_hint(SEARCH_HINT, palette))
-            .on_click(sb.ask(SidebarEvent::OpenSearch))
-            .into_any_element(),
-        ));
+                place_row(
+                    "search",
+                    Lucide::Search,
+                    tr("Search"),
+                    self.overlay.palette().is_some(),
+                    palette,
+                )
+                .child(shortcut_hint(SEARCH_HINT, palette))
+                .on_click(sb.ask(SidebarEvent::OpenSearch))
+                .into_any_element(),
+            ));
+        }
         if self.account_gateway().is_some() {
             places.push((
                 "inbox",
@@ -396,7 +463,7 @@ impl Workspace {
                     "inbox",
                     Lucide::Inbox,
                     tr("Inbox"),
-                    matches!(self.view, View::Inbox),
+                    !on_board && matches!(self.view, View::Inbox),
                     palette,
                 )
                 .when(self.inbox_state.unread > 0, |row| {
@@ -418,11 +485,13 @@ impl Workspace {
                 .into_any_element(),
             ));
         }
-        // More, last: Find a session and the sidebar's other less used tools (sidebar crate, `more.rs`).
-        places.push((
-            "more",
-            sb.render_more_row(palette, self.working_here()).into_any_element(),
-        ));
+        // Board workspaces place More below the projects.
+        if !board_workspace {
+            places.push((
+                "more",
+                sb.render_more_row(palette, self.working_here()).into_any_element(),
+            ));
+        }
         let layout = super::theme_layout::worn();
         let order = layout.as_ref().and_then(|layout| layout.places.as_deref());
         let ids = nexus_desktop_ui::theme_layout::arrange(places.iter().map(|(id, _)| *id), order);
@@ -441,6 +510,53 @@ impl Workspace {
                     .px(px(8.))
                     .gap(px(1.))
                     .children(arranged)
+                    // Keep Board next to its channel list, after the places ordered by the theme.
+                    .when(board_workspace, |places| {
+                        let folded = sb.board_folded;
+                        let hint = if folded {
+                            tr("Expand Board")
+                        } else {
+                            tr("Collapse Board")
+                        };
+                        let chevron = if folded {
+                            Lucide::ChevronRight
+                        } else {
+                            Lucide::ChevronDown
+                        };
+                        let disclosure = h_flex()
+                            .id("board-disclosure")
+                            .debug_selector(|| "board-disclosure".into())
+                            .tip_icon(hint)
+                            .tab_index(0)
+                            .size(px(24.))
+                            .flex_none()
+                            .justify_center()
+                            .rounded(px(crate::tokens::radius::CONTROL))
+                            .hover(move |style| style.bg(palette.hover))
+                            .focus_visible(move |style| style.shadow(vec![palette.focus_ring_inside()]))
+                            .child(glyph(chevron, palette.icon).size(px(14.)))
+                            .on_click(sb.on(|sb, _, _, cx| {
+                                cx.stop_propagation();
+                                sb.toggle_board_group(cx);
+                            }));
+                        places.child(
+                            place_row(
+                                "channels",
+                                Lucide::MessageCircle,
+                                tr("Board"),
+                                on_board && folded,
+                                palette,
+                            )
+                            .child(disclosure)
+                            .on_click(sb.on(move |sb, _, _, cx| {
+                                if on_board {
+                                    sb.toggle_board_group(cx);
+                                } else {
+                                    cx.emit(SidebarEvent::OpenChannels);
+                                }
+                            })),
+                        )
+                    })
                     // In select mode the places can't be picked: they step back (`sidebar_select.rs`).
                     .when(selecting, |places| places.opacity(0.4)),
             )
@@ -469,6 +585,13 @@ impl Workspace {
                     // Its moving marks are drawn over the sidebar, not in this list (`sidebar_marks.rs`).
                     .children(sb.marks.clone().collect(|| {
                         let mut groups = Vec::new();
+                        if board_workspace
+                            && !self.filtering(sb)
+                            && !sb.board_folded
+                            && let Some(board) = &self.org_scope.board
+                        {
+                            groups.push(board.navigation());
+                        }
                         // Bots first, above the projects, while the window shows them (`sidebar_bots.rs`).
                         if !self.filtering(sb)
                             && let Some(bots) = self.org_scope.bots.as_ref()
@@ -494,6 +617,9 @@ impl Workspace {
                         // have no section here: Settings › Servers and Add a project manage them.
                         if !self.filtering(sb) {
                             groups.push(self.render_history(sb, palette, window, cx).into_any_element());
+                            if board_workspace {
+                                groups.push(sb.render_more_row(palette, self.working_here()));
+                            }
                         }
                         groups.extend(
                             self.render_message_hits(sb, palette, cx)
@@ -627,6 +753,9 @@ impl Workspace {
             .child(
                 h_flex()
                     .id("org")
+                    .role(gpui_kit::accesskit::Role::Button)
+                    .aria_label("Switch account")
+                    .aria_expanded(self.overlay.org_menu().is_some())
                     .flex_1()
                     .min_w(px(0.))
                     .h(px(36.))
@@ -687,7 +816,7 @@ impl Workspace {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let now_ms = code::now_ms();
         let filtering = self.filtering(sb);
         let listed: Vec<(&code::CodeProject, Vec<&code::CodeSession>)> = if filtering {
@@ -765,17 +894,9 @@ impl Workspace {
         // Until the first read lands, the sections wait with the projects under one skeleton (`sidebar_loading`), so
         // nothing shows empty and then fills, or pushes the rows below it down.
         if !filtering && self.sidebar_loading(cx) {
-            return v_flex().child(self.render_project_groups(
-                sb,
-                Vec::new(),
-                false,
-                false,
-                None,
-                now_ms,
-                palette,
-                window,
-                cx,
-            ));
+            return v_flex()
+                .child(self.render_project_groups(sb, Vec::new(), false, false, None, now_ms, palette, window, cx))
+                .into_any_element();
         }
         // The new design lists the sections and projects as one, in the order the person gave (`project_groups::mixed`).
         let mixed = (crate::paths::new_design() && !filtering).then(|| self.mixed_keys(listed.clone(), cx));
@@ -784,10 +905,17 @@ impl Workspace {
         let mixed = mixed.map(|keys| (keys, &mut sections));
         let group =
             self.render_project_groups(sb, listed, filtering, nothing_found, mixed, now_ms, palette, window, cx);
-        // The sections sit over the projects (board S1).
-        v_flex()
+        // The sections sit over the projects (board S1). Just after the first read lands, the list rises into the
+        // skeleton's place (`cold_start.rs`); a search, or a list drawn again later, shows in place.
+        let list = v_flex()
             .children(sections.into_iter().map(|(_, section)| section))
-            .child(group)
+            .child(group);
+        let landed = if filtering {
+            None
+        } else {
+            self.home_load.lanes.projects.arrived()
+        };
+        crate::motion::land(list, "sidebar-projects-landed", landed, 0)
     }
 
     /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
@@ -840,7 +968,14 @@ impl Workspace {
             palette,
         ));
         if self.sidebar_loading(cx) && !self.filtering(sb) {
-            return group.child(super::gateway_rows::loading(palette));
+            // Still at first, then breathing: a read that answers within `HOLD_OFF` shows no loader moving.
+            let since = self.home_load.lanes.projects.wait();
+            return group.child(crate::motion::waiting(
+                div().child(super::gateway_rows::loading(palette)),
+                "sidebar-projects-waiting",
+                since,
+                cx,
+            ));
         }
         if let Some(error) = self.code_list.error.clone() {
             return group.child(note(error, palette.faint)).child(
@@ -1823,6 +1958,9 @@ impl Workspace {
             .relative()
             .px(px(8.))
             .pb(px(4.))
+            .when(super::channels::ChannelsOpen::available(self, cx), |s| {
+                s.border_t_1().border_color(palette.control_ring(false))
+            })
             .child(
                 h_flex()
                     .h(px(44.))
@@ -1873,7 +2011,7 @@ impl Workspace {
             .when_some(
                 motion::presence("person-menu", self.overlay.person_menu(), cx),
                 |foot, phase| {
-                    let menu = phase.menu("person-menu", 4., self.render_person_menu(palette, cx));
+                    let menu = phase.menu("person-menu", 4., self.render_person_menu(None, palette, cx));
                     foot.child(
                         div().absolute().top_0().left(px(8.)).child(
                             deferred(
@@ -1890,7 +2028,26 @@ impl Workspace {
             )
     }
 
-    fn render_person_menu(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The person's menu. `orgs` is the new design's list of organizations (`sidebar_rail_account.rs`), which goes over
+    /// the person's own rows; the classic sidebar has its switcher at the top and gives none.
+    fn render_person_menu(
+        &self,
+        orgs: Option<AnyElement>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rail = crate::paths::new_design();
+        // The new design's rows take Tab, and say what they are.
+        let menu_row = move |id: &'static str, icon: Lucide, label: SharedString, palette: Palette| {
+            let row = menu_row(id, icon, label.clone(), palette);
+            if rail {
+                crate::ui::buttons::focusable(row, palette)
+                    .role(gpui_kit::accesskit::Role::Button)
+                    .aria_label(label)
+            } else {
+                row
+            }
+        };
         if self.is_local() {
             return v_flex()
                 .id("local-account-menu")
@@ -1963,6 +2120,7 @@ impl Workspace {
                         .child(email),
                 )
             })
+            .children(orgs)
             .child(
                 menu_row("menu-settings", Lucide::Settings, tr("Settings"), palette).on_click(cx.listener(
                     |this, _, window, cx| {

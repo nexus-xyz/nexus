@@ -19,7 +19,10 @@ mod instructions;
 mod members;
 mod memory;
 mod memory_grants;
+mod runs;
 mod secrets;
+mod server_browse;
+mod servers;
 mod setup;
 mod setup_parts;
 mod view;
@@ -44,6 +47,8 @@ pub(super) enum Tab {
     Setup,
     Secrets,
     Instructions,
+    /// The person's servers, and the project's copy on each.
+    Servers,
     /// This computer's settings for the project.
     Computer,
 }
@@ -54,7 +59,7 @@ impl Tab {
     fn which(self) -> Which {
         match self {
             Tab::Members | Tab::General => Which::Members,
-            Tab::Setup | Tab::Computer => Which::Setup,
+            Tab::Setup | Tab::Servers | Tab::Computer => Which::Setup,
             Tab::Secrets => Which::Secrets,
             Tab::Instructions => Which::Instructions,
         }
@@ -131,6 +136,8 @@ pub(super) enum Dialog {
     },
     /// Take a repository out of the project.
     RemoveRepo(RepoRef),
+    /// Servers' Choose…: a folder on a server.
+    Browse(server_browse::Browse),
 }
 
 /// Add people's picker: its search, the picks and their role.
@@ -167,6 +174,10 @@ pub(super) struct ProjectPage {
     arrival: computer_choices::FolderArrival,
     /// When a minimized set-up ended with no folder while the tab showed: the two choices fade back in then.
     choices_back: computer_choices::FolderArrival,
+    /// The server the Servers tab shows; None: the first.
+    server: Option<String>,
+    /// When the picked server's folder was linked while the Servers tab showed.
+    server_arrival: computer_choices::FolderArrival,
     /// General's name field.
     pub name_field: Entity<InputState>,
     /// The name General last sent, and when the project first showed it saved: its Saved mark counts from there.
@@ -178,6 +189,8 @@ pub(super) struct ProjectPage {
     /// When the open dialog opened: its fade counts from here.
     pub(super) dialog_opened: std::time::Instant,
     pub focus: FocusHandle,
+    /// This computer's New sessions run control: Runs on's Set default… opens the page with the focus on it.
+    pub(super) runs_focus: FocusHandle,
     restore: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
@@ -225,6 +238,8 @@ impl ProjectPage {
                 if this.tab == Tab::Computer {
                     this.sync_here_setup(cx);
                     cx.notify();
+                } else if this.tab == Tab::Servers {
+                    cx.notify();
                 }
             }));
         }
@@ -245,12 +260,15 @@ impl ProjectPage {
             here_setup: computer_setup::HereSetup::default(),
             arrival: computer_choices::FolderArrival::default(),
             choices_back: computer_choices::FolderArrival::default(),
+            server: None,
+            server_arrival: computer_choices::FolderArrival::default(),
             name_field,
             name_sent: None,
             host,
             under,
             dialog_opened: cx.background_executor().now(),
             focus,
+            runs_focus: cx.focus_handle(),
             restore,
             _subscriptions: subscriptions,
         };
@@ -314,6 +332,7 @@ impl ProjectPage {
         if tab != self.tab {
             self.arrival.forget();
             self.choices_back.forget();
+            self.server_arrival.forget();
         }
         self.tab = tab;
         self.menu = None;
@@ -352,6 +371,13 @@ impl ProjectPage {
                 mode.load_part(&id, Which::Memory, cx);
             }
         });
+        if tab == Tab::Servers {
+            // Later, as This computer: the page may open on Servers while the window is still making it.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this, cx| this.read_server(cx));
+            })
+            .detach();
+        }
         if tab == Tab::Computer {
             // Later: the page may open on This computer while the window is still making it.
             let (row, gateway, host) = (
@@ -365,6 +391,12 @@ impl ProjectPage {
             })
             .detach();
         }
+        cx.notify();
+    }
+
+    /// Put the focus on This computer's New sessions run, so the keyboard changes it at once. Esc still closes the page.
+    pub fn focus_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.runs_focus.focus(window, cx);
         cx.notify();
     }
 

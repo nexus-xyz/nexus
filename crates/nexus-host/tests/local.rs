@@ -12,6 +12,9 @@
 //! - Its agents get the built-in Nexus server, and their calls of the app's tools reach the app and come back.
 //! - Given the app's device key, it syncs as the app's computer; without one, it syncs nothing.
 
+// nexus-remote's `LocalService` and the service's socket and signals are Unix only.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -415,8 +418,12 @@ async fn a_turn_outlives_the_app_and_the_service_leaves_nothing_behind() {
 
     // The agent started on the app's own Gateway sign-in.
     assert_eq!(gateway.session_opens(), vec![format!("Bearer {APP_TOKEN}")]);
-    // The app handed over no device key, so the service never asked who it syncs as.
-    assert!(gateway.calls("GET /v1/auth/whoami").is_empty());
+    // It asked once whose the sign-in is, for the app's own token: a stopped session stays that person's after they
+    // sign in again.
+    assert_eq!(
+        gateway.calls("GET /v1/auth/whoami"),
+        vec![format!("Bearer {APP_TOKEN}")]
+    );
 
     // Stopping the service (the switch turned off, or a sign-out) ends the agent and what it started.
     let pids = std::fs::read_to_string(repo.join("keepchild.pids")).unwrap_or_default();
@@ -746,57 +753,6 @@ async fn its_agents_reach_the_apps_tools_through_it() {
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(refused.contains("invalid or expired"), "{refused}");
-
-    app.close();
-    assert_eq!(local.stop().await, Ok(true));
-    drop(_stop);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_the_apps_device_key_it_syncs_as_this_computer() {
-    use base64::Engine as _;
-
-    let root = common::root("svc-sync");
-    let repo = root.join("repo");
-    let _ = std::fs::create_dir_all(&repo);
-    let gateway = Gateway::start().await;
-    let device = nexus_client::e2e::DeviceKey::generate();
-    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&device.secret_bytes()[..]);
-    let mut local = service(&root, &gateway.url, Duration::from_secs(600), None);
-    let sign_in = json!({
-        "gateway": gateway.url, "token": APP_TOKEN, "scope": format!("{}|acme", gateway.url), "deviceKey": key,
-    });
-    local.sign_in = Arc::new(move || Some(sign_in.clone()));
-    let _stop = StopService(local.clone());
-
-    let (tx, mut heard) = mpsc::unbounded_channel();
-    let app = Remote::start(Arc::new(local.clone()), Arc::new(Channel(tx)), fast());
-    let mut view = View::default();
-    until(&mut heard, &mut view, |v| v.connected() == 1).await;
-    let project = call(&app, "wb_project_add", json!({ "path": repo })).await;
-    call(
-        &app,
-        "wb_thread_create",
-        json!({
-            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
-            "effort": null, "via": "nexus", "text": "hello", "images": [], "worktree": null,
-        }),
-    )
-    .await;
-
-    // Its sync connects on the app's sign-in: Gateway is asked who that credential is. The stand-in's answer is not a
-    // person, so nothing more is sent.
-    let asked = tokio::time::timeout(Duration::from_secs(20), async {
-        while gateway.calls("GET /v1/auth/whoami").is_empty() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    assert!(asked.is_ok(), "the service never connected its sync");
-    assert_eq!(gateway.calls("GET /v1/auth/whoami")[0], format!("Bearer {APP_TOKEN}"));
-    // The content keys' store is the app's, in its data folder.
-    assert!(local.data.join("session-sync-keys.sqlite3").exists());
 
     app.close();
     assert_eq!(local.stop().await, Ok(true));

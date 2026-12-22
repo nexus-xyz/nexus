@@ -600,13 +600,159 @@
     },
     {
       "name": "analytics",
-      "usage": "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N] [--under T] [--person P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
-      "description": "Usage by team, person, model, provider, key, product or day, with a daily series",
+      "usage": "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
+      "description": "Show daily usage by team, person, model, provider, key, product or day. Use a subcommand to read another Usage tab.",
       "examples": [
         "nexus analytics --by team --days 7",
+        "nexus analytics coding-agents --days 30",
+        "nexus analytics adoption --from 2026-12-01 --json",
         "nexus analytics --by model --json",
         "nexus analytics --csv --days 30 > usage.csv",
-        "nexus analytics --jsonl --team web --out usage.jsonl"
+        "nexus analytics --jsonl --team web --out usage.jsonl",
+        "nexus analytics cloud --jsonl --out cloud.jsonl",
+        "nexus analytics artifacts --csv --out authors.csv"
+      ],
+      "subcommands": [
+        {
+          "name": "analytics coding-agents",
+          "usage": "nexus analytics coding-agents [--days N] [--from D] [--to D]",
+          "description": "Coding agent sessions, outcomes, pull requests and own-plan usage",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "analytics cloud",
+          "usage": "nexus analytics cloud [--days N] [--from D] [--to D]",
+          "description": "Show cloud spend, sessions started and machine hours. The file has one row per day and user ID",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            },
+            {
+              "name": "--csv",
+              "description": "Write the Cloud file as CSV. Find its manifest in the audit log"
+            },
+            {
+              "name": "--jsonl",
+              "description": "Write the Cloud file as JSON Lines. Its last line is the manifest"
+            },
+            {
+              "name": "--cursor",
+              "value": "<C>",
+              "description": "With --csv or --jsonl: continue a file the row limit stopped, from its manifest's nextCursor"
+            },
+            {
+              "name": "--out",
+              "value": "<F>",
+              "description": "With --csv or --jsonl: write the file here instead of stdout"
+            }
+          ],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus analytics cloud (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+              "description": "Export cloud sessions and machine and plan time by day and user ID"
+            }
+          ]
+        },
+        {
+          "name": "analytics artifacts",
+          "usage": "nexus analytics artifacts [--days N] [--from D] [--to D]",
+          "description": "Show artifact shares and their reach outside the organization. The file lists every author by user ID",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            },
+            {
+              "name": "--csv",
+              "description": "Write the authors file as CSV. Find its manifest in the audit log"
+            },
+            {
+              "name": "--jsonl",
+              "description": "Write the authors file as JSON Lines. Its last line is the manifest"
+            },
+            {
+              "name": "--cursor",
+              "value": "<C>",
+              "description": "With --csv or --jsonl: continue a file the row limit stopped, from its manifest's nextCursor"
+            },
+            {
+              "name": "--out",
+              "value": "<F>",
+              "description": "With --csv or --jsonl: write the file here instead of stdout"
+            }
+          ],
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus analytics artifacts (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+              "description": "Export every author by user ID, with their rank and share count"
+            }
+          ]
+        },
+        {
+          "name": "analytics adoption",
+          "usage": "nexus analytics adoption [--days N] [--from D] [--to D]",
+          "description": "Active engineers per day, by product",
+          "flags": [
+            {
+              "name": "--days",
+              "value": "<N>",
+              "description": "The last N days (1 to 366)"
+            },
+            {
+              "name": "--from",
+              "value": "<D>",
+              "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
+            },
+            {
+              "name": "--to",
+              "value": "<D>",
+              "description": "Until this day (YYYY-MM-DD)"
+            }
+          ],
+          "examples": []
+        }
       ],
       "flags": [
         {
@@ -622,7 +768,7 @@
         {
           "name": "--from",
           "value": "<D>",
-          "description": "From this day (YYYY-MM-DD)"
+          "description": "From this day (YYYY-MM-DD); without --from or --days, the current month in UTC, as on the web"
         },
         {
           "name": "--to",
@@ -636,8 +782,8 @@
         },
         {
           "name": "--depth",
-          "value": "<N>",
-          "description": "How many levels of teams to show or roll up"
+          "value": "<N|all>",
+          "description": "With --by team: roll teams up to this level (default 1, the top teams, as on the web); all for each team's own spend"
         },
         {
           "name": "--under",
@@ -646,8 +792,8 @@
         },
         {
           "name": "--person",
-          "value": "<P>",
-          "description": "With --csv or --jsonl: only this person's usage (a user id)"
+          "value": "<me|P>",
+          "description": "me for only your own usage; with --csv or --jsonl, any person (a user id)"
         },
         {
           "name": "--model",
@@ -4204,9 +4350,15 @@
         },
         {
           "name": "sessions send",
-          "usage": "nexus sessions send <id|name|title> \"<message>\"",
+          "usage": "nexus sessions send <id|name|title> \"<message>\" [--key K]",
           "description": "Message a session; a busy one gets it after its current turn (- reads stdin). Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
-          "flags": [],
+          "flags": [
+            {
+              "name": "--key",
+              "value": "<K>",
+              "description": "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text"
+            }
+          ],
           "examples": []
         },
         {
@@ -4317,53 +4469,18 @@
     },
     {
       "name": "devices",
-      "usage": "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
-      "description": "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
+      "usage": "nexus devices [list|revoke] [--json]",
+      "description": "Your devices: this computer and the others signed in to your account. Revoke a device here",
       "examples": [
-        "nexus devices pair",
         "nexus devices",
-        "nexus devices control",
-        "nexus devices trust gateway",
-        "nexus devices folders add ~/code/app",
-        "nexus devices serve --install",
         "nexus devices revoke dev_…"
       ],
       "subcommands": [
         {
           "name": "devices list",
           "usage": "nexus devices list [--json]",
-          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, when each last controlled this computer, and when each phone was last seen in the Nexus app",
+          "description": "Your devices, oldest first: this computer, each one's state, and when each phone was last seen in the Nexus app",
           "flags": [
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices pair",
-          "usage": "nexus devices pair [--name N] [--new] [--no-wait] [--approver-code C] [--json]",
-          "description": "Make this computer a trusted device. When Gateway trusts every device you sign in on, it registers and finishes. Otherwise it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
-          "flags": [
-            {
-              "name": "--name",
-              "value": "<N>",
-              "description": "This computer's name in your devices (default: nexus CLI on <hostname>)"
-            },
-            {
-              "name": "--new",
-              "description": "Forget this computer's key and pair a new one"
-            },
-            {
-              "name": "--no-wait",
-              "description": "Show the code and return without waiting for the approval (under approvals)"
-            },
-            {
-              "name": "--approver-code",
-              "value": "<C>",
-              "description": "Confirm the approver without a prompt: the code its own screen shows"
-            },
             {
               "name": "--json",
               "description": "Print only JSON on stdout"
@@ -4374,151 +4491,11 @@
         {
           "name": "devices revoke",
           "usage": "nexus devices revoke <device-id> [--yes]",
-          "description": "Revoke a device with this computer's key: it gets no key for anything new. Revoking this computer also deletes its key",
+          "description": "Revoke a device with this computer's key. Revoking this computer also deletes its key",
           "flags": [
             {
               "name": "--yes",
               "description": "Revoke without asking"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices org-key",
-          "usage": "nexus devices org-key [--fingerprint F] [--vault-public-key FILE] [--json]",
-          "description": "Your org's recovery key: compare its fingerprint with the one computed from your vault, then confirm it here. Your synced sessions are also locked for it when your org chooses so",
-          "flags": [
-            {
-              "name": "--fingerprint",
-              "value": "<F>",
-              "description": "Confirm your org's recovery key without a prompt: the fingerprint computed from your vault"
-            },
-            {
-              "name": "--vault-public-key",
-              "value": "<FILE>",
-              "description": "Compute a fingerprint offline from your vault's X25519 public-key export, raw 32 bytes or base64url"
-            },
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices reset",
-          "usage": "nexus devices reset [status|claim --code C [--name N]|cancel] [--json]",
-          "description": "A reset of your devices that an owner or an admin started. On a trusted device, `cancel` stops it. On a new computer, `claim` makes it your trusted device with your admin's one-time code, after a one-hour wait",
-          "flags": [
-            {
-              "name": "--code",
-              "value": "<C>",
-              "description": "The one-time code your admin gave you, for `nexus devices reset claim`"
-            },
-            {
-              "name": "--name",
-              "value": "<N>",
-              "description": "This computer's name when it claims the reset (default: nexus CLI on <hostname>)"
-            },
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices recover",
-          "usage": "nexus devices recover --code C [--name N] [--json]",
-          "description": "Make this computer trusted with a one-time device reset code after the waiting period",
-          "flags": [
-            {
-              "name": "--code",
-              "value": "<C>",
-              "description": "The one-time device reset code"
-            },
-            {
-              "name": "--name",
-              "value": "<N>",
-              "description": "This computer's name (default: nexus CLI on <hostname>)"
-            },
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices control",
-          "usage": "nexus devices control [on|off] [--json]",
-          "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
-          "flags": [
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": [],
-          "variants": [
-            {
-              "usage": "nexus devices control same-network [on|off] [--json]",
-              "description": "Whether phones on this computer's network connect to it directly, not through the encrypted relay. It is off until you turn it on"
-            }
-          ]
-        },
-        {
-          "name": "devices trust",
-          "usage": "nexus devices trust [gateway] [--json]",
-          "description": "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
-          "flags": [
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices serve",
-          "usage": "nexus devices serve [--install] [--uninstall] [--json]",
-          "description": "Let your phone start sessions on this computer without the desktop app, in the folders you add. Runs until you stop it, while Phone control is on. `--install` starts it at login on macOS and Linux, and `--uninstall` stops that. It waits while the desktop app answers your phone here",
-          "flags": [
-            {
-              "name": "--install",
-              "description": "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows"
-            },
-            {
-              "name": "--uninstall",
-              "description": "Stop it, and no longer start it at login"
-            },
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices phone",
-          "usage": "nexus devices phone [list|revoke <device-id>] [--json]",
-          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows every trusted device that can control this computer: whether you connected it here, when it was last used here and when it was last seen. `revoke` disconnects one you connected",
-          "flags": [
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
-            }
-          ],
-          "examples": []
-        },
-        {
-          "name": "devices folders",
-          "usage": "nexus devices folders [add|remove] [folder] [--json]",
-          "description": "The folders your phone may start sessions in while `nexus devices serve` runs. `add` takes the current folder when you name none",
-          "flags": [
-            {
-              "name": "--json",
-              "description": "Print only JSON on stdout"
             }
           ],
           "examples": []

@@ -423,11 +423,19 @@ impl Engine {
 
     /// `nexus sessions send` run by session `from`'s agent, with its run's grant `token`: the message goes to
     /// `thread_id`'s inbox as that session's (`Api::send_as_session`). Its `messageId` and `status`. A service too old
-    /// to know the call refuses it: the message never falls back to the person's path.
-    pub async fn send_as_session(&self, from: &str, token: &str, thread_id: &str, text: &str) -> Result<Value, String> {
+    /// to know the call refuses it: the message never falls back to the person's path. A retry with the same `key`
+    /// sends nothing again.
+    pub async fn send_as_session(
+        &self,
+        from: &str,
+        token: &str,
+        thread_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<Value, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text });
+                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text, "key": key });
                 Self::relay(remote, "wb_send_as_session", args).await
             }
             None => {
@@ -437,6 +445,7 @@ impl Engine {
                         token: token.into(),
                         thread_id: thread_id.into(),
                         text: text.into(),
+                        key: key.map(str::to_string),
                     })
                     .await
             }
@@ -1106,17 +1115,18 @@ impl Engine {
         &self,
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
-        valid: &(dyn Fn() -> bool + Send + Sync),
+        valid: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
                 let args = json!({ "gateway": gateway, "links": links });
-                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(valid))
+                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(&*valid))
                     .await
                     .map(drop)
             }
             None if !valid() => Err("This command's original source authority expired.".into()),
-            None => self.api.project_links_set(gateway, links).await,
+            // Asked again on the database worker: the window may leave the account while the write waits for one.
+            None => self.api.project_links_set_while(gateway, links, valid).await,
         }
     }
 
@@ -1290,3 +1300,5 @@ impl Engine {
 
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_tests;

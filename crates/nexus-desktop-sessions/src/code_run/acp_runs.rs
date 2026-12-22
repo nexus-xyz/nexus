@@ -30,7 +30,9 @@ const ENV_UNAVAILABLE: &str = "Desktop cannot supply this profile's environment 
 pub struct AcpProfileStatus {
     pub id: ProfileId,
     pub name: String,
+    pub command_label: String,
     pub reason: Option<&'static str>,
+    pub icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 impl AcpProfileStatus {
@@ -57,8 +59,8 @@ impl super::GpuiHost {
         let adapter = self
             .acp_proposals
             .as_ref()
-            .ok_or(nexus_workbench::local_acp::LOCAL_ONLY)?;
-        let entries = adapter.with_profile_read(profile_status)?;
+            .map_err(|_| nexus_workbench::local_acp::LOCAL_ONLY)?;
+        let entries = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, false))?;
         Ok(serde_json::json!({"profiles": entries.into_iter().map(|entry| {
             serde_json::json!({
                 "id": entry.id.to_string(), "name": entry.name,
@@ -68,7 +70,7 @@ impl super::GpuiHost {
     }
 }
 
-fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatus> {
+fn profile_status(owner: LocalScope, profiles: &Profiles, with_icons: bool) -> Vec<AcpProfileStatus> {
     let policy_allows_launch = check_launch_policy().is_ok();
     profiles
         .approved_profiles(owner)
@@ -83,10 +85,38 @@ fn profile_status(owner: LocalScope, profiles: &Profiles) -> Vec<AcpProfileStatu
             AcpProfileStatus {
                 id,
                 name: profile.name().to_owned(),
+                command_label: command_label(profile.command(), profile.args()),
                 reason,
+                icon: (with_icons && reason.is_none())
+                    .then(|| profiles.icon(id, owner).map(nexus_desktop_ui::profile_mark::image))
+                    .flatten(),
             }
         })
         .collect()
+}
+
+fn command_label(command: &Path, args: &[String]) -> String {
+    let mut label = command.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    for arg in args {
+        label.push(' ');
+        if arg.is_empty() || arg.contains(char::is_whitespace) || arg.contains(['"', '\\']) {
+            label.push_str(&format!("{arg:?}"));
+        } else {
+            label.push_str(arg);
+        }
+    }
+    label
+}
+
+#[cfg(test)]
+#[test]
+fn command_label_shows_the_file_name_and_keeps_literal_arguments_distinct() {
+    let command = Path::new("tools").join("agents").join("hermes");
+    let args = ["acp", "--profile", "work team", ""].map(str::to_owned);
+    assert_eq!(
+        command_label(&command, &args),
+        "hermes acp --profile \"work team\" \"\""
+    );
 }
 
 impl AcpRunner {
@@ -96,7 +126,7 @@ impl AcpRunner {
         runtime: &Handle,
     ) -> Option<Self> {
         Some(Self {
-            adapter: host.acp_proposals.as_ref()?.clone(),
+            adapter: host.acp_proposals.as_ref().ok()?.clone(),
             wb: api.workbench().clone(),
             runtime: runtime.clone(),
         })
@@ -114,7 +144,7 @@ impl AcpRunner {
                 if !current() {
                     return Err(unavailable());
                 }
-                let profiles = adapter.with_profile_read(profile_status)?;
+                let profiles = adapter.with_profile_read(|owner, profiles| profile_status(owner, profiles, true))?;
                 current().then_some(profiles).ok_or_else(unavailable)
             })
             .await
@@ -263,14 +293,26 @@ impl AcpRunner {
                     log::warn!("Could not read local ACP profile names: {error}");
                 }
                 if sidebar_epoch.is_some() {
-                    let approved = profiles
-                        .as_ref()
-                        .ok()
-                        .map(|(owner, profiles)| profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>());
+                    let approved = profiles.as_ref().ok().map(|(owner, profiles)| {
+                        (
+                            *owner,
+                            profiles,
+                            profiles.approved_profiles(*owner).collect::<BTreeMap<_, _>>(),
+                        )
+                    });
+                    let mut icons = BTreeMap::new();
                     for session in &mut rows {
                         let name = match (session.identity, &approved) {
-                            (Some(SessionIdentity::Acp(id)), Some(approved)) => {
-                                approved.get(&id).map(|profile| profile.name())
+                            (Some(SessionIdentity::Acp(id)), Some((owner, profiles, approved)))
+                                if let Some(profile) = approved.get(&id) =>
+                            {
+                                session.profile_icon = icons
+                                    .entry(id)
+                                    .or_insert_with(|| {
+                                        profiles.icon(id, *owner).map(nexus_desktop_ui::profile_mark::image)
+                                    })
+                                    .clone();
+                                Some(profile.name())
                             }
                             _ => None,
                         };

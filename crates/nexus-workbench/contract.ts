@@ -1205,6 +1205,7 @@ export type WbEvent =
  * - `cut`: a stop of the host cut the turn: it died (`closed`), the app quit (`quit`), or the machine shut down.
  * - `resumed`: Nexus resumed the turn by itself, after a restart of Nexus or of the machine, or after a crash.
  * - `agentRestarted`, `backgroundEnded`: the agent's process ended, and its background work with it.
+ * - `claudeSandboxDisabled`: Desktop applies its own sandbox to Claude Code.
  * - `moved`: the session moved into a new worktree. `spendStop`: the crew spend cap stopped an automatic turn.
  * - `compacted`: the agent compacted its conversation. `omitted`: Gateway's history did not keep this event.
  * - `watch`: a watched command ended. `delivered`: false when the agent was not told.
@@ -1214,6 +1215,7 @@ export type NoticeKind =
   | { type: "resumed"; after: "restart" | "machineRestart" | "crash" }
   | { type: "agentRestarted" }
   | { type: "backgroundEnded" }
+  | { type: "claudeSandboxDisabled" }
   | { type: "moved" }
   | { type: "spendStop" }
   | { type: "compacted" }
@@ -1489,6 +1491,11 @@ export interface Commands {
   wb_project_setup_set: { args: { projectId: string; script: string | null }; result: string | null };
   /** Keeps how a Gateway project's folder setup last ran on this computer: once after its repos are cloned, and on Run again. */
   wb_folder_setup_run_set: { args: { folder: string; run: FolderRun }; result: null };
+  /**
+   * Runs a Gateway project's folder setup on this machine and keeps its run: the saved script of the project open on
+   * the folder, else the Nexus default. Null: nothing runs. Offered when the core's features have "folder-setup-run".
+   */
+  wb_folder_setup_run: { args: { folder: string }; result: FolderRun | null };
   /** The project's commands, in the person's order. Empty: none. */
   wb_project_scripts: { args: { projectId: string }; result: ProjectScript[] };
   /**
@@ -1811,6 +1818,11 @@ export interface Commands {
     };
     result: null;
   };
+  /**
+   * The person closed a start card without an answer (×). The agent's waiting `start_session` call ends at once with
+   * an error, and no session starts. Refused once the request has an answer.
+   */
+  wb_session_start_dismiss: { args: { threadId: string; requestId: string }; result: null };
   /**
    * The person's Undo on an agent's app action (`wb:app_action`): replays the change's undo steps once. Refused when
    * the undo is gone (used, expired after 30 minutes, or Nexus restarted).
