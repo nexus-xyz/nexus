@@ -2504,6 +2504,8 @@ impl Inner {
             self.set_unavailable(Some(Unavailable::SignedOut));
             return Ok(());
         };
+        // The bots' machines are named before the first list of this sign-in is applied (`bot_sign_in.rs`).
+        self.name_bot_machines(owner).await;
         let gateway = self.provider(owner)?;
         let listed = match gateway.list().await {
             Ok(listed) => listed,

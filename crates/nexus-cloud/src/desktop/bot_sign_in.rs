@@ -11,6 +11,9 @@
 //!    failed read claims nothing this time.
 //! 4. It signs in each waiting bot ([`Inner::sign_in_bot`]) in the background, one at a time per bot.
 //!
+//! Every machine the sign-ins name is a bot's, and no sync connects to it. A sync that runs before any read of them
+//! for the sign-in now (a focus, a sign-in change) reads them first ([`Inner::name_bot_machines`]).
+//!
 //! A sign-in reserves the machine (`POST …/conversation/sign-in {computerId, accountId}`) unless Gateway already
 //! reserved one, then writes `agent.env` for exactly the account Gateway names, over SSH
 //! ([`crate::link::write_bot_agent_env`]), replacing any older file. While the machine sets itself up it asks again
@@ -24,6 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nexus_client::bot_conversation::{self as bc, SignInEntry, SignInKind};
 use nexus_desktop_core::daily_active::ensure_install_id;
@@ -47,16 +51,20 @@ pub(super) struct BotSignIns {
     holds: Mutex<HashMap<String, usize>>,
     /// The machines the sign-ins named, with what they are for (`bot_conversation`, `bot_worker`).
     named: Mutex<HashMap<String, String>>,
+    /// The sign-ins were read once for the sign-in now, so [`BotSignIns::named`] holds what they name.
+    read: AtomicBool,
 }
 
 impl BotSignIns {
-    /// Remember the machines `entries` name. Answers the ones named for the first time.
-    fn name_machines(&self, entries: &[SignInEntry]) -> Vec<String> {
+    /// Remember the machines `list` names (None: Gateway has no such route, so it names none). Answers the ones named
+    /// for the first time.
+    fn name_machines(&self, list: Option<&bc::SignIns>) -> Vec<String> {
         let Ok(mut named) = self.named.lock() else {
             return Vec::new();
         };
+        self.read.store(true, Ordering::SeqCst);
         let mut new = Vec::new();
-        for entry in entries {
+        for entry in list.map(|list| list.sign_ins.as_slice()).unwrap_or_default() {
             if let Some(machine) = &entry.machine_id {
                 let by = match entry.kind {
                     SignInKind::Worker => "bot_worker",
@@ -70,11 +78,17 @@ impl BotSignIns {
         new
     }
 
-    /// Forget every named machine: the sign-in changed.
+    /// Forget every named machine: the sign-in changed. The next sync reads the sign-ins again first.
     pub(super) fn forget_named(&self) {
         if let Ok(mut named) = self.named.lock() {
             named.clear();
+            self.read.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// Whether the sign-ins were read for the sign-in now ([`Inner::name_bot_machines`]).
+    pub(super) fn were_read(&self) -> bool {
+        self.read.load(Ordering::SeqCst)
     }
 
     /// Machine `id` was named by a sign-in: a bot's.
@@ -183,13 +197,8 @@ impl Inner {
             return;
         };
         let read = self.read_bot_sign_ins(owner).await;
-        // Every machine the list names is a bot's, even one Gateway's machine list does not mark yet: the sync must
-        // not connect to it.
-        // A relay an earlier sync opened to one of them closes now.
-        if let Ok(Some(list)) = &read {
-            for machine in self.bot_sign_ins.name_machines(&list.sign_ins) {
-                self.let_go(&machine);
-            }
+        if self.owns(owner) {
+            self.name_from(&read);
         }
         let _ = self.sync().await;
         if !self.owns(owner) {
@@ -222,6 +231,28 @@ impl Inner {
                     eprintln!("nexus-desktop: a bot's sign-in: {error}");
                 }
             });
+        }
+    }
+
+    /// Every machine a read of the sign-ins names is a bot's, even one Gateway's machine list does not mark yet: no
+    /// sync connects to it. A relay opened to one of them before it was named closes now. A failed read names nothing.
+    fn name_from(&self, read: &Result<Option<bc::SignIns>, String>) {
+        let Ok(list) = read else { return };
+        for machine in self.bot_sign_ins.name_machines(list.as_ref()) {
+            self.let_go(&machine);
+        }
+    }
+
+    /// Reads the sign-ins for `owner` once, before the first machine list of a sign-in: a sync from a focus, a sign-in
+    /// change or the account then never connects to a bot's machine before the 30 s poll names it.
+    pub(super) async fn name_bot_machines(&self, owner: Owner) {
+        // Without cloud machines there is nothing to name yet: the first sync once they are available reads them.
+        if self.bot_sign_ins.were_read() || self.unavailable().is_some() {
+            return;
+        }
+        let read = self.read_bot_sign_ins(owner).await;
+        if self.owns(owner) {
+            self.name_from(&read);
         }
     }
 

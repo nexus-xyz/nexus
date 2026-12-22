@@ -415,6 +415,27 @@ async fn a_machine_the_sign_ins_name_is_a_bots_though_the_machine_list_does_not_
     assert!(rig.written().is_empty(), "a worker's sign-in waits for its own route");
 }
 
+/// A sync from a focus or a sign-in change, before the 30 s poll ran: it reads the sign-ins first, so it never connects
+/// to a machine they name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_before_the_first_poll_never_connects_to_a_machine_the_sign_ins_name() {
+    let rig = Rig::new(true, &[]).await;
+    let body = json!({ "repo": "acme/web", "agent": "claude", "prompt": "Fix the login" });
+    let session = rig.env.client.post("/v1/sessions", body).await.expect("a session");
+    let machine = session["machine"]["id"].as_str().expect("its machine").to_string();
+    rig.gateway.host_online(&machine);
+    rig.gateway.serve_bot_conversations(&[], false);
+    rig.gateway.list_worker(BOT, &machine);
+    for _ in 0..5 {
+        let _ = rig.cloud.sync().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let relay = rig.cloud.inner.live_get(&machine).and_then(|live| live.remote());
+    assert!(relay.is_none(), "the first sync connected to the bot's machine");
+    assert_eq!(rig.gateway.host_calls(&machine), Vec::new(), "nothing went through Gateway");
+    assert!(rig.calls("/bots/plan/claim").is_empty(), "a sync claims nothing");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_keeps_a_new_bots_first_sign_in_back_until_it_is_dropped() {
     let rig = Rig::new(true, &[]).await;
