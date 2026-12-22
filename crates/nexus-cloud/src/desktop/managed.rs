@@ -12,11 +12,14 @@ use super::*;
 pub(super) const MANAGED: &str = "A bot runs on this machine. Nexus signs it in over SSH only, from the bot's sign-in.";
 
 impl Inner {
-    /// Machine `id` is a bot's ([`super::gateway::GatewayMachine::managed_by`]).
+    /// Machine `id` is a bot's: Gateway's machine list marks it
+    /// ([`super::gateway::GatewayMachine::managed_by`]), or a bot's sign-in named it.
     pub(super) fn managed(&self, id: &str) -> bool {
-        self.setting(id)
-            .and_then(|setting| setting.cloud)
-            .is_some_and(|cloud| cloud.managed_by.is_some())
+        self.bot_sign_ins.named(id)
+            || self
+                .setting(id)
+                .and_then(|setting| setting.cloud)
+                .is_some_and(|cloud| cloud.managed_by.is_some())
     }
 
     /// The person's setup may go to machine `id` through Gateway: never to a bot's machine.

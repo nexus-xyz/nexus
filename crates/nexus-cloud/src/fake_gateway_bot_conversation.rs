@@ -5,6 +5,9 @@
 //! - `POST /v1/bots/{id}/conversation/sign-in`: reserves generation 1, creates its machine marked
 //!   `managedBy: bot_conversation`, and answers `{generation, machineId, accountId}`.
 //! - `POST /v1/bots/{id}/conversation/signed-in`: records the acknowledgement; the bot leaves the list.
+//!
+//! Tests can also list plan workers ([`FakeGateway::list_worker`]) and change how a reservation is listed once made
+//! ([`FakeGateway::relist_reserved`]).
 
 use std::collections::HashMap;
 
@@ -20,6 +23,11 @@ pub(super) struct Conversations {
     pub(super) legacy_waiting: bool,
     /// The acknowledgements, by bot.
     pub(super) signed_in: HashMap<String, Value>,
+    /// Bots whose reservation, once made, the list shows otherwise: true as a worker's entry only, false unreserved.
+    /// The acknowledgement still takes it, so only the app's own check stops it.
+    pub(super) relist: HashMap<String, bool>,
+    /// Plan workers listed as well: `(bot, machine)`.
+    pub(super) workers: Vec<(String, String)>,
 }
 
 impl FakeGateway {
@@ -30,8 +38,26 @@ impl FakeGateway {
             *slot = Some(Conversations {
                 waiting: bots.iter().map(|bot| (bot.to_string(), None)).collect(),
                 legacy_waiting,
-                signed_in: HashMap::new(),
+                ..Default::default()
             });
+        }
+    }
+
+    /// Once bot `bot`'s reservation is made, the list shows it as a worker's entry only (`as_worker`) or unreserved.
+    pub fn relist_reserved(&self, bot: &str, as_worker: bool) {
+        if let Ok(mut slot) = self.shared.conversations.lock()
+            && let Some(conversations) = slot.as_mut()
+        {
+            conversations.relist.insert(bot.to_string(), as_worker);
+        }
+    }
+
+    /// The list also names plan worker machine `machine` of bot `bot`, waiting for its sign-in.
+    pub fn list_worker(&self, bot: &str, machine: &str) {
+        if let Ok(mut slot) = self.shared.conversations.lock()
+            && let Some(conversations) = slot.as_mut()
+        {
+            conversations.workers.push((bot.to_string(), machine.to_string()));
         }
     }
 
@@ -61,16 +87,23 @@ fn list(shared: &Shared) -> Value {
     let Some(conversations) = slot.as_ref().ok().and_then(|slot| slot.as_ref()) else {
         return json!({});
     };
-    let entries: Vec<Value> = conversations
+    let mut entries: Vec<Value> = conversations
         .waiting
         .iter()
-        .map(|(bot, reserved)| match reserved {
-            None => json!({ "kind": "generation", "botId": bot }),
-            Some((generation, machine, account)) => json!({
+        .map(|(bot, reserved)| match (reserved, conversations.relist.get(bot)) {
+            (None, _) | (Some(_), Some(false)) => json!({ "kind": "generation", "botId": bot }),
+            (Some((_, machine, account)), Some(true)) => json!({
+                "kind": "worker", "botId": bot, "workerSessionId": "cs_worker", "machineId": machine,
+                "accountId": account
+            }),
+            (Some((generation, machine, account)), None) => json!({
                 "kind": "generation", "botId": bot, "generation": generation, "machineId": machine, "accountId": account
             }),
         })
         .collect();
+    entries.extend(conversations.workers.iter().map(|(bot, machine)| {
+        json!({ "kind": "worker", "botId": bot, "workerSessionId": "cs_worker", "machineId": machine, "accountId": "c_0" })
+    }));
     json!({ "signIns": entries, "legacyWaiting": conversations.legacy_waiting })
 }
 

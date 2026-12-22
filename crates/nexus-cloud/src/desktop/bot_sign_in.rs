@@ -45,9 +45,30 @@ pub(super) struct BotSignIns {
     running: Mutex<HashSet<String>>,
     /// Holds on first sign-ins: by bot, and `""` for a bot the New bot form is making.
     holds: Mutex<HashMap<String, usize>>,
+    /// The machines the sign-ins named, with what they are for (`bot_conversation`, `bot_worker`).
+    named: Mutex<HashMap<String, String>>,
 }
 
 impl BotSignIns {
+    /// Remember the machines `entries` name.
+    fn name_machines(&self, entries: &[SignInEntry]) {
+        let Ok(mut named) = self.named.lock() else { return };
+        for entry in entries {
+            if let Some(machine) = &entry.machine_id {
+                let by = match entry.kind {
+                    SignInKind::Worker => "bot_worker",
+                    _ => "bot_conversation",
+                };
+                named.insert(machine.clone(), by.to_string());
+            }
+        }
+    }
+
+    /// Machine `id` was named by a sign-in: a bot's.
+    pub(super) fn named(&self, id: &str) -> bool {
+        self.named.lock().is_ok_and(|named| named.contains_key(id))
+    }
+
     fn held(&self, bot: &str) -> bool {
         self.holds
             .lock()
@@ -97,6 +118,26 @@ fn sha256_hex(text: &str) -> String {
         .collect()
 }
 
+/// Whether plan runs may be claimed after reading the sign-ins: only while a run of a bot that still runs per message
+/// waits (`legacyWaiting`), or when Gateway has no such route. A failed read claims nothing.
+fn claims(read: &Result<Option<bc::SignIns>, String>) -> bool {
+    match read {
+        Ok(Some(list)) => list.legacy_waiting,
+        Ok(None) => true,
+        Err(error) => {
+            eprintln!("nexus-desktop: the bots' sign-ins did not read: {error}");
+            false
+        }
+    }
+}
+
+/// Whether `list` still holds `answer`'s reservation for bot `bot`, as the same conversation generation.
+fn still_reserved(list: &bc::SignIns, bot: &str, answer: &bc::SignInAnswer) -> bool {
+    list.sign_ins.iter().any(|entry| {
+        entry.bot_id == bot && entry.kind == SignInKind::Generation && reserved(entry).as_ref() == Some(answer)
+    })
+}
+
 /// The reservation `entry` names, once Gateway made it.
 fn reserved(entry: &SignInEntry) -> Option<bc::SignInAnswer> {
     Some(bc::SignInAnswer {
@@ -129,19 +170,19 @@ impl Inner {
             return;
         };
         let read = self.read_bot_sign_ins(owner).await;
+        // Every machine the list names is a bot's, even one Gateway's machine list does not mark yet: the sync must
+        // not connect to it.
+        if let Ok(Some(list)) = &read {
+            self.bot_sign_ins.name_machines(&list.sign_ins);
+        }
         let _ = self.sync().await;
         if !self.owns(owner) {
             return;
         }
-        let claim = match &read {
-            Ok(Some(list)) => list.legacy_waiting,
-            Ok(None) => true,
-            Err(error) => {
-                eprintln!("nexus-desktop: the bots' sign-ins did not read: {error}");
-                false
-            }
-        };
-        if claim && let Err(error) = self.claim_bot_runs_as(owner).await {
+        self.keep_named_machines();
+        if claims(&read)
+            && let Err(error) = self.claim_bot_runs_as(owner).await
+        {
             eprintln!("nexus-desktop: bot runs on the plan: {error}");
         }
         let Ok(Some(list)) = read else { return };
@@ -166,6 +207,43 @@ impl Inner {
                 }
             });
         }
+    }
+
+    /// Whether sign-in `owner` may claim plan runs now ([`claims`]), from a fresh read of the sign-ins.
+    pub(super) async fn may_claim(&self, owner: Owner) -> bool {
+        claims(&self.read_bot_sign_ins(owner).await)
+    }
+
+    /// Whether Gateway still lists `answer` as bot `bot`'s reservation for this computer.
+    async fn reservation_holds(&self, gateway: &Owned, bot: &str, answer: &bc::SignInAnswer) -> Result<bool, String> {
+        let list = gateway
+            .gateway()
+            .map_err(|e| e.to_string())?
+            .plan_sign_ins(&self.computer_id()?, true)
+            .await
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        Ok(still_reserved(&list, bot, answer))
+    }
+
+    /// Saves the mark on each saved machine a sign-in named, so a start after a restart leaves it alone too.
+    fn keep_named_machines(&self) {
+        let Ok(named) = self.bot_sign_ins.named.lock().map(|named| named.clone()) else {
+            return;
+        };
+        if named.is_empty() {
+            return;
+        }
+        let _ = self.env.update_settings(&mut |settings| {
+            for machine in settings.machines.iter_mut() {
+                let Some(by) = named.get(&machine.id) else { continue };
+                if let Some(cloud) = machine.cloud.as_mut()
+                    && cloud.managed_by.is_none()
+                {
+                    cloud.managed_by = Some(by.clone());
+                }
+            }
+        });
     }
 
     /// Marks bot `entry` as signing in, unless it already is or its first sign-in is held: whether it may start.
@@ -232,6 +310,9 @@ impl Inner {
         };
         self.still(owner)?;
         let machine = answer.machine_id.clone();
+        if let Ok(mut named) = self.bot_sign_ins.named.lock() {
+            named.insert(machine.clone(), "bot_conversation".into());
+        }
         // Saved here as a bot's machine, so nothing connects to it in the ordinary way.
         if self.setting(&machine).is_none() {
             self.sync().await?;
@@ -262,7 +343,13 @@ impl Inner {
                 .map_err(|e| e.to_string())?
             {
                 BotEnv::Written { sha256 } => break sha256,
-                BotEnv::Wait if started.elapsed() < SETUP_WAIT => tokio::time::sleep(ASK_AGAIN).await,
+                BotEnv::Wait if started.elapsed() < SETUP_WAIT => {
+                    tokio::time::sleep(ASK_AGAIN).await;
+                    // A reservation Gateway let go of meanwhile frees the bot for its next one.
+                    if !self.reservation_holds(&gateway, &bot, &answer).await? {
+                        return Ok(());
+                    }
+                }
                 BotEnv::Wait => {
                     return Err("The bot's machine is still setting itself up: the next poll tries again.".into());
                 }
@@ -272,18 +359,7 @@ impl Inner {
             return Err("The bot's machine did not keep its sign-in.".into());
         }
         // Acknowledged only while the same reservation still waits for this computer.
-        let again = gateway
-            .gateway()
-            .map_err(|e| e.to_string())?
-            .plan_sign_ins(&self.computer_id()?, true)
-            .await
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        let still = again
-            .sign_ins
-            .iter()
-            .any(|entry| entry.bot_id == bot && reserved(entry).is_none_or(|current| current == answer));
-        if !still {
+        if !self.reservation_holds(&gateway, &bot, &answer).await? {
             return Ok(());
         }
         self.still(owner)?;

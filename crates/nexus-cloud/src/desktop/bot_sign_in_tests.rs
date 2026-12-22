@@ -352,6 +352,70 @@ async fn an_account_without_its_token_here_or_a_file_that_did_not_take_is_never_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chats_own_claim_follows_the_same_rule_as_the_poll() {
+    let rig = Rig::new(true, &[]).await;
+    rig.gateway.serve_bot_conversations(&[BOT], false);
+    rig.gateway.wait_for_plan(&["bot_legacy"]);
+    // A conversation bot's chat shows a waiting turn and asks: Gateway says no run from before conversations waits.
+    assert_eq!(rig.cloud.claim_bot_runs().await, Ok(0));
+    assert!(rig.calls("/bots/plan/claim").is_empty(), "no claim");
+
+    let legacy = Rig::new(true, &[]).await;
+    legacy.gateway.serve_bot_conversations(&[], true);
+    legacy.gateway.wait_for_plan(&["bot_legacy"]);
+    let _ = legacy.cloud.claim_bot_runs().await;
+    assert!(
+        !legacy.calls("/bots/plan/claim").is_empty(),
+        "a legacy run still gets claimed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reservation_gateway_no_longer_lists_as_the_same_is_never_acknowledged() {
+    // Listed again with no reservation, then as a worker's entry only: the sign-in was written, but it is no longer
+    // the reservation this computer made, so nothing is acknowledged.
+    for as_worker in [false, true] {
+        let rig = Rig::new(true, &[]).await;
+        rig.gateway.serve_bot_conversations(&[BOT], false);
+        rig.gateway.relist_reserved(BOT, as_worker);
+        rig.poll().await;
+        rig.settle().await;
+        assert_eq!(rig.written().len(), 1, "written once (as_worker: {as_worker})");
+        assert_eq!(rig.gateway.bot_signed_in(BOT), None, "as_worker: {as_worker}");
+        rig.assert_no_run_and_nothing_relayed(None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_the_sign_ins_name_is_a_bots_though_the_machine_list_does_not_say() {
+    let rig = Rig::new(true, &[]).await;
+    let body = json!({ "repo": "acme/web", "agent": "claude", "prompt": "Fix the login" });
+    let session = rig.env.client.post("/v1/sessions", body).await.expect("a session");
+    let machine = session["machine"]["id"].as_str().expect("its machine").to_string();
+    rig.gateway.host_online(&machine);
+    rig.gateway.serve_bot_conversations(&[], false);
+    // A plan worker's machine, which Gateway's machine list does not mark.
+    rig.gateway.list_worker(BOT, &machine);
+    rig.poll().await;
+    rig.settle().await;
+    let relay = rig.cloud.inner.live_get(&machine).and_then(|live| live.remote());
+    assert!(relay.is_none(), "the sync left the worker's machine alone");
+    let saved = rig.cloud.inner.cloud_setting(&machine).expect("it is saved");
+    assert_eq!(
+        saved.managed_by.as_deref(),
+        Some("bot_worker"),
+        "marked for the next start too"
+    );
+    assert_eq!(
+        rig.gateway.host_calls(&machine),
+        Vec::new(),
+        "nothing went through Gateway"
+    );
+    assert_eq!(rig.env.setups.load(Ordering::SeqCst), 0, "no ordinary SSH setup");
+    assert!(rig.written().is_empty(), "a worker's sign-in waits for its own route");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_keeps_a_new_bots_first_sign_in_back_until_it_is_dropped() {
     let rig = Rig::new(true, &[]).await;
     rig.gateway.serve_bot_conversations(&[BOT], false);

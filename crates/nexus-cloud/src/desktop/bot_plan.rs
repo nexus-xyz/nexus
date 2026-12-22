@@ -272,6 +272,10 @@ impl Inner {
 
     pub(super) async fn claim_bot_runs(self: &Arc<Self>) -> Result<usize, String> {
         let owner = self.owner()?;
+        // The same rule as the poll's: only while a run of a bot that still runs per message waits.
+        if !self.may_claim(owner).await {
+            return Ok(0);
+        }
         self.claim_bot_runs_as(owner).await
     }
 

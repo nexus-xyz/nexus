@@ -45,6 +45,26 @@ fn only_a_run_the_persons_plan_pays_waits_for_this_app() {
 }
 
 #[test]
+fn a_conversation_turn_never_waits_for_this_app() {
+    let bot = Bot {
+        owner_kind: BotOwnerKind::Person,
+        pays: Some(BotPays::Plan),
+        ..Bot::default()
+    };
+    let turn = read_card(&json!({
+        "id": "brun_2", "botId": "bot_a", "status": "queued", "queuedAt": "2026-12-10T12:00:00Z", "sessions": [],
+        "turn": { "kind": "message", "generation": 2, "state": "queued" }
+    }))
+    .expect("a card");
+    assert!(
+        !waits(&bot, std::slice::from_ref(&turn)),
+        "Gateway starts a turn itself"
+    );
+    // A run queued before the bot was signed in still waits for the plan.
+    assert!(waits(&bot, &[turn, card("queued")]));
+}
+
+#[test]
 fn the_chat_does_not_ask_at_each_change() {
     let (mut asks, start) = (Asks::default(), Instant::now());
     assert!(asks.due(start));

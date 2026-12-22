@@ -29,8 +29,13 @@ impl Asks {
 }
 
 /// Whether a run of `bot` waits for this app to start it: one is queued, none is at work, and the person's plan pays.
+/// A conversation's turn never does: Gateway starts it on the bot's own machine, so only runs with no turn count.
 fn waits(bot: &Bot, cards: &[RunCard]) -> bool {
-    let has = |status| cards.iter().any(|card| card.run.status == status);
+    let has = |status| {
+        cards
+            .iter()
+            .any(|card| card.turn.is_none() && card.run.status == status)
+    };
     bot.owner_kind == BotOwnerKind::Person
         && bot.pays == Some(BotPays::Plan)
         && bot.runs_on != BotRunsOn::Unknown
