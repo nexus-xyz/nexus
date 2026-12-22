@@ -4,10 +4,12 @@
 //! move, the sessions of the old key stay on disk but no longer show. [`rename`] moves every row of the old key in one
 //! transaction, in every built-in table that has a `scope` column. Local ACP moves with its approvals.
 //!
-//! The project link rows and drops of the old key ([`crate::project_links`], keyed by `gateway`) are deleted in the
-//! same transaction, not moved. The window sends the new key's picks and drops again, and the store orders those by
-//! revision. A moved row would skip that order, and an old pick could take back a folder the new key dropped. A row
-//! left under the old key would still count for [`crate::project_links::own_copy`], which reads every key.
+//! [`rename_org`] also deletes the old handle's project link rows and drops ([`crate::project_links`]), in the same
+//! transaction. Those are keyed by the Projects mode's key, `<gateway without a trailing />|<person>|<org handle>`, one
+//! per person signed in on this computer. They are deleted, not moved. The window sends the new handle's picks and
+//! drops again, and the store orders those by revision. A moved row would skip that order, and an old pick could take
+//! back a folder the new handle dropped. A row left under the old handle would still count for
+//! [`crate::project_links::own_copy`], which reads every key.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -27,7 +29,7 @@ pub struct Moved {
     pub links: usize,
 }
 
-/// The tables keyed by `gateway` (the same `<gateway>|<org handle>` key) whose rows of the old key are deleted.
+/// The tables keyed by the Projects mode's key (their `gateway` column) whose rows of the old handle are deleted.
 const LINK_TABLES: [&str; 2] = ["project_links", "project_link_drops"];
 
 /// Move built-in rows of scope `from` to scope `to` in the store at `path`, in one transaction.
@@ -35,6 +37,29 @@ const LINK_TABLES: [&str; 2] = ["project_links", "project_link_drops"];
 /// A row whose key already exists under `to` stays under `from` (`kept`): the new key's row wins. A second run moves
 /// nothing more. A store that does not exist yet has nothing to move.
 pub fn rename(path: &Path, from: &str, to: &str) -> rusqlite::Result<Moved> {
+    move_rows(path, from, to, None)
+}
+
+/// Organization handle `from` became `to` on `gateway`: [`rename`] of its session key `<gateway>|<handle>`, and the
+/// old handle's project link rows and drops deleted for every person, in the same transaction.
+pub fn rename_org(path: &Path, gateway: &str, from: &str, to: &str) -> rusqlite::Result<Moved> {
+    move_rows(
+        path,
+        &format!("{gateway}|{from}"),
+        &format!("{gateway}|{to}"),
+        Some((gateway.trim_end_matches('/'), from)),
+    )
+}
+
+/// Whether `key` is a Projects mode key of `handle` on the gateway `base`: `<base>|<person>|<handle>`. The same shape
+/// as the rename's move of the Projects mode file (`org_rename::carry` in nexus-desktop-services).
+fn old_link_key(key: &str, base: &str, handle: &str) -> bool {
+    key.strip_prefix(base)
+        .and_then(|rest| rest.strip_suffix(&format!("|{handle}")))
+        .is_some_and(|person| person.starts_with('|') && !person[1..].contains('|'))
+}
+
+fn move_rows(path: &Path, from: &str, to: &str, links: Option<(&str, &str)>) -> rusqlite::Result<Moved> {
     if from == to || !path.exists() {
         return Ok(Moved::default());
     }
@@ -54,9 +79,18 @@ pub fn rename(path: &Path, from: &str, to: &str) -> rusqlite::Result<Moved> {
             |row| row.get::<_, i64>(0),
         )? as usize;
     }
-    for table in LINK_TABLES {
-        if has_table(&tx, table)? {
-            moved.links += tx.execute(&format!("delete from {table} where gateway = ?1"), [from])?;
+    if let Some((base, handle)) = links {
+        for table in LINK_TABLES {
+            if !has_table(&tx, table)? {
+                continue;
+            }
+            let keys: Vec<String> = tx
+                .prepare(&format!("select distinct gateway from {table}"))?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for key in keys.iter().filter(|key| old_link_key(key, base, handle)) {
+                moved.links += tx.execute(&format!("delete from {table} where gateway = ?1"), [key])?;
+            }
         }
     }
     tx.commit()?;

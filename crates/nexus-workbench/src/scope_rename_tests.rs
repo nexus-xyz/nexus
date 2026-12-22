@@ -128,57 +128,87 @@ fn pick(local: &str, project: &str, rev: i64) -> crate::project_links::ProjectLi
     }
 }
 
+/// The Projects mode's key, as the window sends its links under it (`projects_mode::scope` in nexus-desktop-models):
+/// the gateway without a trailing `/`, the person and the handle.
+fn link_key(gateway: &str, person: &str, handle: &str) -> String {
+    format!("{}|{person}|{handle}", gateway.trim_end_matches('/'))
+}
+
+/// #2381: the old handle's link rows and drops go, for every person, so a folder the new handle dropped is no copy.
 #[test]
-fn a_rename_deletes_the_old_keys_link_rows_so_a_folder_the_new_key_dropped_is_no_copy() {
+fn an_org_rename_deletes_the_old_handles_link_rows_so_a_folder_the_new_handle_dropped_is_no_copy() {
     use crate::project_links::{drop_manual, own_copy, put_manual, read};
+    let gateway = "https://gw.test/";
+    let ann_old = link_key(gateway, "ann", "acme-old");
+    let bob_old = link_key(gateway, "bob", "acme-old");
+    let ann_new = link_key(gateway, "ann", "acme");
+    let look_alike = link_key(gateway, "ann", "acme-old-2");
+    let other_gateway = link_key("https://other.test", "ann", "acme-old");
     let (_dir, path) = store();
     let db = Connection::open(&path).expect("test setup");
-    // The old key put l1 in a project and dropped l2. The new key dropped l1 and put l3 in a project.
-    assert!(put_manual(&db, OLD, &pick("l1", "web", 1)).expect("test setup"));
-    assert!(drop_manual(&db, OLD, "l2", 2, 20).expect("test setup"));
-    assert!(drop_manual(&db, NEW, "l1", 3, 30).expect("test setup"));
-    assert!(put_manual(&db, NEW, &pick("l3", "web", 4)).expect("test setup"));
-    assert!(put_manual(&db, OTHER, &pick("l4", "api", 1)).expect("test setup"));
+    // Under the old handle, Ann put l1 in a project and dropped l2, and Bob put l5 in one. Under the new handle, Ann
+    // dropped l1 and put l3 in a project.
+    assert!(put_manual(&db, &ann_old, &pick("l1", "web", 1)).expect("test setup"));
+    assert!(drop_manual(&db, &ann_old, "l2", 2, 20).expect("test setup"));
+    assert!(put_manual(&db, &bob_old, &pick("l5", "web", 1)).expect("test setup"));
+    assert!(drop_manual(&db, &ann_new, "l1", 3, 30).expect("test setup"));
+    assert!(put_manual(&db, &ann_new, &pick("l3", "web", 4)).expect("test setup"));
+    // Rows that stay: another organization whose handle starts the same, and the same handle on another gateway.
+    assert!(put_manual(&db, &look_alike, &pick("l4", "api", 1)).expect("test setup"));
+    assert!(put_manual(&db, &other_gateway, &pick("l6", "api", 1)).expect("test setup"));
     assert!(
         own_copy(&db, "l1").expect("test setup"),
-        "the old key's row counts before the rename"
+        "the old handle's row counts before the rename"
     );
 
-    let moved = rename(&path, OLD, NEW).expect("test setup");
+    let moved = rename_org(&path, gateway, "acme-old", "acme").expect("test setup");
 
-    assert_eq!(
-        moved,
-        Moved {
-            rows: 0,
-            kept: 0,
-            links: 2
-        }
-    );
-    assert!(!own_copy(&db, "l1").expect("test setup"), "the new key dropped l1");
+    assert_eq!(moved.links, 3, "Ann's pick and drop, and Bob's pick");
+    assert!(!own_copy(&db, "l1").expect("test setup"), "the new handle dropped l1");
+    assert!(!own_copy(&db, "l5").expect("test setup"), "Bob's old row is gone too");
     assert!(own_copy(&db, "l3").expect("test setup"));
     assert!(
         own_copy(&db, "l4").expect("test setup"),
-        "another organization keeps its links"
+        "a look-alike handle keeps its links"
     );
-    assert!(read(&db, OLD).expect("test setup").is_empty());
-    let drops: i64 = db
+    assert!(
+        own_copy(&db, "l6").expect("test setup"),
+        "another gateway keeps its links"
+    );
+    assert!(read(&db, &ann_old).expect("test setup").is_empty());
+    assert!(read(&db, &bob_old).expect("test setup").is_empty());
+    let old_drops: i64 = db
         .query_row(
             "select count(*) from project_link_drops where gateway = ?1",
-            [OLD],
+            [&ann_old],
             |row| row.get(0),
         )
         .expect("test setup");
-    assert_eq!(drops, 0);
+    assert_eq!(old_drops, 0);
     let new_drop: i64 = db
         .query_row(
             "select rev from project_link_drops where gateway = ?1 and local_project_id = 'l1'",
-            [NEW],
+            [&ann_new],
             |row| row.get(0),
         )
-        .expect("the new key keeps its drop");
+        .expect("the new handle keeps its drop");
     assert_eq!(new_drop, 3);
-    assert_eq!(read(&db, NEW).expect("test setup"), [pick("l3", "web", 4)]);
+    assert_eq!(read(&db, &ann_new).expect("test setup"), [pick("l3", "web", 4)]);
+    assert_eq!(
+        rename_org(&path, gateway, "acme-old", "acme").expect("test setup"),
+        Moved::default()
+    );
+}
+
+/// A rename of a session key alone deletes no link rows.
+#[test]
+fn a_session_key_rename_leaves_the_link_rows() {
+    let (_dir, path) = store();
+    let db = Connection::open(&path).expect("test setup");
+    let ann_old = link_key("https://gw.test", "ann", "acme-old");
+    assert!(crate::project_links::put_manual(&db, &ann_old, &pick("l1", "web", 1)).expect("test setup"));
     assert_eq!(rename(&path, OLD, NEW).expect("test setup"), Moved::default());
+    assert!(crate::project_links::own_copy(&db, "l1").expect("test setup"));
 }
 
 #[test]
