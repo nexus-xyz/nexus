@@ -11,6 +11,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+unicode-segmentation = "1.13"
 # Logos and maker marks shrunk once to device pixels (`logo.rs`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 smallvec = "1"

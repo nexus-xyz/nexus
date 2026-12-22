@@ -1554,6 +1554,22 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "With --csv or --jsonl: continue a file the row limit stopped, from its manifest's nextCursor",
     ),
     (
+        "analytics cloud --csv",
+        "Write the Cloud file as CSV. Find its manifest in the audit log",
+    ),
+    (
+        "analytics cloud --jsonl",
+        "Write the Cloud file as JSON Lines. Its last line is the manifest",
+    ),
+    (
+        "analytics artifacts --csv",
+        "Write the authors file as CSV. Find its manifest in the audit log",
+    ),
+    (
+        "analytics artifacts --jsonl",
+        "Write the authors file as JSON Lines. Its last line is the manifest",
+    ),
+    (
         "spend --from",
         "With --by, calls, --csv or --jsonl: from this day (YYYY-MM-DD, UTC; at most 366 days in all)",
     ),
@@ -2513,19 +2529,55 @@ pub fn command_catalog(version: &str) -> Value {
                 ],
             )
         }),
-        command(lit(
-            "analytics",
-            "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F] | nexus analytics coding-agents|cloud|artifacts|adoption [--days N] [--from D] [--to D]",
-            "Usage by team, person, model, provider, key, product or day, with a daily series; coding-agents, cloud, artifacts and adoption read Usage's tabs of the same names",
-            &[
-                "nexus analytics --by team --days 7",
-                "nexus analytics coding-agents --days 30",
-                "nexus analytics adoption --from 2026-12-01 --json",
-                "nexus analytics --by model --json",
-                "nexus analytics --csv --days 30 > usage.csv",
-                "nexus analytics --jsonl --team web --out usage.jsonl",
-            ],
-        )),
+        command(Literal {
+            after: vec![(
+                "subcommands",
+                subcommands(merge_rows(
+                    "analytics",
+                    &[
+                        (
+                            "coding-agents [--days N] [--from D] [--to D]",
+                            "Coding agent sessions, outcomes, pull requests and own-plan usage",
+                        ),
+                        (
+                            "cloud [--days N] [--from D] [--to D]",
+                            "Show cloud spend, sessions started and machine hours. The file has one row per day and user ID",
+                        ),
+                        (
+                            "cloud (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+                            "Export cloud sessions and machine and plan time by day and user ID",
+                        ),
+                        (
+                            "artifacts [--days N] [--from D] [--to D]",
+                            "Show artifact shares and their reach outside the organization. The file lists every author by user ID",
+                        ),
+                        (
+                            "artifacts (--csv | --jsonl) [--days N] [--from D] [--to D] [--cursor C] [--out F]",
+                            "Export every author by user ID, with their rank and share count",
+                        ),
+                        (
+                            "adoption [--days N] [--from D] [--to D]",
+                            "Active engineers per day, by product",
+                        ),
+                    ],
+                )),
+            )],
+            ..lit(
+                "analytics",
+                "nexus analytics [--by team|person|model|provider|key|product|day] [--days N] [--from D] [--to D] [--team T] [--depth N|all] [--under T] [--person me|P] [--model M] [--provider P] [--product P] [--csv | --jsonl] [--cursor C] [--out F]",
+                "Show daily usage by team, person, model, provider, key, product or day. Use a subcommand to read another Usage tab.",
+                &[
+                    "nexus analytics --by team --days 7",
+                    "nexus analytics coding-agents --days 30",
+                    "nexus analytics adoption --from 2026-12-01 --json",
+                    "nexus analytics --by model --json",
+                    "nexus analytics --csv --days 30 > usage.csv",
+                    "nexus analytics --jsonl --team web --out usage.jsonl",
+                    "nexus analytics cloud --jsonl --out cloud.jsonl",
+                    "nexus analytics artifacts --csv --out authors.csv",
+                ],
+            )
+        }),
         command(lit(
             "budget",
             "nexus budget set org|team/<slug> <amount>/<day|week|month> [--mode hard_stop] [--warn-at 80] [--dry-run]",
@@ -3255,17 +3307,9 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
-            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
-            &[
-                "nexus devices pair",
-                "nexus devices",
-                "nexus devices control",
-                "nexus devices trust gateway",
-                "nexus devices folders add ~/code/app",
-                "nexus devices serve --install",
-                "nexus devices revoke dev_…",
-            ],
+            "nexus devices [list|revoke] [--json]",
+            "Your devices: this computer and the others signed in to your account. Revoke a device here",
+            &["nexus devices", "nexus devices revoke dev_…"],
         )
     }));
     commands.push(command(lit(

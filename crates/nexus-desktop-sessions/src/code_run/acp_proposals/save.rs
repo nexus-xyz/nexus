@@ -35,6 +35,7 @@ pub struct AcpProposalSavePreview {
     declaration: Declaration,
     environment_names: Vec<String>,
     requested_groups: Vec<ToolGroup>,
+    icon: nexus_workbench::acp_profile::IconPreview,
 }
 
 impl AcpProposalSavePreview {
@@ -52,6 +53,10 @@ impl AcpProposalSavePreview {
 
     pub fn environment_names(&self) -> &[String] {
         &self.environment_names
+    }
+
+    pub fn icon(&self) -> &nexus_workbench::acp_profile::IconPreview {
+        &self.icon
     }
 
     pub fn requested_groups(&self) -> &[ToolGroup] {
@@ -119,6 +124,7 @@ impl AcpProposalSurface {
                 },
                 environment_names,
                 requested_groups,
+                icon: review.review().icon().clone(),
             });
             Ok(AcpProposalSave {
                 authority,
