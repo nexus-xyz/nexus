@@ -6,8 +6,9 @@ use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_transcript::prompts::keys::ApprovalKeys;
 use nexus_desktop_ui::assets::APP_MARK;
-use nexus_desktop_ui::buttons::{self, focusable, focusable_inside};
+use nexus_desktop_ui::buttons::{self, focusable};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
 use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
@@ -24,6 +25,9 @@ use crate::{direction, fonts};
 /// What the composer asks for in an empty chat, and in one with messages (Desktop's word for it).
 pub(crate) const ASK: &str = "Ask Nexus anything";
 const REPLY: &str = "Reply";
+/// In a Code session, and while its agent works. Desktop's words.
+const REPLY_CODE: &str = "Reply to the agent";
+const QUEUE_CODE: &str = "Enter queues for after this turn";
 
 /// How long Copy shows its check mark.
 pub(crate) const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
@@ -34,7 +38,7 @@ fn gutter(window: &Window) -> Pixels {
 }
 
 /// The chat's centred column, `gutter` in from its sides.
-fn column(gutter: Pixels) -> Div {
+pub(crate) fn column(gutter: Pixels) -> Div {
     v_flex()
         .w_full()
         .max_w(px(CHAT_WIDTH) + gutter * 2.)
@@ -50,7 +54,13 @@ impl NexusWeb {
     /// Keeps the composer's placeholder on the open chat's state. Setting it draws the window again, so it is set only
     /// when it changes.
     pub(crate) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = if self.open().is_empty() { ASK } else { REPLY };
+        let open = self.open();
+        let placeholder = match open.code {
+            true if open.stoppable => QUEUE_CODE,
+            true => REPLY_CODE,
+            false if open.is_empty() => ASK,
+            false => REPLY,
+        };
         if self.placeholder != placeholder {
             self.placeholder = placeholder;
             self.composer
@@ -76,6 +86,18 @@ impl NexusWeb {
             return chat.child(self.render_empty(palette, window, cx)).into_any_element();
         }
         let gutter = gutter(window);
+        if let Some(code) = self.code.clone() {
+            let composer = v_flex()
+                .w_full()
+                .child(self.render_queue(palette, cx))
+                .child(self.render_composer(palette, window, cx))
+                .into_any_element();
+            let page = code.update(cx, |code, cx| code.page(composer, gutter, palette, window, cx));
+            return chat
+                .capture_key_down(cx.listener(Self::code_key))
+                .child(page)
+                .into_any_element();
+        }
         let away = !self.open().loading && self.transcript.is_away();
         let dock = column(gutter)
             // The dock floats over the transcript: a press on the composer must not reach it, or it takes the focus.
@@ -199,14 +221,35 @@ impl NexusWeb {
             return;
         }
         if let Some(key) = Move::of(&keystroke.key) {
-            hold_focus(&self.transcript_focus, window, cx);
+            let transcript = match &self.code {
+                Some(code) => code.read(cx).focus.clone(),
+                None => self.transcript_focus.clone(),
+            };
+            hold_focus(&transcript, window, cx);
             self.scroll(key, cx);
             cx.stop_propagation();
         }
     }
 
+    /// A key in a Code session: what the agent asks takes it first.
+    fn code_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.focus_handle(cx).is_focused(window) {
+            // A permission that comes right after does not take the next Enter.
+            ApprovalKeys::note_typed();
+        }
+        let Some(code) = self.code.clone().filter(|_| !self.shell.has_menu()) else {
+            return;
+        };
+        if code.update(cx, |code, cx| code.key(event, window, cx)) {
+            cx.stop_propagation();
+        }
+    }
+
     fn scroll(&mut self, key: Move, cx: &mut Context<Self>) {
-        self.transcript.scroll(key);
+        match &self.code {
+            Some(code) => code.update(cx, |code, cx| code.scroll(key, cx)),
+            None => self.transcript.scroll(key),
+        }
         cx.notify();
     }
 
@@ -240,7 +283,7 @@ impl NexusWeb {
             .child(
                 chat_message::action_button(("copy", index), icon, "Copy", palette)
                     // The latest answer's Copy always shows, so Tab reaches it.
-                    .when(always, |copy| focusable_inside(copy, palette))
+                    .when(always, |copy| focusable(copy, palette))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_message(index, cx))),
             )
     }

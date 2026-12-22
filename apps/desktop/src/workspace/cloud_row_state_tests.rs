@@ -126,6 +126,26 @@ fn a_failure_shows_over_a_message_on_its_way() {
     }
 }
 
+/// The app could not reach a running machine and waits for Gateway to start the session there (#2170): the row works,
+/// though the machine's last step failed here. A machine that failed still fails the row.
+#[test]
+fn a_start_gateway_may_run_on_a_running_machine_is_no_failed_row() {
+    let ready = at_step(
+        machine(CloudState::Ready, unreachable()),
+        CloudStep::Install,
+        Some("download failed"),
+    );
+    let state = row_state(Some(&ready), &Delivery::Reconnecting, Status::Idle, 0);
+    assert_eq!(state.mark, Status::Running, "{:?}", state.label);
+    let failed = at_step(
+        machine(CloudState::Failed, Link::Closed),
+        CloudStep::Install,
+        Some("download failed"),
+    );
+    let state = row_state(Some(&failed), &Delivery::Reconnecting, Status::Idle, 0);
+    assert_eq!(state.mark, Status::Failed);
+}
+
 /// A deleted machine never connects: a message or a start on its way to it has failed, not "Connecting".
 #[test]
 fn a_message_to_a_deleted_machine_shows_as_failed_not_connecting() {

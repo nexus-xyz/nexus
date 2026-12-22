@@ -119,9 +119,13 @@ export default {
     await t.shot("after");
     t.check((await app.lines(row)).length === 1, "its words are still over the composer");
     Object.assign(t.gateway.stream, { words: ["Short", "answer."], gapMs: 25 });
-    await app.page.keyboard.press("Escape");
-    const text = await app.until(answered(16), 10_000);
-    t.check(text.messages[14]?.text === "second", "it goes once the answer ends");
+    await app.page.keyboard.press("Escape"); await app.wait(1500); await t.shot("held");
+    t.check((await app.text()).messages.length === 14, "nothing goes by itself after Stop");
+    t.check((await app.lines(row)).length === 1, "it still waits over the composer");
+    // Resume, at the end of the line over the messages.
+    await app.page.mouse.click(1048, 668);
+    const text = await app.until(answered(16), 10_000); await t.shot("resumed");
+    t.check(text.messages[14]?.text === "second", "Resume lets it go");
   },
 
   async "an answer goes on after switching away and back"(t) {
@@ -183,10 +187,13 @@ export default {
 
   async "a chat changed elsewhere follows"(t) {
     const app = await t.open("/acme/sessions/cs_1");
-    t.gateway.core.ask({ id: 1, call: "updateSession", args: { session: "cs_2", title: "Renamed elsewhere", idempotencyKey: "other-1" } });
-    t.gateway.core.ask({ id: 1, call: "deleteSession", args: { session: "cs_3", idempotencyKey: "other-2" } });
+    const said = await Promise.all([
+      t.gateway.core.ask({ id: 1, call: "updateSession", args: { session: "cs_2", title: "Renamed elsewhere", idempotencyKey: "other-1" } }),
+      t.gateway.core.ask({ id: 1, call: "deleteSession", args: { session: "cs_3", idempotencyKey: "other-2" } }),
+    ]);
+    t.check(said.every((one) => one.ok), `Gateway makes both changes, got ${JSON.stringify(said)}`);
     const { chats } = await app.until((x) => x.chats.length === 3, 5000);
-    t.check(chats.includes("Renamed elsewhere") && !chats.includes("Trip to Lisbon"), `the list follows, got ${JSON.stringify(chats)}`);
+    t.check(JSON.stringify(chats) === '["Release plan","Renamed elsewhere","Hiring loop"]', `the list follows, and a new name moves nothing, got ${JSON.stringify(chats)}`);
   },
 
   async "a long list of chats"(t) {

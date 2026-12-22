@@ -21,6 +21,7 @@ use crate::{FakeServer, Follows, Remembered, Session, Waiting, Watch, clock};
 const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
+    "watchAccount",
     "listSessions",
     "watchSessions",
     "getSession",
@@ -64,6 +65,8 @@ const PAGE: usize = 100;
 pub(crate) enum Effect {
     /// The first pushes of a new watch: the stored events after `after`, then `sessionLive`.
     CatchUp { sub: u32, session: String, after: u64 },
+    /// The first push of a new watch on the person's organizations and projects.
+    Account { sub: u32 },
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The session's turn stops.
@@ -156,6 +159,11 @@ impl FakeServer {
                 self.watches.remove(&args.sub);
                 Ok(json!({}))
             }
+            "watchAccount" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::Account { sub });
+                Ok(json!({"sub": sub}))
+            }
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 Ok(json!({"rows": self.rows(&args.filter), "next": null}))
@@ -221,6 +229,7 @@ impl FakeServer {
                         id: id.clone(),
                         text: args.text,
                         held: false,
+                        by_end: false,
                     });
                     return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
                 }
@@ -253,6 +262,10 @@ impl FakeServer {
                         return Err(error.with_param("decision"));
                     }
                     self.forget_requests(|_, id| id == args.request_id);
+                }
+                if args.answers.is_some() && args.decision != Decision::Allow {
+                    let error = ErrorObject::new("invalid_request", "Only an allowed prompt has answers.");
+                    return Err(error.with_param("answers"));
                 }
                 self.session_mut(&args.session)?.prompts.remove(at);
                 let event = json!({
@@ -501,6 +514,7 @@ impl FakeServer {
                     None,
                 );
             }
+            Effect::Account { sub } => self.start_account(sub),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),

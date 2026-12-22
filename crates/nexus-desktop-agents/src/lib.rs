@@ -231,6 +231,8 @@ mod tests {
     #[test]
     fn short_names_and_stop_hints() {
         let names: Vec<&str> = SessionAgent::ALL.map(|agent| ui(agent).short_name()).to_vec();
+        // The browser app names an agent without its `AgentUi`.
+        assert_eq!(names, SessionAgent::ALL.map(SessionAgent::short_label));
         assert_eq!(
             names,
             [

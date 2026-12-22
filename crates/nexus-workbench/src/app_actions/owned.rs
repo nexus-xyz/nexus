@@ -33,6 +33,46 @@ impl<'a> Owned<'a> {
         }
     }
 
+    /// Check all targets before a changing action or undo can apply any of its steps.
+    pub(crate) fn check_sandbox(
+        &self,
+        caller: &ThreadRecord,
+        action: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), OrchError> {
+        use super::store::{ids, text};
+        use crate::agent_sandbox::Policy;
+        if self.workbench.sandbox_policy(&caller.summary.id, caller.summary.agent) != Policy::Desktop {
+            return Ok(());
+        }
+        let args = || super::args_object(args);
+        let check = |target: ThreadRecord| self.workbench.allow_nexus(caller, target.summary.agent);
+        match action {
+            "session.archive" | "session.restore" | "session.pin" | "session.snooze" => {
+                for id in ids(&args()?, "session_ids")? {
+                    check(self.session(&id)?)?;
+                }
+            }
+            "session.rename" | "session.open" | "session.delete" => {
+                let args = args()?;
+                let id = text(&args, "session_id")?
+                    .ok_or_else(|| OrchError::new(OrchCode::BadInput, "session_id is required."))?;
+                check(self.session(id)?)?;
+            }
+            "project.archive" | "project.restore" => {
+                let projects = ids(&args()?, "project_ids")?;
+                let records = self.workbench.store().threads(&caller.scope)?;
+                for target in records {
+                    if projects.contains(&target.summary.project_id) {
+                        check(target)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn owns(&self, record: &ThreadRecord) -> bool {
         self.workbench.in_scope(&record.scope) && !record.summary.side_chat
     }
