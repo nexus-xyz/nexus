@@ -29,13 +29,6 @@ pub(super) fn sessions_on(settings: &Value) -> bool {
     wire::read::<wire::OrgSettings>(settings).multiplayer_sessions == Some(true)
 }
 
-/// Whether the app offers Team sessions, Following and Watch: the organization turned them on, and this build can read
-/// a teammate's session. While session sync is off ([`nexus_workbench::session_sync::AVAILABLE`]) every one of them
-/// fails to open, so none shows.
-pub(super) fn sessions_shown(settings: &Value) -> bool {
-    nexus_workbench::session_sync::AVAILABLE && sessions_on(settings)
-}
-
 /// The agent's name, as `agentName` in `synced/model.ts`: a session agent's label (session sync takes Claude Code,
 /// Codex and Nexus), else the id as it came.
 fn agent_name(agent: Option<&str>) -> &str {
@@ -154,12 +147,5 @@ mod tests {
         assert!(sessions_on(&json!({"multiplayerSessions": true})));
         assert!(!sessions_on(&json!({"multiplayerSessions": false})));
         assert!(!sessions_on(&json!({})));
-    }
-
-    #[test]
-    fn team_sessions_show_only_in_a_build_that_can_open_them() {
-        let on = json!({"multiplayerSessions": true});
-        assert_eq!(sessions_shown(&on), nexus_workbench::session_sync::AVAILABLE);
-        assert!(!sessions_shown(&json!({"multiplayerSessions": false})));
     }
 }
