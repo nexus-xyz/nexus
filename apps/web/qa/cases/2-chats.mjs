@@ -106,10 +106,10 @@ export default {
   },
 
   async "a message that waits keeps its words after a reload"(t) {
-    // The box over the composer that lists what waits.
-    const tray = { x: 420, y: 560, width: 500, height: 120 };
+    // Where the first waiting message's words are, over the composer.
+    const row = { x: 455, y: 695, width: 300, height: 22 };
     const app = await t.open("/acme/sessions/cs_1");
-    const empty = (await app.lines(tray)).length;
+    t.check((await app.lines(row)).length === 0, "nothing waits at first");
     Object.assign(t.gateway.stream, { words: Array(400).fill("word"), gapMs: 100 });
     await app.send("first"); await app.until((x) => x.messages.length === 14);
     await app.page.keyboard.type("second"); await app.page.keyboard.press("Enter");
@@ -117,7 +117,7 @@ export default {
     await app.page.reload(); await app.drawn();
     await app.until((x) => x.messages.length === 14 && x.messages[13].text.length > 20); await app.wait(300);
     await t.shot("after");
-    t.note({ empty, listed: await app.lines(tray) });
+    t.check((await app.lines(row)).length === 1, "its words are still over the composer");
     Object.assign(t.gateway.stream, { words: ["Short", "answer."], gapMs: 25 });
     await app.page.keyboard.press("Escape");
     const text = await app.until(answered(16), 10_000);
