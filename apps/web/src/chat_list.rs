@@ -7,7 +7,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client_core::chat::SessionSummary;
-use nexus_desktop_sidebar::rows::{HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, small_button};
+use nexus_desktop_sidebar::rows::{HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, small_button};
 use nexus_desktop_sidebar::view::Sidebar;
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
 use nexus_desktop_ui::buttons::{focusable_inside, glyph};
@@ -340,11 +340,15 @@ fn item(id: &'static str, icon: Lucide, label: &'static str, danger: bool, palet
     focusable_inside(row, palette)
 }
 
-/// A chat's row while its name is written.
+/// The kit's field starts its text this far in, with no frame too.
+const FIELD_INSET: f32 = 10.;
+
+/// A chat's row while its name is written. The text stays where the row has it.
 fn rename_field(input: &Entity<InputState>, palette: Palette) -> Div {
     h_flex()
         .h(px(ROW))
-        .px(px(8.))
+        .pl(px(SESSION_INDENT - FIELD_INSET))
+        .pr(px(8.))
         .rounded(px(tokens::radius::CONTROL))
         .bg(palette.selected)
         .text_size(px(ROW_TEXT))
