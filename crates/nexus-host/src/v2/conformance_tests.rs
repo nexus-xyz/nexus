@@ -28,13 +28,12 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
-    ("resume", "watchSession is not here yet"),
-    ("live-events", "watchSession is not here yet"),
-    ("deltas", "watchSession is not here yet"),
-    ("prompts", "watchSession is not here yet"),
-    ("subscription-ended", "watchSession is not here yet"),
-    ("lagged", "watchSession is not here yet"),
-    ("seq-ahead", "watchSession is not here yet"),
+    ("prompts", "commands are not here yet"),
+    ("subscription-ended", "commands are not here yet"),
+    (
+        "lagged",
+        "a slow app's events wait in the store, so no subscription ends",
+    ),
     ("idempotency", "commands are not here yet"),
     ("turns", "commands are not here yet"),
     ("commands-order", "commands are not here yet"),
@@ -62,7 +61,7 @@ fn limits(changed: &Map<String, Value>) -> Limits {
     serde_json::from_value(limits).expect("a scenario's limits")
 }
 
-pub(super) fn event(value: &Value) -> WbEvent {
+fn event(value: &Value) -> WbEvent {
     serde_json::from_value(value.clone()).expect("a scenario's event")
 }
 
@@ -75,6 +74,8 @@ pub(super) struct App {
 pub(super) struct Host {
     pub(super) server: Arc<Server>,
     pub(super) sessions: BTreeMap<String, PlayedSession>,
+    /// The text each message streamed so far, by session and message.
+    texts: BTreeMap<(String, String), String>,
     limits: Limits,
     app: Option<App>,
     paused: bool,
@@ -127,6 +128,7 @@ impl Host {
         Host {
             server: Arc::new(server),
             sessions: BTreeMap::new(),
+            texts: BTreeMap::new(),
             limits: super::limits(),
             app: None,
             paused: false,
@@ -238,8 +240,19 @@ impl AsyncTarget for Host {
         session.does(event(&emit["event"])).expect("stored");
     }
 
-    async fn emit_delta(&mut self, _: &Value) {
-        panic!("this host streams nothing yet");
+    async fn emit_delta(&mut self, emit: &Value) {
+        self.settle().await;
+        let text = |value: &Value| value.as_str().expect("a text").to_owned();
+        let (session, delta) = (text(&emit["session"]), &emit["delta"]);
+        let whole = self.texts.entry((session.clone(), text(&delta["id"]))).or_default();
+        let kept = delta["offset"].as_u64().unwrap_or(0) as usize;
+        let units: Vec<u16> = whole.encode_utf16().take(kept).collect();
+        *whole = String::from_utf16(&units).expect("whole characters") + &text(&delta["text"]);
+        let streamed = self.sessions[&session].streams(&text(&delta["id"]), delta["parent"].as_str(), whole);
+        streamed.expect("streamed");
+        // Text goes at a pace.
+        self.settle().await;
+        tokio::time::advance(std::time::Duration::from_millis(50)).await;
     }
 
     async fn pause(&mut self) {

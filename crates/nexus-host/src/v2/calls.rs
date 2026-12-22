@@ -29,7 +29,7 @@ pub(super) struct Client {
 }
 
 /// A call's arguments. A missing field gets `invalid_request` with its name.
-fn args<O: Operation>(args: Map<String, Value>) -> Answer<O::Args> {
+pub(super) fn args<O: Operation>(args: Map<String, Value>) -> Answer<O::Args> {
     serde_json::from_value(Value::Object(args)).map_err(|error| {
         let message = error.to_string();
         let missing = message
@@ -44,7 +44,7 @@ fn args<O: Operation>(args: Map<String, Value>) -> Answer<O::Args> {
     })
 }
 
-fn ok<O: Operation>(answer: &O::Answer) -> Answer {
+pub(super) fn ok<O: Operation>(answer: &O::Answer) -> Answer {
     match serde_json::to_value(answer) {
         Ok(Value::Object(fields)) => Ok(fields),
         _ => Err(failed("The answer is not an object.")),
@@ -72,12 +72,12 @@ pub(super) async fn read<T: Send + 'static>(
 }
 
 impl Client {
-    fn workbench(&self) -> &Workbench {
+    pub(super) fn workbench(&self) -> &Workbench {
         self.server.api.workbench()
     }
 
     /// A service nobody signed in belongs to the computer's own user, who does not come through Gateway.
-    fn reachable(&self) -> Answer<()> {
+    pub(super) fn reachable(&self) -> Answer<()> {
         let local = self.server.local.as_ref();
         if self.peer == Peer::Relayed && local.is_some_and(|host| host.session_scope().is_local()) {
             return Err(ErrorObject::new(

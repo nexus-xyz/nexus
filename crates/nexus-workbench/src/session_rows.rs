@@ -183,7 +183,7 @@ fn turn_started(event: &WbEvent) -> Option<String> {
 }
 
 /// The turn under way in session `thread_id`, if any.
-fn current_turn(reader: &Reader, thread_id: &str) -> Result<Option<Turn>> {
+pub(crate) fn current_turn(reader: &Reader, thread_id: &str) -> Result<Option<Turn>> {
     let Some(mark) = reader.turn_mark(thread_id, i64::MAX)? else {
         return Ok(None);
     };
@@ -208,7 +208,7 @@ impl Workbench {
     }
 
     /// The prompts of a session an answer can still reach. With no agent and no turn, none can.
-    fn answerable_prompts(&self, record: &ThreadRecord) -> Result<Vec<OpenPrompt>> {
+    pub(crate) fn answerable_prompts(&self, record: &ThreadRecord) -> Result<Vec<OpenPrompt>> {
         let id = &record.summary.id;
         if !record.summary.status.busy() && self.live(id).is_none() {
             return Ok(Vec::new());
@@ -224,6 +224,15 @@ impl Workbench {
         if !SessionScope::decode(&scope).is_local() && self.emits_scope(SessionScope::local_text()) {
             records.extend(self.reader().threads(SessionScope::local_text())?);
         }
+        self.rows_of(records, filter, place)
+    }
+
+    fn rows_of(
+        &self,
+        records: Vec<ThreadRecord>,
+        filter: &WatchSessionsArgs,
+        place: &Place,
+    ) -> Result<Vec<(i64, SessionRow)>> {
         let queued: HashMap<String, usize> = self.reader().owed_counts()?;
         let mut rows = Vec::new();
         for record in records.into_iter().filter(|record| !record.summary.side_chat) {
@@ -236,6 +245,28 @@ impl Workbench {
             }
         }
         Ok(rows)
+    }
+
+    /// The whole list a `watchSessions` call covers, the latest change first.
+    pub fn every_session_row(&self, filter: &WatchSessionsArgs, place: &Place) -> Result<Vec<SessionRow>> {
+        let mut rows = self.rows_by_time(filter, place)?;
+        rows.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// The rows of `ids`, without those the list leaves out or this host no longer has.
+    pub fn session_rows_of<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a String>,
+        filter: &WatchSessionsArgs,
+        place: &Place,
+    ) -> Result<Vec<SessionRow>> {
+        let mut records = Vec::new();
+        for id in ids {
+            records.extend(self.held_session(id)?);
+        }
+        let rows = self.rows_of(records, filter, place)?;
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
 
     /// `listSessions`: a page of rows, the latest change first, and the next page's cursor. None: the cursor is not

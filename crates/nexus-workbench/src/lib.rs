@@ -179,6 +179,7 @@ pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
 pub use nexus_session_types::session_name;
+pub mod session_feed;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
@@ -355,6 +356,10 @@ pub trait Host: Send + Sync + 'static {
     fn local_providers_opt_in(&self) -> &provider::LocalProvidersOptIn {
         &provider::LocalProvidersOptIn::Disabled
     }
+
+    /// Something changed that an app watching a session or the list has to hear ([`session_feed::Moved`]). Called with
+    /// the session's state locked, so it only passes the news on. [`Host::emit`] tells of events and rows.
+    fn moved(&self, _moved: session_feed::Moved) {}
 
     /// Desktop owners can present the account-free ledger alongside the current account.
     fn shows_account_free_sessions(&self) -> bool {
@@ -2675,6 +2680,7 @@ impl Workbench {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .scope = scope.to_string();
+            self.inner.host.moved(session_feed::Moved::Every);
         }
         // A new sign-in: whose it is, and whose deletions may go now.
         self.inner.deleted_copies.notify_one();
@@ -4478,6 +4484,9 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
+        self.inner
+            .host
+            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);

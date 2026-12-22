@@ -14,6 +14,9 @@
 mod calls;
 #[cfg(test)]
 mod conformance_tests;
+mod watch;
+#[cfg(test)]
+mod watch_tests;
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,23 +25,26 @@ use std::time::Duration;
 
 use futures::stream::Peekable;
 use futures::{Sink, SinkExt, Stream, StreamExt};
-use nexus_protocol::envelope::{Call, ServerFrame};
+use nexus_protocol::envelope::{Call, CallId, ServerFrame};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
+use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rows::{Place, PlaceKind};
 use nexus_protocol::wire::Time;
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{self, Message};
 
+use self::watch::Out;
 use crate::server::{HELLO_TIMEOUT, Peer, Server};
 
 /// Frames that wait for a client to read. A task with one more waits for room, so a slow client holds back its own
-/// answers and nothing else.
-const OUTBOX: usize = 64;
+/// answers and nothing else. A watch reads what comes next only once its last push has room: few frames wait here, and
+/// the rest stays in the store.
+const OUTBOX: usize = 16;
 
 /// More calls than this in a minute come from an app gone wrong: this host serves the computer's own user.
 const CALLS_PER_MINUTE: u32 = 3_000;
@@ -204,6 +210,13 @@ fn call(body: &str) -> Result<Call, ServerFrame> {
     serde_json::from_value(frame).map_err(|_| not_a_call(id))
 }
 
+fn answered(id: CallId, answer: calls::Answer) -> ServerFrame {
+    match answer {
+        Ok(ok) => ServerFrame::Ok { id, ok },
+        Err(error) => ServerFrame::Error { id: Some(id), error },
+    }
+}
+
 /// Counts the calls of each minute.
 struct Pace {
     limit: u32,
@@ -228,7 +241,7 @@ pub(crate) async fn serve<Si, St>(
     mut sink: Si,
     mut source: St,
     server: Arc<Server>,
-    mut stop: watch::Receiver<bool>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
     peer: Peer,
     limits: Limits,
 ) where
@@ -247,7 +260,8 @@ pub(crate) async fn serve<Si, St>(
     if sink.send(text(&ServerFrame::Hello { hello })).await.is_err() {
         return;
     }
-    let (outbox, mut waiting) = mpsc::channel::<ServerFrame>(OUTBOX);
+    let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
+    let mut watches = watch::Watches::new(limits.subscriptions);
     let client = Arc::new(calls::Client {
         place: place(&server),
         server,
@@ -272,7 +286,10 @@ pub(crate) async fn serve<Si, St>(
             }
             _ = pings.tick() => Message::Ping(Vec::new().into()),
             () = &mut silence => return,
-            Some(frame) = waiting.recv() => text(&frame),
+            Some(out) = waiting.recv() => match watches.goes(out) {
+                Some(frame) => text(&frame),
+                None => continue,
+            },
             message = source.next() => {
                 silence.as_mut().reset(Instant::now() + quiet);
                 let body = match message {
@@ -288,16 +305,31 @@ pub(crate) async fn serve<Si, St>(
                     Ok(call) => match pace.over(Instant::now()) {
                         None => {
                             let (client, outbox) = (client.clone(), outbox.clone());
-                            // Each call runs on its own, so one that waits holds back no other.
-                            nexus_task::spawn(async move {
-                                let id = call.id;
-                                let frame = match client.answer(call).await {
-                                    Ok(ok) => ServerFrame::Ok { id, ok },
-                                    Err(error) => ServerFrame::Error { id: Some(id), error },
-                                };
-                                let _ = outbox.send(frame).await;
-                            });
-                            continue;
+                            if watch::is_watch(&call.call) {
+                                match watches.open() {
+                                    Ok(sub) => {
+                                        let task = nexus_task::spawn(watch::run(client, call, sub, outbox));
+                                        watches.runs(sub, task.abort_handle());
+                                        continue;
+                                    }
+                                    Err(error) => {
+                                        let refused = ServerFrame::Error { id: Some(call.id), error };
+                                        text(&refused)
+                                    }
+                                }
+                            } else if call.call == ops::Unwatch::INFO.name {
+                                // At once, so no push of this subscription follows the answer.
+                                let answer = watches.unwatch(call.args);
+                                text(&answered(call.id, answer))
+                            } else {
+                                // Each call runs on its own, so one that waits holds back no other.
+                                nexus_task::spawn(async move {
+                                    let id = call.id;
+                                    let frame = answered(id, client.answer(call).await);
+                                    let _ = outbox.send(Out::answer(frame)).await;
+                                });
+                                continue;
+                            }
                         }
                         Some(wait) => {
                             let wait = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::driver::{self, Start};
+use crate::driver::{self, Out, Start};
 use crate::event::{PermissionMode, SessionAgent, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{Asked, Input, Live, Result, Turn, TurnPhase, Workbench, now_ms, test_live};
@@ -135,6 +135,25 @@ impl PlayedSession {
     pub fn does(&self, event: WbEvent) -> Result<()> {
         asks(&self.live, &event);
         self.workbench.append_from(&self.id, &self.live, event).map(drop)
+    }
+
+    /// The agent streams this: message `id` is `text` so far.
+    pub fn streams(&self, id: &str, parent: Option<&str>, text: &str) -> Result<()> {
+        let delta = Out::Delta {
+            id: id.to_owned(),
+            text: text.to_owned(),
+            parent: parent.map(str::to_owned),
+        };
+        self.workbench.handle(&self.id, &self.live, delta)
+    }
+
+    /// The agent takes back what it streamed of message `id`.
+    pub fn takes_back(&self, id: &str) -> Result<()> {
+        let draft = Out::WithdrawDraft {
+            id: id.to_owned(),
+            parent: None,
+        };
+        self.workbench.handle(&self.id, &self.live, draft)
     }
 }
 

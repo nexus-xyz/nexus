@@ -54,6 +54,7 @@ use nexus_workbench::event::{ThreadStatus, ThreadSummary};
 use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
+use nexus_workbench::session_feed::Moved;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -89,6 +90,8 @@ pub struct Hub {
     beat: Arc<tokio::sync::Notify>,
     /// The clients that speak version 2 of the protocol.
     pub(crate) v2: crate::v2::Clients,
+    /// What changed, for the watches of those clients ([`Hub::moves`]).
+    moves: broadcast::Sender<Moved>,
 }
 
 /// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
@@ -279,7 +282,17 @@ impl Hub {
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
             v2: crate::v2::Clients::default(),
+            moves: broadcast::channel(PUSH_QUEUE).0,
         }
+    }
+
+    /// Tells every version 2 watch. With none, it is dropped.
+    pub(crate) fn moved(&self, moved: Moved) {
+        let _ = self.moves.send(moved);
+    }
+
+    pub(crate) fn moves(&self) -> broadcast::Receiver<Moved> {
+        self.moves.subscribe()
     }
 
     /// Until a turn starts while the last heartbeat said idle. Gateway sleeps an idle machine by the last report, so
@@ -296,6 +309,12 @@ impl Hub {
 
     /// Sends `emit` to every client connected now; with none, it is dropped (the event log keeps what matters).
     pub fn publish(&self, emit: &Emit) {
+        // Version 2 clients are not counted below.
+        match emit {
+            Emit::Event(event) => self.moved(Moved::Session(event.thread_id.clone())),
+            Emit::Thread(thread) => self.moved(Moved::Session(thread.id.clone())),
+            _ => {}
+        }
         // Before the early return: with no client connected, turns still start and end.
         if let Emit::Thread(thread) = emit
             && let Ok(mut activity) = self.activity.lock()
