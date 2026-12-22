@@ -176,3 +176,16 @@ fn a_retry_after_a_reconnect_gets_the_first_answer() {
         assert_eq!(other["error"]["code"], "idempotency_key_reused");
     });
 }
+
+#[test]
+fn a_setting_that_no_row_shows_is_refused() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let fast = command(&mut host, "configureSession", json!({"session": "a", "fast": true})).await;
+        assert_eq!(fast["error"]["code"], "invalid_request", "{fast}");
+        assert_eq!(fast["error"]["param"], "fast");
+        let later = json!({"session": "a", "continueAtReset": true});
+        let later = command(&mut host, "updateSession", later).await;
+        assert_eq!(later["error"]["param"], "continueAtReset", "{later}");
+    });
+}

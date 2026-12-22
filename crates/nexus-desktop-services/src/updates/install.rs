@@ -2,7 +2,8 @@
 //!
 //! - Linux: the `.tar.xz` folder. The new folder is unpacked beside this one, then takes its place, so the launcher entry
 //!   (`install.sh`) still points at the same path. The old folder is removed at the next launch.
-//! - Windows: the NSIS installer. It runs silently with `/UPDATE` after this app quits, then starts the app again.
+//! - Windows: the NSIS installer. It runs silently with `/UPDATE` after this app quits, then starts the app again. The
+//!   thin installer first checks the installed CEF (`/CHECKCEF`) while this app runs, then keeps it (`/KEEPCEF`).
 //! - macOS: mount the verified `.dmg`, stage and validate its app bundle, then replace this bundle and relaunch it.
 // Moved from the app, which allows `std::process::Command::new`. `nexus_workbench::process::command` would hide a
 // console window on Windows: a change of its own, not part of the move.
@@ -61,8 +62,13 @@ pub fn packaged(exe: &Path) -> bool {
 }
 
 /// Whether this platform installs a thin package (one without CEF) by reusing this copy's CEF: Linux grafts this
-/// folder's CEF files into the unpacked package (`cef::graft`). Windows and macOS turn it on in their install paths.
-const REUSES_CEF: bool = cfg!(target_os = "linux");
+/// folder's CEF files into the unpacked package (`cef::graft`), and the thin Windows installer keeps the installed
+/// ones (`thin_installer`). macOS turns it on in its install path.
+const REUSES_CEF: bool = cfg!(any(target_os = "linux", windows));
+
+/// The thin Windows installer's exit code when the installed CEF is not the one it needs (`CEF_MISMATCH` in
+/// packaging/windows/installer.nsi).
+const CEF_MISMATCH: i32 = 3;
 
 /// The id of this copy's CEF (`cef::Files::id`), for a thin update. `None` takes the full package: this platform
 /// can't install a thin one, or this copy has no readable CEF list.
@@ -89,11 +95,21 @@ pub fn install(exe: &Path, bytes: &[u8], version: &str, thin: bool) -> Result<Re
     if cfg!(target_os = "linux") {
         replace_folder(exe, bytes, thin)
     } else if cfg!(windows) {
+        if thin {
+            // Before anything is written: this copy's CEF files must still match its list.
+            let dir = exe.parent().ok_or("This copy's folder is unknown.")?;
+            Files::read(dir)?.ok_or("This copy has no CEF list.")?.verify(dir)?;
+        }
         let setup = std::env::temp_dir().join(format!("nexus-desktop-{version}-setup.exe"));
         std::fs::write(&setup, bytes).map_err(|error| format!("Couldn't save the installer: {error}."))?;
+        let mut args = vec!["/S".to_string(), "/UPDATE".to_string()];
+        if thin {
+            thin_installer(&setup)?;
+            args.push("/KEEPCEF".into());
+        }
         Ok(Relaunch {
             program: setup,
-            args: vec!["/S".into(), "/UPDATE".into()],
+            args,
             restarted: false,
         })
     } else if cfg!(target_os = "macos") {
@@ -105,6 +121,20 @@ pub fn install(exe: &Path, bytes: &[u8], version: &str, thin: bool) -> Result<Re
         unreachable!();
     } else {
         Err("This build can't install updates on this system. Download the new version instead.".into())
+    }
+}
+
+/// Ask the thin Windows installer at `setup` whether the installed CEF is the one it needs (`/S /CHECKCEF`), while
+/// this copy still runs: it changes nothing. On `CEF_MISMATCH`, or any other failure, the full package is fetched.
+fn thin_installer(setup: &Path) -> Result<(), String> {
+    let status = std::process::Command::new(setup)
+        .args(["/S", "/CHECKCEF"])
+        .status()
+        .map_err(|error| format!("Couldn't run the installer's CEF check: {error}."))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(CEF_MISMATCH) => Err("The update needs another CEF than this copy has.".into()),
+        _ => Err(format!("The installer's CEF check failed ({status}).")),
     }
 }
 
@@ -208,6 +238,72 @@ mod thin_tests {
             Err("This system can't install an update without CEF.".into())
         );
         assert!(!exe.parent().unwrap().exists());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use nexus_desktop_updates::cef;
+
+    use super::*;
+
+    /// A temp install folder with the exe and `libcef.dll`, and its CEF list when `listed`.
+    fn folder(tag: &str, listed: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nexus-thin-windows-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(BIN), "old").unwrap();
+        std::fs::write(dir.join("libcef.dll"), "cef").unwrap();
+        if listed {
+            let list = cef::list(&dir, "156.0.15", &["libcef.dll"]).unwrap();
+            std::fs::write(dir.join(cef::FILE), list).unwrap();
+        }
+        dir
+    }
+
+    /// A thin installer is refused before it is written when this copy's CEF has no list or a file no longer matches it.
+    #[test]
+    fn a_thin_installer_needs_this_copys_cef_intact() {
+        let setup = std::env::temp_dir().join("nexus-desktop-9.9.8-setup.exe");
+        let _ = std::fs::remove_file(&setup);
+        let bare = folder("bare", false);
+        assert_eq!(
+            install(&bare.join(BIN), b"thin", "9.9.8", true),
+            Err("This copy has no CEF list.".into())
+        );
+        let listed = folder("damaged", true);
+        assert!(installed_cef(&listed.join(BIN)).is_some_and(|id| id.starts_with("156.0.15+")));
+        std::fs::write(listed.join("libcef.dll"), "damaged").unwrap();
+        assert_eq!(
+            install(&listed.join(BIN), b"thin", "9.9.8", true),
+            Err("libcef.dll does not match the CEF list.".into())
+        );
+        assert!(!setup.exists());
+        let _ = std::fs::remove_dir_all(bare);
+        let _ = std::fs::remove_dir_all(listed);
+    }
+
+    /// The installer's CEF check decides: 0 installs thin, `CEF_MISMATCH` or any other code takes the full package.
+    #[test]
+    fn the_thin_installers_exit_code_decides() {
+        let dir = std::env::temp_dir().join(format!("nexus-thin-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |code: i32| {
+            let script = dir.join(format!("setup-{code}.cmd"));
+            std::fs::write(&script, format!("@exit /b {code}\r\n")).unwrap();
+            thin_installer(&script)
+        };
+        assert_eq!(check(0), Ok(()));
+        assert_eq!(
+            check(CEF_MISMATCH),
+            Err("The update needs another CEF than this copy has.".into())
+        );
+        assert!(
+            check(2)
+                .expect_err("another failure")
+                .starts_with("The installer's CEF check failed")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

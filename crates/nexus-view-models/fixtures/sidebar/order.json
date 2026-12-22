@@ -1,0 +1,262 @@
+{
+  "cases": [
+    {
+      "name": "the session the person last acted on is on top, not the newest one",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "old", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:20:00Z", "actedAt": "2026-12-01T00:20:00Z"},
+        {"id": "new", "createdAt": "2026-12-01T00:09:00Z", "updatedAt": "2026-12-01T00:09:00Z", "actedAt": "2026-12-01T00:09:00Z"},
+        {"id": "mid", "createdAt": "2026-12-01T00:05:00Z", "updatedAt": "2026-12-01T00:05:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "old"}, {"id": "new"}, {"id": "mid"}]}
+        ]
+      }
+    },
+    {
+      "name": "agents that work, ask or finish move nothing",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:20:00Z", "actedAt": "2026-12-01T00:20:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:55:00Z", "actedAt": "2026-12-01T00:10:00Z", "openPrompts": 1},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:59:00Z", "actedAt": "2026-12-01T00:05:00Z", "busy": true},
+        {"id": "d", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:58:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b", "mark": "you", "state": "Needs you"}, {"id": "c", "mark": "running", "state": "Working"}, {"id": "d"}]}
+        ],
+        "needsYou": 1
+      }
+    },
+    {
+      "name": "sessions acted on at the same time go by id",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "b", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:09:00Z", "actedAt": "2026-12-01T00:09:00Z"},
+        {"id": "a", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:09:00Z", "actedAt": "2026-12-01T00:09:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "a message moves a session to the top of the pinned part or of the rest",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"pinnedSessions": ["c", "d"]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:30:00Z", "actedAt": "2026-12-01T00:30:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:10:00Z", "actedAt": "2026-12-01T00:10:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:20:00Z", "actedAt": "2026-12-01T00:20:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:05:00Z", "actedAt": "2026-12-01T00:05:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c", "pinned": true}, {"id": "d", "pinned": true}, {"id": "a"}, {"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "a session the person dragged stays there when they act on it",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sessionOrder": {"gw:p": ["a", "b"]}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "actedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:30:00Z", "actedAt": "2026-12-01T00:30:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:20:00Z", "actedAt": "2026-12-01T00:20:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c"}, {"id": "a"}, {"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "with no time for the last act, the newest session is on top",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b"}, {"id": "c"}, {"id": "a"}]}
+        ]
+      }
+    },
+    {
+      "name": "sessions made at the same time go by id",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "b", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "what an agent does never moves a row",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "old", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:30:00Z"},
+        {"id": "new", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "new"}, {"id": "old"}]}
+        ]
+      }
+    },
+    {
+      "name": "pinned sessions lead",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"pinnedSessions": ["a"]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "pinned": true}, {"id": "c"}, {"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "the dragged order holds, and a new session shows on top of it",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"sessionOrder": {"gw:p": ["a", "c", "b"]}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"},
+        {"id": "new", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "new"}, {"id": "a"}, {"id": "c"}, {"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "a dragged order holds inside the pinned part and inside the rest",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"pinnedSessions": ["a", "d"], "sessionOrder": {"gw:p": ["b", "a", "c", "d"]}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"},
+        {"id": "d", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "pinned": true}, {"id": "d", "pinned": true}, {"id": "b"}, {"id": "c"}]}
+        ]
+      }
+    },
+    {
+      "name": "a project's order does not reach another project",
+      "projects": [{"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
+      "arrangement": {"sessionOrder": {"gw:p": ["a", "b"]}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "project": "q"},
+        {"id": "d", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "project": "q"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:q", "rows": [{"id": "d"}, {"id": "c"}]},
+          {"key": "gw:p", "rows": [{"id": "a"}, {"id": "b"}]}
+        ]
+      }
+    },
+    {
+      "name": "projects go by name, the pinned ones first, whatever order the server's list is in",
+      "projects": [{"id": "z", "name": "Zeta"}, {"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
+      "arrangement": {"pinnedProjects": ["z"]},
+      "sessions": [],
+      "expect": {
+        "groups": [
+          {"key": "gw:z", "rows": [], "pinned": true},
+          {"key": "gw:q", "rows": []},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "projects with the same name go by id, and capitals come first",
+      "projects": [{"id": "c", "name": "docs"}, {"id": "b", "name": "Docs"}, {"id": "a", "name": "Docs"}],
+      "sessions": [],
+      "expect": {
+        "groups": [
+          {"key": "gw:a", "rows": []},
+          {"key": "gw:b", "rows": []},
+          {"key": "gw:c", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "the dragged order of projects holds, and a new one goes last",
+      "projects": [{"id": "q", "name": "Nexus"}, {"id": "p", "name": "Payments"}, {"id": "a", "name": "Atlas"}],
+      "arrangement": {"groupOrder": ["gw:p", "gw:q"]},
+      "sessions": [],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": []},
+          {"key": "gw:q", "rows": []},
+          {"key": "gw:a", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "with no saved order, sections come before projects",
+      "projects": [{"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "section:s", "rows": []},
+          {"key": "gw:q", "rows": []},
+          {"key": "gw:p", "rows": [{"id": "a"}]}
+        ]
+      }
+    },
+    {
+      "name": "sections and projects share one saved order; a gone key drops out and a new one goes last",
+      "projects": [{"id": "p", "name": "Payments"}, {"id": "q", "name": "Nexus"}],
+      "arrangement": {"sections": [{"id": "s", "name": "Today"}], "groupOrder": ["gw:q", "gw:gone", "section:s"]},
+      "sessions": [],
+      "expect": {
+        "groups": [
+          {"key": "gw:q", "rows": []},
+          {"key": "section:s", "rows": []},
+          {"key": "gw:p", "rows": []}
+        ]
+      }
+    },
+    {
+      "name": "a session's name shows beside its title, and an empty one says that it can have one",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "name": "Lead"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "name": ""},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c"}, {"id": "b", "keepsName": true}, {"id": "a", "name": "Lead", "keepsName": true}]}
+        ]
+      }
+    }
+  ]
+}

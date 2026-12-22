@@ -39,6 +39,94 @@ impl Changes for Flaky {
 /// renamed into place.
 pub(crate) struct StopAfterMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
+/// The machine's own files, but once `armed`, the host stops (a panic, as a crash) right before it writes its stale
+/// mark, or with `clear`, right before it clears it: after whatever it did just before. While `read_fails`, the next
+/// read of the mark fails, once.
+pub(crate) struct StopBeforeMark {
+    pub(crate) armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) clear: bool,
+    pub(crate) read_fails: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StopBeforeMark {
+    fn at_mark(&self, clear: bool) {
+        let armed = self.armed.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            !(armed && clear == self.clear),
+            "the host stopped before a change of its stale mark"
+        );
+    }
+}
+
+impl Disk for StopBeforeMark {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let mark = path.file_name().is_some_and(|name| name == "memory-queue.stale");
+        if mark && self.read_fails.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(io::Error::other("the disk failed"));
+        }
+        super::ports::Files.read(path)
+    }
+
+    fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        // The mark `memory-queue.stale` is written as `memory-queue.partial` first.
+        if path.file_name().is_some_and(|name| name == "memory-queue.partial") {
+            self.at_mark(false);
+        }
+        super::ports::Files.create(path, bytes)
+    }
+
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.sync(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        super::ports::Files.rename(from, to)
+    }
+
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        super::ports::Files.sync_folder(folder)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        if path.file_name().is_some_and(|name| name == "memory-queue.stale") {
+            self.at_mark(true);
+        }
+        super::ports::Files.remove(path)
+    }
+}
+
+/// The machine's own files, but the stale mark cannot be written: it fails before its rename.
+pub(crate) struct MarkFails;
+
+impl Disk for MarkFails {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        super::ports::Files.read(path)
+    }
+
+    fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if path.file_name().is_some_and(|name| name == "memory-queue.partial") {
+            return Err(io::Error::other("the disk failed"));
+        }
+        super::ports::Files.create(path, bytes)
+    }
+
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.sync(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        super::ports::Files.rename(from, to)
+    }
+
+    fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        super::ports::Files.sync_folder(folder)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        super::ports::Files.remove(path)
+    }
+}
+
 impl Disk for StopAfterMark {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         super::ports::Files.read(path)
