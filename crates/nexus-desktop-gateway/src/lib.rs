@@ -360,14 +360,7 @@ impl Account {
                 .map(String::from)
         };
         let email = field(user, "email").unwrap_or_default();
-        let name = field(user, "name")
-            .or_else(|| {
-                email
-                    .split('@')
-                    .next()
-                    .filter(|part| !part.is_empty())
-                    .map(String::from)
-            })
+        let name = nexus_client::account::person_name(field(user, "name").as_deref(), Some(&email))
             .unwrap_or_else(|| "You".into());
         let org = field(Some(tenant), "slug").or_else(|| field(Some(tenant), "id"))?;
         Some(Account {
