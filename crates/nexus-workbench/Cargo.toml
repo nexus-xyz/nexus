@@ -48,6 +48,8 @@ memory-mcp = ["nexus-client/mcp"]
 local-acp-test-support = ["dep:tempfile", "tokio/test-util"]
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 nexus-task = { path = "../nexus-task" }
 nexus-importers = { path = "../nexus-importers" }
 nexus-credentials.workspace = true
