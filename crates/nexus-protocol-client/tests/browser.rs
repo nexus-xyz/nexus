@@ -1,5 +1,5 @@
-//! The client plays every conformance scenario it can (`support::scenarios`) over the browser's WebSocket, in a browser. The fake server runs beside
-//! it: `scripts/browser-test.sh` starts both.
+//! The client plays every conformance scenario it can (`support::scenarios`) over the browser's WebSocket, in a
+//! browser. The fake server runs beside it: `scripts/browser-test.sh` starts both.
 #![cfg(target_family = "wasm")]
 
 mod support;
