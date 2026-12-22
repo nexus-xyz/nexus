@@ -225,6 +225,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_same_network_set",
     "wb_remote_control_answer",
     "wb_controller_answer",
+    "wb_remote_control_ask_dismiss",
     "wb_remote_control_sign_out",
     "wb_control_recent",
     "wb_agent_models",
@@ -524,6 +525,9 @@ struct ProjectRenameArgs {
 struct ProjectLinksSetArgs {
     gateway: String,
     links: Vec<crate::project_links::ProjectLink>,
+    /// The folders taken out of a project, at their revisions. An older caller sends none.
+    #[serde(default)]
+    drops: Vec<crate::project_links::LinkDrop>,
 }
 
 #[derive(Deserialize)]
@@ -1082,6 +1086,15 @@ impl Api {
                 let a: A = args_of(name, args)?;
                 json(self.answer_controller(a.device_id, a.answer).await)
             }
+            "wb_remote_control_ask_dismiss" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    device_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.dismiss_turn_on_ask(a.device_id).await)
+            }
             "wb_remote_control_sign_out" => json(self.remote_control_sign_out().await),
             "wb_control_recent" => {
                 #[derive(Deserialize)]
@@ -1136,7 +1149,7 @@ impl Api {
             }
             "wb_project_links_set" => {
                 let a: ProjectLinksSetArgs = args_of(name, args)?;
-                json(self.project_links_set(a.gateway, a.links).await)
+                json(self.project_links_set(a.gateway, a.links, a.drops).await)
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -2204,14 +2217,16 @@ impl Api {
         blocking(move || wb.rename_project(&project_id, &name)).await
     }
 
-    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay.
+    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay, and `drops`
+    /// apply by revision.
     pub async fn project_links_set(
         &self,
         gateway: String,
         links: Vec<crate::project_links::ProjectLink>,
+        drops: Vec<crate::project_links::LinkDrop>,
     ) -> Result<()> {
         let wb = self.wb.clone();
-        blocking(move || wb.set_project_links(&gateway, &links)).await
+        blocking(move || wb.set_project_links(&gateway, &links, &drops)).await
     }
 
     /// [`Api::project_links_set`] for a caller whose authority can end: `still` is asked again under the store's lock,
@@ -2221,10 +2236,11 @@ impl Api {
         &self,
         gateway: String,
         links: Vec<crate::project_links::ProjectLink>,
+        drops: Vec<crate::project_links::LinkDrop>,
         still: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<()> {
         let wb = self.wb.clone();
-        blocking(move || wb.set_project_links_while(&gateway, &links, &*still)).await
+        blocking(move || wb.set_project_links_while(&gateway, &links, &drops, &*still)).await
     }
 
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.
@@ -3056,6 +3072,12 @@ impl Api {
     ) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.answer_controller(&device_id, answer)).await
+    }
+
+    /// "Not now" on a phone's ask to turn Remote control on ([`crate::device_link::turn_on`]).
+    pub async fn dismiss_turn_on_ask(&self, device_id: String) -> Result<crate::session_sync::control::Settings> {
+        let wb = self.wb.clone();
+        blocking(move || wb.dismiss_turn_on_ask(&device_id)).await
     }
 
     /// Before the app signs out: Gateway forgets this device's Remote control yes, and the answer here goes

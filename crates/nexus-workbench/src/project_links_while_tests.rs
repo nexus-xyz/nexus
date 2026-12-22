@@ -42,7 +42,7 @@ fn a_links_write_whose_authority_ends_while_it_waits_for_the_store_writes_nothin
     let held = wb.store();
     let writer = {
         let (wb, valid, link) = (wb.clone(), valid.clone(), link.clone());
-        std::thread::spawn(move || wb.set_project_links_while("gw", &[link], &|| valid.load(Ordering::SeqCst)))
+        std::thread::spawn(move || wb.set_project_links_while("gw", &[link], &[], &|| valid.load(Ordering::SeqCst)))
     };
     // The writer waits for the store meanwhile; a slow start can only make the test pass without testing the wait.
     std::thread::sleep(Duration::from_millis(200));
@@ -55,7 +55,7 @@ fn a_links_write_whose_authority_ends_while_it_waits_for_the_store_writes_nothin
     assert!(wb.store().project_links("gw").expect("links").is_empty());
 
     valid.store(true, Ordering::SeqCst);
-    wb.set_project_links_while("gw", &[link], &|| valid.load(Ordering::SeqCst))
+    wb.set_project_links_while("gw", &[link], &[], &|| valid.load(Ordering::SeqCst))
         .expect("a write whose authority holds");
     assert_eq!(wb.store().project_links("gw").expect("links").len(), 1);
 }

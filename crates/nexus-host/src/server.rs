@@ -48,10 +48,11 @@ use futures::{SinkExt, StreamExt};
 use nexus_workbench::Emit;
 use nexus_workbench::api::{Answer, Api, Push, Reply, Request};
 pub use nexus_workbench::api::{HostInfo, PROTOCOL};
-use nexus_workbench::event::{ThreadStatus, ThreadSummary};
+use nexus_workbench::event::{Delta, DeltaUpdate, ThreadStatus, ThreadSummary};
 use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
+use nexus_workbench::reply_stream::RAW_FEATURE;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -82,6 +83,8 @@ pub struct Hub {
     tx: broadcast::Sender<Arc<str>>,
     // Each client subscribes to one queue. Keep requests ordered with later run-end events.
     desktop: broadcast::Sender<Arc<str>>,
+    // As `tx`, with streamed text before the "Show replies" filter in place of the filtered text.
+    raw: broadcast::Sender<Arc<str>>,
     activity: Arc<Mutex<Activity>>,
     /// A turn started after an idle heartbeat ([`Hub::beat_now`]).
     beat: Arc<tokio::sync::Notify>,
@@ -272,6 +275,7 @@ impl Hub {
         Hub {
             tx: broadcast::channel(PUSH_QUEUE).0,
             desktop: broadcast::channel(PUSH_QUEUE).0,
+            raw: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
         }
@@ -301,8 +305,26 @@ impl Hub {
         if self.clients() == 0 {
             return;
         }
-        if let Ok(text) = serde_json::to_string(&Push::new(emit)) {
-            self.broadcast(text.into());
+        let Ok(text) = serde_json::to_string(&Push::new(emit)) else {
+            return;
+        };
+        match emit {
+            // Text the filter let through. A withdrawal is for every client: raw text can show the draft too.
+            Emit::Delta(delta) if !matches!(delta.update(), DeltaUpdate::Withdraw) => {
+                self.broadcast_filtered(text.into())
+            }
+            _ => self.broadcast(text.into()),
+        }
+    }
+
+    pub fn wants_raw_deltas(&self) -> bool {
+        self.raw.receiver_count() > 0
+    }
+
+    /// Sends streamed text before the filter to the clients that asked for it.
+    pub fn publish_raw_delta(&self, delta: Delta) {
+        if let Ok(text) = serde_json::to_string(&Push::new(&Emit::Delta(delta))) {
+            let _ = self.raw.send(text.into());
         }
     }
 
@@ -327,6 +349,11 @@ impl Hub {
     }
 
     fn broadcast(&self, push: Arc<str>) {
+        let _ = self.raw.send(push.clone());
+        self.broadcast_filtered(push);
+    }
+
+    fn broadcast_filtered(&self, push: Arc<str>) {
         let _ = self.tx.send(push.clone());
         let _ = self.desktop.send(push);
     }
@@ -343,7 +370,7 @@ impl Hub {
 
     /// How many clients are connected now (each one is subscribed from its hello until it leaves).
     pub fn clients(&self) -> usize {
-        self.tx.receiver_count() + self.desktop.receiver_count()
+        self.tx.receiver_count() + self.desktop.receiver_count() + self.raw.receiver_count()
     }
 }
 
@@ -1182,9 +1209,13 @@ where
         .features
         .iter()
         .any(|f| f == nexus_workbench::secret_files::ACTIVE_FEATURE);
+    let raw = hello.hello.features.iter().any(|f| f == RAW_FEATURE);
     Ok(Subscription {
         pushes: if accepts_secrets {
+            // The consent cards come on this queue only, so it wins over raw text.
             server.hub.desktop.subscribe()
+        } else if raw {
+            server.hub.raw.subscribe()
         } else {
             server.hub.subscribe()
         },
@@ -1430,11 +1461,11 @@ fn parse_choices(args: Value) -> Result<Vec<nexus_workbench::accounts::Choice>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn local_service(enabled: bool) -> Server {
+    pub(crate) fn local_service(enabled: bool) -> Server {
         use crate::gateway::{HeadlessHost, HeadlessMachine};
         use nexus_workbench::{Config, Workbench, process::Shell, store::Store};
 

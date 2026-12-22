@@ -460,6 +460,18 @@ impl Groups {
             .flatten()
     }
 
+    /// The saved drops (folder, revision): folders taken out of their Gateway project and not put in one since, with a
+    /// revision the file gave them. The window sends them with its links, so the store drops the pick too. A folder
+    /// changed here since the save is left out: its saved drop is out of date. (A save that puts a folder back in a
+    /// project removes its drop, so a saved drop never sits beside a saved pick.)
+    pub fn gateway_drops(&self) -> Vec<(String, u64)> {
+        self.gateway_drops
+            .iter()
+            .filter(|(local, _)| !self.changed_picks.contains(*local))
+            .map(|(local, rev)| (local.clone(), *rev))
+            .collect()
+    }
+
     /// The revision of local project `local`'s saved pick or drop. None before its first save.
     pub fn gateway_link_rev(&self, local: &str) -> Option<u64> {
         if self.changed_picks.contains(local) {
@@ -643,31 +655,7 @@ fn drop_other_copies(
     });
 }
 
-/// The new design's one list: `sections` and `projects` (keys, each in its own order) in the `saved` mixed order. With
-/// none saved, the sections come first and then the projects, as the old sidebar drew them. A key saved but gone (a
-/// deleted section or project) drops out; one not saved yet (a new one) goes to the end, sections before projects.
-pub fn mixed(saved: &[String], sections: &[String], projects: &[String]) -> Vec<String> {
-    let all = || sections.iter().chain(projects);
-    if saved.is_empty() {
-        return all().cloned().collect();
-    }
-    let here: std::collections::HashSet<&str> = all().map(String::as_str).collect();
-    let mut seen = std::collections::HashSet::new();
-    let kept = saved
-        .iter()
-        .filter(|key| here.contains(key.as_str()) && seen.insert(key.as_str()));
-    let kept: Vec<String> = kept.cloned().collect();
-    let new = all()
-        .filter(|key| !seen.contains(key.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    kept.into_iter().chain(new).collect()
-}
-
-/// The key a section's sessions keep their order under, beside the projects' (`Groups::session_order`).
-pub fn section_key(id: &str) -> String {
-    format!("section:{id}")
-}
+pub use nexus_view_models::lists::{mixed, section_key};
 
 #[cfg(feature = "native")]
 fn file() -> Option<PathBuf> {
@@ -764,6 +752,27 @@ fn is_zero(value: &u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2099: the window sends a folder's saved drop only while nothing changed it since; a folder put back in a
+    /// project and not saved yet sends no drop that would take its new pick away.
+    #[test]
+    fn a_saved_drop_is_sent_until_the_folder_changes_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("groups.json");
+        let mut groups = Groups::default();
+        groups.set_gateway_link("a", "g");
+        let mut groups = save_at(&file, "org", &groups).unwrap();
+        groups.remove_gateway_link("a");
+        let mut groups = save_at(&file, "org", &groups).unwrap();
+        let rev = groups.gateway_link_rev("a").expect("a revision");
+        assert_eq!(groups.gateway_drops(), vec![("a".to_string(), rev)]);
+        groups.set_gateway_link("a", "g");
+        assert_eq!(
+            groups.gateway_drops(),
+            Vec::new(),
+            "the folder is back in a project, unsaved"
+        );
+    }
 
     /// #2099: an undo's revision check runs under the file's lock. A pick another window saved after this window read
     /// the file makes the undo's save fail and stays; at the revision it expects, the undo saves.

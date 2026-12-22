@@ -176,7 +176,14 @@ fn account_dir(account: Option<&str>) -> Result<Option<PathBuf>, String> {
 /// Why an approval ended without a token.
 pub fn failure(end: &End) -> String {
     match end {
-        End::Failed => "Claude wasn't approved for cloud sessions. The browser page was closed or declined.".into(),
+        End::Declined => {
+            "The approval was declined in the browser, so Claude can't run on Cloud. Approve again to allow it.".into()
+        }
+        End::Failed(why) if why.is_empty() => {
+            "Claude Code ended the approval without a token. Approve again, or check that Claude Code is up to date."
+                .into()
+        }
+        End::Failed(why) => format!("Claude Code ended the approval without a token: {why}"),
         End::TimedOut => "The approval took longer than 10 minutes.".into(),
         End::Cancelled => "The approval was cancelled.".into(),
         End::NotStarted(why) => format!("Claude Code could not start the approval: {why}"),

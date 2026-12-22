@@ -76,6 +76,9 @@ pub struct ProjectStore {
     writes: HashMap<String, Task<()>>,
     /// The links last written to the workbench store, with the scope they were written for.
     sent: Option<(String, Vec<AutoLink>)>,
+    /// The groups file's drops (folder, revision) when `sent` was returned: a new drop is a change too, so it reaches
+    /// the store.
+    sent_drops: Vec<(String, u64)>,
     /// `sent` changed while nothing could write the store (no runner yet): the next chance writes it.
     unwritten: bool,
     /// The store refused `sent`: it stays pending but isn't sent again until the links change. Each refusal refreshes
@@ -340,7 +343,9 @@ impl ProjectsMode {
     /// scope they are for, when they changed since the last ones returned. The window writes them to the workbench,
     /// which keeps them; the sidebar places sessions by the same rule, so a store that cannot be written (the Nexus app
     /// holds it) changes nothing on screen. `folder` reads a linked local project's folder, once each. `picks` is the
-    /// Gateway project the person put a local project in (Import), by the local project's id.
+    /// Gateway project the person put a local project in (Import), by the local project's id, and `rev` its revision
+    /// (0 before its first save). `drops` are the groups file's drops (folder, revision): the window sends them with the
+    /// links, and a change of a pick's revision or of the drops alone counts as a change.
     /// The links [`Self::link`] last returned, with their scope.
     pub fn links(&self) -> Option<(&str, &[AutoLink])> {
         self.store
@@ -353,10 +358,15 @@ impl ProjectsMode {
         &mut self,
         local: &[CodeProject],
         picks: &dyn Fn(&str) -> Option<String>,
+        rev: &dyn Fn(&str) -> u64,
+        drops: Vec<(String, u64)>,
         folder: impl Fn(&str) -> Option<SharedString>,
     ) -> Option<(String, Vec<AutoLink>)> {
         let scope = self.scope.clone()?;
-        let links = auto_links(&self.gateway_projects()?.projects, local, picks);
+        let mut links = auto_links(&self.gateway_projects()?.projects, local, picks);
+        for link in links.iter_mut().filter(|link| link.manual) {
+            link.rev = rev(&link.local_project_id);
+        }
         for link in &links {
             if !self.store.folders.contains_key(&link.local_project_id) {
                 let path = folder(&link.local_project_id);
@@ -368,10 +378,12 @@ impl ProjectsMode {
             .sent
             .as_ref()
             .is_some_and(|(sent, old)| *sent == scope && *old == links)
+            && self.store.sent_drops == drops
         {
             return None;
         }
         self.store.sent = Some((scope.clone(), links.clone()));
+        self.store.sent_drops = drops;
         self.store.unwritten = false;
         self.store.held = false;
         Some((scope, links))
@@ -448,6 +460,7 @@ mod tests {
             repo_key: "github.com/acme/web".into(),
             local_project_id: "l-web".into(),
             manual: true,
+            rev: 1,
         }];
         let mut mode = ProjectsMode {
             scope: Some("s".into()),
