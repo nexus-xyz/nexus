@@ -267,14 +267,11 @@ impl Driver {
         out
     }
 
-    pub(super) fn check_mode_update(&mut self, update: &Value) -> Vec<Out> {
+    pub(super) fn check_mode_snapshot(&mut self, update: &Value) -> Vec<Out> {
         let Some(current) = self.mode_settings.current else {
             return Vec::new();
         };
         let kind = field(update, "sessionUpdate");
-        if !matches!(kind, Some("current_mode_update" | "config_option_update")) {
-            return Vec::new();
-        }
         let config = self.profile.mode_option.as_ref().expect("mode option");
         let native = reported_native(update).or_else(|| (kind == Some("current_mode_update")).then_some(&Value::Null));
         let read_native = native.map_or(Some(current.native), Value::as_str);

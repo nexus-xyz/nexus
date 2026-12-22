@@ -277,3 +277,45 @@ fn a_stricter_update_is_kept_and_a_looser_update_cancels_before_closing() {
     assert_eq!(sent(&out)[1]["result"]["outcome"]["outcome"], "cancelled");
     assert!(matches!(out.last(), Some(Out::Close)));
 }
+
+#[test]
+fn model_and_effort_replies_cannot_silently_loosen_permissions() {
+    for change in [
+        Say::Model {
+            request: "model".into(),
+            model: Some("next".into()),
+        },
+        effort(),
+    ] {
+        let mut driver = ready(PermissionMode::Default);
+        update(&mut driver, level_update("off"));
+        let reply_to = sent(&driver.say(change)).remove(0);
+        let out = result(&mut driver, &reply_to, config("on"));
+        assert!(out.contains(&Out::Close));
+        assert!(!out.iter().any(|out| matches!(out, Out::Ack { error: None, .. })));
+    }
+}
+
+#[test]
+fn a_stricter_report_also_applies_the_effort_options_in_its_snapshot() {
+    let mut driver = ready(PermissionMode::Auto);
+    assert_eq!(
+        update(&mut driver, level_update("off")),
+        [Out::Observe(json!({"permissions":"default"}))]
+    );
+    setting(&driver.say(effort()), "session/set_config_option", "value", "high");
+}
+
+fn effort() -> Say {
+    Say::Effort {
+        request: "effort".into(),
+        effort: Some(Effort::High),
+    }
+}
+
+fn level_update(allow: &str) -> Value {
+    json!({"sessionUpdate":"config_option_update","configOptions":[
+        {"id":"allow_all","currentValue":allow},
+        {"id":"thought_level","currentValue":"high","options":[{"value":"high"}]}
+    ]})
+}

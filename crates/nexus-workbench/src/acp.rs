@@ -1141,6 +1141,18 @@ impl Driver {
         let code = message.pointer("/error/code").and_then(Value::as_i64);
         let signed_out = code == Some(AUTH_REQUIRED);
         let result = message.get("result").cloned().unwrap_or(Value::Null);
+        let mut permission_updates = if self.profile.mode_option.is_some()
+            && error.is_none()
+            && matches!(asked, Asked::Model { .. } | Asked::Level { .. })
+        {
+            let updates = self.check_mode_snapshot(&result);
+            if self.closed {
+                return updates;
+            }
+            updates
+        } else {
+            Vec::new()
+        };
         match (asked, error) {
             (Asked::Initialize, None) => {
                 if self.profile.is_generic() {
@@ -1284,7 +1296,8 @@ impl Driver {
                         })
                     }
                 };
-                self.level_answered(request, result)
+                permission_updates.extend(self.level_answered(request, result));
+                permission_updates
             }
             (
                 Asked::Model {
@@ -1323,7 +1336,8 @@ impl Driver {
                     }
                 };
                 out.extend(self.release_levels(id, outcome));
-                out
+                permission_updates.extend(out);
+                permission_updates
             }
             (
                 Asked::Mode {
@@ -1965,15 +1979,24 @@ impl Driver {
                 if self.profile.is_generic() && !self.matches_session(params) {
                     return Vec::new();
                 }
-                if self.profile.mode_option.is_some() && self.matches_session(params) {
-                    let checked = self.check_mode_update(update);
-                    if !checked.is_empty() {
-                        return checked;
-                    }
+                let kind = field(update, "sessionUpdate");
+                let permission_updates = if self.profile.mode_option.is_some()
+                    && matches!(kind, Some("current_mode_update" | "config_option_update"))
+                    && self.matches_session(params)
+                {
+                    self.check_mode_snapshot(update)
+                } else {
+                    Vec::new()
+                };
+                if self.closed {
+                    return permission_updates;
                 }
-                if field(update, "sessionUpdate") == Some("config_option_update") {
+                if kind == Some("config_option_update") {
                     self.config_updated(update);
-                    return Vec::new();
+                    return permission_updates;
+                }
+                if !permission_updates.is_empty() {
+                    return permission_updates;
                 }
                 // A load replays the conversation the session's log already holds.
                 if self.loading || (self.profile.is_generic() && self.prompt_state == PromptState::Idle) {
