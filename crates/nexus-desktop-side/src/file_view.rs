@@ -7,6 +7,7 @@
 //! and formats with no preview, say so as the Nexus app does.
 
 use crate::ui::format::file_size;
+use crate::ui::glass::FloatingGround as _;
 use crate::ui::tooltip::Tip as _;
 use std::cell::Cell;
 use std::io::Cursor;
@@ -42,8 +43,8 @@ mod pdf_canvas;
 use editor::{Draft, LocalDocument, Resolve};
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
-// Copy the text selected on a PDF page (⌘C / Ctrl+C), turn its pages (← and →) and zoom it (⌘+, ⌘−, ⌘0), while the
-// page has focus.
+// Copy the text selected on a PDF page (⌘C / Ctrl+C), turn its pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and
+// forward over its jumps (⌘[ and ⌘]), while the page has focus.
 actions!(
     file_view,
     [
@@ -54,7 +55,9 @@ actions!(
         PdfNextPage,
         PdfZoomIn,
         PdfZoomOut,
-        PdfActualSize
+        PdfActualSize,
+        PdfBack,
+        PdfForward
     ]
 );
 
@@ -172,6 +175,8 @@ struct PdfPages {
     focus: Option<FocusHandle>,
     /// The page number being typed, in place of "Page N".
     goto: Option<(Entity<InputState>, Subscription)>,
+    /// The jumps made (links followed, pages gone to), to go back and forward over.
+    history: super::pdf_history::History,
 }
 
 impl PdfPages {
@@ -194,6 +199,7 @@ impl PdfPages {
             pressed_link: None,
             focus: None,
             goto: None,
+            history: Default::default(),
             mode: ReadMode::Continuous,
             canvas: None,
             _opening: None,
@@ -219,6 +225,33 @@ impl PdfPages {
             Some(label) if label != page.to_string() => format!("Page {label} ({page} of {pages})"),
             _ => format!("Page {page} of {pages}"),
         }
+    }
+
+    /// Where the reader is: on the canvas the spot at its reading line, one page at a time the page's top. `width` is
+    /// the pane's, for a canvas not painted yet.
+    fn spot(&self, width: f32) -> super::pdf_layout::Spot {
+        self.canvas
+            .as_ref()
+            .filter(|_| self.mode != ReadMode::OnePage)
+            .and_then(|canvas| canvas.spot(width))
+            .unwrap_or(super::pdf_layout::Spot::top(self.page))
+    }
+
+    /// Show `spot`, kept within the document.
+    fn show(&mut self, spot: super::pdf_layout::Spot) {
+        let page = spot.page.clamp(1, self.pages.unwrap_or(spot.page).max(1));
+        if let Some(canvas) = self.canvas.as_mut().filter(|_| self.mode != ReadMode::OnePage) {
+            canvas.show(super::pdf_layout::Spot { page, ..spot });
+        } else {
+            self.turn_from(page);
+        }
+        self.page = page;
+    }
+
+    /// The way back after a jump, as the chip over the pages reads it, with the page's printed label.
+    fn back_label(&self) -> Option<String> {
+        let spot = self.history.offered()?;
+        Some(format!("Back to page {}", self.page_name(spot.page)))
     }
 
     /// One page at a time never shows two side by side; a book's spreads scroll on the canvas.
@@ -1614,13 +1647,18 @@ impl FileView {
         }
     }
 
-    /// Show page `page` (from 1), kept within the document.
+    /// Show page `page` (from 1), kept within the document: a jump, which Back returns from.
     fn go_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        let width = self.width;
         if let State::Ready {
             body: Body::Pdf(pdf), ..
         } = &mut self.state
         {
             let to = page.clamp(1, pdf.pages.unwrap_or(page).max(1));
+            let from = pdf.spot(width);
+            if from != super::pdf_layout::Spot::top(to) {
+                pdf.history.jumped(from);
+            }
             if let Some(canvas) = pdf.canvas.as_mut().filter(|_| pdf.mode != ReadMode::OnePage) {
                 canvas.jump(to);
             } else {
@@ -1629,6 +1667,37 @@ impl FileView {
             pdf.page = to;
             cx.notify();
         }
+    }
+
+    /// Follow a link on a PDF page: to its page, or out to the web.
+    fn follow(&mut self, target: super::pdf::LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            super::pdf::LinkTarget::Page(page) => self.go_to(page, cx),
+            super::pdf::LinkTarget::Web(address) => crate::external_link::open(&address, cx),
+        }
+    }
+
+    /// Go back (`back`) or forward over the jumps, to the spot each left. Answers whether there was one to go to.
+    fn travel(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let width = self.width;
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return false;
+        };
+        let here = pdf.spot(width);
+        let to = if back {
+            pdf.history.back(here)
+        } else {
+            pdf.history.forward(here)
+        };
+        let Some(to) = to else {
+            return false;
+        };
+        pdf.show(to);
+        cx.notify();
+        true
     }
 
     /// Lay the PDF out as `mode`, keeping the page shown.
@@ -1726,10 +1795,8 @@ impl FileView {
                 .pressed_link
                 .take()
                 .filter(|pressed| !dragged && link.as_ref() == Some(pressed));
-            match follow {
-                Some(super::pdf::LinkTarget::Page(page)) => return self.go_to(page, cx),
-                Some(super::pdf::LinkTarget::Web(address)) => crate::external_link::open(&address, cx),
-                None => {}
+            if let Some(target) = follow {
+                self.follow(target, cx);
             }
         }
         cx.notify();
@@ -1835,8 +1902,81 @@ fn turned_over(from: &[super::pdf::Sheet], to: &[super::pdf::Sheet], forward: bo
     }
 }
 
+/// Back and forward over the PDF's jumps from the mouse's side buttons, which GPUI also makes of macOS swipe events.
+/// With no jump that way, the window's own history takes them.
+fn with_travel<E: InteractiveElement>(element: E, cx: &mut Context<FileView>) -> E {
+    let travel = |back: bool| {
+        cx.listener(move |this: &mut FileView, _: &MouseDownEvent, _, cx| {
+            if this.travel(back, cx) {
+                cx.stop_propagation();
+            }
+        })
+    };
+    element
+        .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), travel(true))
+        .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), travel(false))
+}
+
+/// ⌘[ and ⌘] over the PDF's jumps; with no jump that way the keys go on to the window's Back and Forward.
+fn with_travel_keys<E: InteractiveElement>(element: E, cx: &mut Context<FileView>) -> E {
+    element
+        .on_action(cx.listener(|this, _: &PdfBack, _, cx| {
+            if !this.travel(true, cx) {
+                cx.propagate();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PdfForward, _, cx| {
+            if !this.travel(false, cx) {
+                cx.propagate();
+            }
+        }))
+}
+
+/// "Back to page 56" floating over the pages after a jump, with the printed label: pressing it goes back, and it leaves
+/// once the reader goes back.
+fn back_chip(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Option<Div> {
+    let label = pdf.back_label()?;
+    Some(
+        h_flex()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(12.))
+            .justify_center()
+            .child(
+                h_flex()
+                    .id("pdf-back")
+                    .occlude()
+                    .h(px(26.))
+                    .pl(px(8.))
+                    .pr(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(13.))
+                    .floating_ground(13., palette.menu, true, &palette)
+                    .border_1()
+                    .border_color(palette.border)
+                    .text_size(px(12.))
+                    .text_color(palette.secondary)
+                    .cursor_pointer()
+                    .hover(|chip| chip.text_color(palette.foreground))
+                    .child(
+                        gpui_kit::component::Icon::new(Lucide::CornerUpLeft)
+                            .size(px(13.))
+                            .text_color(palette.icon),
+                    )
+                    .child(label.clone())
+                    // A text label shows no tooltip; its accessible name is its words.
+                    .aria_label(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.travel(true, cx);
+                    })),
+            ),
+    )
+}
+
 /// Drawn PDF pages whose text can be selected (PDF reader): a drag from glyph to glyph tints one box per line,
-/// and ⌘C / Ctrl+C copies it. Their links show the pointing hand, and a click follows one. ← and → turn the pages.
+/// and ⌘C / Ctrl+C copies it. Their links show the pointing hand, and a click follows one. ← and → turn the pages; ⌘[
+/// and ⌘] go back and forward over the jumps.
 fn selectable_page(
     pdf: &PdfPages,
     picture: AnyElement,
@@ -1869,10 +2009,11 @@ fn selectable_page(
             .cursor_pointer()
     });
     let bounds = pdf.image_bounds.clone();
-    div()
+    let page = div()
         .id("file-pdf-text")
         .debug_selector(|| "file-pdf-text".into())
-        .key_context("PdfPage")
+        .key_context("PdfPage");
+    with_travel_keys(page, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
@@ -2306,25 +2447,25 @@ impl Render for FileView {
                     selectable_page(pdf, picture, (width, height), cx)
                 });
                 let text = pdf.text.clone();
-                scroller("file-pdf")
-                    .child(measure)
-                    .child(
-                        div()
-                            .id("file-pdf-page")
-                            .role(accesskit::Role::Image)
-                            .aria_label(format!("PDF page {}", pdf.page_name(page)))
-                            .a11y_synthetic_children(move |builder| {
-                                if let Some(node) = page_text(&text) {
-                                    builder.push_child(builder.synthetic_node_id("text"), node);
-                                }
-                            })
-                            .p(px(INSET))
-                            .flex()
-                            .justify_center()
-                            .min_w_full()
-                            .children(shown),
-                    )
-                    .into_any_element()
+                let area = div().relative().flex_1().min_h(px(0.)).flex().flex_col();
+                let pages = scroller("file-pdf").child(measure).child(
+                    div()
+                        .id("file-pdf-page")
+                        .role(accesskit::Role::Image)
+                        .aria_label(format!("PDF page {}", pdf.page_name(page)))
+                        .a11y_synthetic_children(move |builder| {
+                            if let Some(node) = page_text(&text) {
+                                builder.push_child(builder.synthetic_node_id("text"), node);
+                            }
+                        })
+                        .p(px(INSET))
+                        .flex()
+                        .justify_center()
+                        .min_w_full()
+                        .children(shown),
+                );
+                let chip = back_chip(pdf, palette, cx);
+                with_travel(area.child(pages).children(chip), cx).into_any_element()
             }
         };
         column

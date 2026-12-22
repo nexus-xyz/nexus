@@ -23,6 +23,8 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   When the label differs, the position in the file appears in parentheses.
   Use `#70` to go to the 70th page of the file, even if the book repeats a label.
   PDFs without labels use file positions.
+  After following a link or going to a page, ⌘[, the mouse's back button or the "Back to page N" chip returns to the
+  line you were reading, at any zoom or layout; ⌘] goes forward again. Scrolling and ← / → are not jumps.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.

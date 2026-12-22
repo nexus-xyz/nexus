@@ -133,8 +133,8 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         // In an edited file in Files, save it instead (`side/file_view.rs`): the deeper context wins.
         KeyBinding::new(shortcut!("s"), side::file_view::SaveFile, Some("FileView")),
         KeyBinding::new("alt-shift-f", side::file_view::FormatDocument, Some("FileView")),
-        // On a PDF page with focus (`side/file_view.rs`): copy its selected text, turn its pages, and zoom it instead
-        // of the app's text size (`zoom.rs`).
+        // On a PDF page with focus (`side/file_view.rs`): copy its selected text, turn its pages, zoom it instead of
+        // the app's text size (`zoom.rs`), and go back and forward over its jumps before the window's history.
         KeyBinding::new(shortcut!("c"), side::file_view::CopyPdfText, Some("PdfPage")),
         KeyBinding::new("left", side::file_view::PdfPreviousPage, Some("PdfPage")),
         KeyBinding::new("right", side::file_view::PdfNextPage, Some("PdfPage")),
@@ -143,6 +143,8 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!("shift-="), side::file_view::PdfZoomIn, Some("PdfPage")),
         KeyBinding::new(shortcut!("-"), side::file_view::PdfZoomOut, Some("PdfPage")),
         KeyBinding::new(shortcut!("0"), side::file_view::PdfActualSize, Some("PdfPage")),
+        KeyBinding::new(GO_BACK, side::file_view::PdfBack, Some("PdfPage")),
+        KeyBinding::new(GO_FORWARD, side::file_view::PdfForward, Some("PdfPage")),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -656,6 +658,26 @@ mod tests {
                 "{keys} runs {}",
                 found.action().name()
             );
+        }
+    }
+
+    /// On a PDF page Back and Forward go over its jumps first; the window's history comes next, for when there are none.
+    #[test]
+    fn back_and_forward_keys_on_a_pdf_page_go_over_its_jumps_then_the_window() {
+        let keymap = Keymap::new(key_bindings());
+        let stack = ["Workspace", "FileView", "PdfPage"].map(|context| KeyContext::parse(context).unwrap());
+        for (keys, first, then) in [
+            (
+                GO_BACK,
+                &side::file_view::PdfBack as &dyn Action,
+                &GoBack as &dyn Action,
+            ),
+            (GO_FORWARD, &side::file_view::PdfForward, &GoForward),
+        ] {
+            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+            let actions: Vec<_> = bindings.iter().map(|binding| binding.action()).collect();
+            assert!(actions.first().is_some_and(|action| action.partial_eq(first)), "{keys}");
+            assert!(actions.get(1).is_some_and(|action| action.partial_eq(then)), "{keys}");
         }
     }
 
