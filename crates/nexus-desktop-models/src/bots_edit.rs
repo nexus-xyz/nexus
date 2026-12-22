@@ -109,6 +109,7 @@ impl Bots {
     /// Take bot `id` out of the list, with everything read or sent for it. Its calls still running land in maps nobody
     /// reads, and go with the next organization. Returns the bot that left, if it was listed.
     fn forget(&mut self, id: &str) -> Option<Bot> {
+        self.list_writes += 1;
         let gone = match &mut self.list {
             Load::Ready(list) => list.iter().position(|bot| bot.id == id).map(|at| list.remove(at)),
             _ => None,

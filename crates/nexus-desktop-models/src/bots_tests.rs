@@ -475,19 +475,31 @@ mod model_pick;
 #[path = "bots_trigger_store_tests.rs"]
 mod trigger_store;
 
-#[gpui_kit::test]
-fn a_bot_made_elsewhere_shows_at_the_next_read_and_reads_stop_on_leaving(cx: &mut TestAppContext) {
+/// The organization entered and its first list read; no window has the focus, so the list reads every `LIST_IDLE`.
+fn listed_once(cx: &mut TestAppContext) -> Fixture {
     let f = fixture(cx);
     f.enter("acme", cx);
     f.gateway.answer("/v1/bots", Ok(listed()));
     cx.run_until_parked();
-    let lists = |f: &Fixture| f.gateway.paths().iter().filter(|path| *path == "/v1/bots").count();
-    assert_eq!(lists(&f), 1);
+    f
+}
 
-    // A bot made through the API meanwhile: the list is read again, and it shows with its runs.
-    cx.executor().advance_clock(LIST_EVERY);
+fn list_reads(f: &Fixture) -> usize {
+    f.gateway.paths().iter().filter(|path| *path == "/v1/bots").count()
+}
+
+fn sidebar_names(f: &Fixture, cx: &mut TestAppContext) -> Vec<String> {
+    f.bots.read_with(cx, |bots, _| {
+        bots.sidebar().bots.iter().map(|bot| bot.name.clone()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_bot_made_elsewhere_shows_at_the_next_read_with_its_runs(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    cx.executor().advance_clock(LIST_IDLE);
     cx.run_until_parked();
-    assert_eq!(lists(&f), 2, "the list is read again");
+    assert_eq!(list_reads(&f), 2, "the list is read again");
     let mut more = listed();
     more["bots"]
         .as_array_mut()
@@ -495,23 +507,59 @@ fn a_bot_made_elsewhere_shows_at_the_next_read_and_reads_stop_on_leaving(cx: &mu
         .push(bot("bot_c", "custom", "Made by API"));
     f.gateway.answer("/v1/bots", Ok(more));
     cx.run_until_parked();
-    f.bots.read_with(cx, |bots, _| {
-        let names: Vec<_> = bots.sidebar().bots.iter().map(|bot| bot.name.as_str()).collect();
-        assert_eq!(names, ["Alpha", "Made by API", "zeta"]);
-    });
+    assert_eq!(sidebar_names(&f, cx), ["Alpha", "Made by API", "zeta"]);
     assert!(f.gateway.paths().contains(&"/v1/bots/bot_c/runs".to_string()));
+}
 
-    // A failed read keeps the list and tries again at the next one.
-    cx.executor().advance_clock(LIST_EVERY);
+#[gpui_kit::test]
+fn a_failed_or_unanswered_read_does_not_end_the_reads(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    cx.executor().advance_clock(LIST_IDLE);
     cx.run_until_parked();
     f.gateway.answer("/v1/bots", offline());
     cx.run_until_parked();
-    cx.executor().advance_clock(LIST_EVERY);
+    assert_eq!(sidebar_names(&f, cx), ["Alpha", "zeta"], "a failed read keeps the list");
+    // The third read never answers: the fourth still comes.
+    cx.executor().advance_clock(LIST_IDLE);
     cx.run_until_parked();
-    assert_eq!(lists(&f), 4, "a failed read is tried again");
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 4);
+}
 
+#[gpui_kit::test]
+fn reads_stop_on_leaving_and_follow_the_next_organization(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
     f.bots.update(cx, |bots, cx| bots.leave(cx));
-    cx.executor().advance_clock(LIST_EVERY * 3);
+    cx.executor().advance_clock(LIST_IDLE * 3);
     cx.run_until_parked();
-    assert_eq!(lists(&f), 4, "nothing reads once the window left the organization");
+    assert_eq!(list_reads(&f), 1, "nothing reads once the window left the organization");
+    // Another organization: its own first read, then its own next one.
+    f.enter("globex", cx);
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.run_until_parked();
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    assert_eq!(list_reads(&f), 3);
+}
+
+#[gpui_kit::test]
+fn a_list_read_older_than_a_delete_is_dropped_and_read_again(cx: &mut TestAppContext) {
+    let f = listed_once(cx);
+    cx.executor().advance_clock(LIST_IDLE);
+    cx.run_until_parked();
+    // The delete lands while the list read is out.
+    f.bots.update(cx, |bots, cx| bots.delete("bot_a", cx));
+    f.gateway.answer("/v1/bots/bot_a", Ok(json!({})));
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["zeta"]);
+    // The older answer still lists the bot: it is dropped, and the list is read again.
+    f.gateway.answer("/v1/bots", Ok(listed()));
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["zeta"], "the deleted bot does not come back");
+    assert_eq!(list_reads(&f), 3, "the list is read again at once");
+    f.gateway
+        .answer("/v1/bots", Ok(json!({ "bots": [bot("bot_b", "custom", "zeta")] })));
+    cx.run_until_parked();
+    assert_eq!(sidebar_names(&f, cx), ["zeta"]);
 }

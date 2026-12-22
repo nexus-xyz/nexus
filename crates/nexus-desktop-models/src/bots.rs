@@ -33,8 +33,11 @@
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
 //!   [`WriteState::Failed`].
 //!
-//! The list is read again every [`LIST_EVERY`] while the model is in an organization (slower while no Nexus window
-//! has the focus), so a bot made elsewhere, such as through the API or by an agent, shows without a restart.
+//! The list is read again while the model is in an organization, so a bot made elsewhere, such as through the API or
+//! by an agent, shows without a restart: every [`LIST_EVERY`] while a Nexus window has the focus, every
+//! [`LIST_IDLE`] while none has, and at once when the window gets the focus (`Workspace::activated`). Each read also
+//! reads the shown bots' newest runs, for their state. A list answer older than a write that changed the list here
+//! (create, rename, pause, delete) is dropped, and the list is read again.
 //!
 //! Each read is a [`Load`]: a refresh keeps what was read, and a failure shows only when nothing was. A view
 //! subscribes to [`BotsEvent`] for what it does beyond a redraw, and observes the entity to redraw. Answers for an
@@ -54,9 +57,10 @@ use serde_json::Value;
 
 use super::bots_rows::{NewBot, NewBotError, Sidebar, Status, sidebar, status};
 
-/// How often the list is read again while a Nexus window has the focus: the app's poll for a window nobody looks at
-/// ([`wakeups::UNFOCUSED`]), so the list never polls faster than that.
-pub const LIST_EVERY: Duration = wakeups::UNFOCUSED;
+/// How often the list is read again while a Nexus window has the focus.
+pub(crate) const LIST_EVERY: Duration = Duration::from_secs(30);
+/// How often the list is read again while no Nexus window has the focus.
+pub(crate) const LIST_IDLE: Duration = Duration::from_secs(5 * 60);
 
 #[path = "bots_chat.rs"]
 pub mod chat;
@@ -219,6 +223,8 @@ pub struct Bots {
     org: Option<String>,
     gateway: Option<Rc<dyn BotsGateway>>,
     list: Load<Vec<Bot>>,
+    /// How many times a write changed the list here: a list read that started before the last one is stale.
+    list_writes: u64,
     runs: HashMap<String, Load<Vec<BotRun>>>,
     memory: HashMap<String, Load<Vec<BotMemoryItem>>>,
     creating: WriteState,
@@ -337,7 +343,13 @@ impl Bots {
             return;
         };
         self.list.start();
-        self.call(Call::List, request, cx, |this, answer, cx| {
+        let writes = self.list_writes;
+        self.call(Call::List, request, cx, move |this, answer, cx| {
+            if this.list_writes != writes {
+                // A write changed the list after this read went out: its answer is older than what shows.
+                this.read_list_again(cx);
+                return;
+            }
             this.list.finish(answer.map(|value| bots::read_list(&value)));
             // The sidebar's rows show each bot's state, which its newest run tells: read those runs.
             let shown: Vec<String> = this.sidebar().shown().0.iter().map(|bot| bot.id.clone()).collect();
@@ -345,17 +357,31 @@ impl Bots {
                 this.load_runs(&id, cx);
             }
             cx.emit(BotsEvent::Listed);
-            this.follow_list(cx);
         });
+        // The next read waits from this one's start, answered or not: a read that never answers still ends.
+        self.follow_list(cx);
         cx.notify();
     }
 
-    /// Read the list again after [`LIST_EVERY`], paced while no Nexus window has the focus. One wait at a time; leaving
-    /// the organization drops it.
+    /// Read the list again now, from outside the read that found its answer stale.
+    fn read_list_again(&mut self, cx: &mut Context<Self>) {
+        let org = self.org.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.org == org {
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Read the list again after [`LIST_EVERY`], or [`LIST_IDLE`] while no Nexus window has the focus. One wait at a
+    /// time: a new read replaces it, and leaving the organization drops it.
     fn follow_list(&mut self, cx: &mut Context<Self>) {
         let org = self.org.clone();
         let task = cx.spawn(async move |this, cx| {
-            let wait = wakeups::pace(LIST_EVERY, cx);
+            let wait = wakeups::pace_idle(LIST_EVERY, LIST_IDLE, cx);
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {
                 this.calls.remove(&Call::ListFollow);
@@ -513,6 +539,7 @@ impl Bots {
 
     /// Put `bot` in the list in place of the one with its id, or add it. No list read yet makes a list of it.
     fn put(&mut self, bot: Bot) {
+        self.list_writes += 1;
         match &mut self.list {
             Load::Ready(list) => match list.iter_mut().find(|old| old.id == bot.id) {
                 Some(old) => *old = bot,

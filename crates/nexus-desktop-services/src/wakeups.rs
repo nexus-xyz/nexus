@@ -16,6 +16,12 @@ pub fn pace(focused: Duration, cx: &AsyncApp) -> Duration {
     cx.update(|cx| paced(focused, cx))
 }
 
+/// `focused` while a Nexus window has the focus, else `idle`: for a poll the window also reads when it gets the focus,
+/// so it may wait longer than [`UNFOCUSED`] meanwhile.
+pub fn pace_idle(focused: Duration, idle: Duration, cx: &AsyncApp) -> Duration {
+    cx.update(|cx| if cx.active_window().is_some() { focused } else { idle })
+}
+
 fn paced(focused: Duration, cx: &App) -> Duration {
     if cx.active_window().is_some() {
         focused
