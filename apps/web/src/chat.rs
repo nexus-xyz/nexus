@@ -16,7 +16,7 @@ use nexus_desktop_ui::{chat_message, code_block, external_link, frost, motion};
 use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 use crate::app::{NexusWeb, narrow};
-use crate::composer::{PageDown, PageUp};
+use crate::composer::{PageDown, PageUp, Stop};
 use crate::lines::Kind;
 use crate::transcript::Move;
 use crate::{direction, fonts};
@@ -63,7 +63,8 @@ impl NexusWeb {
             .h_full()
             .on_key_down(cx.listener(Self::scroll_by_key))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll(Move::PageUp, cx)))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll(Move::PageDown, cx)));
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll(Move::PageDown, cx)))
+            .on_action(cx.listener(Self::on_stop));
         if self.open().missing {
             return chat.child(self.not_found(palette, cx)).into_any_element();
         }
@@ -76,6 +77,7 @@ impl NexusWeb {
             // The dock floats over the transcript: a press on the composer must not reach it, or it takes the focus.
             .block_mouse_except_scroll()
             .pb(px(chat_message::FOOT))
+            .child(self.render_queue(palette, cx))
             .child(self.render_composer(palette, window, cx));
         chat.child(self.render_transcript(gutter, palette, cx))
             .child(frost::top_fade(palette))
@@ -186,6 +188,9 @@ impl NexusWeb {
     /// the composer has focus, and its Page Up and Page Down come as actions.
     fn scroll_by_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if keystroke.key == "escape" && !self.shell.person_menu {
+            return self.on_stop(&Stop, window, cx);
+        }
         if keystroke.modifiers.modified() || self.composer.focus_handle(cx).is_focused(window) {
             return;
         }
@@ -288,7 +293,7 @@ impl NexusWeb {
     fn render_composer(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.composer.read(cx).value().trim().is_empty();
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let ready = !empty && self.open().streaming.is_none();
+        let ready = !empty && !self.composer_waits();
         let send = composer::send_circle("send", ready, palette)
             .aria_label("Send")
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
@@ -299,7 +304,7 @@ impl NexusWeb {
             stacked: self.composer_stacked.clone(),
             attach: None,
             chips: None,
-            tools: vec![send],
+            tools: self.composer_buttons(send, empty, palette, cx),
         };
         let shell = composer::composer_shell(false, palette).children(composer::composer_body(true, body));
         crate::composer::keys().child(composer::composer_frame(shell, focused, palette))

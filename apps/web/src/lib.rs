@@ -24,6 +24,7 @@ pub mod notice;
 pub mod outbox;
 #[cfg(target_family = "wasm")]
 mod platform;
+mod queue;
 #[cfg(test)]
 mod reading_order_tests;
 pub mod route;

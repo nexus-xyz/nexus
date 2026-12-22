@@ -83,7 +83,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 
 - Messages are Markdown, drawn with gpui-kit's `TextView`: select and copy (Ctrl or Cmd + C), links open in a new tab.
 - Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
-- Enter sends and Shift + Enter starts a line. Each chat keeps its own unsent text, also over a reload or a new
+- Enter sends and Shift + Enter starts a line. While an answer comes, Enter puts the message in line and Escape stops
+  the answer. Each chat keeps its own unsent text, also over a reload or a new
   sign-in in the same tab (`src/composer.rs`).
 - Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
   the open chat.
@@ -147,6 +148,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
+| `src/queue.rs` | Stop, Queue and the messages that wait, while an answer comes. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |

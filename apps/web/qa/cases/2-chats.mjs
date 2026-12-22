@@ -83,23 +83,27 @@ export default {
     t.note({ queued });
   },
 
-  "stop an answer": { missing: true, async run(t) {
+  async "stop an answer"(t) {
     t.gateway.stream.words = Array(400).fill("word");
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("long one"); await app.wait(800);
     await app.page.keyboard.press("Escape"); await app.wait(600);
     const before = (await app.text()).messages.length;
-    await app.wait(300); await t.shot("no-stop");
-    t.check(before === 14, "Escape stops the answer and keeps what came; the app has no Stop at all");
-  } },
+    await app.wait(300); await t.shot("stopped");
+    const text = await app.text();
+    t.check(before === 14 && text.messages[13].text.startsWith("word") && text.messages[13].text.length < 1900, "Escape stops the answer and keeps what came");
+    t.check(text.alert === "", `a stopped answer is no failure, got "${text.alert}"`);
+    t.check(t.gateway.core.calls.filter(({ call }) => call === "interruptSession").length === 1, "Gateway is told once");
+  },
 
-  "queue a message while an answer streams": { missing: true, async run(t) {
+  async "queue a message while an answer streams"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("first"); await app.wait(300);
     await app.page.keyboard.type("second"); await app.page.keyboard.press("Enter");
-    await app.until(answered(16), 6000);
-    t.check(t.gateway.sent.includes("second"), "the second message is sent when the first answer ends");
-  } },
+    await app.wait(400); await t.shot("queued");
+    const text = await app.until((x) => x.messages.length === 16 && x.messages[15].text.length > 200, 15_000);
+    t.check(text.messages[14]?.text === "second" && text.messages[15]?.text.startsWith("Here is"), "the second message goes when the first answer ends");
+  },
 
   async "an answer goes on after switching away and back"(t) {
     const app = await t.open("/acme/sessions/cs_1");

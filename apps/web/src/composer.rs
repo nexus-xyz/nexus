@@ -7,13 +7,14 @@ use gpui_kit::component::input::TextareaState;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, KeyBinding, Window, actions, div};
 
-actions!(composer, [NextControl, PreviousControl, PageUp, PageDown]);
+actions!(composer, [NextControl, PreviousControl, PageUp, PageDown, Stop]);
 
 const KEYS: &str = "Composer";
 
 /// Tab leaves the message for the next control, as in any web page. The field alone would type a tab, and a person
 /// with only a keyboard could never leave it. The field keeps Page Up and Page Down for itself too, where they do
-/// nothing in a short message; `chat.rs` scrolls the chat with them.
+/// nothing in a short message; `chat.rs` scrolls the chat with them. Escape stops the
+/// answer (`queue.rs`).
 pub fn bind_keys(cx: &mut App) {
     let field = Some("Composer > Input");
     cx.bind_keys([
@@ -21,6 +22,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", PreviousControl, field),
         KeyBinding::new("pageup", PageUp, field),
         KeyBinding::new("pagedown", PageDown, field),
+        KeyBinding::new("escape", Stop, field),
     ]);
 }
 

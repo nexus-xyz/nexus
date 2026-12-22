@@ -7,6 +7,7 @@ use std::time::Duration;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use nexus_desktop_protocol::GpuiRuntime;
+use nexus_protocol::args::QueueChange;
 use nexus_protocol::conformance::{Received, Setup, Target as _};
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, pair};
 use nexus_protocol_client::{Client, Config};
@@ -311,4 +312,72 @@ fn a_chat_that_is_not_there_has_its_page_and_one_on_its_way_shows_grey_lines(cx:
     app.update(cx, |app, cx| app.open_chat("cs_gone".into(), cx));
     server.settle(cx);
     app.read_with(cx, |app, _| assert!(app.open().missing));
+}
+
+fn waiting(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
+    app.read_with(cx, |app, _| {
+        app.open()
+            .waiting
+            .iter()
+            .map(|message| message.text.to_string())
+            .collect()
+    })
+}
+
+/// Asks "First" in `cs_1`, whose answer starts, then sends "Second" and "Third".
+fn two_wait<'a>(cx: &'a mut TestAppContext) -> (Entity<NexusWeb>, Server, &'a mut VisualTestContext) {
+    let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
+    for text in ["First", "Second", "Third"] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        server.settle(cx);
+        draw(cx);
+    }
+    (app, server, cx)
+}
+
+#[gpui_kit::test]
+fn messages_sent_while_an_answer_streams_wait_and_go_in_order(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = two_wait(cx);
+    assert_eq!(waiting(&app, cx), ["Second", "Third"]);
+    assert_eq!(shown(&app, cx)[2..], ["First", "… "]);
+    server.emit(end("tu_100", "completed", None), cx);
+    assert_eq!(waiting(&app, cx), ["Third"]);
+    assert_eq!(shown(&app, cx)[2..], ["First", "Second", "… "]);
+}
+
+#[gpui_kit::test]
+fn escape_stops_the_answer_and_what_waits_goes_on(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = two_wait(cx);
+    server.stream("As far as it got", cx);
+    cx.simulate_keystrokes("escape");
+    server.settle(cx);
+    assert_eq!(shown(&app, cx)[2..], ["First", "As far as it got", "Second", "… "]);
+    assert_eq!(error(&app, cx), None, "a stopped answer is no failure");
+    // Nothing waits after the last one: Escape ends the work.
+    for _ in 0..2 {
+        cx.simulate_keystrokes("escape");
+        server.settle(cx);
+    }
+    app.read_with(cx, |app, _| assert!(!app.open().stoppable));
+}
+
+#[gpui_kit::test]
+fn a_waiting_message_is_taken_back_or_sent_now(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = two_wait(cx);
+    let change = |at: usize, what: QueueChange, cx: &mut VisualTestContext| {
+        app.update(cx, |app, cx| {
+            let key = app.open().waiting[at].key.clone();
+            app.chat().update(cx, |chat, cx| chat.change_waiting(&key, what, cx));
+        });
+    };
+    change(1, QueueChange::SendNow, cx);
+    server.settle(cx);
+    assert_eq!(shown(&app, cx)[2..], ["First", "Third", "… "]);
+    assert_eq!(waiting(&app, cx), ["Second"]);
+    change(0, QueueChange::Cancel, cx);
+    server.settle(cx);
+    assert_eq!(waiting(&app, cx), Vec::<String>::new());
+    server.emit(end("tu_102", "completed", None), cx);
+    assert_eq!(shown(&app, cx)[2..], ["First", "Third"]);
 }

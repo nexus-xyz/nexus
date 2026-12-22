@@ -6,11 +6,13 @@
 
 use std::time::Duration;
 
+use futures::FutureExt as _;
+use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, BackgroundExecutor, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::SessionFeed;
-use nexus_protocol::args::SendSessionMessageArgs;
-use nexus_protocol::ops::SendSessionMessage;
+use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs};
+use nexus_protocol::ops::{ChangeQueuedMessage, InterruptSession, Operation, SendSessionMessage};
 use nexus_protocol_client::{CallError, Client};
 use nexus_session_store::{Phase, SessionStore};
 use nexus_session_types::reply_reveal::ReplyStreaming;
@@ -41,6 +43,16 @@ enum Source {
 pub enum Told {
     /// This text did not go out: the composer gets it back.
     Unsent(String),
+}
+
+/// A message that waits for the answer before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// Names it in [`Conversation::change_waiting`].
+    pub key: String,
+    pub text: SharedString,
+    /// Nexus has it, so it can change it.
+    pub taken: bool,
 }
 
 /// Whether the chat can be read.
@@ -245,20 +257,9 @@ impl Conversation {
             attachments: Vec::new(),
             idempotency_key: key.clone(),
         };
-        // The call takes its place in the order now, before this returns.
-        let mut answer = Box::pin(client.call::<SendSessionMessage>(&args));
-        let client = client.clone();
+        let answer = change::<SendSessionMessage>(client, args);
         cx.spawn(async move |this, cx| {
-            let mut tries = 1;
-            let answer = loop {
-                match answer.await {
-                    Err(CallError::Lost | CallError::TimedOut) if tries < TRIES => {
-                        tries += 1;
-                        answer = Box::pin(client.call::<SendSessionMessage>(&args));
-                    }
-                    answer => break answer,
-                }
-            };
+            let answer = answer.await;
             this.update(cx, |this, cx| {
                 match answer {
                     Ok(answer) => {
@@ -272,6 +273,75 @@ impl Conversation {
                         }
                     }
                 }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether there is an answer to stop: only Nexus's own can be.
+    pub fn is_stoppable(&self, cx: &App) -> bool {
+        matches!(self.source, Source::Live { .. }) && self.is_busy(cx)
+    }
+
+    /// Stops the answer. What it said stays, and the messages that wait go on.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        let Source::Live { client, feed, .. } = &self.source else {
+            return;
+        };
+        let args = SessionCommandArgs {
+            session: feed.read(cx).store().session().to_owned(),
+            idempotency_key: Client::new_key(),
+        };
+        let answer = change::<InterruptSession>(client, args);
+        self.say_refused(answer, cx);
+    }
+
+    /// The messages that wait for the answer that runs, in order. Only the ones this page sent: the protocol gives
+    /// other apps their number, not their words.
+    pub fn waiting(&self) -> Vec<Waiting> {
+        let waiting = |sent: &Sent| Waiting {
+            key: sent.key.clone(),
+            text: sent.text.clone(),
+            taken: sent.turn.is_some(),
+        };
+        self.outbox.waiting().map(waiting).collect()
+    }
+
+    /// Sends a message that waits now, or takes it back.
+    pub fn change_waiting(&mut self, key: &str, what: QueueChange, cx: &mut Context<Self>) {
+        let Source::Live { client, feed, .. } = &self.source else {
+            return;
+        };
+        let Some(message) = self.outbox.get(key).and_then(|sent| sent.turn.clone()) else {
+            return;
+        };
+        let back = what == QueueChange::Cancel;
+        let args = ChangeQueuedMessageArgs {
+            session: feed.read(cx).store().session().to_owned(),
+            message,
+            change: what,
+            idempotency_key: Client::new_key(),
+        };
+        let answer = change::<ChangeQueuedMessage>(client, args);
+        if back {
+            // Its turn may have started a moment before: then its event brings it back.
+            self.outbox.take(key);
+            cx.notify();
+        }
+        self.say_refused(answer, cx);
+    }
+
+    /// Shows why a change was refused. One that came too late is no trouble: what it was about is over.
+    fn say_refused<T: 'static>(&self, answer: LocalBoxFuture<'static, Result<T, CallError>>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Err(error) = answer.await else { return };
+            if matches!(&error, CallError::Refused(error) if error.code == "invalid_request") {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.trouble = Some(notice::refused(&error).into());
                 cx.notify();
             })
             .ok();
@@ -340,6 +410,30 @@ impl Conversation {
         }
         self.read(cx);
     }
+}
+
+/// Makes a change, again when its answer is lost: the key makes it count once. The first call takes its place in the
+/// order now, before this returns.
+fn change<O: Operation>(client: &Client, args: O::Args) -> LocalBoxFuture<'static, Result<O::Answer, CallError>>
+where
+    O::Args: 'static,
+    O::Answer: 'static,
+{
+    let client = client.clone();
+    let mut answer = Box::pin(client.call::<O>(&args));
+    async move {
+        let mut tries = 1;
+        loop {
+            match answer.await {
+                Err(CallError::Lost | CallError::TimedOut) if tries < TRIES => {
+                    tries += 1;
+                    answer = Box::pin(client.call::<O>(&args));
+                }
+                answer => return answer,
+            }
+        }
+    }
+    .boxed_local()
 }
 
 /// The codes of a chat that is not there for this person.

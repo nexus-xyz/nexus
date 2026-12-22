@@ -22,7 +22,7 @@ use crate::browser;
 use crate::chat::{ASK, hold_focus};
 use crate::cloud::{Cloud, Unsent};
 use crate::composer::Drafts;
-use crate::conversation::{Conversation, State};
+use crate::conversation::{Conversation, State, Waiting};
 use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
@@ -61,6 +61,10 @@ pub struct OpenChat {
     pub missing: bool,
     /// Its messages are on their way.
     pub loading: bool,
+    /// Nexus answers here, and can be told to stop.
+    pub stoppable: bool,
+    /// The messages that wait for this answer to end.
+    pub waiting: Vec<Waiting>,
     /// Why it did not open, its last message did not go out, or its last answer failed.
     pub trouble: Option<SharedString>,
     /// "Try again" does something: it opens the chat, or asks the last question once more.
@@ -577,6 +581,8 @@ impl NexusWeb {
             title: title.to_owned(),
             messages: chat.lines().collect(),
             streaming: chat.streaming(cx),
+            stoppable: chat.is_stoppable(cx),
+            waiting: chat.waiting(),
             missing: state == State::Missing,
             loading: state == State::Loading,
             again: matches!(state, State::Failed(_)) || chat.failed_question(cx).is_some(),
@@ -716,7 +722,7 @@ impl NexusWeb {
 
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        let blocked = self.open.missing || self.open.streaming.is_some() || self.phase != Phase::Ready;
+        let blocked = self.open.missing || self.composer_waits() || self.phase != Phase::Ready;
         if text.is_empty() || blocked || matches!(self.chat.read(cx).state(cx), State::Failed(_)) {
             return;
         }
@@ -724,6 +730,16 @@ impl NexusWeb {
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         self.send(text, cx);
         self.keep_drafts(cx);
+    }
+
+    /// Whether the composer holds its message until the answer ends. Nexus takes one at any time and puts it in line.
+    /// The sample chats have no line.
+    pub(crate) fn composer_waits(&self) -> bool {
+        self.preview && self.open.streaming.is_some()
+    }
+
+    pub(crate) fn chat(&self) -> &Entity<Conversation> {
+        &self.chat
     }
 
     fn send(&mut self, text: String, cx: &mut Context<Self>) {
