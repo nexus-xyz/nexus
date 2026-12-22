@@ -250,7 +250,8 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 - `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.
   - A name has 1 to 40 letters, digits, dots, dashes and underscores.
     It starts with a letter or a digit, and not with `t_`.
-  - No other session of the organization on this server has it, in any case: `Lead` and `lead` are one name. An archived session keeps its name.
+  - No other session of the organization on this server has it, in any case: `Lead` and `lead` are one name.
+    An archived session keeps its name.
   - A server that keeps names sends it on every row, empty when there is none. Without `name`, do not offer it.
   - `updateSession` changes it, and an empty `name` takes it away. Nothing makes one up.
   - Text that is no name gets `invalid_request`, and a name in use gets `name_taken`.
