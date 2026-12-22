@@ -294,14 +294,10 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
         Some(vec!["gemini-9-pro".to_string()])
     );
     assert_eq!(models_of(&all, SessionAgent::Codex), Some(vec!["gpt-9".to_string()]));
-    for agent in [
-        #[cfg(feature = "copilot")]
-        SessionAgent::Copilot,
-        #[cfg(feature = "vibe")]
-        SessionAgent::Vibe,
-        #[cfg(feature = "muse")]
-        SessionAgent::Muse,
-    ] {
+    for agent in SessionAgent::ALL
+        .into_iter()
+        .filter(|agent| matches!(agent.as_str(), "copilot" | "vibe" | "muse"))
+    {
         let row = all
             .iter()
             .find(|info| info.agent == agent)
