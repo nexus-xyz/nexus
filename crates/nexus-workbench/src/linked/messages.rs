@@ -180,6 +180,7 @@ impl Workbench {
         let _gate = gate.lock().await;
         let caller = self.orchestrating_parent(caller_id)?;
         let target = self.other_session(&caller, target_id)?;
+        self.allow_nexus(&caller, target.summary.agent)?;
         if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
@@ -217,6 +218,7 @@ impl Workbench {
     /// A send's checks on a caller and a peer that [`Workbench::other_session`] admitted: Plan only, a halt, a
     /// permission level above the caller's, and a target the person stopped.
     fn peer_reach(&self, caller: &ThreadRecord, target: &ThreadRecord) -> Result<(), OrchError> {
+        self.allow_nexus(caller, target.summary.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(caller)?);
         if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {

@@ -16,7 +16,7 @@ use crate::process::Spawn;
 /// [`crate::process::spawn`] for an agent that ends with this process.
 pub fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
-    return linux::on_spawner(spec);
+    return linux::spawn_tied(spec);
     #[cfg(not(target_os = "linux"))]
     {
         let child = crate::process::spawn(spec)?;
@@ -48,6 +48,10 @@ pub(crate) fn spawn_protected<T>(
     Some(start(spec, command))
 }
 
+/// Bubblewrap's parent is the thread that launches it. Use the same permanent spawner for its PTY.
+#[cfg(target_os = "linux")]
+pub(crate) use linux::on_spawner as on_agent_spawner;
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::sync::mpsc::{Sender, channel};
@@ -60,7 +64,7 @@ mod linux {
     type Job = Box<dyn FnOnce() + Send>;
 
     /// Forks `spec` on the spawner thread, inside the caller's tokio runtime, which reaps the child.
-    pub(super) fn on_spawner(spec: &Spawn) -> std::io::Result<Child> {
+    pub(super) fn spawn_tied(spec: &Spawn) -> std::io::Result<Child> {
         fork_tied(spec, prepare(spec)?, start).unwrap_or_else(|| crate::process::spawn(spec))
     }
 
@@ -72,10 +76,16 @@ mod linux {
         nexus_process_tree::term_on_parent_death(&mut command);
         let runtime = tokio::runtime::Handle::try_current().ok();
         let owned = spec.clone();
+        on_spawner(move || {
+            let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
+            start(&owned, command)
+        })
+    }
+
+    pub(crate) fn on_spawner<T: Send + 'static>(start: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let (answer, answered) = channel();
         let job: Job = Box::new(move || {
-            let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
-            let _ = answer.send(start(&owned, command));
+            let _ = answer.send(start());
         });
         let sent = spawner().lock().ok().is_some_and(|jobs| jobs.send(job).is_ok());
         sent.then(|| answered.recv().ok()).flatten()
