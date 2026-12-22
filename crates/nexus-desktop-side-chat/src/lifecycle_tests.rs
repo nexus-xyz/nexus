@@ -14,6 +14,36 @@ impl gpui_kit::Render for NativeRoot {
         gpui_kit::div().size_full().child(self.0.clone())
     }
 }
+
+#[gpui_kit::test]
+fn side_chat_does_not_offer_another_opencode_providers_efforts(cx: &mut TestAppContext) {
+    use nexus_workbench::event::{SessionAgent, Via};
+
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let mut thread = summary("side", "parent");
+    thread.agent = SessionAgent::Opencode;
+    thread.via = Via::Subscription;
+    thread.model = Some("openai/gpt-5".into());
+    let (chat, cx) =
+        cx.add_window_view(|window, cx| SideChat::new(thread, "Parent".into(), rpc.runs("machine"), window, cx));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.settings(super::composer::Section::Model, window, cx)
+    });
+    rpc.take("wb_agent_models")
+        .answer
+        .send(Ok(json!([{
+            "agent": "opencode", "models": [{"id": "github-copilot/gpt-5", "name": "GPT-5", "efforts": ["high"]}]
+        }])))
+        .unwrap();
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, _| {
+        assert_eq!(chat.models[0].id, "github-copilot/gpt-5");
+        assert_eq!(chat.picker_values().model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(chat.efforts(), []);
+    });
+}
+
 #[gpui_kit::test]
 fn side_chat_pending_send_success_and_failure_survive_a_destroyed_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

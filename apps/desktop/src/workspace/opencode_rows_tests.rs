@@ -410,6 +410,46 @@ fn cloud_opencode_cycle_does_not_select_a_refused_plan_model(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn an_open_session_keeps_its_model_when_the_provider_disappears(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    use nexus_workbench::event::Effort;
+
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let thread = serde_json::from_value(serde_json::json!({
+            "id": "open", "projectId": "p", "title": "Open", "agent": "opencode",
+            "model": "openai/gpt-5", "permissionMode": "default", "via": "subscription",
+            "status": "idle", "costUsd": 0.0, "nexusSessions": [], "createdAt": 0, "updatedAt": 1, "archived": false
+        }))
+        .unwrap();
+        workspace.code_list.archived = vec![crate::code::CodeSession::of(thread)];
+        workspace.view = View::Code(crate::workspace::code_view::new_code_view("open".into(), window, cx));
+        let mut own = model("openai/gpt-5");
+        own.efforts = vec![Effort::Low];
+        let mut other = model("github-copilot/gpt-5");
+        other.efforts = vec![Effort::High];
+        let catalog = |models| {
+            CodeEvent::Agents(vec![AgentInfo {
+                models: Some(models),
+                ..agent(SessionAgent::Opencode, &[])
+            }])
+        };
+        workspace.on_code_events(vec![catalog(vec![other.clone(), own])], window, cx);
+        assert_eq!(
+            workspace.session_efforts(workspace.code_session().unwrap()),
+            [(Effort::Low, "Low")]
+        );
+
+        workspace.on_code_events(vec![catalog(vec![other])], window, cx);
+        let session = workspace.code_session().unwrap();
+        assert_eq!(session.picker_values().model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(ids(&workspace.agent_catalog(session.agent)), ["github-copilot/gpt-5"]);
+        assert_eq!(workspace.session_efforts(session), []);
+    });
+}
+
+#[gpui_kit::test]
 fn an_open_session_lists_only_the_route_it_runs(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);

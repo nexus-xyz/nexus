@@ -21,23 +21,50 @@ pub fn raw_id(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
 
+fn by_id(models: &[Model], matches: impl Fn(&str) -> bool) -> Option<&Model> {
+    models.iter().find(|model| matches(&model.id)).or_else(|| {
+        models
+            .iter()
+            .find(|model| model.resolved_id.as_deref().is_some_and(&matches))
+    })
+}
+
+/// OpenCode names a model by provider and id. Only Gateway adds `nexus/` to an already qualified id.
+fn opencode_fallback<'a>(models: &'a [Model], selected: &str) -> Option<&'a Model> {
+    if let Some((_, name)) = selected.split_once('/') {
+        if let Some(model) = by_id(models, |id| {
+            id.strip_prefix("nexus/") == Some(selected)
+                || (name.contains('/') && selected.strip_prefix("nexus/") == Some(id))
+        }) {
+            return Some(model);
+        }
+        // A short catalog id can stand for one component, not a path or another provider's alias.
+        return by_id(models, |id| id == name).filter(|model| {
+            !model.id.contains('/') && model.resolved_id.as_deref().is_none_or(|id| !id.contains('/'))
+        });
+    }
+
+    // A short selection must identify one provider. Default can name the same model as a regular row.
+    let mut ids = models
+        .iter()
+        .flat_map(|model| [Some(model.id.as_str()), model.resolved_id.as_deref()])
+        .flatten()
+        .filter(|id| id.split_once('/').is_some_and(|(_, name)| name == selected));
+    let id = ids.next()?;
+    if ids.any(|other| other != id) {
+        return None;
+    }
+    by_id(models, |candidate| candidate == id)
+}
+
 /// The catalog's entry for `selected`, by its id or the id it resolves to. For None, the Default entry, else the first:
 /// Codex has no Default entry, and the composer names its first model.
-fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
+fn entry<'a>(agent: SessionAgent, models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
     match selected {
-        Some(id) => models
-            .iter()
-            .find(|model| model.id == id)
-            .or_else(|| models.iter().find(|model| model.resolved_id.as_deref() == Some(id)))
-            .or_else(|| models.iter().find(|model| raw_id(&model.id) == raw_id(id)))
-            .or_else(|| {
-                models.iter().find(|model| {
-                    model
-                        .resolved_id
-                        .as_deref()
-                        .is_some_and(|resolved| raw_id(resolved) == raw_id(id))
-                })
-            }),
+        Some(id) => by_id(models, |candidate| candidate == id).or_else(|| match agent {
+            SessionAgent::Opencode => opencode_fallback(models, id),
+            _ => by_id(models, |candidate| raw_id(candidate) == raw_id(id)),
+        }),
         None => models
             .iter()
             .find(|model| crate::code_picker::is_default_entry(model))
@@ -52,7 +79,7 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
     if !nexus_workbench::driver::fast_allowed(agent, via) {
         return false;
     }
-    let entry = entry(models, selected);
+    let entry = entry(agent, models, selected);
     match agent {
         SessionAgent::Claude => [selected, entry.and_then(|entry| entry.resolved_id.as_deref())]
             .into_iter()
@@ -67,7 +94,7 @@ pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) ->
     if selected.is_some_and(is_auto) || !features.effort_selection {
         return Vec::new();
     }
-    let model = entry(models, selected);
+    let model = entry(agent, models, selected);
     EFFORTS
         .iter()
         .copied()
