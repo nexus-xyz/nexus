@@ -38,7 +38,7 @@ async fn change<O: Operation>(client: Client, args: O::Args) -> Done {
 
 impl Machines {
     /// The connection and Gateway's id of session `thread` on cloud machine `machine`, while its log comes from there.
-    fn over_core(&self, machine: &str, thread: &str) -> Option<(Client, String)> {
+    pub(super) fn over_core(&self, machine: &str, thread: &str) -> Option<(Client, String)> {
         let session = self.with_server(machine, |server| {
             let live = server.followed.get(thread)?.streams_over_core();
             server.setting.cloud.as_ref()?.session_id.clone().filter(|_| live)

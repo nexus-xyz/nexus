@@ -27,7 +27,6 @@ struct Offered {
 
 /// What each project's choice reads from this computer.
 struct Here<'a> {
-    installed: &'a [crate::api::AgentInfo],
     subscriptions: bool,
     native: &'a settings::NativeChoices,
     subsessions: bool,
@@ -40,17 +39,26 @@ impl Api {
         backend: &dyn Backend,
         consent: Option<&Snapshot>,
     ) -> Result<(Vec<ProjectChoice>, Vec<AgentChoices>)> {
-        let overview = self.overview().await?;
-        let native = self.execution_choices(None).await?;
+        // Not `overview`: it waits for every agent's model list, and `execution_choices` reads those again. The two in a
+        // row outlast the phone's request.
+        let (stored, native, subscriptions) = tokio::join!(
+            crate::api::blocking({
+                let wb = self.workbench().clone();
+                move || wb.projects()
+            }),
+            self.execution_choices(None),
+            self.subscriptions_in_time(),
+        );
+        let (stored, native) = (stored?, native?);
         if !self.workbench().sync_current(backend) {
             return Err("Account changed.".into());
         }
         let wb = self.workbench();
         let offered = match consent {
-            Some(consent) => desktop_offered(&overview.projects, consent),
+            Some(consent) => desktop_offered(&stored, consent),
             None => {
                 let mut offered = Vec::new();
-                for project in overview.projects.iter().filter(|p| !p.archived).take(100) {
+                for project in stored.iter().filter(|p| !p.archived).take(100) {
                     offered.push(Offered {
                         id: project.id.clone(),
                         name: project.name.clone(),
@@ -64,8 +72,7 @@ impl Api {
             }
         };
         let here = Here {
-            installed: &overview.agents,
-            subscriptions: overview.agent_subscriptions,
+            subscriptions,
             native: &native,
             subsessions: wb.config().subsessions,
         };
@@ -120,7 +127,7 @@ fn choice(here: &Here, project: Offered, prior: Option<&ThreadRecord>) -> Result
         .filter(offered)
         .or_else(|| prior.map(|p| p.summary.agent).filter(offered))
         .unwrap_or(SessionAgent::Claude);
-    if !here.installed.iter().any(|a| a.agent == agent && a.path.is_some()) {
+    if !here.native.installed.contains(&agent) {
         return Ok(None);
     }
     let previous = prior.filter(|p| p.summary.agent == agent);
