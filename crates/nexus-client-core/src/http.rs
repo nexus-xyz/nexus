@@ -66,6 +66,12 @@ pub async fn call<H: Http>(http: &H, method: Method, path: &str, body: Option<Va
     parse_answer(exchange.status, &text, &[])
 }
 
+/// A JSON answer read as `T`.
+pub(crate) fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value)
+        .map_err(|error| Transport::Other(format!("Nexus Gateway sent an unreadable answer ({error})")).into())
+}
+
 /// An answer's `Retry-After`, whatever the case of the header's name.
 pub fn retry_after(headers: &[(String, String)]) -> Option<&str> {
     headers
