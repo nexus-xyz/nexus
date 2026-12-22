@@ -342,6 +342,7 @@ impl FileView {
                         pdf.pages = Some(pages);
                         pdf.labels = opened.labels;
                         pdf.info = opened.info;
+                        pdf.contents.set_outline(opened.outline);
                         pdf.page = page;
                         pdf.canvas = Some(Canvas {
                             engine,
@@ -966,12 +967,13 @@ pub(super) fn element(
     cx: &mut Context<FileView>,
 ) -> AnyElement {
     let Some(canvas) = pdf.canvas.as_ref() else {
-        return div().flex_1().child(measure).into_any_element();
+        return div().flex_1().min_w(px(0.)).child(measure).into_any_element();
     };
     let Some(placed) = canvas.layout.as_ref() else {
         return div()
             .relative()
             .flex_1()
+            .min_w(px(0.))
             .min_h(px(0.))
             .child(measure)
             .into_any_element();
@@ -1146,6 +1148,7 @@ pub(super) fn element(
     let area = div()
         .relative()
         .flex_1()
+        .min_w(px(0.))
         .min_h(px(0.))
         .bg(palette.menu_hover)
         .child(measure)
