@@ -10,8 +10,10 @@
 //!   connects to work signed out ends the service's own sign-in. A client that says nothing of a sign-in, such as the
 //!   CLI, changes nothing.
 //! - **Offline, it tries again** until it knows the organization or an app connects. A sign-in Gateway refuses is not
-//!   tried again.
+//!   tried again. While it tries, the service does not know its schedules, so with "Keep agents running" on it stays up
+//!   ([`crate::lifetime`]).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -82,12 +84,15 @@ enum Holder {
 
 /// Decides between an app's sign-in and the service's own. Its lock is held while either one is applied.
 #[derive(Default)]
-pub struct OwnAccount(Mutex<Holder>);
+pub struct OwnAccount {
+    holder: Mutex<Holder>,
+    trying: AtomicBool,
+}
 
 impl OwnAccount {
     /// Applies an app's sign-in with `apply`.
     pub(crate) fn from_app(&self, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-        let mut holder = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
         apply()?;
         *holder = Holder::App;
         Ok(())
@@ -95,7 +100,7 @@ impl OwnAccount {
 
     /// An app connected signed out: `clear` ends the service's own sign-in, if it has one.
     pub(crate) fn app_signed_out(&self, clear: impl FnOnce()) {
-        let mut holder = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
         if *holder == Holder::Service {
             clear();
         }
@@ -104,7 +109,7 @@ impl OwnAccount {
 
     /// Applies the service's own sign-in with `apply`, unless an app came first.
     pub(crate) fn own(&self, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-        let mut holder = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holder = self.holder.lock().unwrap_or_else(PoisonError::into_inner);
         if *holder != Holder::Nobody {
             return Ok(());
         }
@@ -115,20 +120,32 @@ impl OwnAccount {
 
     /// Whether nobody signed the service in yet: its own sign-in may still be trying.
     pub(crate) fn waits(&self) -> bool {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) == Holder::Nobody
+        *self.holder.lock().unwrap_or_else(PoisonError::into_inner) == Holder::Nobody
+    }
+
+    /// Whether the service's own sign-in is under way: it may still wait for Gateway.
+    pub(crate) fn trying(&self) -> bool {
+        self.trying.load(Ordering::SeqCst)
     }
 
     /// Whether the service runs on its own sign-in.
     pub(crate) fn is_own(&self) -> bool {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) == Holder::Service
+        *self.holder.lock().unwrap_or_else(PoisonError::into_inner) == Holder::Service
     }
 }
 
 /// Signs the service in with its own sign-in, unless an app hands it one first.
 pub(crate) async fn sign_in(server: Arc<Server>, source: Arc<dyn Source>) {
+    let trying = |on| {
+        if let Some(host) = &server.local {
+            host.own_account().trying.store(on, Ordering::SeqCst);
+        }
+    };
+    trying(true);
     if let Err(error) = try_sign_in(&server, source).await {
         eprintln!("nexus-host: the service's own sign-in: {error}");
     }
+    trying(false);
 }
 
 async fn try_sign_in(server: &Server, source: Arc<dyn Source>) -> Result<(), String> {
