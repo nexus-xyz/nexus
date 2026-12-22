@@ -34,7 +34,7 @@ pub(super) enum SteerOrigin {
 
 impl Driver {
     pub(super) fn steer(&mut self, origin: SteerOrigin, text: String) -> Vec<Out> {
-        if self.closed || self.changing_mode_option() {
+        if self.closed {
             return self.steer_refused(origin, text);
         }
         let Some(session) = &self.session else {

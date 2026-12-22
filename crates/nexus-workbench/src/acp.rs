@@ -74,7 +74,9 @@ pub struct Profile {
     pub gateway_provider: Option<&'static str>,
     pub app_http: Option<&'static AppHttp>,
     pub modes: Option<ModeMapping>,
+    /// Additional configuration the agent must confirm with the mode.
     pub mode_option: Option<ModeOption>,
+    /// How to read token counts from prompt replies.
     pub usage: UsageCounts,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -730,7 +732,7 @@ impl Driver {
             .modes
             .and_then(|modes| (modes.observed)(opened_in.as_deref()));
         if let Some(modes) = self.profile.modes {
-            if modes.confirm_opening {
+            if modes.confirm_opening && self.profile.mode_option.is_none() {
                 if (modes.requested)(self.mode, self.auto_offered).is_none() {
                     return self.refuse_opening_mode("This mode is unavailable.");
                 }
@@ -944,10 +946,9 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        out.extend(self.next_mode_option());
-        if !self.closed
-            && let Some((text, images)) = self.waiting.pop_front()
-        {
+        if self.deferred.is_some() {
+            out.extend(self.send_deferred());
+        } else if let Some((text, images)) = self.waiting.pop_front() {
             out.extend(self.prompt(text, images));
         }
         #[cfg(feature = "grok")]
@@ -1085,7 +1086,6 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
-        out.extend(self.next_mode_option());
         if !self.closed
             && let Some((text, images)) = self.waiting.pop_front()
         {
@@ -2090,11 +2090,7 @@ impl Protocol for Driver {
                 person: false,
                 images,
                 ..
-            } if images.is_empty()
-                && self.steering.supports_steering()
-                && !self.changing_mode_option()
-                && (self.running || self.own_turn) =>
-            {
+            } if images.is_empty() && self.steering.supports_steering() && (self.running || self.own_turn) => {
                 self.steer(SteerOrigin::Notice, text)
             }
             Say::Steer {
@@ -2102,12 +2098,12 @@ impl Protocol for Driver {
                 images,
                 person,
                 setup_authority,
-            } if self.running || (self.own_turn && self.changing_mode_option()) => {
+            } if self.running => {
                 let queued = crate::driver::QueuedTurn::steer(person, &text, setup_authority);
                 self.waiting.push_back((text, images));
                 vec![Out::TurnQueued(queued)]
             }
-            Say::User { text, images } if self.running || (self.own_turn && self.changing_mode_option()) => {
+            Say::User { text, images } if self.running => {
                 self.waiting.push_back((text, images));
                 vec![Out::TurnQueued(crate::driver::QueuedTurn::DriverInput(None))]
             }
@@ -2115,11 +2111,10 @@ impl Protocol for Driver {
             Say::Interrupt { request } => {
                 let mut out = self.cancel();
                 // A turn the agent started itself has no answer to end it: Stop ends it here.
-                if self.own_turn && !self.running {
+                if self.own_turn && self.prompt_state == PromptState::Idle {
                     out.extend(self.end_own_turn(true));
-                }
-                // A turn that never reached the agent ends here, and the message queued behind it runs next.
-                if self.deferred.take().is_some() {
+                } else if self.deferred.take().is_some() {
+                    // The interrupted turn never reached the agent. Release the next queued message.
                     self.echo = None;
                     self.running = false;
                     self.started = None;

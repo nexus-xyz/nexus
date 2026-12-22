@@ -28,6 +28,7 @@ impl Totals {
             output_tokens: output,
             cache_read_tokens: read,
             cache_write_tokens: write,
+            // ACP reports no cache lifetime, so these sessions show no warm-cache timer.
             cache_writes: None,
         })
     }
@@ -37,16 +38,16 @@ impl Totals {
             return None;
         };
         let previous = std::mem::replace(&mut self.0, counts);
-        if counts
+        let counts = if counts
             .iter()
             .zip(previous)
             .any(|(now, before)| now.zip(before).is_some_and(|(now, before)| now < before))
         {
-            return Some(counts);
-        }
-        // A missing cache count leaves its tokens in input. Its next report establishes a new baseline.
-        Some(std::array::from_fn(|i| {
-            counts[i].zip(previous[i]).map(|(now, before)| now - before)
-        }))
+            counts
+        } else {
+            // A missing cache count leaves its tokens in input. Its next report establishes a new baseline.
+            std::array::from_fn(|i| counts[i].zip(previous[i]).map(|(now, before)| now - before))
+        };
+        counts.iter().flatten().any(|count| *count > 0).then_some(counts)
     }
 }

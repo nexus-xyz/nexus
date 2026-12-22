@@ -88,6 +88,31 @@ fn setting(out: &[Out], method: &str, key: &str, value: &str) -> Value {
     request
 }
 
+fn ready(mode: PermissionMode) -> Driver {
+    let (mut driver, open) = peer(mode);
+    let out = result(&mut driver, &open, opened(native(mode).unwrap(), Some("off")));
+    let wanted = value(mode).unwrap();
+    let option = setting(&out, "session/set_config_option", "value", wanted);
+    assert!(sent(&result(&mut driver, &option, config(wanted))).is_empty());
+    driver
+}
+
+fn mode(driver: &mut Driver, request: &str, mode: PermissionMode) -> Vec<Out> {
+    driver.say(Say::Mode {
+        request: request.into(),
+        mode,
+    })
+}
+
+fn update(driver: &mut Driver, update: Value) -> Vec<Out> {
+    driver.read(
+        &json!({
+            "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":update}
+        })
+        .to_string(),
+    )
+}
+
 #[test]
 fn the_first_prompt_waits_for_the_mode_and_option() {
     let (mut driver, open) = peer(PermissionMode::Plan);
@@ -125,15 +150,9 @@ fn a_missing_refused_or_different_option_closes_before_the_first_prompt() {
 
 #[test]
 fn a_refused_second_step_keeps_the_stricter_mode_and_releases_messages_in_order() {
-    let (mut driver, open) = peer(PermissionMode::BypassPermissions);
-    let out = result(&mut driver, &open, opened("agent", Some("off")));
-    let option = setting(&out, "session/set_config_option", "value", "on");
-    assert!(sent(&result(&mut driver, &option, config("on"))).is_empty());
+    let mut driver = ready(PermissionMode::BypassPermissions);
 
-    let out = driver.say(Say::Mode {
-        request: "change".into(),
-        mode: PermissionMode::Plan,
-    });
+    let out = mode(&mut driver, "change", PermissionMode::Plan);
     let option = setting(&out, "session/set_config_option", "value", "off");
     assert!(sent(&user(&mut driver, "first")).is_empty());
     assert!(sent(&user(&mut driver, "second")).is_empty());
@@ -150,53 +169,29 @@ fn a_refused_second_step_keeps_the_stricter_mode_and_releases_messages_in_order(
             .any(|out| matches!(out, Out::Event(WbEvent::Notice { text, .. }) if text.contains("default mode")))
     );
     let first = setting(&out, "session/prompt", "sessionId", SESSION);
-    assert_eq!(
-        first.pointer("/params/prompt/0/text").and_then(Value::as_str),
-        Some("first")
-    );
+    assert_eq!(first["params"]["prompt"][0]["text"], "first");
     let out = result(&mut driver, &first, json!({"stopReason":"end_turn"}));
     let second = setting(&out, "session/prompt", "sessionId", SESSION);
-    assert_eq!(
-        second.pointer("/params/prompt/0/text").and_then(Value::as_str),
-        Some("second")
-    );
+    assert_eq!(second["params"]["prompt"][0]["text"], "second");
 }
 
 #[test]
-fn a_live_downgrade_waits_for_the_current_turn_and_closes_if_refused() {
-    let (mut driver, open) = peer(PermissionMode::BypassPermissions);
-    let out = result(&mut driver, &open, opened("agent", Some("off")));
-    let option = setting(&out, "session/set_config_option", "value", "on");
-    result(&mut driver, &option, config("on"));
-
-    let out = user(&mut driver, "active");
-    let active = setting(&out, "session/prompt", "sessionId", SESSION);
-    assert!(
-        sent(&driver.say(Say::Mode {
-            request: "change".into(),
-            mode: PermissionMode::Default
-        }))
-        .is_empty()
-    );
-    assert!(sent(&user(&mut driver, "queued")).is_empty());
-    let out = result(&mut driver, &active, json!({"stopReason":"end_turn"}));
+fn a_live_downgrade_applies_during_a_turn_and_holds_the_next_prompt() {
+    let mut driver = ready(PermissionMode::BypassPermissions);
+    let active = setting(&user(&mut driver, "active"), "session/prompt", "sessionId", SESSION);
+    let out = mode(&mut driver, "change", PermissionMode::Default);
     let option = setting(&out, "session/set_config_option", "value", "off");
-    let out = refused(&mut driver, &option);
-    assert!(sent(&out).is_empty());
-    assert!(out.contains(&Out::Close));
+    assert!(sent(&user(&mut driver, "queued")).is_empty());
+    assert!(sent(&result(&mut driver, &active, json!({"stopReason":"end_turn"}))).is_empty());
+    let out = result(&mut driver, &option, config("off"));
+    assert_eq!(methods(&out), ["session/prompt"]);
 }
 
 #[test]
 fn a_refused_option_restores_the_native_mode_if_the_first_step_loosened_it() {
-    let (mut driver, open) = peer(PermissionMode::Plan);
-    let out = result(&mut driver, &open, opened("plan", Some("off")));
-    let option = setting(&out, "session/set_config_option", "value", "off");
-    result(&mut driver, &option, config("off"));
+    let mut driver = ready(PermissionMode::Plan);
 
-    let out = driver.say(Say::Mode {
-        request: "change".into(),
-        mode: PermissionMode::Auto,
-    });
+    let out = mode(&mut driver, "change", PermissionMode::Auto);
     let native = setting(&out, "session/set_mode", "modeId", "agent");
     let out = result(&mut driver, &native, json!({}));
     let option = setting(&out, "session/set_config_option", "value", "auto");
@@ -214,23 +209,11 @@ fn a_refused_option_restores_the_native_mode_if_the_first_step_loosened_it() {
 
 #[test]
 fn an_unconfirmed_live_change_rejects_queued_setting_requests_before_closing() {
-    let (mut driver, open) = peer(PermissionMode::Default);
-    let out = result(&mut driver, &open, opened("agent", Some("off")));
-    let option = setting(&out, "session/set_config_option", "value", "off");
-    result(&mut driver, &option, config("off"));
+    let mut driver = ready(PermissionMode::Default);
 
-    let out = driver.say(Say::Mode {
-        request: "first".into(),
-        mode: PermissionMode::Auto,
-    });
+    let out = mode(&mut driver, "first", PermissionMode::Auto);
     let option = setting(&out, "session/set_config_option", "value", "auto");
-    assert!(
-        sent(&driver.say(Say::Mode {
-            request: "second".into(),
-            mode: PermissionMode::BypassPermissions
-        }))
-        .is_empty()
-    );
+    assert!(sent(&mode(&mut driver, "second", PermissionMode::BypassPermissions)).is_empty());
     let out = result(&mut driver, &option, config("on"));
     assert!(sent(&out).is_empty());
     assert!(out.contains(&Out::Close));
@@ -240,4 +223,59 @@ fn an_unconfirmed_live_change_rejects_queued_setting_requests_before_closing() {
                 .any(|out| matches!(out, Out::Ack { request_id, error: Some(_) } if request_id == id))
         );
     }
+}
+
+#[test]
+fn stopping_an_agent_turn_preserves_the_prompt_waiting_for_a_mode_change() {
+    let mut driver = ready(PermissionMode::Default);
+    update(
+        &mut driver,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"text":"background"}}),
+    );
+    let out = mode(&mut driver, "change", PermissionMode::Auto);
+    let option = setting(&out, "session/set_config_option", "value", "auto");
+    driver.waiting.push_back(("queued".into(), vec![]));
+    let out = driver.say(Say::Interrupt { request: "stop".into() });
+    assert_eq!(methods(&out), ["session/cancel"]);
+    assert_eq!(
+        out.iter()
+            .filter(|out| matches!(out, Out::Result { interrupted: true, .. }))
+            .count(),
+        1
+    );
+    let out = result(&mut driver, &option, config("auto"));
+    let prompt = setting(&out, "session/prompt", "sessionId", SESSION);
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "queued");
+}
+
+#[test]
+fn a_stricter_update_is_kept_and_a_looser_update_cancels_before_closing() {
+    let mut driver = ready(PermissionMode::Auto);
+    let out = user(&mut driver, "active");
+    assert_eq!(methods(&out), ["session/prompt"]);
+    let update_option = |value: &str| {
+        let mut event = config(value);
+        event["sessionUpdate"] = json!("config_option_update");
+        event
+    };
+    assert_eq!(
+        update(&mut driver, update_option("off")),
+        [Out::Observe(json!({"permissions":"default"}))]
+    );
+
+    let approval = json!({
+        "jsonrpc":"2.0","id":"ask","method":"session/request_permission","params":{
+            "sessionId":SESSION,"toolCall":{"toolCallId":"tool","title":"test"},
+            "options":[{"kind":"allow_once","optionId":"allow","name":"Allow"}]
+        }
+    });
+    let out = driver.read(&approval.to_string());
+    assert!(
+        out.iter()
+            .any(|out| matches!(out, Out::Event(WbEvent::Approval { .. })))
+    );
+    let out = update(&mut driver, update_option("on"));
+    assert_eq!(methods(&out), ["session/cancel", r#"answer "ask""#]);
+    assert_eq!(sent(&out)[1]["result"]["outcome"]["outcome"], "cancelled");
+    assert!(matches!(out.last(), Some(Out::Close)));
 }

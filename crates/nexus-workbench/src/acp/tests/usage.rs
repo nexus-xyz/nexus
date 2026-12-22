@@ -73,6 +73,8 @@ fn running_totals_count_cancelled_turns_and_skip_errors_until_the_next_reply() {
         Some((38, 0, 8, 4))
     );
 
+    assert_eq!(turn(&mut driver, "cancelled", totals(200, 20, 40, 10)), None);
+
     let request = prompt(&mut driver);
     let failed = driver.read(
         &json!({

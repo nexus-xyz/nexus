@@ -93,11 +93,7 @@ impl Driver {
     }
 
     pub(super) fn next_mode_option(&mut self) -> Vec<Out> {
-        if self.mode_settings.current.is_none()
-            || self.mode_settings.expected.is_some()
-            || self.prompt_state != PromptState::Idle
-            || self.own_turn
-        {
+        if self.mode_settings.current.is_none() || self.mode_settings.expected.is_some() {
             return Vec::new();
         }
         self.mode_settings
@@ -108,7 +104,7 @@ impl Driver {
 
     pub(super) fn start_mode_option(&mut self, request: Option<String>, target: PermissionMode) -> Vec<Out> {
         let Some(to) = self.settings_for(target) else {
-            return self.refuse_opening_mode("This mode is unavailable.");
+            return self.fail_mode_option(request, "This mode is unavailable.");
         };
         let from = self.mode_settings.current.expect("opening mode settings");
         let before = self.mode_for(from);
@@ -191,20 +187,13 @@ impl Driver {
         }
         let option_id = self.profile.mode_option.as_ref().expect("mode option").option;
         let current = self.mode_settings.current.expect("opening mode settings");
-        let native = match part {
-            Part::Native(value) => value,
-            Part::Option(_) => current.native,
-        };
-        let value = match part {
-            Part::Option(value) => value,
-            Part::Native(_) => current.option,
-        };
+        let next = current.with(part);
         let native_report = reported_native(result);
         let option_report = option(result, option_id);
         let confirmed = message["jsonrpc"] == "2.0"
             && result.is_object()
-            && native_report.is_none_or(|reported| reported.as_str() == Some(native))
-            && option_report.is_none_or(|reported| field(reported, "currentValue") == Some(value))
+            && native_report.is_none_or(|reported| reported.as_str() == Some(next.native))
+            && option_report.is_none_or(|reported| field(reported, "currentValue") == Some(next.option))
             && (!matches!(part, Part::Option(_)) || option_report.is_some());
         if !confirmed {
             return self.fail_mode_option(
@@ -212,11 +201,7 @@ impl Driver {
                 &format!("The agent did not confirm the requested mode or {option_id} value."),
             );
         }
-        let current = self.mode_settings.current.as_mut().expect("opening mode settings");
-        match part {
-            Part::Native(mode) => current.native = mode,
-            Part::Option(value) => current.option = value,
-        }
+        self.mode_settings.current = Some(next);
         if change.remaining.is_empty() {
             self.finish_mode_option(change, None)
         } else {
@@ -276,7 +261,11 @@ impl Driver {
     }
 
     pub(super) fn fail_mode_option(&mut self, request: Option<String>, reason: &str) -> Vec<Out> {
-        let mut out = Vec::new();
+        let mut out = if self.prompt_state != PromptState::Idle || self.own_turn || !self.asking.is_empty() {
+            self.cancel()
+        } else {
+            Vec::new()
+        };
         let pending = self.asked.values().filter_map(|asked| match asked {
             Asked::ModePart(change, _) => change.request.clone(),
             _ => None,
@@ -304,45 +293,48 @@ impl Driver {
         let Some(current) = self.mode_settings.current else {
             return Vec::new();
         };
-        let config = self.profile.mode_option.as_ref().expect("mode option");
-        let config_change = option(update, config.option);
-        let native = reported_native(update)
-            .or_else(|| (field(update, "sessionUpdate") == Some("current_mode_update")).then_some(&Value::Null));
-        let option = config_change.map(|reported| field(reported, "currentValue"));
-        let expected = self.mode_settings.expected;
-        for (report, before, expected) in [
-            (
-                native.map(Value::as_str),
-                current.native,
-                expected.and_then(Part::native),
-            ),
-            (option, current.option, expected.and_then(Part::option)),
-        ] {
-            let Some(report) = report else { continue };
-            if report == Some(before) {
-                continue;
-            }
-            if expected.is_none() || report != expected {
-                return self.fail_mode_option(None, "The agent reported an unexpected permission setting.");
-            }
-            self.mode_settings.changed_unconfirmed = true;
+        let kind = field(update, "sessionUpdate");
+        if !matches!(kind, Some("current_mode_update" | "config_option_update")) {
+            return Vec::new();
         }
-        Vec::new()
+        let config = self.profile.mode_option.as_ref().expect("mode option");
+        let native = reported_native(update).or_else(|| (kind == Some("current_mode_update")).then_some(&Value::Null));
+        let read_native = native.map_or(Some(current.native), Value::as_str);
+        let read_option =
+            option(update, config.option).map_or(Some(current.option), |reported| field(reported, "currentValue"));
+        let matches = |settings: Settings| read_native == Some(settings.native) && read_option == Some(settings.option);
+        if matches(current) {
+            return Vec::new();
+        }
+        if self
+            .mode_settings
+            .expected
+            .is_some_and(|part| matches(current.with(part)))
+        {
+            self.mode_settings.changed_unconfirmed = true;
+            return Vec::new();
+        }
+        if let Some(previous) = self.mode_for(current)
+            && let Some((mode, settings)) = MODES.into_iter().find_map(|mode| {
+                self.settings_for(mode)
+                    .filter(|settings| mode.rank() < previous.rank() && matches(*settings))
+                    .map(|settings| (mode, settings))
+            })
+        {
+            self.mode_settings.current = Some(settings);
+            self.mode = mode;
+            self.in_force = (0, mode);
+            return vec![Out::Observe(json!({"permissions": mode.as_str()}))];
+        }
+        self.fail_mode_option(None, "The agent reported an unexpected permission setting.")
     }
 }
 
-impl Part {
-    fn native(self) -> Option<&'static str> {
-        match self {
-            Self::Native(value) => Some(value),
-            Self::Option(_) => None,
-        }
-    }
-
-    fn option(self) -> Option<&'static str> {
-        match self {
-            Self::Native(_) => None,
-            Self::Option(value) => Some(value),
+impl Settings {
+    fn with(self, part: Part) -> Self {
+        match part {
+            Part::Native(native) => Self { native, ..self },
+            Part::Option(option) => Self { option, ..self },
         }
     }
 }
