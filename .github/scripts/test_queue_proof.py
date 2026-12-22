@@ -27,12 +27,12 @@ def run(run_id: int = 7, conclusion: str = "success", sha: str = SHA, path: str 
     return {"id": run_id, "head_sha": sha, "event": "merge_group", "conclusion": conclusion, "path": path}
 
 
-def job(name: str, conclusion: str = "success", **steps: str) -> dict[str, Any]:
-    return {"name": name, "conclusion": conclusion, "steps": [{"name": n, "conclusion": c} for n, c in steps.items()]}
+def job(name: str, conclusion: str = "success", run_id: int = 7, sha: str = SHA) -> dict[str, Any]:
+    return {"name": name, "conclusion": conclusion, "run_id": run_id, "head_sha": sha, "steps": []}
 
 
-def crates_job(step: str = "success", conclusion: str = "success") -> dict[str, Any]:
-    return {"name": "crates", "conclusion": conclusion,
+def crates_job(step: str = "success", conclusion: str = "success", run_id: int = 7) -> dict[str, Any]:
+    return {"name": "crates", "conclusion": conclusion, "run_id": run_id, "head_sha": SHA,
             "steps": [{"name": "paths", "conclusion": "success"}, {"name": "cargo nextest", "conclusion": step}]}
 
 
@@ -81,7 +81,7 @@ class QueueRanTest(unittest.TestCase):
         self.assertFalse(ran(FakeApi([run()], {7: [crates_job(conclusion="failure")]}))[0])
 
     def test_a_later_run_can_prove_when_an_earlier_one_does_not(self) -> None:
-        api = FakeApi([run(1), run(2)], {1: [crates_job(step="skipped")], 2: [crates_job()]})
+        api = FakeApi([run(1), run(2)], {1: [crates_job(step="skipped", run_id=1)], 2: [crates_job(run_id=2)]})
         self.assertTrue(ran(api)[0])
 
     # As release.yml's green() reads a queue run: all three systems concluded success.
@@ -90,6 +90,13 @@ class QueueRanTest(unittest.TestCase):
         self.assertTrue(ran(FakeApi([run()], {7: systems}), DESKTOP)[0])
         skipped = [*systems[:2], job("desktop (windows-latest)", conclusion="skipped")]
         self.assertFalse(ran(FakeApi([run()], {7: skipped}), DESKTOP)[0])
+
+    # Jobs prove only the run and commit they belong to; an id that is not an integer is not trusted.
+    def test_jobs_of_another_run_or_commit_and_odd_ids_run(self) -> None:
+        systems = [job("desktop (ubuntu-latest)"), job("desktop (macos-latest)"), job("desktop (windows-latest)")]
+        self.assertFalse(ran(FakeApi([run()], {7: [{**j, "run_id": 8} for j in systems]}), DESKTOP)[0])
+        self.assertFalse(ran(FakeApi([run()], {7: [{**j, "head_sha": "b" * 40} for j in systems]}), DESKTOP)[0])
+        self.assertFalse(ran(FakeApi([{**run(), "id": 7.5}], {7: systems}), DESKTOP)[0])
 
     def test_an_api_error_or_an_odd_answer_runs(self) -> None:
         def broken(path: str) -> Any:
@@ -152,7 +159,8 @@ class ScriptTest(unittest.TestCase):
             def do_GET(self) -> None:  # noqa: N802
                 head = git(test.repo, "rev-parse", "HEAD")
                 ok = self.headers.get("Authorization") == "Bearer secret"
-                body = ({"workflow_runs": [run(sha=head)]} if "/workflows/" in self.path else {"jobs": test.jobs})
+                jobs = [{**j, "head_sha": head} for j in test.jobs]
+                body = ({"workflow_runs": [run(sha=head)]} if "/workflows/" in self.path else {"jobs": jobs})
                 self.send_response(200 if ok else 401)
                 self.end_headers()
                 self.wfile.write(json.dumps(body if ok else {"message": "Bad credentials"}).encode())
@@ -201,6 +209,10 @@ class ScriptTest(unittest.TestCase):
 
     def test_a_push_that_changes_cargo_lock_runs(self) -> None:
         self.commit("Cargo.lock")
+        self.assertEqual(self.decide(), "run=true\n")
+
+    def test_a_push_that_adds_a_toolchain_file_under_a_non_ascii_path_runs(self) -> None:
+        self.commit("crates/caf\u00e9/rust-toolchain.toml")
         self.assertEqual(self.decide(), "run=true\n")
 
     def test_a_push_without_a_token_or_with_a_bad_one_runs(self) -> None:

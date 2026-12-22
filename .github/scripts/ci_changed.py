@@ -37,11 +37,12 @@ def git(*args: str) -> subprocess.CompletedProcess[str]:
 def changed_files(base: str) -> list[str] | None:
     if git("cat-file", "-e", f"{base}^{{commit}}").returncode != 0:
         git("fetch", "--no-tags", "--depth=1", "origin", base)
-    diff = git("diff", "--name-only", "--no-renames", base, "HEAD")
+    # -z: git quotes a path with a non-ASCII byte otherwise, and a quoted path matches no pattern.
+    diff = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD")
     if diff.returncode != 0:
         print(diff.stderr, file=sys.stderr)
         return None
-    return [line for line in diff.stdout.splitlines() if line]
+    return [name for name in diff.stdout.split("\0") if name]
 
 
 def closure_patterns(package_dir: str) -> list[str] | None:

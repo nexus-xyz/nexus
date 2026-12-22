@@ -81,10 +81,15 @@ def queue_ran(api: Api, repo: str, workflow_path: str, sha: str, entries: list[t
             if (run.get("head_sha"), run.get("event"), run.get("conclusion"), run.get("path")) != (
                     sha, "merge_group", "success", workflow_path):
                 continue
-            missing = unmet(entries, api(f"repos/{repo}/actions/runs/{int(run['id'])}/jobs?per_page=100")["jobs"])
+            run_id = run.get("id")
+            if type(run_id) is not int:
+                continue
+            jobs = [j for j in api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
+                    if j.get("run_id") == run_id and j.get("head_sha") == sha]
+            missing = unmet(entries, jobs)
             if not missing:
-                return True, f"merge queue run {run['id']} ran and passed {len(entries)} checks on this commit"
-            seen.append(f"run {run['id']} lacks {', '.join(missing)}")
+                return True, f"merge queue run {run_id} ran and passed {len(entries)} checks on this commit"
+            seen.append(f"run {run_id} lacks {', '.join(missing)}")
     except Exception as error:  # noqa: BLE001 - any failure runs the checks
         return False, f"the merge queue's runs cannot be read ({error!r}), so the checks run"
     if not seen:
