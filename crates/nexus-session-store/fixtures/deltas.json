@@ -27,6 +27,27 @@
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Done 😀 next 👍"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next 👍"]]}},
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "!", "offset": 15}}}, "applied": "changed", "expect": {"partials": [["m_1", "Done 😀 next 👍!"]]}}
   ]},
+  {"name": "a joined emoji streams across a delta that ends after the joiner", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Dev 👩‍"}}}, "applied": "changed", "expect": {"partials": [["m_1", "Dev 👩‍"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "💻", "offset": 7}}}, "applied": "changed", "expect": {"partials": [["m_1", "Dev 👩‍💻"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " 👨‍👩‍👧", "offset": 9}}}, "applied": "changed", "expect": {"partials": [["m_1", "Dev 👩‍💻 👨‍👩‍👧"]]}}
+  ]},
+  {"name": "an offset inside a surrogate pair drops the text until a whole delta", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "a😀"}}}, "applied": "changed", "expect": {"partials": [["m_1", "a😀"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "!", "offset": 2}}}, "applied": "changed", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "b", "offset": 3}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "a😀!"}}}, "applied": "changed", "expect": {"partials": [["m_1", "a😀!"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "?", "offset": 4}}}, "applied": "changed", "expect": {"partials": [["m_1", "a😀!?"]]}}
+  ]},
+  {"name": "an offset past the text drops it until its final event", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}, "applied": "changed", "expect": {"partials": [["m_1", "One"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " two", "offset": 4}}}, "applied": "changed", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": " more", "offset": 3}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "text", "id": "m_1", "text": "One more.", "parent": null}}]}}, "applied": "changed", "expect": {"seqs": [1], "partials": []}}
+  ]},
   {"name": "a whole delta replaces the text, and an empty one removes it", "steps": [
     {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
     {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}},
