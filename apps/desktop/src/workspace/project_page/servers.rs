@@ -34,6 +34,25 @@ impl ProjectPage {
         cx.notify();
     }
 
+    /// Server `server` (named `name`) picked, with a folder to pick there: New session's "Use a folder already on
+    /// {server}" (board N2). The window calls this while it updates, so the read waits.
+    pub(in crate::workspace) fn choose_folder_on(
+        &mut self,
+        server: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.server_arrival.forget();
+        self.server = Some(server.clone());
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |this, cx| this.read_server(cx));
+        })
+        .detach();
+        self.open_browse(server, name, window, cx);
+        cx.notify();
+    }
+
     /// Read whether agents trust the picked server's folder.
     pub(super) fn read_server(&mut self, cx: &mut Context<Self>) {
         let (Some(servers), Some(id)) = (self.servers(cx), self.gateway_id().map(str::to_string)) else {
@@ -285,6 +304,10 @@ impl ProjectPage {
         );
         v_flex()
             .child(arrive(folder, "server-arrive-folder"))
+            .child(arrive(
+                self.render_runs(linked.runs.clone(), "project-server-runs", palette, cx),
+                "server-arrive-runs",
+            ))
             .child(arrive(
                 self.render_server_agents(server, linked, palette, cx),
                 "server-arrive-agents",

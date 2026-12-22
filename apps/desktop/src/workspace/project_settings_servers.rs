@@ -9,7 +9,7 @@ use nexus_remote::machine::Status;
 use super::Workspace;
 use super::project_clone_here::CloneHere;
 use super::project_clone_server::first_folder_on;
-use super::project_settings_here::{HereRepo, SettingUp, repos_in, setting_up};
+use super::project_settings_here::{HereRepo, RunsHere, SettingUp, repos_in, setting_up};
 
 /// Whether a server can take a set-up now (board S6).
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +96,8 @@ pub(super) struct Linked {
     pub trusted: Option<bool>,
     pub trust_saving: bool,
     pub trust_reading: bool,
+    /// Where new sessions run, with this server offered.
+    pub runs: RunsHere,
 }
 
 /// The tab, as the page draws it.
@@ -174,7 +176,9 @@ impl Servers {
             .find(|listed| listed.id == project)
             .map(|listed| format!("{}:{}", server.name, tilde(&listed.path)));
         let trust = &workspace.claude_trust;
+        let offline = workspace.org_scope.projects_mode.read(cx).offline();
         Copy::Linked(Linked {
+            runs: RunsHere::of(workspace, id, offline, Some(&server.id)),
             folder,
             repos: repos_in(None, None, repos),
             trusted: trust.read.get(&project).map(|answer| answer.trusted == Some(true)),

@@ -33,6 +33,20 @@ pub const PROJECT_PAUSED_ENV: &str = "NEXUS_MEMORY_PROJECT_PAUSED";
 /// What each answer says while a sign-out's cleanup is unfinished ([`ProjectCache::sign_out_pending`]).
 pub const PAUSED: &str = "Project memory is paused: data from a signed-out account is still being removed from this computer. This session reads and saves local notes only until it is.";
 
+/// What a project notice says the session still does: local notes, or (`local` false: local memory is off too) none.
+fn still_does(local: bool) -> &'static str {
+    match local {
+        true => "this session reads and saves local notes only",
+        false => "this session reads and saves no notes",
+    }
+}
+
+/// The answer when local memory refused the call (`refusal`) and the project's notes are out of reach too (`notice`,
+/// made with `local` false): one paragraph each, so the two switches read apart.
+pub(crate) fn with_local_off(refusal: &str, notice: &str) -> String {
+    format!("{refusal}\n\n{notice}")
+}
+
 const NO_PROJECT: &str = "This session has no project memory. Save the note without a scope.";
 const UNAVAILABLE: &str = "Project memory isn't available in this session now. The person may have signed out, or lost access to the project.";
 const BAD_VERSION: &str = "That version is not one recall gave. Recall the note again.";
@@ -95,14 +109,21 @@ impl ProjectMemory {
 
     /// What a session started before the project's memory first synced says in each answer; and what any session
     /// says while a sign-out's cleanup is unfinished.
-    pub(crate) fn not_ready(&self) -> Option<String> {
+    pub(crate) fn not_ready(&self, local: bool) -> Option<String> {
         if self.paused || (!self.pending && ProjectCache::sign_out_pending(&self.cache)) {
-            return Some(PAUSED.to_owned());
+            return Some(match local {
+                true => PAUSED.to_owned(),
+                false => format!(
+                    "Project memory is paused: data from a signed-out account is still being removed from this computer. Until it is, {}.",
+                    still_does(false)
+                ),
+            });
         }
         self.pending.then(|| {
             format!(
-                "The project memory of {} wasn't ready when this session started, so this session reads and saves local notes only. A new session will have it.",
-                self.name
+                "The project memory of {} wasn't ready when this session started, so {}. A new session will have it.",
+                self.name,
+                still_does(local)
             )
         })
     }
@@ -111,15 +132,17 @@ impl ProjectMemory {
     /// when it started, a sign-out's cleanup is unfinished ([`Self::not_ready`]), or the project turned its memory
     /// off. `cache` is the call's own ([`Self::open`]), so the answer reads the state the call acts on. Calls work
     /// again once it is on.
-    pub(crate) fn notice(&self, cache: Option<&ProjectCache>) -> Option<String> {
-        self.not_ready().or_else(|| self.off(cache?))
+    /// `local`: whether the session's local notes are on, as the call found them.
+    pub(crate) fn notice(&self, cache: Option<&ProjectCache>, local: bool) -> Option<String> {
+        self.not_ready(local).or_else(|| self.off(cache?, local))
     }
 
-    fn off(&self, cache: &ProjectCache) -> Option<String> {
+    fn off(&self, cache: &ProjectCache, local: bool) -> Option<String> {
         cache.memory_off().ok()?.then(|| {
             format!(
-                "Project memory is off for this project ({}), so this session reads and saves local notes only. Its notes come back when the project turns memory on again.",
-                self.name
+                "Project memory is off for this project ({}), so {}. Its notes come back when the project turns memory on again.",
+                self.name,
+                still_does(local)
             )
         })
     }
