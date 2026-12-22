@@ -23,6 +23,7 @@ use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{SessionAgent, Usage, Via};
 use nexus_workbench::nexus_runtime;
+use nexus_workbench::org_limits::OrgLimits;
 use nexus_workbench::process::{self, Shell};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
@@ -650,7 +651,23 @@ impl HeadlessHost {
     }
 }
 
+/// The managed policy's limits, read once, as the app reads its policy.
+fn org_limits() -> OrgLimits {
+    static LIMITS: std::sync::OnceLock<OrgLimits> = std::sync::OnceLock::new();
+    *LIMITS.get_or_init(|| {
+        let policy = nexus_desktop_core::settings::managed().0;
+        for error in &policy.errors {
+            eprintln!("nexus-host: managed policy: {error}");
+        }
+        policy.org_limits()
+    })
+}
+
 impl Host for HeadlessHost {
+    fn org_limits(&self) -> OrgLimits {
+        org_limits()
+    }
+
     fn skill_environment(&self) -> HashMap<String, String> {
         agent_env(&self.shell)
     }

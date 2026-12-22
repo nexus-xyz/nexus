@@ -133,7 +133,7 @@ pub(super) fn validate_send(
                     .iter()
                     .find(|entry| entry.id == profile)
                     .map_or(Some(nexus_workbench::local_acp::PROFILE_APPROVAL_REQUIRED), |entry| {
-                        entry.reason
+                        entry.reason.as_deref()
                     }),
                 Err(error) => Some(error.as_str()),
             };

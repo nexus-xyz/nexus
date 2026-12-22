@@ -117,6 +117,7 @@ pub mod nexus_runtime;
 pub mod open;
 pub mod opencode_catalog;
 pub mod orchestra;
+pub mod org_limits;
 pub mod output_files;
 pub mod output_media;
 pub mod owner;
@@ -397,6 +398,11 @@ pub trait Host: Send + Sync + 'static {
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {
         None
+    }
+    /// What the organization's managed policy lets agents do here. A host that starts agents answers it: the default has
+    /// no limits.
+    fn org_limits(&self) -> org_limits::OrgLimits {
+        org_limits::OrgLimits::default()
     }
     /// Before an agent process starts: choose the model, open the Nexus agent session, and say what to run (the
     /// agent's binary with `request.args` and the environment that routes it through Nexus).
@@ -4014,6 +4020,13 @@ impl Workbench {
         }
         check_images(&new.images)?;
         driver::check_mode(new.agent, new.permission_mode, None)?;
+        let limits = self.org_limits();
+        if let Some(refusal) = limits
+            .mode_refusal(new.permission_mode)
+            .or_else(|| limits.agent_refusal(new.agent))
+        {
+            return Err(refusal);
+        }
         if let Some(name) = &new.name {
             self.check_name(name, None)?;
         }
@@ -6490,8 +6503,8 @@ impl Workbench {
         if record.summary.parent_thread_id.is_some() && record.summary.worktree.is_none() {
             return Err(linked::NO_WORKTREE.into());
         }
-        // Never above an ancestor's permission mode, whatever was stored when it last ran.
-        let record = self.clamp_to_ancestors(record)?;
+        // Never above an ancestor's permission mode or the organization's limit, whatever was stored when it last ran.
+        let record = self.clamp_to_ceiling(record)?;
         let mut record = self.side_chat_read_only(record)?;
         if record.summary.agent.permission_settings().is_some()
             && (record.summary.permission_mode != PermissionMode::Default || record.summary.parent_thread_id.is_some())
@@ -8859,9 +8872,9 @@ impl Workbench {
         // an approval, so an agent never lifts itself this way. Ancestors that can't be read: allowed once.
         if let Some(rule) = remember.take() {
             remember = self
-                .mode_ceiling_of(thread_id)
+                .has_ancestors(thread_id)
                 .ok()
-                .map(|ceiling| rule_for_session(rule, ceiling.is_some()));
+                .map(|linked| rule_for_session(rule, linked));
         }
         let say = match decision {
             // An agent whose answer carries no text got the reason as the person's message (`queue_denial_reason`).

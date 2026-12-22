@@ -1472,13 +1472,19 @@ impl Workbench {
         }
     }
 
-    /// The highest mode a session under all of `ancestors` may run in: the lowest in force among them. None without
-    /// ancestors.
+    /// The highest mode a session under all of `ancestors` may run in: the lowest in force among them and the
+    /// organization's limit ([`crate::org_limits`]), which stands above every session. None without either.
     fn mode_ceiling(&self, ancestors: &[ThreadRecord]) -> Option<PermissionMode> {
         ancestors
             .iter()
             .map(|ancestor| self.mode_in_force(ancestor))
+            .chain(self.org_limits().max_mode)
             .reduce(PermissionMode::lower)
+    }
+
+    /// The organization's limits on this computer.
+    pub fn org_limits(&self) -> crate::org_limits::OrgLimits {
+        self.inner.host.org_limits()
     }
 
     /// The session's parent, its parent's parent, and so on, nearest first, as far as their rows still exist. A row
@@ -1548,9 +1554,14 @@ impl Workbench {
         }
     }
 
-    /// Recheck permissions on resume. The session keeps its own reasoning effort.
-    pub(crate) fn clamp_to_ancestors(&self, record: ThreadRecord) -> crate::Result<ThreadRecord> {
-        if record.summary.parent_thread_id.is_none() {
+    /// Recheck permissions on resume, under the session's ancestors and the organization's limit. The session keeps its
+    /// own reasoning effort. Every agent process starts after this check.
+    pub(crate) fn clamp_to_ceiling(&self, record: ThreadRecord) -> crate::Result<ThreadRecord> {
+        let limits = self.org_limits();
+        if let Some(refusal) = limits.agent_refusal(record.summary.agent) {
+            return Err(refusal);
+        }
+        if record.summary.parent_thread_id.is_none() && limits.max_mode.is_none() {
             return Ok(record);
         }
         let ancestors = self.ancestors(&record)?;
@@ -1571,6 +1582,20 @@ impl Workbench {
         let summary = self.change(&record.summary.id, |saved| {
             saved.summary.permission_mode = mode;
         })?;
+        // The person picked the mode, or left it, and is not here to be refused: the session says what changed it.
+        if limits.mode_refusal(record.summary.permission_mode).is_some() {
+            self.append(
+                &record.summary.id,
+                WbEvent::Notice {
+                    kind: None,
+                    text: format!(
+                        "Your organization limits permission modes on this computer, so this session runs in {}, not {}.",
+                        mode_label(mode),
+                        mode_label(record.summary.permission_mode),
+                    ),
+                },
+            )?;
+        }
         Ok(ThreadRecord {
             summary: ThreadSummary {
                 pending: None,
@@ -1581,11 +1606,17 @@ impl Workbench {
         })
     }
 
-    /// The highest mode `thread_id` may run in under its ancestors ([`Self::mode_ceiling`]); None for a session with no
-    /// ancestors.
+    /// The highest mode `thread_id` may run in ([`Self::mode_ceiling`]); None for a session with no ancestors on a
+    /// computer with no limit.
     pub(crate) fn mode_ceiling_of(&self, thread_id: &str) -> crate::Result<Option<PermissionMode>> {
         let record = self.record(thread_id)?;
         Ok(self.mode_ceiling(&self.ancestors(&record)?))
+    }
+
+    /// Whether `thread_id` runs under another session.
+    pub(crate) fn has_ancestors(&self, thread_id: &str) -> crate::Result<bool> {
+        let record = self.record(thread_id)?;
+        Ok(!self.ancestors(&record)?.is_empty())
     }
 
     /// Checks the effective mode before an agent changes a session or a schedule.
@@ -1600,11 +1631,15 @@ impl Workbench {
         Ok(mode)
     }
 
-    /// Refuses `mode` for a linked session above any of its ancestors', and any mode but Plan only for a side chat.
+    /// Refuses `mode` above the organization's limit, above any of a linked session's ancestors', and any mode but Plan
+    /// only for a side chat.
     pub(crate) fn check_mode(&self, thread_id: &str, mode: PermissionMode) -> crate::Result<()> {
         let record = self.record(thread_id)?;
         if record.summary.side_chat && mode != crate::side_chat::MODE {
             return Err(crate::side_chat::MODE_REFUSED.into());
+        }
+        if let Some(refusal) = self.org_limits().mode_refusal(mode) {
+            return Err(refusal);
         }
         let ceiling = self.mode_ceiling(&self.ancestors(&record)?);
         driver::check_mode(record.summary.agent, mode, ceiling)?;
@@ -1649,7 +1684,7 @@ impl Workbench {
             let mut patch = ThreadPatch::default();
             if self.mode_in_force(&child).rank() > mode.rank() {
                 // The highest mode its agent offers at or below. An agent with none (OpenCode, which offers only Ask
-                // first, under Plan only) stops, halted, and its next launch refuses to run (`clamp_to_ancestors`).
+                // first, under Plan only) stops, halted, and its next launch refuses to run (`clamp_to_ceiling`).
                 match modes_within(child.summary.agent, mode).last() {
                     Some(&within) => {
                         let agent = harness(child.summary.agent);
