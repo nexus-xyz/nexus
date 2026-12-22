@@ -121,23 +121,36 @@ fn a_failed_step_with_gateways_code_ends_the_step() {
     assert!(clock.line().starts_with("cloud start: create "), "{}", clock.line());
 }
 
-/// A refused create logs as a refusal with Gateway's code, and a later step that failed logs as failed: neither reads
-/// as a start that worked (#2260).
+/// A refused create logs as a refusal with Gateway's code; a create Gateway may still make logs as unconfirmed; a later
+/// step that failed logs as failed. None reads as a start that worked (#2260).
 #[test]
 fn a_refusal_and_a_failed_step_log_as_what_they_are() {
+    let logged = |clock: &StartClock| clock.written().last().cloned().unwrap_or_default();
+
     let mut clock = StartClock::new();
-    clock.lap("create");
-    let refused = clock.line_for(Some(("create", Some("repo_setup_unavailable"))));
+    let _ = clock.step_gateway("create", Err::<(), _>("repo_setup_unavailable"), |code| Some(*code));
+    let refused = logged(&clock);
     assert!(
         refused.starts_with("cloud start refused at create (repo_setup_unavailable): create "),
         "{refused}"
     );
     assert!(!refused.contains("first message"), "{refused}");
 
-    clock.lap("running");
-    let failed = clock.line_for(Some(("running", None)));
+    let mut clock = StartClock::new();
+    let _ = clock.step_gateway("create", Err::<(), _>("idempotency_in_progress"), |code| Some(*code));
+    let pending = logged(&clock);
+    assert!(
+        pending.starts_with("cloud start unconfirmed at create (idempotency_in_progress): "),
+        "{pending}"
+    );
+
+    let mut clock = StartClock::new();
+    clock.lap("create");
+    let _ = clock.step::<()>("running", Err("The machine did not answer.".into()));
+    let failed = logged(&clock);
     assert!(failed.starts_with("cloud start failed at running: create "), "{failed}");
     assert!(!failed.contains("first message"), "{failed}");
+    assert_eq!(clock.written().len(), 1, "one line per start");
 }
 
 #[test]

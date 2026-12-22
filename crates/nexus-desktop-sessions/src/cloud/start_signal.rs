@@ -15,6 +15,14 @@ pub const FAILED: &str = "cloud_start";
 /// The component of a slow start.
 pub const SLOW_START: &str = "cloud_start_slow";
 
+/// Gateway's codes for a create it may still be making, or may have made: no answer says it refused.
+const UNCONFIRMED: [&str; 4] = [
+    "idempotency_in_progress",
+    "idempotency_interrupted",
+    "idempotency_response_not_stored",
+    "timeout",
+];
+
 /// The signal a start reports, as `signals::record` takes it, or none when it worked and was fast. `laps` are the steps
 /// that ended and how long each took; `failed` is the step that stopped the start, with Gateway's own code when it gave
 /// one.
@@ -57,6 +65,9 @@ pub struct StartClock {
     laps: Vec<(&'static str, Duration)>,
     /// How many signals this start recorded: at most one.
     recorded: std::cell::Cell<u8>,
+    /// The lines this start wrote to the log.
+    #[cfg(test)]
+    written: std::cell::RefCell<Vec<String>>,
 }
 
 impl Default for StartClock {
@@ -73,6 +84,8 @@ impl StartClock {
             last: now,
             laps: Vec::new(),
             recorded: std::cell::Cell::new(0),
+            #[cfg(test)]
+            written: Default::default(),
         }
     }
 
@@ -126,7 +139,10 @@ impl StartClock {
     }
 
     fn write(&self, failed: Option<(&str, Option<&str>)>) {
-        eprintln!("nexus-desktop-gpui: {}", self.line_for(failed));
+        let line = self.line_for(failed);
+        eprintln!("nexus-desktop-gpui: {line}");
+        #[cfg(test)]
+        self.written.borrow_mut().push(line);
         if let Some((component, code)) = signal(&self.laps, failed) {
             signals::record(Kind::Other, component, &code, false);
             self.recorded.set(self.recorded.get() + 1);
@@ -139,8 +155,15 @@ impl StartClock {
         self.line_for(None)
     }
 
+    /// The lines this start wrote to the log.
+    #[cfg(test)]
+    fn written(&self) -> Vec<String> {
+        self.written.borrow().clone()
+    }
+
     /// The step line: each step and its time, then the total. A start that `failed` says so first, with the step and
-    /// Gateway's code: a refusal of the create is a refusal, never a create that took its time.
+    /// Gateway's code: a refusal of the create is a refusal, never a create that took its time. A create Gateway may
+    /// still be making ([`UNCONFIRMED`]) is unconfirmed, not refused.
     fn line_for(&self, failed: Option<(&str, Option<&str>)>) -> String {
         let laps = self
             .laps
@@ -153,6 +176,7 @@ impl StartClock {
             return format!("cloud start: {laps}; first message in {total:.1}s");
         };
         let how = match gateway {
+            Some(code) if step == "create" && UNCONFIRMED.contains(&code) => "unconfirmed",
             Some(_) if step == "create" => "refused",
             _ => "failed",
         };

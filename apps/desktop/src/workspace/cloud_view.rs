@@ -1249,7 +1249,10 @@ impl Workspace {
         self.show_start_refusal(line, window, cx);
     }
 
+    /// The note says the message runs here only when a folder here took it. With no copy here, the missing-folder
+    /// dialog asks where it goes, and nothing runs yet: the note gives the reason alone.
     fn show_start_refusal(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut here = false;
         // The message follows the session here: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
@@ -1260,6 +1263,7 @@ impl Workspace {
                 let missing = this
                     .cloud_ui
                     .run_here_after_refusal(&mut this.code_form, &this.projects, own);
+                here = missing.is_none();
                 if missing.is_some() {
                     this.set_missing(missing, None, window, cx);
                 }
@@ -1267,7 +1271,11 @@ impl Workspace {
             window,
             cx,
         );
-        let note: SharedString = format!("{line} It runs here now.").into();
+        let note: SharedString = if here {
+            format!("{line} It runs here now.").into()
+        } else {
+            line.clone().into()
+        };
         self.cloud_ui.refusal_note = Some(RefusalNote {
             text: note.clone(),
             github: github_setup_refusal(&line),
