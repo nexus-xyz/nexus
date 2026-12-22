@@ -40,10 +40,12 @@ impl Changes for Flaky {
 pub(crate) struct StopAfterMark(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 /// The machine's own files, but once `armed`, the host stops (a panic, as a crash) right before it writes its stale
-/// mark, or with `clear`, right before it clears it: after whatever it did just before.
+/// mark, or with `clear`, right before it clears it: after whatever it did just before. While `read_fails`, the next
+/// read of the mark fails, once.
 pub(crate) struct StopBeforeMark {
     pub(crate) armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) clear: bool,
+    pub(crate) read_fails: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl StopBeforeMark {
@@ -58,6 +60,10 @@ impl StopBeforeMark {
 
 impl Disk for StopBeforeMark {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let mark = path.file_name().is_some_and(|name| name == "memory-queue.stale");
+        if mark && self.read_fails.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(io::Error::other("the disk failed"));
+        }
         super::ports::Files.read(path)
     }
 

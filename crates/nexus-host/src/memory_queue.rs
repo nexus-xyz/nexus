@@ -365,15 +365,17 @@ impl MemoryQueue {
     /// waiting changes show again at the next `recall` ([`Self::repair`]).
     pub(crate) fn install(&self, notes: CloudNotes) -> std::io::Result<()> {
         let _held = self.hold();
+        // Read once: the generation and the rebinding below must agree about the mark.
+        let stale = self.stale();
         // Each copy from the app gets a newer generation than any copy or withdrawal before it.
-        let newest = self.newest_generation();
+        let newest = self.newest_generation(stale.as_ref());
         // A withdrawal is marked before the copy changes: it is repaired from no notes at all, never from what the
         // machine showed before. It covers the copies up to `newest` only.
         let withdrawal = notes.notes.is_empty();
         // A withdrawal of every copy (an older host's mark, or one that does not read) is first bound to the copies so
         // far, so it never covers this one. A copy that cannot be published so is not published: the mark would
         // withdraw it at the next repair.
-        let unbound = matches!(self.stale(), Some(Stale::Withdrawn { upto: None }));
+        let unbound = matches!(stale, Some(Stale::Withdrawn { upto: None }));
         if withdrawal || unbound {
             match self.mark(&Stale::Withdrawn { upto: Some(newest) }) {
                 Err(error) if !withdrawal => return Err(error),
@@ -455,11 +457,11 @@ impl MemoryQueue {
         }
     }
 
-    /// The newest generation a copy or a withdrawal has had on this machine.
-    fn newest_generation(&self) -> u64 {
+    /// The newest generation a copy or a withdrawal has had on this machine, with the copy's mark `stale`.
+    fn newest_generation(&self, stale: Option<&Stale>) -> u64 {
         let copy = self.copy.copy_mark().map_or(0, |mark| mark.generation);
-        match self.stale() {
-            Some(Stale::Withdrawn { upto: Some(upto) }) => copy.max(upto),
+        match stale {
+            Some(Stale::Withdrawn { upto: Some(upto) }) => copy.max(*upto),
             _ => copy,
         }
     }
