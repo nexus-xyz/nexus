@@ -43,7 +43,9 @@ impl NexusWeb {
 
     /// Escape stops the answer, where nothing else takes the key.
     pub(crate) fn on_stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open().stoppable {
+        // While the agent asks for a permission, Escape is its card's.
+        let free = self.code.as_ref().is_none_or(|code| code.read(cx).escape_stops());
+        if self.open().stoppable && free {
             self.stop(cx);
         } else {
             cx.propagate();

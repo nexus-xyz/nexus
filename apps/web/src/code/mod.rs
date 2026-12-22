@@ -1,9 +1,10 @@
 //! An open Code session, as Desktop's session page: its transcript with the same rows (`rows.rs`,
-//! `nexus_desktop_transcript::transcript`), and under it the composer (`cards.rs`).
+//! `nexus_desktop_transcript::transcript`), and under it what the agent asks, or the composer (`cards.rs`, `asks.rs`).
 //!
 //! It follows the session's [`Conversation`], which owns the connection, the messages on their way and the text that
 //! streams. What needs the machine's files, such as Changes and Terminal, is not here: README.md lists it.
 
+mod asks;
 mod cards;
 mod log;
 mod rows;
@@ -26,10 +27,10 @@ use nexus_view_models::millis;
 use web_time::Instant;
 
 use crate::conversation::{Conversation, State, Waiting};
-use crate::lines::Line;
+use crate::lines::{Kind, Line};
 use crate::transcript::Move;
-use cards::Dock;
-use log::Log;
+use asks::Dock;
+use log::{Asks, Log};
 
 /// What the session asks of the app around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,10 +69,13 @@ pub struct CodeSession {
     again: bool,
     /// How many fallback fonts the answers were shaped with (`fonts::loaded`).
     fonts: usize,
+    asks: Asks,
     dock: Dock,
     /// The transcript's focus: a press between its rows takes the keys off the composer.
     pub focus: FocusHandle,
     lines: Vec<Line>,
+    /// The last thing to answer is gone: the composer takes the keys again.
+    wants_caret: bool,
     _changes: Subscription,
 }
 
@@ -96,9 +100,11 @@ impl CodeSession {
             trouble: None,
             again: false,
             fonts: 0,
-            dock: Dock::default(),
+            asks: Asks::default(),
+            dock: Dock::new(cx),
             focus: cx.focus_handle(),
             lines: Vec::new(),
+            wants_caret: false,
         };
         this.follow(cx);
         this
@@ -129,6 +135,7 @@ impl CodeSession {
             self.log = Log::read(store.events());
             self.lines = self.log.lines();
         }
+        let asks = Asks::of(&self.log.blocks, store.prompts());
         let turn = store.current_turn();
         let running = turn.is_some();
         let sending = chat.on_their_way().next().is_some();
@@ -146,6 +153,7 @@ impl CodeSession {
         let text = chat.streaming(cx).filter(|text| !text.trim().is_empty());
         self.keep_texts();
         self.stream(text.map(|text| text.to_string()), cx);
+        self.ask(asks, cx);
         cx.notify();
     }
 
@@ -220,9 +228,13 @@ impl CodeSession {
         logged.chain(chat.waiting()).collect()
     }
 
-    /// The transcript as text, for screen readers and the browser's find.
+    /// The transcript as text, for screen readers and the browser's find, then what the agent asks.
     pub fn lines(&self) -> Vec<Line> {
-        self.lines.clone()
+        let asks = self.asks.blocks.iter().filter_map(|ask| match ask {
+            Block::Approval { summary, .. } => Some(Line::new(Kind::Answer, summary.clone())),
+            _ => None,
+        });
+        self.lines.iter().cloned().chain(asks).collect()
     }
 
     pub fn scroll(&mut self, key: Move, cx: &mut Context<Self>) {
@@ -232,6 +244,11 @@ impl CodeSession {
 
     pub fn to_end(&self) {
         self.list.to_end();
+    }
+
+    /// Whether the composer should take the keys back, once.
+    pub fn take_caret(&mut self) -> bool {
+        std::mem::take(&mut self.wants_caret)
     }
 }
 

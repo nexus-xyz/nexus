@@ -638,7 +638,8 @@ impl NexusWeb {
                 None => chat.lines().collect(),
             },
             streaming: chat.streaming(cx).filter(|_| code.is_none()),
-            stoppable: chat.is_stoppable(cx),
+            // As on Desktop, an agent that waits for the person has nothing to stop.
+            stoppable: chat.is_stoppable(cx) && code.is_none_or(|code| !code.waits()),
             waiting: match code {
                 Some(code) => code.waiting(cx),
                 None => chat.waiting(),
@@ -892,6 +893,9 @@ impl Render for NexusWeb {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.phase == Phase::Ready {
             self.drafts.open(&self.open.id, &self.composer, window, cx);
+            if let Some(code) = &self.code {
+                self.wants_caret |= code.update(cx, |code, _| code.take_caret());
+            }
             if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing {
                 self.composer.update(cx, |composer, cx| composer.focus(window, cx));
             }

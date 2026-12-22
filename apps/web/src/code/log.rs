@@ -1,14 +1,18 @@
-//! What a Code session's stored events say, in the blocks Desktop's transcript draws
+//! What a Code session's stored events and open prompts say, in the blocks Desktop's transcript draws
 //! (`nexus_desktop_transcript::read`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
+use nexus_desktop_transcript::agent_questions::QUESTION_TOOL;
 use nexus_desktop_transcript::code_blocks::Block;
+use nexus_desktop_transcript::prompts::permission::Choices;
 use nexus_desktop_transcript::read;
 use nexus_protocol::session::StoredEvent;
+use nexus_protocol::turns::{Decision, OpenPrompt, PromptKind};
 use nexus_session_types::event::WbEvent;
 use nexus_view_models::millis;
 use nexus_view_models::session::Row;
+use serde_json::Value;
 
 use crate::lines::{Kind, Line};
 
@@ -99,6 +103,81 @@ fn said(block: &Block) -> Option<(bool, String)> {
         Block::Notice(text) => line(text),
         Block::Inbox(message) => Some((false, message.text.clone())),
         _ => None,
+    }
+}
+
+/// What a session waits for the person to answer.
+#[derive(Default, Clone, PartialEq)]
+pub struct Asks {
+    /// One [`Block::Approval`] for each open prompt, in the order they opened.
+    pub blocks: Vec<Block>,
+    choices: BTreeMap<String, Choices>,
+}
+
+impl Asks {
+    /// The open prompts, each with what its event says of it. The server's list says which are open: another app may
+    /// have answered one. A `ui` prompt waits for an app that can do its tool, so this app does not show it.
+    pub fn of(blocks: &[Block], prompts: &[OpenPrompt]) -> Asks {
+        let mut asks = Asks::default();
+        for prompt in prompts.iter().filter(|prompt| prompt.kind != PromptKind::Ui) {
+            let told = blocks.iter().map(Block::inner).find(|block| {
+                matches!(block, Block::Approval { request_id, answer: None, .. } if *request_id == prompt.request_id)
+            });
+            asks.blocks.push(told.cloned().unwrap_or_else(|| short(prompt)));
+            let takes = |decision| prompt.options.iter().any(|option| option.decision == decision);
+            asks.choices.insert(
+                prompt.request_id.clone(),
+                Choices {
+                    allow: takes(Decision::Allow),
+                    session: takes(Decision::AllowSession),
+                    deny: takes(Decision::Deny),
+                },
+            );
+        }
+        asks
+    }
+
+    /// Whether the server lists this request as open.
+    pub fn has(&self, request: &str) -> bool {
+        self.choices.contains_key(request)
+    }
+
+    /// The requests with no answer from here yet.
+    pub fn without(mut self, answered: &HashSet<String>) -> Asks {
+        let waits = |ask: &Block| match ask {
+            Block::Approval { request_id, .. } => !answered.contains(request_id),
+            _ => true,
+        };
+        self.blocks.retain(waits);
+        self
+    }
+
+    /// The answers the agent takes for a request.
+    pub fn choices(&self, request: &str) -> Choices {
+        let none = Choices {
+            allow: false,
+            session: false,
+            deny: false,
+        };
+        self.choices.get(request).copied().unwrap_or(none)
+    }
+}
+
+/// A prompt whose event is not here, such as one too large to send: only its one line is known.
+fn short(prompt: &OpenPrompt) -> Block {
+    Block::Approval {
+        request_id: prompt.request_id.clone(),
+        tool: match prompt.kind {
+            PromptKind::Question => QUESTION_TOOL.to_owned(),
+            _ => "a tool".to_owned(),
+        },
+        summary: prompt.summary.clone(),
+        description: None,
+        input: Value::String(prompt.summary.clone()),
+        suggestions: Vec::new(),
+        answer: None,
+        moved: false,
+        message: None,
     }
 }
 

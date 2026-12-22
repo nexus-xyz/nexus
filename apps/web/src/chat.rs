@@ -6,6 +6,7 @@ use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_transcript::prompts::keys::ApprovalKeys;
 use nexus_desktop_ui::assets::APP_MARK;
 use nexus_desktop_ui::buttons::{self, focusable, focusable_inside};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
@@ -91,8 +92,11 @@ impl NexusWeb {
                 .child(self.render_queue(palette, cx))
                 .child(self.render_composer(palette, window, cx))
                 .into_any_element();
-            let page = code.update(cx, |code, cx| code.page(composer, gutter, palette, cx));
-            return chat.child(page).into_any_element();
+            let page = code.update(cx, |code, cx| code.page(composer, gutter, palette, window, cx));
+            return chat
+                .capture_key_down(cx.listener(Self::code_key))
+                .child(page)
+                .into_any_element();
         }
         let away = !self.open().loading && self.transcript.is_away();
         let dock = column(gutter)
@@ -223,6 +227,20 @@ impl NexusWeb {
             };
             hold_focus(&transcript, window, cx);
             self.scroll(key, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// A key in a Code session: what the agent asks takes it first.
+    fn code_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.focus_handle(cx).is_focused(window) {
+            // A permission that comes right after does not take the next Enter.
+            ApprovalKeys::note_typed();
+        }
+        let Some(code) = self.code.clone().filter(|_| !self.shell.has_menu()) else {
+            return;
+        };
+        if code.update(cx, |code, cx| code.key(event, window, cx)) {
             cx.stop_propagation();
         }
     }

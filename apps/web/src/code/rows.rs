@@ -226,11 +226,7 @@ impl CodeSession {
     /// What the agent does now, in words. None: nothing runs.
     fn now(&self, cx: &App) -> Option<(Now, SharedString, Option<String>)> {
         let (turn, _) = self.clock.as_ref()?;
-        let waits = self
-            .chat
-            .read(cx)
-            .store(cx)
-            .is_some_and(|store| !store.prompts().is_empty());
+        let waits = !self.asks.blocks.is_empty();
         let sending = turn.is_none() && self.chat.read(cx).on_their_way().next().is_some();
         let start = now_line::setup_running(&self.log.blocks)
             .map(|command| ("Running the setup script".to_owned(), Some(command)))
