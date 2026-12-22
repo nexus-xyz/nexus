@@ -1,8 +1,9 @@
 //! A bot's "…" menu in its sidebar row, with the session menu's trigger, look and delete confirm. The rows come from
-//! `bots_menu::offer`: Rename and Pause or Resume, a divider, then Delete…; Open alone for a company bot the person
-//! can't change. "…" takes the state mark's place on hover and while the menu is open, and a right-click opens the same
-//! menu. Rename edits the name in place (`rename_form.rs`). Delete asks on the menu's own page, then the row leaves
-//! (`row_exit.rs`) while Gateway answers; a failed delete brings it back with a notice.
+//! `bots_menu::offer`: Rename, Pause or Resume and, for a conversation that has begun, Start fresh…; a divider, then
+//! Delete…; Open alone for a company bot the person can't change. "…" takes the state mark's place on hover and while
+//! the menu is open, and a right-click opens the same menu. Rename edits the name in place (`rename_form.rs`). Start
+//! fresh and Delete ask on the menu's own page. Delete's row then leaves (`row_exit.rs`) while Gateway answers; a
+//! failed delete brings it back with a notice.
 
 use std::time::Instant;
 
@@ -20,17 +21,19 @@ use super::rename_form::{RenameSlot, RenameTarget};
 use super::row_exit;
 use super::sidebar::{ROW, ROW_TEXT, small_button};
 use super::{View, Workspace};
+use crate::i18n::tr;
 use crate::models::bots::{Bots, BotsEvent};
 use crate::models::bots_menu::{self, Row};
 use crate::motion;
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
 
-/// The bot whose row menu is open, and whether it shows the delete confirm.
+/// The bot whose row menu is open, and whether it shows a confirm: Start fresh's when `fresh`, else Delete's.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct BotMenu {
     pub id: String,
     pub confirm: bool,
+    pub fresh: bool,
 }
 
 /// The menu's window-side behavior, as associated fns taking the window, so the feature stays out of `impl Workspace`.
@@ -83,6 +86,7 @@ impl BotMenu {
             ws.open_overlay(Overlay::BotMenu(BotMenu {
                 id: id.to_string(),
                 confirm: false,
+                fresh: false,
             }));
         }
         cx.notify();
@@ -160,6 +164,7 @@ impl BotMenu {
             this.open_overlay(Overlay::BotMenu(BotMenu {
                 id: id.clone(),
                 confirm: false,
+                fresh: false,
             }));
             cx.notify();
         })
@@ -226,9 +231,11 @@ impl BotMenu {
             .overlay
             .bot_menu()
             .filter(|menu| menu.id == bot.id)
-            .map(|menu| menu.confirm);
-        let (phase, confirm) = motion::presence_of(format!("bot-menu-{}", bot.id), open, cx)?;
-        let body = if confirm {
+            .map(|menu| (menu.confirm, menu.fresh));
+        let (phase, (confirm, fresh)) = motion::presence_of(format!("bot-menu-{}", bot.id), open, cx)?;
+        let body = if confirm && fresh {
+            Self::fresh_confirm(bot, palette, cx)
+        } else if confirm {
             Self::bot_confirm(ws, bot, palette, cx)
         } else {
             Self::bot_menu_rows(ws, bot, palette, cx)
@@ -267,19 +274,21 @@ impl BotMenu {
             return Self::bot_menu_box(bot, crate::tokens::menu::MIN_WIDTH, palette, cx);
         };
         let toggling = *bots.read(cx).toggling(&bot.id) == crate::models::bots::WriteState::Sending;
-        let groups = bots_menu::offer(bot, ws.org_admin(cx), false);
+        let fresh = bots.read(cx).can_start_fresh(&bot.id);
+        let groups = bots_menu::offer(bot, ws.org_admin(cx), false, fresh);
         let groups: Vec<Vec<AnyElement>> = groups
             .into_iter()
             .map(|group| {
                 group
                     .into_iter()
                     .map(|item| {
-                        let (key, label) = match item.row {
-                            Row::Open => ("open", "Open"),
-                            Row::Rename => ("rename", "Rename"),
-                            Row::Pause => ("pause", "Pause"),
-                            Row::Resume => ("resume", "Resume"),
-                            Row::Delete => ("delete", "Delete\u{2026}"),
+                        let (key, label): (&str, SharedString) = match item.row {
+                            Row::Open => ("open", "Open".into()),
+                            Row::Rename => ("rename", "Rename".into()),
+                            Row::Pause => ("pause", "Pause".into()),
+                            Row::Resume => ("resume", "Resume".into()),
+                            Row::StartFresh => ("start-fresh", tr("Start fresh…")),
+                            Row::Delete => ("delete", "Delete\u{2026}".into()),
                         };
                         // Pause and Resume dim while one is sent, from here or the page's head.
                         let blocked = item
@@ -341,9 +350,10 @@ impl BotMenu {
                     this.overlay.close_bot_menu();
                     bots.update(cx, |bots, cx| bots.set_paused(&id, row == Row::Pause, cx));
                 }
-                Row::Delete => {
+                Row::StartFresh | Row::Delete => {
                     if let Some(menu) = this.overlay.bot_menu_mut() {
                         menu.confirm = true;
+                        menu.fresh = row == Row::StartFresh;
                     }
                 }
             }
@@ -395,10 +405,59 @@ impl BotMenu {
                     })),
             )
     }
+
+    /// Start fresh's confirm page, laid out as Delete's: the bot begins a new conversation with its next input, and
+    /// the old one stays in History.
+    fn fresh_confirm(bot: &Bot, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
+        let id = bot.id.clone();
+        Self::bot_menu_box(bot, crate::tokens::menu::CONFIRM_WIDTH, palette, cx)
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .text_color(palette.foreground)
+                    .child(tr("Start a new conversation?")),
+            )
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .text_color(palette.muted)
+                    .child(tr("The bot forgets this conversation. Its history stays in History.")),
+            )
+            .child(
+                h_flex()
+                    .px(px(4.))
+                    .pb(px(4.))
+                    .gap(px(6.))
+                    .justify_end()
+                    .child(
+                        menu_item(&id, "keep-it", tr("Cancel"), false, palette).on_click(cx.listener(
+                            |this: &mut Workspace, _, _, cx| {
+                                cx.stop_propagation();
+                                this.overlay.close_bot_menu();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(menu_item(&id, "fresh-it", tr("Start fresh"), false, palette).on_click({
+                        let id = id.clone();
+                        cx.listener(move |this: &mut Workspace, _, _, cx| {
+                            cx.stop_propagation();
+                            this.overlay.close_bot_menu();
+                            if let Some(bots) = this.org_scope.bots.clone() {
+                                bots.update(cx, |bots, cx| bots.start_fresh(&id, cx));
+                            }
+                            cx.notify();
+                        })
+                    })),
+            )
+    }
 }
 
 /// One menu row, as the session menu's: 30px, the row text, red for Delete.
-fn menu_item(id: &str, key: &str, label: &'static str, danger: bool, palette: Palette) -> Stateful<Div> {
+fn menu_item(id: &str, key: &str, label: impl Into<SharedString>, danger: bool, palette: Palette) -> Stateful<Div> {
+    let label = label.into();
     let selector = format!("bot-{key}-{id}");
     h_flex()
         .id(SharedString::from(selector.clone()))

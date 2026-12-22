@@ -368,6 +368,18 @@ pub enum WokeIcon {
 /// source. It names no trigger and carries the message or its chat (`botSessionId`), and reads as that message. A run
 /// from a Gateway that sends no `source` otherwise reads as its trigger's, or Run now.
 pub fn woke_by(card: &RunCard, trigger: Option<&str>) -> WokeBy {
+    // A conversation's turn for the end of a session the bot started: it names that session.
+    if let Some(worker) = crate::bot_run_workers::ended(card) {
+        let short = match &worker.title {
+            Some(title) => format!("A worker finished · {title}"),
+            None => "A worker finished".to_string(),
+        };
+        return WokeBy {
+            icon: WokeIcon::Event,
+            full: short.clone(),
+            short,
+        };
+    }
     let message = card.message.as_deref().map(str::trim).filter(|text| !text.is_empty());
     let quoted = message.map(|text| format!("“{text}”"));
     let chat = card.run.trigger_id.is_none()

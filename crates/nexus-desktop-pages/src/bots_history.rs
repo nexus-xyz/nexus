@@ -1,7 +1,8 @@
 //! The bot page's History (design "Bot History tab", boards H1–H6): every time the bot woke, newest first, 20 to a
 //! page. A row says how the run stands, when it was queued, what woke it, what came of it, how long it took and what it
 //! cost. A click opens its details in place, over `motion::COLLAPSE` (`motion::reveal`); several may be open, and a
-//! page change closes them. Under the list, the range shown and Newer and Older.
+//! page change closes them. Under the list, the range shown and Newer and Older. A conversation turn that started
+//! workers has a row for each under it ([`bot_run_workers`]); Open shows the worker's session read-only.
 //!
 //! The bots model reads and pages the runs ([`Bots::history`], `bots_history.rs` in the models crate); the words come
 //! from [`bot_runs`]. This view holds the model's [`HistoryWatch`], so page 1 follows new runs only while History
@@ -17,6 +18,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::bot_sessions::RunCard;
+use nexus_desktop_models::bot_run_workers::{self, WorkerRow};
 use nexus_desktop_models::bot_runs::{self, History, Mark, Reading, Tone, WokeIcon};
 use nexus_desktop_models::bot_trigger_edit::Known;
 use nexus_desktop_models::bot_trigger_rows;
@@ -168,7 +170,16 @@ impl BotHistory {
                 .as_ref()
                 .and_then(|id| triggers.get(id))
                 .map(String::as_str);
-            let row = self.render_run(card, trigger, &now, now_ms, palette, cx);
+            let workers = bot_run_workers::worker_rows(card, history.shown());
+            let run = self.render_run(card, trigger, &now, now_ms, palette, cx);
+            let row = if workers.is_empty() {
+                run
+            } else {
+                v_flex()
+                    .child(run)
+                    .children(workers.into_iter().map(|worker| self.render_worker(worker, palette)))
+                    .into_any_element()
+            };
             if !live {
                 return row;
             }
@@ -254,6 +265,54 @@ impl BotHistory {
         v_flex()
             .child(line)
             .child(motion::reveal(details_id, open, details))
+            .into_any_element()
+    }
+
+    /// A worker session under the turn that started it: done or still working, its name, and Open, which shows the
+    /// session read-only.
+    fn render_worker(&self, worker: WorkerRow, palette: Palette) -> AnyElement {
+        let (icon, tip) = if worker.done {
+            (Lucide::Check, "Finished")
+        } else {
+            (Lucide::LoaderCircle, "Working")
+        };
+        let open = self.open_session.clone().map(|open| {
+            let id = worker.session.clone();
+            ui::button(
+                SharedString::from(format!("bot-worker-open-{}", worker.session)),
+                "Open",
+                palette,
+            )
+            .h(px(24.))
+            .on_click(move |_, window, cx| open(id.clone(), window, cx))
+        });
+        h_flex()
+            .id(SharedString::from(format!("bot-worker-{}", worker.session)))
+            .debug_selector({
+                let selector = format!("bot-history-worker-{}", worker.session);
+                move || selector.clone()
+            })
+            .h(px(28.))
+            .pl(px(DETAILS_INSET))
+            .pr(px(12.))
+            .gap(px(8.))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("bot-worker-mark-{}", worker.session)))
+                    .flex_none()
+                    .tip_status(tip)
+                    .child(ui::icon(icon, palette.faint).size(px(14.))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.muted)
+                    .child(worker.label),
+            )
+            .children(open)
             .into_any_element()
     }
 

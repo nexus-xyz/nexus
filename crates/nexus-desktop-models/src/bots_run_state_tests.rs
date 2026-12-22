@@ -82,6 +82,54 @@ fn messages_behind_another_wait_on_the_composer_in_turn() {
 }
 
 #[test]
+fn a_conversation_bot_takes_runs_on_their_own_first_then_the_persons_then_events() {
+    let turn = |kind: &str| json!({ "kind": kind, "generation": 1, "state": "queued" });
+    // Newest first: an event waits longest, then the person's message, then a run on its own session.
+    let own = card(json!({ "id": "brun_3", "turn": { "state": "per_run", "legacyReason": "image" } }));
+    let mine = card(json!({ "id": "brun_2", "turn": turn("message") }));
+    let event = card(json!({ "id": "brun_1", "turn": turn("event"), "message": null }));
+    let next = |cards: &[RunCard]| {
+        cards
+            .iter()
+            .find(|run| stand(&Bot::default(), run, cards, false, after(0)).place == Place::Chat)
+            .map(|run| run.run.id.clone())
+    };
+    let all = [own.clone(), mine.clone(), event.clone()];
+    assert_eq!(next(&all).as_deref(), Some("brun_3"), "a run on its own drains first");
+    assert_eq!(
+        next(&[mine, event.clone()]).as_deref(),
+        Some("brun_2"),
+        "then the person's"
+    );
+    assert_eq!(next(&[event]).as_deref(), Some("brun_1"));
+}
+
+#[test]
+fn while_the_conversation_waits_for_its_sign_in_the_next_run_says_so() {
+    let waiting: Conversation = serde_json::from_value(json!({ "needsSignIn": true })).expect("a conversation");
+    let signed_in = Conversation::default();
+    let (bot, run) = (Bot::default(), card(json!({})));
+    for minutes in [0, 10] {
+        let standing = in_conversation(alone(&bot, &run, after(minutes)), Some(&waiting));
+        assert_eq!(note(standing).title, "Waiting for your computer", "{minutes} min in");
+    }
+    let starting = alone(&bot, &run, after(0));
+    assert_eq!(in_conversation(starting.clone(), Some(&signed_in)), starting);
+    assert_eq!(in_conversation(starting.clone(), None), starting);
+    // A run that waits for something else, or one behind another, keeps its own line.
+    let no_plan = alone(&bot, &card(json!({ "reason": { "code": "no_plan" } })), after(0));
+    assert_eq!(in_conversation(no_plan.clone(), Some(&waiting)), no_plan);
+    let behind = stand(
+        &bot,
+        &card(json!({ "id": "brun_2" })),
+        &[card(json!({ "id": "brun_2" })), card(json!({ "status": "running" }))],
+        false,
+        after(0),
+    );
+    assert_eq!(in_conversation(behind.clone(), Some(&waiting)), behind);
+}
+
+#[test]
 fn a_pause_keeps_messages_on_the_composer_and_says_what_ends_it() {
     let run = card(json!({}));
     for (reason, by_hand) in [

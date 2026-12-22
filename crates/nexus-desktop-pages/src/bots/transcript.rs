@@ -25,7 +25,7 @@ use nexus_desktop_composer::transcript::{
 use nexus_desktop_composer::{row_ids, transcript_lines};
 use nexus_desktop_core::chat_width::GUTTERS;
 use nexus_desktop_models::bots::runs::{RunLog, run_session};
-use nexus_desktop_models::bots_run_state::{Act, Line, Note, Place, Standing, due_ms, stand};
+use nexus_desktop_models::bots_run_state::{Act, Line, Note, Place, Standing, due_ms, in_conversation, stand};
 use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_services::clock::now_ms;
 use nexus_desktop_sessions::now_line;
@@ -196,9 +196,10 @@ impl BotPage {
     /// Where `card`'s run stands now. None while the bot is not known.
     pub(super) fn standing(&self, card: &RunCard, cx: &App) -> Option<Standing> {
         let bots = self.bots.read(cx);
-        let cards = &bots.chat(&self.id).ready()?.cards;
+        let chat = bots.chat(&self.id).ready()?;
         let read = matches!(bots.run_log(&card.run.id), RunLog::Read(read) if !read.events.is_empty());
-        Some(stand(bots.bot(&self.id)?, card, cards, read, now_ms()))
+        let standing = stand(bots.bot(&self.id)?, card, &chat.cards, read, now_ms());
+        Some(in_conversation(standing, chat.session.conversation.as_ref()))
     }
 
     /// Bring the chat's blocks, text views and list up to date with the cards and what was read of each run.

@@ -159,9 +159,53 @@ fn a_worker_card_sits_under_the_turn_that_started_it_and_settles_when_its_end_co
     };
     assert_eq!(card.title.as_deref(), Some("Check #2241"));
 
+    assert_eq!(card.result, None, "its end was not read yet");
+
     // The turn that started it is out of the chat: the end shows its own card.
     let alone = draw(std::slice::from_ref(&end), true, &[]);
     assert_eq!(heads(&alone), ["worker cs_w done true"]);
+}
+
+#[test]
+fn a_finished_worker_card_says_the_first_line_of_what_the_bot_said_of_its_end() {
+    let started = json!({ "kind": "event", "generation": 1, "state": "done" });
+    let origin = card(
+        "brun_1",
+        "10:00",
+        None,
+        Some(started),
+        json!([{ "id": "cs_w", "role": "worker" }]),
+    );
+    let ended = json!({ "kind": "worker_end", "generation": 1, "state": "done",
+        "worker": { "sessionId": "cs_w", "originRun": "brun_1" } });
+    let end = card("brun_2", "10:30", None, Some(ended), json!([]));
+    let text = |seq, text: &str, parent: Option<&str>| -> RunEvent {
+        let event = WbEvent::Text {
+            id: format!("t{seq}"),
+            text: text.into(),
+            parent: parent.map(str::to_string),
+        };
+        (seq, seq, Some(event))
+    };
+    let said = vec![
+        text(1, "a sub-agent's note", Some("task_1")),
+        text(2, "\nPR #2241 is green.\nDetails follow.", None),
+    ];
+    let chat = blocks(
+        true,
+        &[end, origin],
+        |_| true,
+        |_| &RunLog::Unread,
+        |card| match card.run.id.as_str() {
+            "brun_2" => said.as_slice(),
+            _ => &[] as &[RunEvent],
+        },
+        |_| false,
+    );
+    let Some(Head::Worker(card)) = chat.heads.last().map(|(_, head)| head) else {
+        panic!("a worker card");
+    };
+    assert_eq!(card.result.as_deref(), Some("PR #2241 is green."));
 }
 
 #[test]

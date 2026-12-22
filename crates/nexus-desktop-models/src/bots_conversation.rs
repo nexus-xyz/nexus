@@ -7,10 +7,12 @@
 //! and every bot on an older Gateway, keeps today's chat, where each message starts a run.
 
 use gpui_kit::Context;
+use nexus_client::bot_conversation;
 use nexus_client::bot_sessions::BotSession;
 use nexus_client::bots::{Bot, BotKind, BotOwnerKind, BotPays, BotRunsOn};
+use nexus_desktop_services::gateway_call::Verb;
 
-use super::Bots;
+use super::{Bots, BotsEvent, Call, WriteState};
 
 /// Bot `bot` talks as one conversation. `served` is `features.botConversation`; `session` is its chat's session,
 /// once read.
@@ -48,6 +50,51 @@ impl Bots {
         let session = self.chat(id).ready().map(|chat| &chat.session);
         self.bot(id)
             .is_some_and(|bot| conversation(self.conversation_served, bot, session))
+    }
+
+    /// Bot `id` talks as one conversation that has begun, so Start fresh has something to end. False until its chat
+    /// was read.
+    pub fn can_start_fresh(&self, id: &str) -> bool {
+        let begun = self.chat(id).ready().is_some_and(|chat| {
+            chat.session
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| conversation.session_id.is_some())
+        });
+        begun && self.is_conversation(id)
+    }
+
+    /// Whether bot `id`'s conversation is starting fresh now.
+    pub fn starting_fresh(&self, id: &str) -> bool {
+        self.calls.contains_key(&Call::Fresh(id.to_string()))
+    }
+
+    /// Start bot `id`'s conversation fresh: Start fresh in its "…" menu. Gateway begins a new conversation with the
+    /// next input and removes nothing, so the old turns stay in History. The chat reads its session again after.
+    /// When it fails, the box says why ([`Bots::sending`]).
+    pub fn start_fresh(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(gateway) = self.gateway.clone().filter(|_| !self.starting_fresh(id)) else {
+            return;
+        };
+        let Some(session) = self.chat(id).ready().map(|chat| chat.session.id.clone()) else {
+            return;
+        };
+        let call = gateway.write_keyed(
+            Verb::Post,
+            bot_conversation::fresh(id, &session),
+            None,
+            uuid::Uuid::new_v4().to_string(),
+        );
+        let id = id.to_string();
+        self.call_detailed(Call::Fresh(id.clone()), call, cx, move |this, answer, cx| {
+            this.calls.remove(&Call::Fresh(id.clone()));
+            if let Err(error) = answer {
+                this.sending.insert(id.clone(), WriteState::Failed(error.to_string()));
+            }
+            this.open_chat(&id, cx);
+            cx.emit(BotsEvent::Chat(id));
+        });
+        cx.notify();
     }
 }
 

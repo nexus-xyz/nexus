@@ -152,6 +152,27 @@ fn a_bot_busy_through_every_try_leaves_the_events_and_the_box_says_why(cx: &mut 
     });
 }
 
+const FRESH: &str = "/v1/bots/bot_a/sessions/bss_1/fresh";
+
+#[gpui_kit::test]
+fn start_fresh_asks_gateway_for_the_chats_session_then_reads_it_again(cx: &mut TestAppContext) {
+    for (answer, failed) in [(Ok(json!({})), false), (refused(500), true)] {
+        let f = waiting(cx);
+        let reads = |f: &Fixture| f.gateway.paths().iter().filter(|path| *path == SESSION).count();
+        let before = reads(&f);
+        f.bots.update(cx, |bots, cx| bots.start_fresh("bot_a", cx));
+        assert!(f.bots.read_with(cx, |bots, _| bots.starting_fresh("bot_a")));
+        f.gateway.answer(FRESH, answer);
+        cx.run_until_parked();
+        assert!(!f.bots.read_with(cx, |bots, _| bots.starting_fresh("bot_a")));
+        assert_eq!(f.gateway.keys(FRESH).len(), 1);
+        assert!(reads(&f) > before, "the chat reads its session again");
+        f.bots.read_with(cx, |bots, _| {
+            assert_eq!(matches!(bots.sending("bot_a"), WriteState::Failed(_)), failed);
+        });
+    }
+}
+
 #[gpui_kit::test]
 fn a_gateway_without_the_route_is_not_asked_again(cx: &mut TestAppContext) {
     let f = waiting(cx);

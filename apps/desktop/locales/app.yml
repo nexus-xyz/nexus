@@ -1771,3 +1771,15 @@ _version: 2
 "This ran on its own, outside the bot's conversation.":
   es: "Esto se ejecutó por separado, fuera de la conversación del bot."
   pt-BR: "Isto rodou separadamente, fora da conversa do bot."
+"Start fresh…":
+  es: "Empezar de nuevo…"
+  pt-BR: "Começar do zero…"
+"Start fresh":
+  es: "Empezar de nuevo"
+  pt-BR: "Começar do zero"
+"Start a new conversation?":
+  es: "¿Empezar una conversación nueva?"
+  pt-BR: "Começar uma nova conversa?"
+"The bot forgets this conversation. Its history stays in History.":
+  es: "El bot olvida esta conversación. Su historial queda en History."
+  pt-BR: "O bot esquece esta conversa. O histórico fica em History."

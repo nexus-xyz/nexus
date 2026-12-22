@@ -133,7 +133,9 @@ impl BotPage {
     fn worker_card(&self, worker: &WorkerCard, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let session = worker.session.clone();
         let (mark, state) = if worker.done {
-            (Lucide::Check, tr("Finished"))
+            // Its result: the first line of what the bot said of its end, else that it finished.
+            let result = worker.result.clone().map(SharedString::from);
+            (Lucide::Check, result.unwrap_or_else(|| tr("Finished")))
         } else {
             (Lucide::LoaderCircle, tr("Working…"))
         };
@@ -193,6 +195,7 @@ impl BotPage {
                             .text_size(px(META))
                             .line_height(px(LINE))
                             .text_color(p.muted)
+                            .truncate()
                             .child(state),
                     ),
             )
@@ -410,3 +413,7 @@ pub(super) fn source_icon(source: &str) -> Lucide {
         _ => Lucide::Zap,
     }
 }
+
+#[cfg(test)]
+#[path = "conv_rows_tests.rs"]
+mod tests;

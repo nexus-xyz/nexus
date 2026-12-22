@@ -195,6 +195,8 @@ enum Call {
     TakeBack(String),
     /// The waiting group of run `id`, skipped.
     Skip(String),
+    /// Bot `id`'s conversation, started fresh.
+    Fresh(String),
     Triggers(String),
     TriggerWrite(String),
     SlackChannels,

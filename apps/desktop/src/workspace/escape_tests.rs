@@ -125,6 +125,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::BotMenu(crate::workspace::sidebar_bot_menu::BotMenu {
             id: "bot".into(),
             confirm: false,
+            fresh: false,
         }),
         Overlay::AssistantMenu,
         Overlay::ConversationList,

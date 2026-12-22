@@ -86,6 +86,29 @@ fn a_bot_that_never_ran_says_how_it_wakes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_turn_that_started_workers_lists_them_under_its_row(cx: &mut TestAppContext) {
+    let gateway = Rc::new(Gateway::default());
+    let turn = json!({ "kind": "event", "generation": 1, "state": "done" });
+    let started = json!({
+        "id": "r1", "botId": "bot_a", "status": "done", "queuedAt": "2026-12-12T12:00:00Z", "turn": turn,
+        "sessions": [{ "id": "cs_w1", "role": "worker", "attempt": 1 }, { "id": "cs_w2", "role": "worker", "attempt": 1 }]
+    });
+    let mut runs = runs(3, 2);
+    runs.push(started);
+    gateway.set(HEAD, json!({ "runs": runs, "nextBefore": null }));
+    let (_, cx) = history(cx, gateway);
+    let row = cx.debug_bounds("bot-history-row").expect("the turns' rows");
+    let first = cx
+        .debug_bounds("bot-history-worker-cs_w1")
+        .expect("a row for the first worker");
+    let second = cx
+        .debug_bounds("bot-history-worker-cs_w2")
+        .expect("a row for the second worker");
+    assert!(first.top() > row.top(), "the workers sit under the rows");
+    assert!(second.top() >= first.bottom(), "in the turn's order");
+}
+
+#[gpui_kit::test]
 fn a_failed_read_offers_try_again(cx: &mut TestAppContext) {
     let gateway = Rc::new(Gateway::default());
     let (_, cx) = history(cx, gateway.clone());

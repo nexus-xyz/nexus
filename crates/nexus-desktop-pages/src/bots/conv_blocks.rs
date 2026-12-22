@@ -10,6 +10,7 @@ use nexus_desktop_models::bots::chat::live;
 use nexus_desktop_models::bots::runs::{RunEvent, RunLog};
 use nexus_desktop_models::code_blocks::Block;
 use nexus_desktop_sessions::transcript_reading::Receipt;
+use nexus_workbench::event::WbEvent;
 use serde_json::Value;
 
 use super::run_blocks::{ChatBlocks, Segment, answer, answered_at, base, chat_blocks, message, ms, push_run};
@@ -66,6 +67,27 @@ pub struct WorkerCard {
     /// Its title once it ended. None while it works.
     pub title: Option<String>,
     pub done: bool,
+    /// Once it ended: the first line of what the bot said of its end, when that was read.
+    pub result: Option<String>,
+}
+
+/// What the chat knows of a worker session's end, from the `worker_end` turn that reported it.
+struct WorkerEnd<'a> {
+    session: &'a str,
+    title: Option<String>,
+    result: Option<String>,
+}
+
+/// The first line of the bot's answer in a turn's `events`: its first text, past the turn's own prompt.
+pub fn result_line(events: &[RunEvent]) -> Option<String> {
+    events.iter().find_map(|(_, _, event)| match event {
+        Some(WbEvent::Text { text, parent: None, .. }) => text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string),
+        _ => None,
+    })
 }
 
 /// The chat's blocks. `conversation` says the bot is one conversation here (`Bots::conversation`): without it the chat
@@ -82,7 +104,20 @@ pub fn blocks<'a>(
         return chat_blocks(cards, shown, log);
     }
     let runs: Vec<(usize, &RunCard)> = cards.iter().rev().enumerate().filter(|(_, card)| shown(card)).collect();
-    let ends: Vec<&Turn> = cards.iter().filter_map(|card| card.turn.as_ref()).collect();
+    let ends: Vec<WorkerEnd> = cards
+        .iter()
+        .filter_map(|card| {
+            let turn = card.turn.as_ref()?;
+            let worker = turn.worker.as_ref()?;
+            Some(WorkerEnd {
+                session: &worker.session_id,
+                title: worker.title.clone(),
+                result: (turn.kind == TurnKind::WorkerEnd)
+                    .then(|| result_line(turn_events(card)))
+                    .flatten(),
+            })
+        })
+        .collect();
     let mut chat = ChatBlocks::default();
     let mut at = 0;
     while at < runs.len() {
@@ -151,7 +186,7 @@ fn push_turn(
     card: &RunCard,
     events: &[RunEvent],
     runs: &[(usize, &RunCard)],
-    ends: &[&Turn],
+    ends: &[WorkerEnd],
 ) {
     let Some(turn) = &card.turn else {
         return;
@@ -174,6 +209,10 @@ fn push_turn(
                 session: worker.session_id.clone(),
                 title: worker.title.clone(),
                 done: true,
+                result: ends
+                    .iter()
+                    .find(|end| end.session == worker.session_id)
+                    .and_then(|end| end.result.clone()),
             }),
         ),
         _ => head(chat, Head::Event(event_head(card, turn, quiet))),
@@ -183,16 +222,14 @@ fn push_turn(
     }
     let workers = card.sessions.iter().filter(|session| session.role == CardRole::Worker);
     for session in workers {
-        let end = ends
-            .iter()
-            .filter_map(|turn| turn.worker.as_ref())
-            .find(|worker| worker.session_id == session.id);
+        let end = ends.iter().find(|end| end.session == session.id);
         head(
             chat,
             Head::Worker(WorkerCard {
                 session: session.id.clone(),
-                title: end.and_then(|worker| worker.title.clone()),
+                title: end.and_then(|end| end.title.clone()),
                 done: end.is_some(),
+                result: end.and_then(|end| end.result.clone()),
             }),
         );
     }
