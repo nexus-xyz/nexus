@@ -6,6 +6,7 @@ import { createCoreClient, type AgentMessage, type AgentWriteResult } from "@nex
 import { AgentReply } from "./agent-reply";
 import { ApprovalCard } from "./approval-card";
 import type { PendingMessage } from "./assistant-cards";
+import { updateConnectorCatalog } from "./connector-catalog";
 import { consentPage, messageConsent, WRITE_CONSENT_FAILED, writeConsentLine, writeConsentTitle } from "./write-consent";
 
 // The write consent prompt on the phone: a write Gateway refused with 403 `write_consent_required`.
@@ -102,6 +103,7 @@ describe("the prompt in the thread", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    updateConnectorCatalog([]);
     host.remove();
     vi.unstubAllGlobals();
   });
@@ -119,6 +121,15 @@ describe("the prompt in the thread", () => {
     await press("Continue");
     expect(fixture.startOAuth).toHaveBeenCalledWith("github", "user", "write");
     expect(fixture.browse).toHaveBeenCalledWith("https://github.com/login/oauth/authorize?state=s");
+  });
+
+  it("updates an open prompt when the catalog arrives", async () => {
+    await act(async () => root.render(createElement(AgentReply, { message: REFUSED, name: (m: string) => m, theme })));
+    expect(host.textContent).toContain("GitHub needs your permission to write");
+    await act(async () => {
+      updateConnectorCatalog([{ name: "github", displayName: "GitHub Enterprise", description: "", operations: [] }]);
+    });
+    expect(host.textContent).toContain("GitHub Enterprise needs your permission to write");
   });
 
   it("says so when the page could not be opened, and Not now hides it", async () => {

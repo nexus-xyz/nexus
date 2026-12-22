@@ -185,6 +185,12 @@ impl ConnectorsPage {
         super::read(cx, self.ctx.gateway.query(path), move |this, answer, _| {
             match answer {
                 Ok(answer) => {
+                    if let Some(info) = nexus_desktop_core::agent_cards::remember_connector(&answer)
+                        && let Load::Ready(catalog) = &mut this.catalog
+                        && let Some(row) = catalog.iter_mut().find(|c| c.name == name)
+                    {
+                        row.presentation = info;
+                    }
                     this.abilities
                         .insert(name.clone(), Load::Ready(parse_abilities(&answer)));
                 }

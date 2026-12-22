@@ -74,7 +74,7 @@ Rich-text renderer bundle (apps/desktop/rich-text/assets/renderer.js, renderer.c
   khroma 2.1.0 declares no license field; its license file (MIT) is included in the package list.
 
 Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/marks)
-  The app uses these logos to identify connectors, agents and model makers.
+  The app uses these logos to identify MCP servers, agents and model makers.
   Maker marks appear when the app talks to a model directly or lists it in the catalog.
   Anthropic's mark also identifies the Claude agent. OpenAI's mark also identifies the Codex agent.
   Google's Gemini mark also identifies the Antigravity agent.

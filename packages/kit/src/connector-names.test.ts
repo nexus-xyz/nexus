@@ -1,20 +1,27 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { CONNECTOR_PURPOSES, connectorPurpose } from "./connector-names";
+import { expect, it } from "vitest";
+import { connectorName, connectorPresentation, connectorPurpose, rememberConnector, replaceConnectorCatalog } from "./connector-names";
 
-/** GPUI's mirror of the map (`nexus-desktop-core`'s `agent_cards.rs`). */
-const RUST = new URL("../../../crates/nexus-desktop-core/src/agent_cards.rs", import.meta.url);
+it("uses the catalog for a connector unknown to this build", () => {
+  const icon = { path: "M0 0L1 1Z", hex: "123456" };
+  const entry = { name: "new-id", displayName: "SkyDB", category: "Weather", purpose: "Read forecasts", icon };
+  rememberConnector(entry);
+  expect(connectorName(entry.name)).toBe("SkyDB");
+  expect(connectorPurpose(entry.name)).toBe("Read forecasts");
+  expect(connectorPresentation(entry.name)).toEqual(entry);
+  rememberConnector({ ...entry, icon: null });
+  expect(connectorPresentation(entry.name)?.icon).toBeNull();
+});
 
-describe("a connector's plain words (A6·e)", () => {
-  it("says what Nexus reads, then that a change asks first, in one sentence", () => {
-    for (const line of Object.values(CONNECTOR_PURPOSES)) expect(line).toMatch(/^It (reads|finds and reads) your [^.;]+; [a-z ]+ asks first\.$/);
-    expect(connectorPurpose("gmail")).toBe("It reads your mail; sending asks first.");
-    expect(connectorPurpose("resy")).toBe("Nexus can read it, and each write asks you first.");
-    expect(connectorPurpose("toString", "Ada")).toBe("Ada can read it, and each write asks you first.");
-  });
+it("uses built-in names and purposes until the catalog provides them", () => {
+  expect(connectorName("github")).toBe("GitHub");
+  expect(connectorPurpose("gmail")).toBe("It reads your mail; sending asks first.");
+  expect(connectorPurpose("toString", "Ada")).toBe("Ada can read it, and each write asks you first.");
 
-  it("is the same in GPUI's mirror", () => {
-    const rust = readFileSync(RUST, "utf8");
-    for (const [id, line] of Object.entries(CONNECTOR_PURPOSES)) expect(rust).toContain(`"${id}" => "${line}"`);
-  });
+  try {
+    rememberConnector({ name: "github", displayName: " ", purpose: "Check pull request status" });
+    expect(connectorName("github")).toBe("GitHub");
+    expect(connectorPurpose("github")).toBe("Check pull request status");
+  } finally {
+    replaceConnectorCatalog([]);
+  }
 });

@@ -171,7 +171,7 @@ impl ConnectorsPage {
         .when(!open, |row| row.hover(|style| style.bg(palette.hover)))
         .active(|style| style.opacity(0.8))
         .on_click(cx.listener(move |this, _, window, cx| this.toggle(&toggle_card, window, cx)))
-        .child(service_tile(&card.name, palette))
+        .child(service_tile(&card.connector.name, palette))
         .child(
             ui::two_lines(card.name.clone(), card.line.clone(), palette)
                 .flex_1()
@@ -563,12 +563,10 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
         .child(refresh)
 }
 
-/// A connector's logo on its tile, the marks the conversation's connector calls use (`assets::connector`), or its first
-/// letter where the app has no mark.
 fn service_tile(name: &str, palette: Palette) -> Div {
     match crate::assets::connector(name) {
         Some((path, color)) => ui::mark_tile(path, color, palette),
-        None => ui::letter_tile(name, palette),
+        None => ui::icon_tile(Lucide::Plug, palette),
     }
 }
 

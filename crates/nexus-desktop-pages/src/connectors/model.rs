@@ -42,6 +42,7 @@ pub(super) struct Field {
 /// One connector of `GET /v1/connectors`.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Connector {
+    pub(super) presentation: nexus_desktop_core::agent_cards::ConnectorPresentation,
     pub(super) name: String,
     pub(super) description: String,
     pub(super) operations: Vec<(String, String)>,
@@ -127,12 +128,14 @@ pub(super) fn parse_fields(form: &wire::Form) -> Vec<Field> {
 }
 
 pub(super) fn parse_connectors(answer: &Value) -> Vec<Connector> {
+    nexus_desktop_core::agent_cards::remember_catalog(answer);
     wire::read::<wire::Catalog>(answer)
         .connectors
         .into_iter()
         .filter_map(|item| {
             let name = text(item.name)?;
             Some(Connector {
+                presentation: nexus_desktop_core::agent_cards::connector_presentation(&name).unwrap_or_default(),
                 name,
                 description: text(item.description).unwrap_or_default(),
                 operations: item

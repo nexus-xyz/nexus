@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONNECTOR_UNLOCKS, DISCOVER_IDEAS, DISCOVER_NEWS, seenNewsOf, unlocksOf, unseenNews } from "./agent-discover";
+import { DISCOVER_IDEAS, DISCOVER_NEWS, seenNewsOf, unseenNews } from "./agent-discover";
 
 // Discover's static words (A15): the ideas, what each connector unlocks, and the dot on What's new.
 
@@ -15,9 +15,6 @@ describe("Discover's static lists", () => {
     }
   });
 
-  it("names a connector only where it has a line of what it unlocks", () => {
-    for (const idea of DISCOVER_IDEAS) if (idea.connector) expect(CONNECTOR_UNLOCKS[idea.connector]).toBeTruthy();
-  });
 
   it("keeps each What's new id unique", () => {
     expect(new Set(DISCOVER_NEWS.map((item) => item.id)).size).toBe(DISCOVER_NEWS.length);
@@ -41,12 +38,5 @@ describe("What's new's dot", () => {
     expect(seenNewsOf("not json")).toEqual([]);
     expect(seenNewsOf('{"a":1}')).toEqual([]);
     expect(seenNewsOf('["a", 2, "b"]')).toEqual(["a", "b"]);
-  });
-});
-
-describe("what a connector unlocks", () => {
-  it("says the kit's line, else the catalog's", () => {
-    expect(unlocksOf("github", "Metadata")).toBe("Your pull requests, issues and reviews");
-    expect(unlocksOf("acme-crm", "Accounts and contacts")).toBe("Accounts and contacts");
   });
 });

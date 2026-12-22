@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountServices, accountsLine, askState, byOffer, canDo, canDoLine, connectionStatus, connectorAction, integrationsOn, requestsCount, whoLine } from "./integrations";
+import { connectorRow, accountServices, accountsLine, askState, byOffer, canDo, canDoLine, connectionStatus, connectorAction, integrationsOn, requestsCount, whoLine } from "./integrations";
 
 describe("byOffer", () => {
   it("keeps the connectors this Gateway does not offer, for the In preview section", () => {
@@ -116,4 +116,11 @@ describe("askState and requestsCount (AIPDConnectors P11·B, P11·C)", () => {
     expect(requestsCount(0)).toBeUndefined();
     expect(requestsCount(undefined)).toBeUndefined();
   });
+});
+
+it("shows an unfamiliar connector alongside the member's access", () => {
+  const icon = { path: "M0 0L1 1Z", hex: "336699" };
+  const entry = { name: "new-id", displayName: "SkyDB", description: "", purpose: "Read forecasts", category: "Weather", icon };
+  expect(connectorRow(entry, "On for you")).toEqual({ label: "SkyDB", mark: icon, detail: "On for you · Weather · Read forecasts" });
+  expect(connectorRow({ ...entry, icon: null }).mark).toBeNull();
 });

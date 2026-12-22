@@ -42,11 +42,11 @@ export function connectRows(catalog: ConnectorSummary[], mine: Pick<Connection, 
   const rows = catalog
     .filter((connector) => connector.offered !== false && connector.usable !== false && (connector.connects ?? []).includes("user"))
     .map((connector): ConnectRow => {
-      const unlocks = unlocksOf(connector.name, firstSentence(connector.description));
+      const unlocks = connector.purpose?.trim() || unlocksOf(connector.name, firstSentence(connector.description));
       const connected = mine.some((held) => held.connector === connector.name && held.scope === "user");
       return {
         connector: connector.name,
-        name: connectorName(connector.name),
+        name: connector.displayName || connectorName(connector.name),
         line: connected ? `Already connected: ${unlocks.charAt(0).toLowerCase()}${unlocks.slice(1)}` : `Unlocks: ${unlocks}`,
         connected,
       };

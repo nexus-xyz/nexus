@@ -1,3 +1,4 @@
+import { useConnectorCatalog } from "@/connector-catalog";
 import { answerTexts, rememberedNotes, safeUrl, type AgentMessage, type AgentRemembered } from "@nexus/kit";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -46,6 +47,7 @@ export function AgentReply({
   edit?: EditWrite;
 }) {
   const assistant = useAssistantName();
+  useConnectorCatalog();
   switch (message.kind) {
     case "answer": {
       const sources = sourcesOf(message);

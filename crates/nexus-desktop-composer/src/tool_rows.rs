@@ -163,7 +163,7 @@ pub fn tool_mark(name: &str, palette: Palette) -> AnyElement {
     if app == Some("Nexus") {
         return crate::marks::maker_mark("nexus", 14., palette);
     }
-    match app.and_then(nexus_desktop_ui::assets::connector) {
+    match app.and_then(nexus_desktop_ui::assets::mcp_mark) {
         Some((path, color)) => svg()
             .path(path)
             .size(px(14.))

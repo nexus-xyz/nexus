@@ -1,3 +1,4 @@
+import { useConnectorCatalog } from "@/connector-catalog";
 import { WRITE_EDITED_LABEL, type AgentWriteDecision, type AgentWriteEditResult, type AgentWriteResult } from "@nexus/kit";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
@@ -40,6 +41,7 @@ type Editing = { values: Record<string, string>; saving: boolean; problem?: stri
  * after a recipient the errand has not written to yet.
  */
 export function ApprovalCard({ message: given, theme, decide, edit }: { message: PendingMessage; theme: Theme; decide?: DecideWrite; edit?: EditWrite }) {
+  useConnectorCatalog();
   // When the card was drawn: its expiry reads from then. A decision past it is refused anyway (410).
   const [drawnAt] = useState(Date.now);
   const [phase, setPhase] = useState<ApprovalPhase>({ kind: "open" });
