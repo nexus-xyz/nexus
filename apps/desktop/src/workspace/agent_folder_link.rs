@@ -119,9 +119,10 @@ pub(super) fn link(
     // pick another window made meanwhile, with no revision check then.
     let before_undo = if_rev.map(|_| (workspace.groups.groups.clone(), workspace.groups.unsaved));
     // A pick whose save failed, or one made before a failed first read, is still here unsaved (`GroupsState::reread`):
-    // this call saves it, a retry of it included. A retry that writes this folder's pick changed it on disk.
-    let changed = differs || workspace.groups.groups.pick_unsaved(local);
-    if changed || workspace.groups.unsaved || workspace.groups.groups.has_changed_picks() {
+    // this call saves it, a retry of it included. What changed is the file's: a retry that writes this folder's pick
+    // changed it, and an unlink of a pick that never saved changed nothing, so it has no undo (#2089).
+    let changed = was.as_deref() != gateway;
+    if differs || changed || workspace.groups.unsaved || workspace.groups.groups.has_changed_picks() {
         match (differs, gateway) {
             (false, _) => {}
             (true, Some(gateway)) => workspace.groups.groups.set_gateway_link(local, gateway),

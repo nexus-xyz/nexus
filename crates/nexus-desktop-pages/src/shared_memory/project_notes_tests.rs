@@ -403,7 +403,8 @@ fn a_confirm_pressed_while_the_page_is_busy_stays_open(cx: &mut super::TestAppCo
     assert_eq!(queued_delete(&path), [("a".to_string(), Some(1))]);
 }
 
-/// On the page: a refresh where the note lost Delete drops its confirm, which doesn't come back with Delete. A confirm
+/// On the page: the refresh after a Memory action drops a confirm whose note left, and a refresh where the note lost
+/// Delete drops its confirm, which doesn't come back with Delete. A confirm
 /// opened again lasts through a refresh that reorders the notes and puts another project first, and pressing it
 /// queues the delete of that note at the version it showed.
 #[gpui_kit::test]
@@ -432,6 +433,19 @@ fn the_page_drops_a_stale_confirm_and_deletes_the_shown_version_after_a_reorder(
         let generation = cache.generation().expect("generation");
         cache.set_access(generation, value).expect("access");
     };
+
+    // #2062: the refresh after a Memory action runs the same cleanup. It reads the projects ready now (none here), so
+    // the note leaves the page and takes its confirm.
+    page.update(cx, |page, _| {
+        page.show_project_memory(vec![read(&path)]);
+        page.confirming_note = Some(a.clone());
+    });
+    page.update(cx, |page, cx| page.operate(|_, _| Ok(None), cx));
+    cx.run_until_parked();
+    page.update(cx, |page, _| {
+        assert!(page.snapshot.project_memory.is_empty(), "the action's refresh ran");
+        assert_eq!(page.confirming_note, None, "the action's refresh drops the confirm");
+    });
 
     page.update(cx, |page, _| page.confirming_note = Some(a.clone()));
     access(Access::Read);

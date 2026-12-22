@@ -467,7 +467,7 @@ impl Workspace {
         {
             return match failed {
                 Some(error) => Delivery::StartFailed(error.to_string()),
-                None if start.run.reconnecting() => Delivery::Reconnecting,
+                None if start.run.reaching() => Delivery::Reconnecting,
                 None => Delivery::Starting,
             };
         }
