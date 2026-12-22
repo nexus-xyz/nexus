@@ -148,6 +148,11 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
     if on.allows(SessionAgent::Nexus) {
         route += " Nexus's built-in agent always runs through Nexus Gateway.";
     }
+    let mut start_agent =
+        "The agent the subsession runs, on this session's route or the person's own sign-in to it.".to_string();
+    if on.allows(SessionAgent::Nexus) {
+        start_agent.push_str(" nexus: Nexus's agent, on any model the organization allows.");
+    }
     let session_id =
         json!({"type": "string", "description": "A subsession this session started (start_session's session_id)."});
     let mut tools = vec![
@@ -157,8 +162,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "description": format!(
                 "Starts a subsession: another session, a direct child of this one, in a worktree of its own on a new \
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
-                 the person where to run it, unless they saved a preference. If the answer has choice here, continue \
-                 the task in this session: no subsession exists. Otherwise the subsession works on its own, on the \
+                 the person where to run it, unless they saved a preference; location only sets the place the card \
+                 offers first. The person sees one card at a time, so start one subsession per reply. If the answer \
+                 has choice here, continue the task in this session: no subsession exists. If the person dismisses \
+                 the card, the call fails at once: no subsession exists, and do not ask again unless they ask. Otherwise the subsession works on its own, on the \
                  branch the answer names. The answer includes its account ID when known. A \
                  {nesting} subsession can start subsessions of its own. With project, it runs \
                  in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
@@ -173,7 +180,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": agents,
-                        "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
+                        "description": start_agent},
                     "account": {"type": "string",
                         "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Cloud placement refuses account selection even when Cloud is unavailable. Omit to keep default routing. An unpinned Claude login can settle after the reply, which leaves account absent."},
                     "prompt": {"type": "string", "description": format!("The subsession's first message: the whole task, 1 to {MAX_PROMPT} characters ({MAX_CLOUD_PROMPT} on a cloud machine).")},
@@ -305,8 +312,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                             Archive one whose result you read when you need nothing more from it and the person \
                             won't need it in the sidebar. Archive this session itself only when the person asks, or \
                             a saved memory says to always do so. It leaves the sidebar, and the person can restore \
-                            it. Its branch stays. Its worktree stays until the person's worktree cleanup removes it, \
-                            which never drops uncommitted or unpushed work. Tell the person.",
+                            it. A cloud subsession's machine is deleted, unless it holds commits on no remote: then \
+                            it stays and the refusal names them. Its branch stays. Its worktree stays until the \
+                            person's worktree cleanup removes it, which never drops uncommitted or unpushed work. Tell \
+                            the person.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": {"type": "string",
@@ -566,12 +575,17 @@ pub(crate) async fn call(
             }),
             Err(error) => Err(error),
         },
-        ARCHIVE => optional(args, "session_id").and_then(|target| {
-            workbench.archive_session(caller, target.as_deref()).map(|was_running| {
+        ARCHIVE => match optional(args, "session_id") {
+            Ok(Some(child)) if is_cloud(workbench, caller, &child) => workbench
+                .archive_cloud_child(caller, &child)
+                .await
+                .map(|running| json!({"session_id": child, "status": "archived", "was_running": running})),
+            Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|was_running| {
                 json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
                            "was_running": was_running})
-            })
-        }),
+            }),
+            Err(error) => Err(error),
+        },
         SCHEDULE => match schedule_args(args) {
             Ok(request) => workbench
                 .schedule_for(caller, request)

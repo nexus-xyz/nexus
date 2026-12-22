@@ -53,7 +53,9 @@ impl Workbench {
     /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
     /// unknown or ambiguous model (`unknown_model`).
     pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
-        if hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+        if hand_off.agent == SessionAgent::Nexus
+            || hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty())
+        {
             self.check_handoff(caller_id, &hand_off, &self.trees())?;
         }
         if let Some(model) = self
@@ -148,6 +150,7 @@ impl Workbench {
         if c.archived {
             return refuse(OrchCode::BadInput, "This session is already archived.");
         }
+        self.allow_nexus(&caller, hand_off.agent)?;
         self.subsession_agent_allowed(hand_off.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
@@ -339,6 +342,7 @@ impl Workbench {
                         "That session is not in the organization Nexus is signed in to.",
                     );
                 }
+                self.allow_nexus(&caller, child.summary.agent)?;
                 child.summary.id
             }
         };

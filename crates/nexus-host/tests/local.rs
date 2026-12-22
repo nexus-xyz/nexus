@@ -12,6 +12,9 @@
 //! - Its agents get the built-in Nexus server, and their calls of the app's tools reach the app and come back.
 //! - Given the app's device key, it syncs as the app's computer; without one, it syncs nothing.
 
+// nexus-remote's `LocalService` and the service's socket and signals are Unix only.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -151,6 +154,7 @@ fn service(root: &Path, gateway: &str, idle_exit: Duration, version: Option<&str
         program: PathBuf::from(env!("CARGO_BIN_EXE_nexus-host")),
         command: vec!["local".into()],
         data: root.join("data"),
+        protected_credentials: None,
         // Short: a Unix socket's path has a length limit.
         socket: root.join("run").join("s.sock"),
         worktrees: Some(root.join("wt")),
@@ -415,8 +419,12 @@ async fn a_turn_outlives_the_app_and_the_service_leaves_nothing_behind() {
 
     // The agent started on the app's own Gateway sign-in.
     assert_eq!(gateway.session_opens(), vec![format!("Bearer {APP_TOKEN}")]);
-    // The app handed over no device key, so the service never asked who it syncs as.
-    assert!(gateway.calls("GET /v1/auth/whoami").is_empty());
+    // It asked once whose the sign-in is, for the app's own token: a stopped session stays that person's after they
+    // sign in again.
+    assert_eq!(
+        gateway.calls("GET /v1/auth/whoami"),
+        vec![format!("Bearer {APP_TOKEN}")]
+    );
 
     // Stopping the service (the switch turned off, or a sign-out) ends the agent and what it started.
     let pids = std::fs::read_to_string(repo.join("keepchild.pids")).unwrap_or_default();
@@ -534,6 +542,7 @@ async fn what_a_killed_service_left_running_ends_when_the_next_one_starts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_this_person_with_the_token_gets_in() {
+    use nexus_remote::machine::Link as _;
     use std::os::unix::fs::PermissionsExt as _;
     let root = common::root("svc-lock");
     let gateway = Gateway::start().await;
@@ -575,7 +584,26 @@ async fn only_this_person_with_the_token_gets_in() {
     let _ = server.stop.send(true);
     let _ = std::fs::remove_dir_all(&server.root);
 
-    assert_eq!(local.stop().await, Ok(true));
+    let home = tempfile::Builder::new()
+        .prefix("nx")
+        .tempdir_in("/tmp")
+        .expect("short home");
+    let mut blocked = local.clone();
+    blocked.protected_credentials = Some(nexus_remote::local::ProtectedCredentials {
+        paths: nexus_workbench::desktop_service::ProtectedPaths::new(home.path(), &local.data)
+            .expect("protected paths"),
+        wanted: true,
+    });
+    assert_eq!(
+        blocked.open().await.err().as_deref(),
+        Some(nexus_remote::local::LEGACY_SERVICE)
+    );
+    assert!(
+        local.running().is_some(),
+        "the protected window leaves the legacy service running"
+    );
+    // Desktop's explicit quit hand-off calls this even when its service connection is unavailable.
+    assert_eq!(blocked.stop().await, Ok(true));
     drop(_stop);
     let _ = std::fs::remove_dir_all(&root);
 }

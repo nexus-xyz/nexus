@@ -42,10 +42,6 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
         "Your org's recovery key: compare its fingerprint with the one computed from your vault, then confirm it here. Your synced sessions are also locked for it when your org chooses so",
     ),
     (
-        "notices [--json]",
-        "Devices that signed in to your account in the last 7 days, other than this computer. Not you? Revoke it",
-    ),
-    (
         "reset [status|claim --code C [--name N]|cancel] [--json]",
         "A reset of your devices that an owner or an admin started. On a trusted device, `cancel` stops it. On a new computer, `claim` makes it your trusted device with your admin's one-time code, after a one-hour wait",
     ),
@@ -170,7 +166,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             if cmd.json {
                 return Ok(cmd.print(&json!({
                     "usage": "nexus devices <command>",
-                    "commands": ["list", "pair", "revoke", "org-key", "notices", "reset", "recover", "control", "trust", "serve", "phone", "folders"],
+                    "commands": ["list", "pair", "revoke", "org-key", "reset", "recover", "control", "trust", "serve", "phone", "folders"],
                 })));
             }
             cmd.lines(devices_help(cmd.style));
@@ -180,7 +176,6 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "pair" => pair(cmd),
         "revoke" => revoke(args.get(1).map(String::as_str), cmd),
         "org-key" => org_key_command(cmd),
-        "notices" => crate::devices_reset::notices_command(cmd),
         "reset" => crate::devices_reset::reset_command(args, cmd),
         "recover" => crate::devices_reset::reset_claim(cmd),
         "control" => crate::phone_control::control_command(args, cmd),

@@ -4,51 +4,10 @@ use super::*;
 fn paths_name_each_route_once() {
     assert_eq!(approve("dev_1"), "/v1/devices/dev_1/approve");
     assert_eq!(revoke("dev_1"), "/v1/devices/dev_1/revoke");
-    assert_eq!(dismiss_notice("dev_1"), "/v1/devices/dev_1/notice/dismiss");
     assert_eq!(member_reset("user_1"), "/v1/orgs/members/user_1/device-reset");
-    assert_eq!(NOTICES, "/v1/devices/notices");
     assert_eq!(RESET, "/v1/devices/reset");
     assert_eq!(RESET_CANCEL, "/v1/devices/reset/cancel");
     assert_eq!(RESET_CLAIM, "/v1/devices/reset/claim");
-}
-
-#[test]
-fn notices_leave_out_the_reading_device_and_malformed_rows() {
-    let answer = serde_json::json!({ "notices": [
-        { "deviceId": "dev_new", "name": "Ada's iPhone", "country": "MX", "createdAt": 1_000, "state": "pending" },
-        { "deviceId": "dev_me", "name": "This Mac", "country": null, "createdAt": 900, "state": "trusted" },
-        { "deviceId": "dev_far", "name": "Laptop", "country": "unknown", "createdAt": 800, "state": "trusted" },
-        { "deviceId": "dev_no_time", "name": "Broken" },
-        { "name": "No id", "createdAt": 700 },
-    ]});
-    let shown = notices(&answer, Some("dev_me"));
-    let ids: Vec<&str> = shown.iter().map(|notice| notice.device_id.as_str()).collect();
-    assert_eq!(ids, ["dev_new", "dev_far"], "own device and malformed rows are hidden");
-    assert_eq!(shown[0].country.as_deref(), Some("MX"));
-    assert_eq!(shown[0].state, "pending");
-    assert_eq!(shown[1].country, None, "only a two-letter code is a country");
-    assert_eq!(notices(&answer, None).len(), 3);
-    assert!(notices(&serde_json::json!({}), None).is_empty());
-    assert_eq!(
-        shown[0].line(1_000 + 5 * 60_000),
-        "New device: Ada's iPhone, Mexico, 5 min ago"
-    );
-    assert_eq!(
-        shown[1].line(800),
-        "New device: Laptop, just now",
-        "no country, no country name"
-    );
-}
-
-#[test]
-fn ago_says_the_largest_whole_unit() {
-    let now = 10 * 86_400_000;
-    assert_eq!(ago(now + 5_000, now), "just now", "a clock ahead of this one");
-    assert_eq!(ago(now - 59_999, now), "just now");
-    assert_eq!(ago(now - 60_000, now), "1 min ago");
-    assert_eq!(ago(now - 3 * 3_600_000, now), "3 h ago");
-    assert_eq!(ago(now - 86_400_000, now), "1 day ago");
-    assert_eq!(ago(now - 3 * 86_400_000, now), "3 days ago");
 }
 
 #[test]
@@ -61,8 +20,6 @@ fn each_new_refusal_has_its_own_words_and_others_keep_gateways() {
         "device_reset_open",
         "device_resets_unavailable",
         "member_not_found",
-        "dismisser_not_older",
-        "notice_not_found",
         "invalid_signature",
         "device_approvals_invalid",
     ];

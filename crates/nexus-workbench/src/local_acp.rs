@@ -12,7 +12,8 @@ use uuid::Uuid;
 /// Static dispatch for the ACP adapter. Profile data belongs to a session.
 pub struct Acp;
 
-pub const LOCAL_ONLY: &str = "Custom ACP sessions require an approved local profile in Nexus Desktop.";
+pub const PROFILE_APPROVAL_REQUIRED: &str = "Approve this local ACP profile before starting a session.";
+pub use nexus_session_types::event::LOCAL_ONLY;
 pub const UNAVAILABLE: &str = "Custom ACP sessions are unavailable in this build.";
 const SELECTION_OWNER_CHANGED: &str = "The active account changed after selecting the local ACP profile.";
 
@@ -30,6 +31,11 @@ pub fn require_builtin_wire(agent: &str) -> crate::Result<()> {
         return Err(LOCAL_ONLY.into());
     }
     Ok(())
+}
+
+/// Custom thread IDs use canonical version 7 UUIDs.
+pub fn is_custom_thread_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version() == Some(uuid::Version::SortRand) && uuid.to_string() == id)
 }
 
 /// A validated session identity. The native conversation ID is separate.
@@ -106,7 +112,7 @@ fn approved<'a>(
 ) -> crate::Result<ApprovedProfile<'a>> {
     profiles
         .resolve(profile, owner)
-        .ok_or_else(|| "Approve this local ACP profile before starting a session.".into())
+        .ok_or_else(|| PROFILE_APPROVAL_REQUIRED.into())
 }
 
 impl LaunchRequest {
@@ -139,7 +145,10 @@ pub(crate) use runtime::DispatchedApproval;
 pub(crate) use runtime::Processes;
 #[cfg(target_os = "linux")]
 pub use runtime::install_launch_setup;
-pub use runtime::{LocalEvent, LocalProcess, StartLocal, launch_configured};
+#[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
+#[doc(hidden)]
+pub use runtime::runtime_tests;
+pub use runtime::{LocalEvent, LocalProcess, StartLocal, check_launch_policy, launch_configured};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod memory_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

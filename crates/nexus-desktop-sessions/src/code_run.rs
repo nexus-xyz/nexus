@@ -47,11 +47,12 @@ use nexus_desktop_core::session_sync;
 use nexus_desktop_core::settings::Settings;
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::api::{AgentInfo, Api, CreateArgs, Machine, UpdateArgs, WorktreeArgs};
+use nexus_workbench::app_actions::acp_setup::{Review as AcpReview, Unavailable as AcpUnavailable};
 use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
 use nexus_workbench::owner::StoreOwner;
-use nexus_workbench::process::{self, Shell};
+use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
@@ -59,10 +60,18 @@ use nexus_workbench::{
 };
 use serde_json::{Map, Value, json};
 
+mod local_session_projection;
+mod local_sessions;
+pub use local_sessions::{LocalSession, LocalSessions};
+
 mod acp_runs;
 pub use acp_runs::{AcpProfileStatus, AcpRunner};
 
 mod acp_proposals;
+#[cfg(all(feature = "test-support", target_os = "linux"))]
+pub use acp_proposals::PickerFixture;
+#[cfg(unix)]
+pub(crate) use acp_proposals::desktop_service_blocker;
 pub use acp_proposals::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
     AcpProposalSavePreview, AcpProposalSurface,
@@ -141,6 +150,10 @@ impl Loops {
 pub enum CodeEvent {
     /// A session, its events or the projects changed: read the store again.
     Changed,
+    /// The local ACP owner began or finished changing its admission.
+    LocalAcpAdmissionChanged,
+    /// Only custom ACP history changed.
+    LocalAcpHistoryChanged,
     /// Session `thread_id`, here or on another machine, took message `message_id` (`Runs::send`). The UI also reads
     /// the store again.
     Sent { thread_id: String, message_id: String },
@@ -436,6 +449,11 @@ fn outside_access(
 ) -> Arc<OutsideAccess> {
     let outside_host = Arc::new(crate::outside::GpuiOutside {
         local_plans: host.local_providers_opt_in.clone(),
+        sessions: LocalSessions::new(
+            api.clone(),
+            AcpRunner::for_host(host, &api, runtime),
+            loops.keep_running.clone(),
+        ),
         api,
         runtime: runtime.clone(),
         org: {
@@ -453,6 +471,19 @@ fn outside_access(
         changed,
     });
     // `AllowLocalCache` off: nothing on disk, so the grants last until the runner goes.
+    #[cfg(unix)]
+    let grants = loops
+        .local_cache
+        .then(|| {
+            nexus_desktop_services::service_credentials::outside_grants(
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .map_err(|error| log::warn!("{error} Outside access grants will last until Desktop exits."))
+            .ok()
+        })
+        .flatten();
+    #[cfg(not(unix))]
     let grants = loops.local_cache.then(|| data.join("outside-access.json"));
     Arc::new(OutsideAccess::new(
         grants,
@@ -559,13 +590,16 @@ async fn upkeep(workbench: Workbench, tick: Duration) {
     workbench.end_lost_sessions().await;
     // A schedule's webhook listens from the start; its runs wait for the first tick.
     workbench.serve_triggers().await;
-    loop {
-        tokio::time::sleep(tick).await;
-        workbench.reap_idle();
-        workbench.continue_at_resets(nexus_workbench::now_ms()).await;
-        // Read the clock again: the resets can wait on Gateway for a while.
-        workbench.run_schedules(nexus_workbench::now_ms()).await;
-    }
+    let ticks = async {
+        loop {
+            tokio::time::sleep(tick).await;
+            workbench.reap_idle();
+            workbench.continue_at_resets(nexus_workbench::now_ms()).await;
+            // Read the clock again: the resets can wait on Gateway for a while.
+            workbench.run_schedules(nexus_workbench::now_ms()).await;
+        }
+    };
+    tokio::join!(ticks, workbench.delete_copies_until_shutdown());
 }
 
 /// The worktree sweep on this computer: after `sweep_first`, then every
@@ -786,7 +820,7 @@ impl CodeRunner {
         gateway: &str,
         scope: &str,
         loops: Loops,
-        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Option<Arc<acp_proposals::Adapter>>,
+        acp: impl FnOnce(&Path, bool, mcp_setup::Slot) -> Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         // The Nexus app (or its background service) holds the lock while it runs: it keeps the sessions and runs the
         // schedules, and this build reads them.
@@ -1023,7 +1057,7 @@ impl CodeRunner {
             app: OnceLock::new(),
             mcp_setup: Default::default(),
             sync: Arc::default(),
-            acp_proposals: None,
+            acp_proposals: Err(desktop_service_blocker()),
         });
         host.start_draft_admission(&runtime);
         let mut local = local(&host)?;
@@ -1615,16 +1649,11 @@ impl CodeRunner {
     ) {
         let authority = self.host.mcp_setup.authority();
         let mut place = crate::outbox::join(&thread_id);
-        let (api, events) = (self.api.clone(), self.host.events());
+        let (sessions, events) = (self.local_sessions(), self.host.events());
         self.runtime.spawn_boxed(async move {
             place.wait().await;
-            let sent = async {
-                let files = upload(&api, &thread_id, &attachments).await?;
-                let images = crate::attachments::session_images(&attachments);
-                let send = api.send_files_as(&thread_id, &text, images, files, queued);
-                nexus_workbench::app_actions::mcp::with_desktop_input(authority, send).await
-            };
-            let event = match sent.await {
+            let sent = sessions.send(&thread_id, &text, &attachments, queued, authority).await;
+            let event = match sent {
                 // The window's message on its way ends here, even one the log never shows (a native command).
                 Ok(()) => CodeEvent::Sent { thread_id, message_id },
                 Err(error) => CodeEvent::Unsent {
@@ -1632,7 +1661,7 @@ impl CodeRunner {
                     message_id: Some(message_id),
                     text,
                     attachments,
-                    error,
+                    error: local_sessions::attachment_error_for_display(error),
                 },
             };
             let _ = events.unbounded_send(event);
@@ -1712,7 +1741,8 @@ impl CodeRunner {
 
     /// Stop the current turn.
     pub fn interrupt(&self, thread_id: String) {
-        self.run(move |api| async move { api.interrupt(&thread_id).await.map(|()| None) });
+        let sessions = self.local_sessions();
+        self.run(move |_| async move { sessions.interrupt(thread_id).await.map(|()| None) });
     }
 
     /// A retained browser's Stop must still own its source when its queued command actually runs.
@@ -1730,14 +1760,14 @@ impl CodeRunner {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let (api, events) = (self.api.clone(), self.host.events());
+        let (sessions, events) = (self.local_sessions(), self.host.events());
         self.runtime.spawn_boxed(async move {
             ready.await;
             if !valid() {
                 return false;
             }
             // Engine carries this same proof across service readiness and checks before its wire enqueue.
-            let result = api.interrupt_guarded(&thread_id, valid.as_ref()).await;
+            let result = sessions.interrupt_guarded(thread_id, valid.clone()).await;
             if valid() {
                 let event = match result {
                     Ok(()) => CodeEvent::Changed,
@@ -1761,11 +1791,31 @@ impl CodeRunner {
         suggestion: Option<usize>,
         answers: Option<Map<String, Value>>,
     ) {
-        self.run(move |api| async move {
-            api.approve(thread_id, request_id, decision, message, suggestion, answers)
+        let sessions = self.local_sessions();
+        self.run(move |_| async move {
+            sessions
+                .approve(thread_id, request_id, decision, message, suggestion, answers)
                 .await
                 .map(|()| None)
         });
+    }
+
+    pub(crate) fn approve_custom_request(
+        &self,
+        thread: String,
+        request: String,
+        decision: Decision,
+        message: Option<String>,
+        suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
+    ) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move {
+            sessions
+                .approve(thread, request, decision, message, suggestion, answers)
+                .await?;
+            Ok(Value::Null)
+        })
     }
 
     /// Implement a plan: approve it, then switch the session to `mode` (named `mode_name` in the error), as Claude Code's
@@ -1869,7 +1919,18 @@ impl CodeRunner {
     /// Change what the session's menu changes (`wb_thread_update`): its title, pin, archive, snooze or "Keep in
     /// list". Fill in only the fields that change.
     pub fn update_session(&self, args: UpdateArgs) {
-        self.run(move |api| async move { api.thread_update(args).await.map(|_| None) });
+        let sessions = self.local_sessions();
+        self.run(move |_| async move { sessions.update(args).await.map(|_| None) });
+    }
+
+    pub(crate) fn update_custom_session(&self, args: UpdateArgs) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.update(args).await.map(|_| Value::Null) })
+    }
+
+    pub(crate) fn delete_custom_session(&self, id: String) -> Answer<Value> {
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.delete_custom(id).await.map(|()| Value::Null) })
     }
 
     /// Take the session's worktree off the disk, unless that would lose work (`wb_worktree_remove`).
@@ -1895,12 +1956,14 @@ impl CodeRunner {
         &self,
         thread_id: String,
     ) -> futures::channel::oneshot::Receiver<Result<Vec<nexus_workbench::event::StoredEvent>, String>> {
-        self.ask(move |api| async move { api.thread_events(thread_id, 0).await })
+        let sessions = self.local_sessions();
+        self.ask(move |_| async move { sessions.events(thread_id, 0).await })
     }
 
     /// End the agent process; the next message starts it again.
     pub fn stop(&self, thread_id: String) {
-        self.run(move |api| async move { api.stop(&thread_id).await.map(|()| None) });
+        let sessions = self.local_sessions();
+        self.run(move |_| async move { sessions.stop(thread_id).await.map(|()| None) });
     }
 
     /// Add a folder as a project.
@@ -1989,15 +2052,40 @@ impl CodeRunner {
     }
 
     /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
-    pub fn set_project_links(&self, gateway: String, links: Vec<nexus_workbench::project_links::ProjectLink>) {
+    /// Write the window's links for `gateway`. The answer says whether the store took them: a window keeps them to send
+    /// again until it does. `still` is read through any wait for the background service and as the write goes: once the
+    /// window writes for another account, or none, the write is dropped.
+    pub fn set_project_links(
+        &self,
+        gateway: String,
+        links: Vec<nexus_workbench::project_links::ProjectLink>,
+        still: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+        let (done, answer) = futures::channel::oneshot::channel();
+        let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
-            api.project_links_set(gateway, links).await?;
+            let written = api
+                .project_links_set(gateway, links, still)
+                .await
+                .map_err(|error| error.to_string());
+            let _ = done.send(written.clone());
+            written?;
             Ok(None)
         });
+        answer
     }
 
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.
-    pub fn create(&self, draft: String, mut new: NewSession) {
+    pub fn create(&self, draft: String, new: NewSession) {
+        self.create_with_profile(draft, new, None);
+    }
+
+    pub fn create_with_profile(
+        &self,
+        draft: String,
+        mut new: NewSession,
+        profile: Option<nexus_workbench::acp_profile::ProfileId>,
+    ) {
         let authority = self.host.mcp_setup.authority();
         // Over the service, a new worktree's branch takes the person's prefix.
         let prefix = self.api.remote().and_then(|_| (self.settings)().branch_prefix);
@@ -2009,14 +2097,24 @@ impl CodeRunner {
         let original = self.source_guard();
         let host = self.host.clone();
         let marker = host.token().as_deref().map(nexus_desktop_core::secrets::marker);
+        let sessions = self.local_sessions();
         self.run(move |api| async move {
             let made = async move {
-                let current =
-                    || original() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker;
-                if guarded && !current() {
+                let current: crate::services::browser_calls::Guard = Arc::new(move || {
+                    original() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker
+                });
+                let identity = nexus_workbench::local_acp::SessionIdentity::new(new.agent, profile)?;
+                let custom = profile.is_some();
+                if (guarded || custom) && !current() {
                     return Err("The account changed before the session could start.".into());
                 }
-                if new.provider.is_none() && new.worktree && new.review.is_none() && new.base.is_none() {
+                if custom {
+                    local_sessions::check_attachments(
+                        !new.attachments.images.is_empty(),
+                        !new.attachments.files.is_empty(),
+                    )?;
+                }
+                if !custom && new.provider.is_none() && new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = api
                         .call("wb_worktree_bases", json!({ "projectId": new.project_id }))
                         .await?;
@@ -2028,12 +2126,13 @@ impl CodeRunner {
                 }
                 // Larger files go up first, in pieces, for the session this request makes; a retry sends them again.
                 let request = uuid::Uuid::new_v4().to_string();
-                let files = if new.provider.is_none() {
+                let files = if !custom && new.provider.is_none() {
                     upload(&api, &nexus_workbench::creation_thread_id(&request)?, &new.attachments).await?
                 } else {
                     vec![]
                 };
-                let create = api.thread_create_at_scope(
+                let create = sessions.start(
+                    identity,
                     CreateArgs {
                         request_id: (!files.is_empty()).then_some(request),
                         project_id: new.project_id,
@@ -2056,11 +2155,11 @@ impl CodeRunner {
                         fast: None,
                     },
                     prefix,
-                    guarded.then_some(&source),
-                    guarded.then_some(&current as &(dyn Fn() -> bool + Send + Sync)),
+                    (guarded || custom).then_some(&source),
+                    (guarded || custom).then_some(current),
                 );
                 let thread = nexus_workbench::app_actions::mcp::with_desktop_input(authority, create).await?;
-                Ok::<_, String>(thread.id)
+                Ok::<_, String>(thread.summary.id)
             }
             .await;
             Ok(Some(match made {
@@ -2336,7 +2435,7 @@ pub struct GpuiHost {
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
     app: OnceLock<Arc<AppSocket>>,
     mcp_setup: mcp_setup::Slot,
-    acp_proposals: Option<Arc<acp_proposals::Adapter>>,
+    acp_proposals: Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
 }
@@ -2581,8 +2680,12 @@ impl Host for GpuiHost {
         self.local_acp_publication(f)
     }
 
-    fn acp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::acp_setup::Review>> {
-        self.acp_proposals.clone().map(|review| review as _)
+    fn acp_setup(&self) -> Result<Arc<dyn AcpReview>, AcpUnavailable> {
+        self.acp_proposals.as_ref().map_err(|reason| *reason)?.review()
+    }
+
+    fn local_acp_profiles(&self) -> Result<Value, String> {
+        self.approved_acp_profiles()
     }
 
     fn mcp_setup(&self) -> Option<Arc<dyn nexus_workbench::app_actions::mcp::Store>> {
@@ -2632,9 +2735,9 @@ impl Host for GpuiHost {
         crate::services::phone_presence::person_active()
     }
     /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
-    /// source is for another Gateway.
+    /// source is for another Gateway. Archive ends a cloud child's machine as the sidebar's Archive does.
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        let sessions = crate::cloud::AppCloudSessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -2737,12 +2840,8 @@ impl Host for GpuiHost {
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
-            let Some(client) = client else { return };
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
+            if let Some(client) = client {
+                refresh_catalog(&client, &known).await;
             }
         })
     }
@@ -3062,9 +3161,7 @@ impl Host for GpuiHost {
         };
         Box::pin(async move {
             let mut launch = launched.await?;
-            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
-            // conversation along, a file copy, so off the async workers.
-            if nexus_desktop_core::agent_cli_config::enabled() {
+            if agent_kind != SessionAgent::Nexus && nexus_desktop_core::agent_cli_config::enabled() {
                 launch = nexus_task::spawn_blocking(move || {
                     let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
@@ -3080,6 +3177,25 @@ impl Host for GpuiHost {
                 .map_err(|e| e.to_string())?;
             }
             Ok(launch)
+        })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let data = self.data.clone();
+        Box::pin(async move {
+            if !nexus_desktop_core::agent_cli_config::enabled() {
+                return Ok(None);
+            }
+            nexus_desktop_core::agent_cli_config::desktop::prepare_launch(
+                spawn,
+                home(),
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .await
         })
     }
 
@@ -3100,44 +3216,22 @@ impl Host for GpuiHost {
             let Some(client) = client else {
                 return false;
             };
-            let path = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&nexus_session));
-            let exit_code = if (0..=255).contains(&end.exit_code) {
-                end.exit_code
-            } else {
-                1
-            };
-            let body = json!({ "exitCode": exit_code, "durationMs": end.duration_ms, "signal": end.signal });
-            match client.post(&path, body).await {
-                Ok(_) => true,
+            match session_end::end(&client, &nexus_session, &end).await {
+                Ok(()) => true,
                 Err(error) => {
                     log::warn!("could not end agent session {nexus_session}: {error}");
-                    end_refused(&error)
+                    session_end::refused_for_good(&error)
                 }
             }
         })
     }
 
     fn price(&self, model: &str, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let key = model_key(model);
-        let (input, output) = prices.get(&key).copied().or_else(|| {
-            prices
-                .iter()
-                .filter(|(id, _)| key.starts_with(id.as_str()))
-                .max_by_key(|(id, _)| id.len())
-                .map(|(_, price)| *price)
-        })?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.price(model, usage)
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        // The highest input and the highest output price, each of any model: never below what the call cost.
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.top_price(usage)
     }
 
     fn emit(&self, emit: Emit) {
@@ -3215,7 +3309,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
-        acp_proposals: None,
+        acp_proposals: Err(AcpUnavailable::NotReady),
     }
 }
 
@@ -3527,21 +3621,9 @@ async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
     }
 }
 
-/// An agent on this computer: where it is and its version, its models not read yet.
 fn agent_info(agent: SessionAgent) -> AgentInfo {
-    // Nexus's own agent is no coding agent: it is the nexus CLI.
-    if agent == SessionAgent::Nexus {
-        return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
-    }
-    let path = agent.coding().and_then(|_| find(agent));
-    let version = path.as_deref().and_then(version);
-    AgentInfo {
-        agent,
-        path: path.map(|p| p.to_string_lossy().to_string()),
-        version,
-        models: None,
-        problem: None,
-    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+    nexus_workbench::agent_launch::agent_info(agent, &agent_env(), &cwd)
 }
 
 /// The vendor login checks used by start readiness; each command has the shared five-second deadline. With them, the
@@ -3717,8 +3799,8 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
         let _ = answer.send(agents);
     }
     #[cfg(not(any(test, feature = "test-support")))]
-    runtime().spawn(async move {
-        let mut agents = match tokio::task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
+    runtime().spawn_boxed(async move {
+        let mut agents = match nexus_task::spawn_blocking(|| SessionAgent::ALL.map(agent_info)).await {
             Ok(agents) => agents,
             Err(_) => return,
         };
@@ -3730,7 +3812,10 @@ pub fn read_agents() -> futures::channel::oneshot::Receiver<Vec<AgentInfo>> {
         )
         .await;
         for (agent, models) in agents.iter_mut().zip(models) {
-            agent.models = models;
+            match models {
+                Ok(models) => agent.models = models,
+                Err(error) => agent.problem = Some(error),
+            }
         }
         let _ = answer.send(agents.to_vec());
     });
@@ -3759,8 +3844,9 @@ pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     let home = Some(home()).filter(|home| !home.as_os_str().is_empty());
-    let path =
-        PATH.get_or_init(|| process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell()));
+    let path = PATH.get_or_init(|| {
+        nexus_workbench::process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell())
+    });
     env.insert("PATH".into(), path.clone());
     env
 }
@@ -3793,45 +3879,7 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
 }
 
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
-    }
-    let found = version_of(path);
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
-    }
-    found
-}
-
-fn version_of(path: &Path) -> Option<String> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
-    // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
-}
-
-/// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.
-fn end_refused(error: &nexus_client::Error) -> bool {
-    matches!(error, nexus_client::Error::Core(core)
-        if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
-}
-
-use nexus_workbench::agent_launch::{Catalog, load_catalog, model_key};
-
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
-    let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
-    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
-}
+use nexus_workbench::agent_launch::{Catalog, refresh_catalog, session_end};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_agents;
@@ -4380,7 +4428,7 @@ pub mod tests {
 
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub(super) fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -4920,17 +4968,6 @@ pub mod tests {
             !relayed_call_holds(&grant, "gw|acme", Some("me"), &ended),
             "the run ended"
         );
-    }
-
-    #[test]
-    fn prices_by_the_agents_names() {
-        let usage = Usage {
-            input_tokens: 1_000_000,
-            output_tokens: 1_000_000,
-            ..Usage::default()
-        };
-        assert_eq!(list_price(1.0, 5.0, &usage), 6.0);
-        assert_eq!(model_key("anthropic/claude-haiku-4.5"), "claude-haiku-4-5");
     }
 }
 

@@ -3,6 +3,9 @@
 //! loopback. The stand-in `claude` (nexus-workbench's src/bin/fake-claude.rs, `orchestrate`) starts a child through
 //! it, waits, and reads the child's result whole.
 
+// Over the host's Unix socket.
+#![cfg(unix)]
+
 use std::time::{Duration, Instant};
 
 use nexus_host::client::connect;
@@ -59,6 +62,7 @@ async fn a_lead_on_the_host_starts_a_child_through_its_server_and_reads_its_resu
             "session-start-place",
             "project-clone",
             "project-dirs",
+            "folder-setup-run",
             "diff-sources",
             "project-files",
             "file-previews",

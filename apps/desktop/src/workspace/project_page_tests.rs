@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::Workspace;
 use super::project_page::{Dialog, ProjectPage, Tab};
-use super::project_settings_here::Here;
 use crate::gateway::Verb;
 use crate::models::project_create::{Candidate, MemberRole, Subject};
 use crate::models::project_parts_parse::{MemberRow, Setup};
@@ -919,7 +918,10 @@ fn this_computer_offers_to_set_up_a_project_with_no_copy_here(cx: &mut TestAppCo
         );
         assert_eq!(workspace.groups.groups.gateway_link("other"), None);
     });
-    assert!(drawn(cx, "project-here-pin-row") && drawn(cx, "project-here-hide-row"));
+    assert!(
+        !drawn(cx, "project-here-pin-row") && !drawn(cx, "project-here-hide-row"),
+        "pinning and hiding stay in the sidebar's menu"
+    );
     assert!(!drawn(cx, "project-here-trust-row"), "no folder: nothing to trust");
 }
 
@@ -1041,15 +1043,10 @@ fn this_computer_shows_the_own_copy_and_its_run_place(cx: &mut TestAppContext) {
     assert_eq!(here.locals, ["mine"], "the linked folder is the project's copy here");
     assert!(drawn(cx, "project-here-runs"));
     // No checked setup yet: new sessions still run in the cloud, and nothing blocks it.
-    assert_eq!(here.runs.map(|runs| (runs.cloud, runs.blocked)), Some((true, None)));
-    // Pinning goes to this computer's groups.
-    page.update_in(cx, |page, window, cx| {
-        page.here_do(window, cx, |workspace, row, gateway, _, cx| {
-            Here::set_pinned(workspace, row, gateway, true, cx)
-        })
-    });
-    let pinned = workspace.read_with(cx, |workspace, _| workspace.groups.groups.gateway_pin("web"));
-    assert_eq!(pinned, Some(true));
+    assert_eq!(
+        here.runs.map(|runs| (runs.at, runs.blocked)),
+        Some((crate::project_groups::RunAt::Cloud, None))
+    );
 }
 
 #[gpui_kit::test]
@@ -1188,4 +1185,52 @@ fn folder_trust_can_be_retried_granted_and_revoked_later(cx: &mut TestAppContext
         );
         assert!(drawn(cx, "project-here-trust-row"));
     }
+}
+
+/// Servers (boards S0, S1, S6): with no server, the way to add one; a server ready for it gets the same two choices as
+/// This computer, naming it; one that can't be reached says why and offers Try again in their place.
+#[gpui_kit::test]
+fn servers_offers_an_add_then_the_choices_or_why_the_server_can_t_take_it(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    open(&workspace, "gw:web", Tab::Servers, cx);
+    assert!(drawn(cx, "project-servers-none"), "no server yet");
+    let server = |id: &str, status| crate::machines::ServerView {
+        id: id.into(),
+        name: id.into(),
+        ssh: format!("me@{id}"),
+        status,
+        busy: 0,
+    };
+    let ready = nexus_remote::machine::Status::Connected {
+        host: nexus_workbench::api::HostInfo {
+            version: "1.0.0".into(),
+            protocol: 1,
+            machine: "devbox".into(),
+            org: Some("acme".into()),
+            features: Vec::new(),
+        },
+        update: None,
+    };
+    let unreachable = nexus_remote::machine::Status::Unreachable {
+        error: "connection timed out".into(),
+        retry_in_secs: 0,
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.servers = vec![server("devbox", ready), server("gpu-box", unreachable)];
+        cx.notify();
+    });
+    draw(cx);
+    assert!(drawn(cx, "project-server-pill-devbox-on") && drawn(cx, "project-server-pill-gpu-box"));
+    assert!(drawn(cx, "project-server-clone-row") && drawn(cx, "project-server-existing-row"));
+    assert!(!drawn(cx, "project-server-cant-connect"));
+    let pill = cx.debug_bounds("project-server-pill-gpu-box").unwrap();
+    cx.simulate_click(pill.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(drawn(cx, "project-server-cant-connect") && drawn(cx, "project-server-retry"));
+    assert!(
+        !drawn(cx, "project-server-clone-row"),
+        "nothing that would fail is offered"
+    );
 }

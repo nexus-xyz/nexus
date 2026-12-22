@@ -112,6 +112,8 @@ pub struct Info {
     /// the person approves it.
     #[serde(default)]
     pub agent_written: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agent_opened: bool,
     /// Hidden history row; its execution receipt remains valid.
     pub deleted: bool,
     /// The command has an admitted exit watch. Kept so a restart can tell the session that the command ended with
@@ -198,6 +200,10 @@ struct State {
     /// The agent's `terminal_run` said the command outlives its turn (`keep_running`), such as a server the person
     /// asked for: no turn-end reminder names it ([`leftover`]). In memory only: a restart leaves no process.
     keep_running: bool,
+    /// The running process's id: it leads its terminal's session, so its children are known by it. In memory only.
+    pid: Option<u32>,
+    /// The process actually started under the desktop sandbox.
+    sandboxed: bool,
     /// A turn-end reminder already named it, so no later one does: an agent that keeps it running on purpose is asked
     /// once.
     reminded: bool,
@@ -214,6 +220,18 @@ impl State {
         }
         self.last_output.map(|at| at.elapsed().as_millis() as u64)
     }
+}
+
+/// What a command is, for the person: its name, which defaults to the command's text, by its first line.
+fn title_of(info: &Info) -> String {
+    match info.name.trim() {
+        "" => info.command.as_str(),
+        name => name,
+    }
+    .lines()
+    .next()
+    .unwrap_or_default()
+    .to_string()
 }
 
 /// Told the session's id when one of its commands starts or ends: the workbench shows the session again
@@ -380,17 +398,30 @@ impl Terminals {
             .into_iter()
             .map(|info| crate::event::BackgroundWork {
                 kind: crate::event::BackgroundKind::Shell,
-                // The name defaults to the command's text: show its first line either way.
-                title: match info.name.trim() {
-                    "" => info.command.as_str(),
-                    name => name,
-                }
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
+                title: title_of(&info),
                 started_at: info.started_at,
                 waits: info.waits,
+            })
+            .collect()
+    }
+
+    /// Every command the agent left running on purpose (`keep_running`) that runs now, in every scope, with its
+    /// process id: a dev server someone may preview.
+    pub(crate) fn serving(&self) -> Vec<crate::running_work::Serving> {
+        let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        registry
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let state = entry.state();
+                let pid = state.pid.filter(|_| state.keep_running && state.info.runs())?;
+                let info = state.info.for_agent();
+                Some(crate::running_work::Serving {
+                    thread: entry.thread.clone(),
+                    title: title_of(&info),
+                    pid,
+                    started_at: info.started_at,
+                })
             })
             .collect()
     }
@@ -448,6 +479,8 @@ impl Terminals {
                 last_output: None,
                 watch: watch::Watch::default(),
                 keep_running: false,
+                pid: None,
+                sandboxed: false,
                 reminded: false,
                 moved: false,
             }),
@@ -649,6 +682,7 @@ impl Terminals {
                     ended_at: None,
                     stop_requested: false,
                     agent_written: false,
+                    agent_opened: false,
                     deleted: false,
                     watched: false,
                     nexus_closed: false,
@@ -661,6 +695,8 @@ impl Terminals {
                 last_output: None,
                 watch: watch::Watch::default(),
                 keep_running: false,
+                pid: None,
+                sandboxed: false,
                 reminded: false,
                 moved: false,
             }),

@@ -15,6 +15,7 @@ use crate::event::{
 };
 use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
+use crate::source_host::HostOfRepo;
 
 #[path = "session_sync/storage.rs"]
 mod session_sync;
@@ -70,6 +71,8 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/deleted_copies.rs"]
+pub(crate) mod deleted_copies;
 #[path = "store/mcp_commands.rs"]
 mod mcp_commands;
 #[path = "store/pushed_branches.rs"]
@@ -82,6 +85,8 @@ mod sent_messages;
 
 #[path = "store/queued_turns.rs"]
 mod queued_turns;
+#[path = "store/turns.rs"]
+mod turns;
 
 #[path = "store/inbox.rs"]
 mod inbox;
@@ -914,6 +919,7 @@ impl Store {
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
+        db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -966,6 +972,9 @@ impl Store {
             // kind: what an inbox row holds (`store::inbox::InboxKind`); detail: what its kind keeps beside the body.
             ("inbox", "kind", "text not null default 'message'"),
             ("inbox", "detail", "text"),
+            // rev: a pick or drop from before revisions, which any later one wins over (`project_links.rs`).
+            ("project_links", "rev", "integer not null default 0"),
+            ("project_link_drops", "rev", "integer not null default 0"),
         ] {
             let has: bool = db
                 .query_row(
@@ -980,6 +989,7 @@ impl Store {
                     .map_err(sql)?;
             }
         }
+        reach::keep_earlier_sign_ins(&db)?;
         // Keep the existing order on upgrade, then preserve it through ordinary session updates.
         db.execute("update threads set listed_at = updated_at where listed_at is null", [])
             .map_err(sql)?;
@@ -1121,13 +1131,15 @@ impl Store {
         crate::project_links::replace_automatic(&self.db, gateway, links)
     }
 
-    /// Drop the person's pick of `gateway`'s project for local project `local` at `at` (`project_links::drop_manual`).
-    pub fn drop_manual_link(&self, gateway: &str, local: &str, at: i64) -> Result<()> {
-        crate::project_links::drop_manual(&self.db, gateway, local, at)
+    /// Drop the person's pick of `gateway`'s project for local project `local`, at revision `rev` and time `at`, unless
+    /// the store has a newer pick (`project_links::drop_manual`). Answers whether it applied.
+    pub fn drop_manual_link(&self, gateway: &str, local: &str, rev: i64, at: i64) -> Result<bool> {
+        crate::project_links::drop_manual(&self.db, gateway, local, rev, at)
     }
 
-    /// Save the person's pick `link` in `gateway` now (`project_links::put_manual`).
-    pub fn put_manual_link(&self, gateway: &str, link: &crate::project_links::ProjectLink) -> Result<()> {
+    /// Save the person's pick `link` in `gateway`, unless the store has a newer pick or drop for its folder
+    /// (`project_links::put_manual`). Answers whether it applied.
+    pub fn put_manual_link(&self, gateway: &str, link: &crate::project_links::ProjectLink) -> Result<bool> {
         crate::project_links::put_manual(&self.db, gateway, link)
     }
 
@@ -2170,6 +2182,18 @@ impl Store {
         self.db
             .query_row(
                 "select coalesce(max(seq),0) from events where thread_id=?1",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    pub(crate) fn has_claude_sandbox_notice(&self, thread_id: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "select exists(select 1 from events where thread_id = ?1
+                 and body like '{\"kind\":\"notice\",%'
+                 and json_extract(body, '$.noticeKind.type') = 'claudeSandboxDisabled')",
                 [thread_id],
                 |row| row.get(0),
             )

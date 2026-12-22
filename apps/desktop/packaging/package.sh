@@ -91,7 +91,8 @@ copy_cef_runtime() {
   for entry in "$from"/*; do
     name="$(basename "$entry")"
     case "$name" in
-      include | libcef_dll | cmake | CMakeLists.txt | archive.json | chrome-sandbox | *.lib | bootstrap*.exe) ;;
+      # CREDITS.html comes with the notices (copy_cef_notices), outside CEF's list: every package keeps it.
+      include | libcef_dll | cmake | CMakeLists.txt | archive.json | chrome-sandbox | *.lib | bootstrap*.exe | CREDITS.html) ;;
       locales)
         # Only English: see `locale` in crates/nexus-desktop-web/src/host.rs. Chromium also reads the gendered variants
         # (`en-US_FEMININE.pak` and the others): without them every page's renderer stops.

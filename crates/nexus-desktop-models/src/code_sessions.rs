@@ -36,6 +36,8 @@ pub struct CodeSession {
     /// When the person last made it or sent it a message (`ThreadSummary::acted`): its place in its project.
     pub acted_at: i64,
     pub agent: SessionAgent,
+    pub profile_name: Option<String>,
+    pub profile_icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
     pub saved_provider: bool,
     /// None: the agent's default model.
     pub model: Option<String>,
@@ -215,6 +217,8 @@ impl CodeSession {
             updated_at: thread.updated_at,
             created_at: thread.created_at,
             agent: thread.agent,
+            profile_name: None,
+            profile_icon: None,
             model: thread.model.clone(),
             mode: thread.permission_mode,
             started_mode: thread.started_mode,

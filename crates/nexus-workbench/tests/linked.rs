@@ -845,6 +845,26 @@ async fn u4_mode_clamp_reaches_grandchildren() {
 }
 
 #[tokio::test]
+async fn a_codex_child_does_not_inherit_persistent() {
+    let s = setup("persistent", bounded());
+    let lead = root(
+        &s,
+        NewThread {
+            agent: SessionAgent::Codex,
+            effort: Some(Effort::Persistent),
+            permission_mode: PermissionMode::Default,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    assert_eq!(lead.effort, Some(Effort::Persistent));
+    let done = finished_child(&s, &lead.id, child(SessionAgent::Codex, "Review it")).await;
+    assert_eq!(done.effort, None);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
 async fn a_child_inherits_effort_only_when_it_omits_the_level() {
     let s = setup("effort", bounded());
     let low = root(

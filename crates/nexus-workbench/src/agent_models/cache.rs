@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -7,6 +7,7 @@ use futures::StreamExt;
 use crate::Result;
 use crate::api::{AgentInfo, Machine};
 use crate::event::SessionAgent;
+use crate::harness::harness;
 
 const TTL: Duration = Duration::from_secs(5 * 60);
 const UNKNOWN_MODEL_TTL: Duration = Duration::from_secs(30);
@@ -53,6 +54,11 @@ impl Cache {
             .cloned()
     }
 
+    fn compatible(&self, info: &AgentInfo) -> Option<Entry> {
+        self.cached(info.agent)
+            .filter(|entry| entry.info.path == info.path && entry.info.version == info.version)
+    }
+
     fn fresh(&self, agent: SessionAgent, max_age: Duration) -> Option<Entry> {
         self.cached(agent).filter(|entry| entry.at.elapsed() < max_age)
     }
@@ -74,15 +80,28 @@ impl Cache {
     async fn read_for_tool(self: &Arc<Self>, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
         // The tool can time out while the picker continues waiting for the same catalog.
         let cache = self.clone();
-        let read = nexus_task::spawn(async move { cache.read(agent, max_age).await });
+        let installed = Arc::new(OnceLock::new());
+        let current = installed.clone();
+        let read = nexus_task::spawn(async move { cache.read(agent, max_age, Some(&installed)).await });
         match tokio::time::timeout(TOOL_DISCOVERY_TIMEOUT, read).await {
             Ok(result) => result.map_err(|error| error.to_string())?,
-            Err(_) => self.cached(agent).ok_or_else(|| "Model discovery timed out.".into()),
+            // Never wait past the deadline or assume the cached agent is still installed.
+            Err(_) => current
+                .get()
+                .and_then(|info| self.compatible(info))
+                .ok_or_else(|| "Model discovery timed out.".into()),
         }
     }
 
-    async fn read(&self, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
-        crate::local_acp::require_builtin(agent)?;
+    async fn read(
+        &self,
+        agent: SessionAgent,
+        max_age: Duration,
+        installed: Option<&OnceLock<AgentInfo>>,
+    ) -> Result<Entry> {
+        if !harness(agent).reads_model_catalog() {
+            return Err("Model discovery is unavailable for this agent.".into());
+        }
         let machine = self.machine.clone();
         let (mut info, path) = nexus_task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
             .await
@@ -93,26 +112,24 @@ impl Cache {
                 info,
             });
         }
-        let compatible = || {
-            self.cached(agent)
-                .filter(|entry| entry.info.path == info.path && entry.info.version == info.version)
-        };
-        if let Some(entry) = compatible().filter(|entry| entry.at.elapsed() < max_age) {
+        if let Some(installed) = installed {
+            installed.get_or_init(|| info.clone());
+        }
+        if let Some(entry) = self.compatible(&info).filter(|entry| entry.at.elapsed() < max_age) {
             return Ok(entry.with_current_info(info));
         }
         let mut last_failure = self.probes[&agent].lock().await;
-        let previous = compatible();
+        let previous = self.compatible(&info);
         if let Some(entry) = previous.as_ref()
             && (entry.at.elapsed() < max_age || last_failure.is_some_and(|at| at.elapsed() < UNKNOWN_MODEL_TTL))
         {
             return Ok(entry.clone().with_current_info(info));
         }
 
-        info.models = self
-            .machine
-            .discover_models(&info, &path)
-            .await
-            .filter(|models| !models.is_empty());
+        match self.machine.discover_models(&info, &path).await {
+            Ok(models) => info.models = models.filter(|models| !models.is_empty()),
+            Err(error) => info.problem = Some(error),
+        }
         let finished = Instant::now();
         if info.models.is_none() {
             // Keep retrying cold discovery so a new sign-in can populate the picker immediately.
@@ -147,7 +164,7 @@ impl Cache {
         for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
             pending.push(async move {
                 // Agents have their own discovery timeouts. This backstop keeps a hung probe from blocking the form.
-                let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL)).await;
+                let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL, None)).await;
                 (at, read.ok().transpose())
             });
         }

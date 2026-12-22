@@ -39,6 +39,9 @@ pub struct BotSession {
     pub id: String,
     pub bot_id: String,
     pub title: Option<String>,
+    /// Its conversation, on a Gateway that runs the bot as one ([`crate::bot_conversation`]).
+    #[serde(deserialize_with = "crate::lenient::optional_object")]
+    pub conversation: Option<crate::bot_conversation::Conversation>,
 }
 
 /// `GET /v1/bots/{id}/sessions`.
@@ -98,6 +101,9 @@ pub struct RunReason {
     /// With `BudgetLimit`: the person's own limit, in micro-dollars.
     #[serde(default)]
     pub limit_micros: Option<i64>,
+    /// With `StartFailed`: Gateway's code for why the session did not start, such as `cloud_capacity`.
+    #[serde(default)]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -110,6 +116,10 @@ pub enum RunReasonCode {
     PlanUsedUp,
     /// A budget refused the run.
     BudgetLimit,
+    /// Nexus's cloud account refused the machine, so the run failed without a retry.
+    CloudUnavailable,
+    /// The last attempt's session did not start; the run expired after its attempts.
+    StartFailed,
     #[serde(other)]
     Unknown,
 }
@@ -154,6 +164,9 @@ pub struct RunCard {
     /// Why the run waits or stopped. A reason that does not read is dropped.
     #[serde(default, deserialize_with = "crate::lenient::optional_object")]
     pub reason: Option<RunReason>,
+    /// The conversation's turn this run stands for. None for a run that ran on its own session.
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    pub turn: Option<crate::bot_conversation::Turn>,
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

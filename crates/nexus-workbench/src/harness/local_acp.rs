@@ -47,7 +47,11 @@ impl Harness for Acp {
             live_rename: false,
             reads_account: false,
             skill_probe: None,
+            uses_desktop_launch_setup: false,
+            offers_workspace_choice: false,
+            uses_simple_approvals: true,
             effort_selection: false,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: false,
@@ -91,6 +95,14 @@ impl Harness for Acp {
 
     fn native_model(&self, id: &str) -> String {
         id.to_string()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        false
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        false
     }
 
     fn answers_asks(&self) -> bool {
@@ -200,6 +212,10 @@ impl Harness for Acp {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        false
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

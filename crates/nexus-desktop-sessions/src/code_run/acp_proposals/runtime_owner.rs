@@ -6,12 +6,13 @@ use nexus_workbench::acp_profile::{Profile, ProfileId, Profiles};
 use nexus_workbench::{
     Workbench,
     acp_profile::LocalScope,
+    app_actions::acp_setup::{Authority, RevokeTarget},
     local_acp::{LOCAL_ONLY, UNAVAILABLE},
 };
 use uuid::Uuid;
 
 use super::{AccountBinding, Adapter, Control, SESSION_AUTH_TRANSITION, local_acp};
-use crate::code_run::{CodeRunner, GpuiHost};
+use crate::code_run::{CodeEvent, CodeRunner, GpuiHost};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
@@ -30,8 +31,23 @@ pub(super) struct Owner {
     #[cfg(all(test, target_os = "linux"))]
     activated: tokio::sync::Notify,
     drain: tokio::sync::Mutex<()>,
-    #[cfg(test)]
+    sidebar: std::sync::Mutex<SidebarAdmission>,
+    sidebar_check: std::sync::Mutex<()>,
+    #[cfg(any(test, all(feature = "test-support", target_os = "linux")))]
     test_policy: Option<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default)]
+struct SidebarAdmission {
+    watching: bool,
+    epoch: Option<Uuid>,
+    rows: Option<SidebarRows>,
+}
+
+struct SidebarRows {
+    epoch: Uuid,
+    revision: u64,
+    rows: Vec<crate::code_run::LocalSession>,
 }
 
 struct Admitted {
@@ -42,7 +58,7 @@ struct Admitted {
 
 impl Owner {
     pub(super) fn allowed_policy(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, all(feature = "test-support", target_os = "linux")))]
         if let Some(policy) = &self.test_policy {
             return policy.load(std::sync::atomic::Ordering::SeqCst);
         }
@@ -60,6 +76,13 @@ impl Owner {
 }
 
 impl Control {
+    fn check_revocation_authority(&self, authority: &Authority) -> Result<(), &'static str> {
+        self.current()
+            .is_some_and(|(current, _)| current.same_epoch(authority))
+            .then_some(())
+            .ok_or(LOCAL_ONLY)
+    }
+
     fn account_at(&self, epoch: Uuid) -> Result<&AccountBinding, String> {
         self.account
             .as_ref()
@@ -221,6 +244,60 @@ impl Adapter {
         Ok((ready.owner, profiles))
     }
 
+    pub(in crate::code_run) fn sidebar_rows(
+        &self,
+        epoch: Uuid,
+        revision: u64,
+    ) -> Option<Vec<crate::code_run::LocalSession>> {
+        let sidebar = self.runtime_owner.sidebar.lock().ok()?;
+        let cached = sidebar.rows.as_ref()?;
+        (cached.epoch == epoch && cached.revision == revision).then(|| cached.rows.clone())
+    }
+
+    pub(in crate::code_run) fn remember_sidebar_rows(
+        &self,
+        epoch: Uuid,
+        revision: u64,
+        rows: &[crate::code_run::LocalSession],
+    ) {
+        if let Ok(mut sidebar) = self.runtime_owner.sidebar.lock()
+            && sidebar.epoch == Some(epoch)
+        {
+            sidebar.rows = Some(SidebarRows {
+                epoch,
+                revision,
+                rows: rows.to_vec(),
+            });
+        }
+    }
+
+    pub(in crate::code_run) fn sidebar_epoch(&self, scope: &str) -> Option<Uuid> {
+        let control = self.control.lock().ok()?;
+        let (active, _) = control.ready().ok()?;
+        let checked = self.runtime_owner.sidebar.lock().ok()?.epoch;
+        checked.filter(|epoch| active == scope && *epoch == control.epoch)
+    }
+
+    pub(in crate::code_run) fn check_sidebar_admission(&self, keep_running: &dyn Fn() -> bool) -> bool {
+        let _check = self
+            .runtime_owner
+            .sidebar_check
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let epoch = self.ready_epoch().ok().filter(|epoch| {
+            !keep_running()
+                && self
+                    .checked_installation()
+                    .is_ok_and(|installation| self.require_epoch(*epoch, installation).is_ok())
+        });
+        let mut sidebar = self.runtime_owner.sidebar.lock().unwrap_or_else(|err| err.into_inner());
+        let changed = std::mem::replace(&mut sidebar.epoch, epoch) != epoch;
+        if changed {
+            sidebar.rows = None;
+        }
+        changed
+    }
+
     fn ready_epoch(&self) -> Result<Uuid, String> {
         let control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
         control.ready()?;
@@ -235,19 +312,107 @@ impl Adapter {
         let epoch = self.ready_epoch()?;
         let adapter = self.clone();
         let result = runtime
-            .spawn_blocking_boxed(move || {
-                let installation = adapter.checked_installation()?;
-                let _profiles = adapter.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
-                adapter.require_epoch(epoch, installation)?;
-                let result = operation(&adapter, epoch, installation);
-                adapter.require_epoch(epoch, adapter.checked_installation()?)?;
-                result
-            })
+            .spawn_blocking_boxed(move || adapter.with_operation(epoch, operation))
             .await
             .map_err(|_| UNAVAILABLE)?;
         if self.ready_epoch()? != epoch {
             return Err(LOCAL_ONLY.into());
         }
+        result
+    }
+
+    pub(in crate::code_run) fn with_profile_read<T>(
+        &self,
+        read: impl FnOnce(LocalScope, &Profiles) -> T,
+    ) -> Result<T, String> {
+        self.with_operation(self.ready_epoch()?, |adapter, epoch, installation| {
+            let (owner, profiles) = adapter.read_profiles(epoch, installation)?;
+            Ok(read(owner, &profiles))
+        })
+    }
+
+    pub(in crate::code_run) fn read_profiles(
+        &self,
+        epoch: Uuid,
+        installation: Uuid,
+    ) -> Result<(LocalScope, Profiles), String> {
+        let ready = self.require_epoch(epoch, installation)?;
+        let path = local_acp::existing_profile_database()?;
+        let profiles = Profiles::open_read_only(&path, &ready.scope, ready.owner)?;
+        Ok((ready.owner, profiles))
+    }
+
+    pub(super) fn read_revocation_target(
+        &self,
+        authority: &Authority,
+        id: ProfileId,
+    ) -> Result<Option<RevokeTarget>, String> {
+        self.with_operation(authority.epoch, |adapter, epoch, installation| {
+            let (owner, profiles) = adapter.read_profiles(epoch, installation)?;
+            let control = adapter.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            Ok(RevokeTarget::lookup(&profiles, owner, id)?)
+        })
+    }
+
+    pub(super) fn apply_revocation(
+        &self,
+        wb: &Workbench,
+        authority: &Authority,
+        target: &RevokeTarget,
+    ) -> Result<(), String> {
+        let epoch = authority.epoch;
+        let installation = self.checked_installation()?;
+        // Starts and resumes hold a read guard until they register the process.
+        let _profiles = self.runtime_owner.profile_work.write().map_err(|_| LOCAL_ONLY)?;
+        let (owner, mut profiles) = self.open_profiles(epoch, installation, |_, _| BTreeMap::new())?;
+        let live_ids = self.with_runs(epoch, |runs| Ok(runs.keys().cloned().collect::<Vec<_>>()))?;
+        let history = wb.custom_acp_history();
+        let mut matching_ids = Vec::new();
+        let mut lookup_errors = Vec::new();
+        for id in live_ids {
+            match history.thread(&id) {
+                Ok(thread) if ProfileId::parse(&thread.profile) == Some(target.id()) => matching_ids.push(id),
+                Ok(_) => {}
+                Err(error) => lookup_errors.push((id, error)),
+            }
+        }
+
+        let processes = {
+            let _authority = SESSION_AUTH_TRANSITION.read().map_err(|_| LOCAL_ONLY)?;
+            let mut control = self.control.lock().map_err(|_| LOCAL_ONLY)?;
+            control.check_revocation_authority(authority)?;
+            target.revoke(&mut profiles, owner)?;
+            matching_ids
+                .into_iter()
+                .filter_map(|id| control.runs.remove(&id))
+                .collect::<Vec<_>>()
+        };
+
+        for (id, error) in lookup_errors {
+            log::warn!("Could not match local ACP session {id} to the revoked profile: {error}");
+        }
+
+        // Cleanup publishes history through the account and control locks.
+        futures::executor::block_on(futures::future::join_all(processes.iter().map(|process| async {
+            if let Err(error) = process.stop().await {
+                log::warn!("Could not stop revoked local ACP session {}: {error}", process.id());
+            }
+        })));
+        self.require_epoch(epoch, self.checked_installation()?)?;
+        Ok(())
+    }
+
+    fn with_operation<T>(
+        &self,
+        epoch: Uuid,
+        operation: impl FnOnce(&Self, Uuid, Uuid) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let installation = self.checked_installation()?;
+        let _profiles = self.runtime_owner.profile_work.read().map_err(|_| LOCAL_ONLY)?;
+        self.require_epoch(epoch, installation)?;
+        let result = operation(self, epoch, installation);
+        self.require_epoch(epoch, self.checked_installation()?)?;
         result
     }
 
@@ -301,21 +466,135 @@ impl Adapter {
 }
 
 impl CodeRunner {
+    fn watch_acp_sidebar(&self, adapter: &Arc<Adapter>) {
+        {
+            let mut sidebar = adapter
+                .runtime_owner
+                .sidebar
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if std::mem::replace(&mut sidebar.watching, true) {
+                return;
+            }
+        }
+        let adapter = Arc::downgrade(adapter);
+        let keep_running = self.keep_running.clone();
+        let events = self.host.events();
+        let mut history = self.api.workbench().local_acp_history_changes();
+        self.runtime.spawn_boxed(async move {
+            use futures::StreamExt as _;
+
+            let watch = nexus_task::spawn_blocking(crate::services::wakeups::local_acp_admission_changes)
+                .await
+                .ok()
+                .flatten();
+            let (_watcher, mut settings) = watch.unzip();
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut profile_watcher = None;
+            let mut profile_changes = None;
+            loop {
+                tokio::select! {
+                    changed = history.changed() => {
+                        if changed.is_err() || events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    _ = interval.tick() => {}
+                    change = async {
+                        match profile_changes.as_mut() {
+                            Some(changes) => futures::StreamExt::next(changes).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if change.is_none() {
+                            profile_changes = None;
+                            profile_watcher = None;
+                        } else if events.unbounded_send(CodeEvent::LocalAcpHistoryChanged).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    change = async {
+                        match settings.as_mut() {
+                            Some(settings) => settings.next().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if change.is_none() {
+                            settings = None;
+                        }
+                    }
+                }
+                let Some(adapter) = adapter.upgrade() else { break };
+                let keep_running = keep_running.clone();
+                let needs_profile_watch = profile_watcher.is_none();
+                if let Ok((admission_changed, watch)) = nexus_task::spawn_blocking(move || {
+                    let changed = adapter.check_sidebar_admission(keep_running.as_ref());
+                    let watch = needs_profile_watch
+                        .then(crate::services::wakeups::local_acp_profile_changes)
+                        .flatten();
+                    (changed, watch)
+                })
+                .await
+                {
+                    let watch_started = watch.is_some();
+                    if let Some((watcher, changes)) = watch {
+                        profile_watcher = Some(watcher);
+                        profile_changes = Some(changes);
+                    }
+                    let event = if admission_changed {
+                        Some(CodeEvent::LocalAcpAdmissionChanged)
+                    } else {
+                        watch_started.then_some(CodeEvent::LocalAcpHistoryChanged)
+                    };
+                    if let Some(event) = event
+                        && events.unbounded_send(event).is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn refresh_acp_sidebar_admission(&self) {
+        let Ok(adapter) = self.host.acp_proposals.clone() else {
+            return;
+        };
+        let keep_running = self.keep_running.clone();
+        let events = self.host.events();
+        self.runtime.spawn_blocking_boxed(move || {
+            if adapter.check_sidebar_admission(keep_running.as_ref()) {
+                let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
+            }
+        });
+    }
+
     pub(super) fn update_acp_account(&self, adapter: &Arc<Adapter>, account: Option<AccountBinding>) {
         let wb = self.api.workbench();
         let Some(epoch) = adapter.set_account(account, || wb.request_stop_local_acp()) else {
             return;
         };
-        let (wb, adapter) = (wb.clone(), adapter.clone());
+        self.watch_acp_sidebar(adapter);
+        let (wb, adapter, events) = (wb.clone(), adapter.clone(), self.host.events());
+        let keep_running = self.keep_running.clone();
+        let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
         self.runtime.spawn_boxed(async move {
-            if let Err(error) = adapter.transition(wb, epoch).await {
+            if let Err(error) = adapter.clone().transition(wb, epoch).await {
                 log::debug!("local ACP account transition: {error}");
+            }
+            if nexus_task::spawn_blocking(move || adapter.check_sidebar_admission(keep_running.as_ref()))
+                .await
+                .is_ok_and(|changed| changed)
+            {
+                let _ = events.unbounded_send(CodeEvent::LocalAcpAdmissionChanged);
             }
         });
     }
 
     pub(in crate::code_run) fn reopen_local_acp_after_cancelled_update(&self) {
-        if let Some(adapter) = &self.host.acp_proposals
+        if let Ok(adapter) = &self.host.acp_proposals
             && let Ok(mut control) = adapter.control.lock()
             && control.runtime == Admission::Updating
         {
@@ -324,7 +603,7 @@ impl CodeRunner {
     }
 
     pub(in crate::code_run) async fn drain_local_acp_at_shutdown(&self, wb: &Workbench, update: bool) {
-        if let Some(adapter) = &self.host.acp_proposals {
+        if let Ok(adapter) = &self.host.acp_proposals {
             adapter.close(wb, update);
             let _transition = adapter.runtime_owner.drain.lock().await;
             if let Err(error) = adapter.drain_runs(wb).await {
@@ -339,7 +618,7 @@ impl GpuiHost {
         &self,
         action: impl FnOnce(&str, LocalScope) -> T,
     ) -> Result<T, String> {
-        self.acp_proposals.as_ref().ok_or(UNAVAILABLE)?.with_owner(action)
+        self.acp_proposals.as_ref().map_err(|_| UNAVAILABLE)?.with_owner(action)
     }
 
     pub(in crate::code_run) fn local_acp_publication(
@@ -348,10 +627,13 @@ impl GpuiHost {
     ) -> Result<(), String> {
         self.acp_proposals
             .as_ref()
-            .ok_or(UNAVAILABLE)?
+            .map_err(|_| UNAVAILABLE)?
             .with_publication(publish)
     }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::code_run) mod tests;
+
+#[cfg(all(feature = "test-support", target_os = "linux"))]
+pub(in crate::code_run) mod picker_fixture;

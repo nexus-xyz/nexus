@@ -19,16 +19,23 @@ mod group;
 mod session;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use session::DispatchedApproval;
+#[cfg(all(feature = "local-acp-test-support", any(target_os = "linux", target_os = "macos")))]
+pub use session::tests as runtime_tests;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod launch_setup;
 #[cfg(target_os = "linux")]
-pub use launch_setup::{install_launch_setup, launch_configured};
+pub use launch_setup::{check_launch_policy, install_launch_setup, launch_configured};
 
 /// Whether the app installed a launch policy for custom ACP.
 #[cfg(not(target_os = "linux"))]
 pub fn launch_configured() -> bool {
     false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn check_launch_policy() -> Result<()> {
+    Err(super::UNAVAILABLE.into())
 }
 
 pub enum StartLocal<'a> {
@@ -78,7 +85,10 @@ struct Control {
     group: group::Group,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     mark: crate::run_mark::RunMark,
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        any(test, feature = "local-acp-test-support"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     spawned_pid: u32,
     stop: watch::Sender<bool>,
     interrupt: watch::Sender<()>,
@@ -111,6 +121,11 @@ impl LocalProcess {
             return Err("Limit the local ACP message to 256 KiB.".into());
         }
         self.send(&self.control.prompts, text)
+    }
+
+    /// Recorded approval IDs that can still accept a decision.
+    pub fn pending_approvals(&self) -> Vec<String> {
+        self.control.approvals.available()
     }
 
     pub fn decide(&self, request_id: String, allow: bool) -> Result<()> {
@@ -245,7 +260,7 @@ impl Workbench {
         cwd: &Path,
     ) -> Result<LocalProcess> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        return session::launch(self, request, profiles, cwd).await;
+        return session::launch(self, request, profiles, cwd, launch_setup::prepare_launch()).await;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (request, profiles, cwd);

@@ -99,21 +99,12 @@ pub(super) fn brought_back(done: &[Deleted]) -> Vec<String> {
         .collect()
 }
 
-/// The runner's arguments for a confirmed delete: discard what the worktree holds, and do not ask.
-pub(super) fn confirmed_args(id: &str) -> serde_json::Value {
-    serde_json::json!({
-        "threadId": id,
-        "discardUncommitted": true,
-        "offerDiscardUncommitted": false,
-    })
-}
-
 /// A delete on its way: what [`Deleted::answer`] will hold.
 pub(super) type Answer = BoxFuture<'static, Result<Option<String>, String>>;
 
 /// The runner's answer to a confirmed delete (`wb_thread_delete`), as a [`Deleted::answer`].
 pub(super) fn runner_delete(runs: &Runs, id: &str) -> Answer {
-    runs.call("wb_thread_delete", confirmed_args(id))
+    runs.delete_session_answer(id, true)
         .map(|answer| match answer {
             Ok(Ok(value)) => Ok(value.as_str().map(str::to_owned)),
             Ok(Err(error)) => Err(error),
@@ -146,7 +137,10 @@ pub(super) fn cloud_delete(machine: String, wait: std::time::Duration) -> Answer
     async move {
         match answered.await {
             Ok(Ok(crate::cloud::Ended::Gone)) => Ok(None),
-            Ok(Ok(crate::cloud::Ended::Unpushed(_))) => Err("its machine still holds unpushed commits".to_string()),
+            // A forced end answers neither: it deletes without asking.
+            Ok(Ok(crate::cloud::Ended::Unpushed(_) | crate::cloud::Ended::Unchecked(_))) => {
+                Err("its machine still holds unpushed commits".to_string())
+            }
             Ok(Err(error)) => Err(error),
             Err(_) => Err(LOST.to_string()),
         }

@@ -42,6 +42,14 @@ fn model_id(agent: SessionAgent, value: &str) -> String {
 fn valid_model(id: &str) -> bool {
     !id.is_empty() && id.chars().count() <= 256 && !id.chars().any(char::is_control)
 }
+// Deduplicating the finite Effort enum bounds the list without dropping a model's highest level.
+fn model_efforts(agent: SessionAgent, mut efforts: Vec<Effort>) -> Vec<Effort> {
+    let features = crate::harness::harness(agent).session_features();
+    efforts.retain(|level| features.accepts_advertised_effort(*level));
+    efforts.sort();
+    efforts.dedup();
+    efforts
+}
 fn installed_models(agent: SessionAgent, models: Option<&[crate::agent_models::Model]>) -> Vec<ModelChoice> {
     let mut seen = HashSet::new();
     models
@@ -52,14 +60,10 @@ fn installed_models(agent: SessionAgent, models: Option<&[crate::agent_models::M
             if !valid_model(&id) || !seen.insert(id.clone()) {
                 return None;
             }
-            let mut efforts = m.efforts.clone();
-            efforts.sort();
-            efforts.dedup();
-            efforts.truncate(8);
             Some(ModelChoice {
                 id,
                 name: label(&m.name, 256),
-                efforts,
+                efforts: model_efforts(agent, m.efforts.clone()),
             })
         })
         .take(128)
@@ -88,7 +92,7 @@ fn catalog_models(
                     model_id(agent, &m.id) == id || m.resolved_id.as_ref().is_some_and(|r| model_id(agent, r) == id)
                 })
             });
-            let mut efforts = m
+            let efforts = m
                 .pointer("/reasoning/efforts")
                 .and_then(Value::as_array)
                 .map(|values| {
@@ -98,13 +102,10 @@ fn catalog_models(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_else(|| native.map(|m| m.efforts.clone()).unwrap_or_default());
-            efforts.sort();
-            efforts.dedup();
-            efforts.truncate(8);
             Some(ModelChoice {
                 id: id.into(),
                 name: label(m["name"].as_str().unwrap_or(id), 256),
-                efforts,
+                efforts: model_efforts(agent, efforts),
             })
         })
         .take(128)
@@ -265,6 +266,7 @@ async fn agent_choices(
 ) -> (AgentChoices, Login) {
     let agent = info.agent;
     let installed = info.path.is_some();
+    let mut problem = info.problem.clone();
     let mut auth_env = profile_env(agent, env, profiles);
     let login = if let (Some(program), Some(client_agent)) = (info.path.as_ref(), agent.coding()) {
         let program = PathBuf::from(program);
@@ -273,13 +275,18 @@ async fn agent_choices(
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let probe_env = auth_env.clone();
-        nexus_task::spawn_blocking(move || {
-            // An agent without a sign-in check (`None`) cannot be verified here either.
-            nexus_client::local_agents::login_with(client_agent, &program, &probe_env, &cwd)
-                .map_or(Login::Unknown, |(login, _, _)| login)
+        match nexus_task::spawn_blocking(move || {
+            nexus_client::local_agents::try_login_with(client_agent, &program, &probe_env, &cwd)
         })
         .await
-        .unwrap_or(Login::Unknown)
+        {
+            Ok(Ok(Some((login, _, _)))) => login,
+            Ok(Err(error)) => {
+                problem.get_or_insert(error);
+                Login::Unknown
+            }
+            _ => Login::Unknown,
+        }
     } else {
         Login::Unknown
     };
@@ -290,9 +297,16 @@ async fn agent_choices(
     }
     let path = auth_env.get("PATH").map(String::as_str).unwrap_or_default();
     let discovered = if let (Some(program), Some(coding)) = (info.path.as_deref(), agent.coding()) {
-        nexus_local_agents::agents::local(coding)
+        match nexus_local_agents::agents::local(coding)
             .models(Path::new(program), path, info.version.as_deref(), Some(&auth_env))
             .await
+        {
+            Ok(models) => models,
+            Err(error) => {
+                problem.get_or_insert_with(|| error.to_string());
+                None
+            }
+        }
     } else {
         None
     };
@@ -323,6 +337,12 @@ async fn agent_choices(
                 models: models.clone(),
                 default_model: None,
             });
+        }
+    }
+    if let Some(problem) = problem {
+        for route in &mut routes {
+            route.detail = Some(problem.clone());
+            route.state = Availability::Unavailable;
         }
     }
     (
@@ -442,7 +462,7 @@ pub(crate) async fn check_spawn_payer(
     let checked =
         nexus_task::spawn_blocking(move || nexus_client::local_agents::check_login(agent, &program, &env, &cwd))
             .await
-            .map_err(|_| "Could not verify this computer's provider sign-in.")?;
+            .map_err(|_| "Could not verify this computer's provider sign-in.")??;
     // A check that gave no answer in time does not stop the start: the agent's own sign-in error says what is wrong.
     let login = match checked {
         Some(nexus_client::local_agents::LoginCheck::NoAnswer) => return Ok(()),
@@ -535,6 +555,32 @@ esac
             .expect("choices");
         let listed: Vec<_> = choices.agents.iter().map(|choice| choice.agent).collect();
         assert_eq!(listed, offered);
+    }
+
+    #[test]
+    fn model_choices_keep_every_distinct_codex_level() {
+        let levels = serde_json::json!([
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+            "low"
+        ]);
+        let raw = serde_json::json!({"data": [{"id": "openai/astra", "reasoning": {"efforts": levels}}]});
+        let catalog = catalog_models(SessionAgent::Codex, &raw, None);
+        assert_eq!(catalog[0].efforts.len(), 9);
+        assert_eq!(catalog[0].efforts.last(), Some(&Effort::Persistent));
+        let model = serde_json::from_value(serde_json::json!({"id": "astra", "name": "Astra", "efforts": levels}))
+            .expect("valid installed Codex model");
+        let installed = installed_models(SessionAgent::Codex, Some(&[model]));
+        assert_eq!(installed[0].efforts, catalog[0].efforts);
+        let other = catalog_models(SessionAgent::Claude, &raw, None);
+        assert!(!other[0].efforts.contains(&Effort::Persistent));
     }
 
     #[test]

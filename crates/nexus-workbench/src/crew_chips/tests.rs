@@ -245,6 +245,31 @@ fn archive_with_subsessions_takes_every_session_below() {
 }
 
 #[test]
+fn archive_page_counts_its_subsessions() {
+    assert_eq!(archive_tree_label(1), "With its 1 subsession");
+    assert_eq!(archive_tree_label(3), "With its 3 subsessions");
+    assert_eq!(archive_alone_hint(1), "1 subsession stays");
+    assert_eq!(archive_alone_hint(2), "2 subsessions stay");
+}
+
+#[test]
+fn archive_page_note_says_only_what_is_true() {
+    assert_eq!(archive_tree_note(0, false), None);
+    assert_eq!(
+        archive_tree_note(2, false).as_deref(),
+        Some("With subsessions stops the 2 still running first.")
+    );
+    assert_eq!(
+        archive_tree_note(0, true).as_deref(),
+        Some("Cloud sessions are deleted with their machines.")
+    );
+    assert_eq!(
+        archive_tree_note(1, true).as_deref(),
+        Some("With subsessions stops the 1 still running first. Cloud sessions are deleted with their machines.")
+    );
+}
+
+#[test]
 fn says_how_many_subsessions_run() {
     assert_eq!(running_text(1), "1 subsession runs");
     assert_eq!(running_text(3), "3 subsessions run");

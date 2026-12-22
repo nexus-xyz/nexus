@@ -35,6 +35,8 @@ pub mod local;
 pub mod local_sync;
 pub mod mcp;
 pub mod memory_queue;
+#[cfg(target_os = "linux")]
+pub mod one_host;
 pub mod outputs;
 mod owner_key;
 pub mod personal_files;
@@ -47,6 +49,8 @@ pub mod remote_control;
 mod saved_mcp;
 mod secrets;
 pub mod server;
+/// The boot service: a systemd unit or a launchd agent.
+#[cfg(unix)]
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
@@ -78,17 +82,29 @@ pub const VERSION: &str = env!("NEXUS_HOST_VERSION");
 
 /// The machine's name, as the approval page and the hello show it.
 pub fn machine_name() -> String {
+    host_name()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "this server".into())
+}
+
+#[cfg(unix)]
+fn host_name() -> Option<String> {
     nix::unistd::gethostname()
         .ok()
         .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "this server".into())
+}
+
+/// Windows names the computer in `COMPUTERNAME`.
+#[cfg(not(unix))]
+fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
 }
 
 /// How `serve` listens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Listen {
-    /// The private socket, `run/host.sock`.
+    /// The private socket, `run/host.sock`. Windows has no host socket yet: there the host listens on a free loopback
+    /// port instead, as `Port(0)` does, and every connection still needs the token.
     Socket,
     /// A loopback port (0: any free one, written to `run/host.port`), for an SSH that does not forward sockets.
     Port(u16),
@@ -202,6 +218,26 @@ fn secret_file_location(
     }
 }
 
+/// Select Desktop's protected listener and token when the app supplies them.
+#[cfg(unix)]
+async fn service_auth(
+    mode: &Mode,
+    paths: &mut Paths,
+    desktop: impl FnOnce(&std::path::Path) -> Result<Option<nexus_workbench::desktop_service::Prepared>> + Send + 'static,
+) -> Result<(String, Option<nexus_workbench::desktop_service::Prepared>)> {
+    if let Mode::Local(_) = mode {
+        let data = paths.dir.clone();
+        let protected = nexus_task::spawn_blocking(move || desktop(&data))
+            .await
+            .map_err(|error| error.to_string())??;
+        if let Some(protected) = protected {
+            paths.socket_at = Some(protected.socket.clone());
+            return Ok((protected.token.clone(), Some(protected)));
+        }
+    }
+    Ok((files::token(&paths.token())?, None))
+}
+
 /// On a cloud machine made for a project, its agents' memory calls go to the project's memory at Gateway when it is on
 /// there ([`project_memory`]). Its first pull runs now, so a session's first recall finds the notes cached.
 fn keep_project_memory(relay: &app_relay::AppRelay, paths: &files::Paths) {
@@ -240,6 +276,47 @@ fn configure_secret_files(
     relay.write_secrets_in(location);
 }
 
+/// Where the host listens, and the task that accepts its connections until `stop`.
+type Listener = (Listening, tokio::task::JoinHandle<()>);
+
+/// The private socket ([`Listen::Socket`]), 0600 once bound.
+#[cfg(unix)]
+async fn listen_on_socket(paths: &Paths, server: Arc<Server>, stop: watch::Receiver<bool>) -> Result<Listener> {
+    let socket = paths.socket();
+    // Ours: we hold the lock, so a socket or port file left here is from a host that died. A stale port file
+    // would send `nexus-host status` to a dead port.
+    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_file(paths.port());
+    let listener = tokio::net::UnixListener::bind(&socket)
+        .map_err(|e| format!("Could not listen on {}: {e}", socket.display()))?;
+    files::set_mode(&socket, 0o600)?;
+    let accept = nexus_task::spawn(server::serve_unix(listener, server, stop));
+    Ok((Listening::Socket(socket), accept))
+}
+
+/// Windows has no host socket yet: [`Listen::Socket`] listens on a free loopback port, guarded by the token as
+/// [`Listen::Port`] is. A named pipe would take this place.
+#[cfg(not(unix))]
+async fn listen_on_socket(paths: &Paths, server: Arc<Server>, stop: watch::Receiver<bool>) -> Result<Listener> {
+    listen_on_port(0, paths, server, stop).await
+}
+
+/// A loopback port ([`Listen::Port`]), written to `run/host.port`.
+async fn listen_on_port(
+    port: u16,
+    paths: &Paths,
+    server: Arc<Server>,
+    stop: watch::Receiver<bool>,
+) -> Result<Listener> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| format!("Could not listen on 127.0.0.1:{port}: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    nexus_client::config::write_private(&paths.port(), format!("{port}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let accept = nexus_task::spawn(server::serve_tcp(listener, server, stop));
+    Ok((Listening::Port(port), accept))
+}
+
 /// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
 /// its own in each hello, and the lost sessions are ended once it has one. It also stops by itself once no app has
 /// been connected and no session has been busy for its `idle_exit`.
@@ -252,12 +329,35 @@ pub async fn serve_as(
     shell: Shell,
     ready: impl FnOnce(&Listening),
 ) -> Result<()> {
+    serve_locked(mode, paths, home, listen, stop, shell, || {}, ready).await
+}
+
+/// [`serve_as`], with `locked` run once the host holds its lock, before it touches anything else in its folder.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_locked(
+    mode: Mode,
+    paths: Paths,
+    home: PathBuf,
+    listen: Listen,
+    stop: watch::Receiver<bool>,
+    shell: Shell,
+    locked: impl FnOnce(),
+    ready: impl FnOnce(&Listening),
+) -> Result<()> {
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
+    locked();
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
     nexus_workbench::run_mark::end_orphaned_runs_in_background();
+    #[cfg(unix)]
+    let (paths, token, _protected) = {
+        let mut paths = paths;
+        let (token, protected) = service_auth(&mode, &mut paths, local::desktop_credentials).await?;
+        (paths, token, protected)
+    };
+    #[cfg(not(unix))]
     let token = files::token(&paths.token())?;
     let local = match &mode {
         Mode::Local(options) => Some(options.clone()),
@@ -451,7 +551,13 @@ pub async fn serve_as(
             };
             // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
             if on_cloud && let Some(relay) = &relay {
-                relay.browse_here(cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser")));
+                let browsers = cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser"));
+                // A browser that runs keeps the machine awake, under the person's `browser` setting.
+                let held = Arc::downgrade(&browsers);
+                api.workbench().add_lease_claims(Box::new(move || {
+                    held.upgrade().map(|browsers| browsers.claims()).unwrap_or_default()
+                }));
+                relay.browse_here(browsers);
             }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
@@ -527,32 +633,8 @@ pub async fn serve_as(
     };
 
     let (listening, accept) = match listen {
-        Listen::Socket => {
-            let socket = paths.socket();
-            // Ours: we hold the lock, so a socket or port file left here is from a host that died. A stale port file
-            // would send `nexus-host status` to a dead port.
-            let _ = std::fs::remove_file(&socket);
-            let _ = std::fs::remove_file(paths.port());
-            let listener = tokio::net::UnixListener::bind(&socket)
-                .map_err(|e| format!("Could not listen on {}: {e}", socket.display()))?;
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|e| format!("Could not protect {}: {e}", socket.display()))?;
-            }
-            let accept = nexus_task::spawn(server::serve_unix(listener, server.clone(), stop.clone()));
-            (Listening::Socket(socket), accept)
-        }
-        Listen::Port(port) => {
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-                .await
-                .map_err(|e| format!("Could not listen on 127.0.0.1:{port}: {e}"))?;
-            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-            nexus_client::config::write_private(&paths.port(), format!("{port}\n").as_bytes())
-                .map_err(|e| e.to_string())?;
-            let accept = nexus_task::spawn(server::serve_tcp(listener, server.clone(), stop.clone()));
-            (Listening::Port(port), accept)
-        }
+        Listen::Socket => listen_on_socket(&paths, server.clone(), stop.clone()).await?,
+        Listen::Port(port) => listen_on_port(port, &paths, server.clone(), stop.clone()).await?,
     };
     let history_inputs = host.history_inputs();
     let credential_recorder =
@@ -576,22 +658,25 @@ pub async fn serve_as(
             if signed_in {
                 workbench.end_lost_sessions().await;
             }
-            loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                workbench.reap_idle();
-                // Shells an app left open and stopped reading.
-                if let Some(shells) = shells.clone() {
-                    let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
-                    if let Err(error) = reaped {
-                        eprintln!("nexus-host: reaping shells: {error}");
+            let ticks = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    workbench.reap_idle();
+                    // Shells an app left open and stopped reading.
+                    if let Some(shells) = shells.clone() {
+                        let reaped = nexus_task::spawn_blocking(move || shells.reap()).await;
+                        if let Err(error) = reaped {
+                            eprintln!("nexus-host: reaping shells: {error}");
+                        }
                     }
+                    // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
+                    // schedules' runs. The app's service also binds its webhooks' listener here.
+                    let now = nexus_workbench::now_ms();
+                    workbench.continue_at_resets(now).await;
+                    workbench.run_schedules(now).await;
                 }
-                // The host owns its sessions, so it continues them when their plan's limit resets, and starts its
-                // schedules' runs. The app's service also binds its webhooks' listener here.
-                let now = nexus_workbench::now_ms();
-                workbench.continue_at_resets(now).await;
-                workbench.run_schedules(now).await;
-            }
+            };
+            tokio::join!(ticks, workbench.delete_copies_until_shutdown());
         }
     });
 
@@ -759,6 +844,8 @@ pub async fn serve_as(
     } else {
         workbench.shutdown().await;
     }
+    // Windows has no recorder to close (`git_push`'s stand-in).
+    #[cfg_attr(not(unix), allow(clippy::drop_non_drop))]
     drop(credential_recorder);
     if let Some(shells) = shells {
         // Nothing an app left open outlives the host.
@@ -882,6 +969,67 @@ mod tests {
         );
         assert!(!app.reload_credentials(), "the app's own service follows no file");
         assert_eq!(app.token(), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_desktop_service_uses_its_protected_token() {
+        let root = tempfile::tempdir().expect("host fixture");
+        let mut paths = Paths::at(root.path().join("data"));
+        paths.create().expect("data");
+        let legacy = "legacy-token".repeat(3);
+        std::fs::write(paths.token(), &legacy).expect("legacy token");
+        let mode = Mode::Local(local::Options {
+            data: paths.dir.clone(),
+            socket: root.path().join("service.sock"),
+            worktrees: None,
+            reviews: None,
+            idle_exit: local::IDLE_EXIT,
+            app_program: None,
+        });
+        let (plain, lock) = service_auth(&mode, &mut paths, |_| Ok(None))
+            .await
+            .expect("standalone local token");
+        assert_eq!(plain, legacy);
+        assert!(lock.is_none());
+        let (server, lock) = service_auth(&Mode::Server, &mut paths, |_| panic!("Desktop only"))
+            .await
+            .expect("host token");
+        assert_eq!(server, legacy);
+        assert!(lock.is_none());
+
+        let protected_paths = nexus_workbench::desktop_service::ProtectedPaths::new(root.path(), &paths.dir)
+            .expect("Desktop's protected paths");
+        let prepared_paths = protected_paths.clone();
+        let (protected, lock) = service_auth(&mode, &mut paths, move |_| prepared_paths.prepare().map(Some))
+            .await
+            .expect("protected token");
+        assert_ne!(protected, legacy);
+        assert_eq!(protected_paths.token().expect("stored token"), protected);
+        assert_eq!(paths.socket(), protected_paths.socket().expect("protected socket"));
+        assert_eq!(
+            std::fs::read_to_string(paths.token()).expect("legacy token stays"),
+            legacy
+        );
+        assert!(lock.is_some());
+        let host = build_host(
+            &mode,
+            None,
+            &paths,
+            Hub::new(),
+            Shell::sh(),
+            nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+        );
+        let mut server = test_server(host, root.path());
+        server.token = protected.clone();
+        let server = Arc::new(server);
+        for (token, accepted) in [(&legacy, false), (&protected, true)] {
+            let (client, service) = tokio::io::duplex(8192);
+            let (_stop, stopped) = watch::channel(false);
+            let connection = nexus_task::spawn(server::connection(service, server.clone(), stopped));
+            assert_eq!(client::connect(client, token).await.is_ok(), accepted);
+            connection.await.expect("service connection ended");
+        }
     }
 
     /// The heartbeat notices a wake's fresh token, so the next launch and upload use it without waiting for a start.

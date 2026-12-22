@@ -269,12 +269,41 @@ impl ProjectCache {
         access(&self.db)
     }
 
+    /// [`Self::access`], and whether memory is off ([`Self::memory_off`]), read in one transaction: a tool that routes
+    /// a call by access says off exactly when off is why it routed there.
+    pub fn access_and_off(&self) -> io::Result<(Access, bool)> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        Ok((access(&tx)?, meta(&tx, "memory_off")?.is_some()))
+    }
+
     /// Store what Gateway said the person may do (`GET /memory`), as read by a sync pass that started at
     /// `generation`: an answer from before a purge can't bring access back. When it becomes read-only, the edits
     /// waiting to be sent go to review: Gateway would refuse them.
     pub fn set_access(&mut self, generation: i64, value: Access) -> io::Result<()> {
+        self.set_access_marked(generation, value, false)
+    }
+
+    /// The project turned its memory off: no access, as [`Self::set_access`] with [`Access::None`] gives, and the
+    /// sessions that can reach the cache say memory is off ([`Self::memory_off`]). The notes and the outbox stay for
+    /// when it is on again; the next access Gateway gives ends it.
+    pub fn set_memory_off(&mut self, generation: i64) -> io::Result<()> {
+        self.set_access_marked(generation, Access::None, true)
+    }
+
+    /// Whether the project's memory is off now ([`Self::set_memory_off`]).
+    pub fn memory_off(&self) -> io::Result<bool> {
+        Ok(meta(&self.db, "memory_off")?.is_some())
+    }
+
+    fn set_access_marked(&mut self, generation: i64, value: Access, off: bool) -> io::Result<()> {
         let tx = self.write()?;
         current(&tx, generation)?;
+        if off {
+            set_meta(&tx, "memory_off", "1")?;
+        } else {
+            tx.execute("delete from meta where key = 'memory_off'", [])
+                .map_err(sql)?;
+        }
         set_meta(
             &tx,
             "access",
@@ -298,11 +327,18 @@ impl ProjectCache {
     /// pending, a queued delete hides the note, and a note whose edit waits for review shows Gateway's version. A
     /// deleted note never shows, whatever is queued for it. Nothing shows without read access.
     pub fn notes(&self) -> io::Result<Vec<NoteView>> {
+        Ok(self.notes_and_off()?.0)
+    }
+
+    /// [`Self::notes`], and whether memory was off ([`Self::memory_off`]), read in one transaction: a tool's answer
+    /// says off exactly when the notes it shows were hidden by it.
+    pub fn notes_and_off(&self) -> io::Result<(Vec<NoteView>, bool)> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let off = meta(&tx, "memory_off")?.is_some();
         if access(&tx)? == Access::None {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), off));
         }
-        notes_in(&tx)
+        Ok((notes_in(&tx)?, off))
     }
 
     /// What the Memory page shows, read in one transaction: the notes, each edit in review with Gateway's version of
@@ -456,6 +492,28 @@ pub fn stale() -> io::Error {
 /// Whether an error is [`stale`].
 pub fn is_stale(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Interrupted
+}
+
+/// A write refused because the project's memory is off ([`ProjectCache::set_memory_off`]), as its transaction read
+/// it. Its kind is [`io::ErrorKind::PermissionDenied`], as any write without access; [`is_memory_off`] tells it apart.
+#[derive(Debug)]
+struct MemoryOff;
+
+impl std::fmt::Display for MemoryOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Project memory is off for this project.")
+    }
+}
+
+impl std::error::Error for MemoryOff {}
+
+pub(super) fn memory_off() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, MemoryOff)
+}
+
+/// Whether a write was refused because memory is off, as its own transaction read it.
+pub fn is_memory_off(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<MemoryOff>())
 }
 
 pub(super) fn generation(db: &Connection) -> io::Result<i64> {

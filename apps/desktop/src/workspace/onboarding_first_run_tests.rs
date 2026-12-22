@@ -121,7 +121,7 @@ fn a_first_sign_in_walks_onboarding_into_the_app(cx: &mut TestAppContext) {
             vec![Step::Plan],
             "the skipped step waits on the checklist"
         );
-        assert!(state.checklist());
+        assert!(state.checklist(workspace.setup_done()));
     });
 }
 
@@ -266,6 +266,76 @@ fn the_project_picked_in_onboarding_opens_the_first_session_there(cx: &mut TestA
             workspace.code_form.project.as_deref(),
             Some("web"),
             "in the picked project"
+        );
+    });
+}
+
+fn project(id: &str) -> CodeProject {
+    CodeProject {
+        id: id.into(),
+        name: id.into(),
+        branch: Some("main".into()),
+        pinned: false,
+        remotes: Vec::new(),
+        sessions: Vec::new(),
+        machine: None,
+        added_at: 1,
+        empty_workspace: false,
+    }
+}
+
+/// A Claude plan this computer reads as signed in.
+fn linked_plan() -> nexus_workbench::plans::PlanUsage {
+    nexus_workbench::plans::PlanUsage {
+        signed_in: true,
+        ..nexus_workbench::plans::PlanUsage::signed_out(nexus_workbench::event::SessionAgent::Claude, None)
+    }
+}
+
+#[gpui_kit::test]
+fn continue_on_plan_with_no_plan_linked_keeps_plan_on_the_checklist(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = signed_out(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        sign_in(workspace, &backend, window, cx);
+        workspace.onboarding_next(false, window, cx);
+        assert_eq!(step(workspace), Some(Step::Plan));
+        // Continue, with nothing linked: Plan's task is not done.
+        workspace.onboarding_next(false, window, cx);
+        // Start without a project.
+        workspace.onboarding_next(true, window, cx);
+        let state = workspace.onboarding.state.clone().expect("the flow's state is kept");
+        assert_eq!(
+            state.skipped,
+            vec![Step::Plan, Step::Project],
+            "Plan stays on the checklist until a plan is linked, as Project does until a project opens"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_plan_and_a_project_added_after_the_flow_leave_the_checklist(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = signed_out(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let palette = crate::palette::Palette::expected_at_launch();
+        sign_in(workspace, &backend, window, cx);
+        workspace.onboarding_next(false, window, cx);
+        // Set up later on Plan: Plan and Project wait on the checklist.
+        workspace.onboarding_later(window, cx);
+        assert!(
+            workspace.render_setup_checklist(palette, cx).is_some(),
+            "the checklist shows while Plan and Project are left"
+        );
+
+        // A plan linked in Settings › Agents and plans, and a project added from the sidebar.
+        workspace.plan_probe.set_reading(Some(Ok(vec![linked_plan()])));
+        workspace.projects = vec![project("web")];
+        assert!(
+            workspace.render_setup_checklist(palette, cx).is_none(),
+            "a task done anywhere in the app leaves the checklist"
         );
     });
 }

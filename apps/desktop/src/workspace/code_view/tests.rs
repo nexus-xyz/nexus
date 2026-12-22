@@ -208,6 +208,8 @@ fn a_restore_says_how_many_files_change() {
 
 fn session() -> CodeSession {
     CodeSession {
+        profile_name: None,
+        profile_icon: None,
         saved_provider: false,
         id: "plan-thread".into(),
         linked: None,

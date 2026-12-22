@@ -1,0 +1,26 @@
+{
+  "name": "computer-switched-off",
+  "about": "Remote control goes off for a computer. Its sessions leave the other devices at once: each subscription ends with access_revoked, and Gateway holds the sessions no more. Other sessions stay.",
+  "covers": ["computer", "subscriptionEnded"],
+  "needs": ["computer"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local", "machine": "cp_1", "name": "Studio", "online": true}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Run the tests"}
+    ]},
+    {"row": {"id": "cs_b", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 1}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub"}},
+    {"emit": {"computer": {"machine": "cp_1", "off": true}}},
+    {"expect": {"event": "subscriptionEnded", "sub": "$var:sub", "payload": {"error": {"type": "permission_error", "code": "access_revoked", "message": "$string"}}}},
+    {"send": {"id": 2, "call": "listSessionEvents", "args": {"session": "cs_a", "after": 0}}},
+    {"expect": {"id": 2, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 3, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Hello", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 3, "error": {"type": "not_found", "code": "session_not_found"}}},
+    {"send": {"id": 4, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 4, "ok": {"rows": [{"id": "cs_b"}]}}},
+    {"expectQuiet": null}
+  ]
+}

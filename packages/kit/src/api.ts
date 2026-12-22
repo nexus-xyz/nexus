@@ -1196,6 +1196,8 @@ export interface Session {
 /** `GET /v1/sessions`: one page of the caller's cloud agent sessions, newest first (by `createdAt`, then `id`). */
 export interface SessionList {
   sessions: Session[];
+  /** Agent IDs available for new Cloud sessions. An empty list enables none. Older Gateways omit this field. */
+  enabledCloudAgents?: string[];
   /** Where the next page starts; null on the last page. An older Gateway omits it and returns one page. */
   nextCursor?: string | null;
 }
@@ -1207,8 +1209,7 @@ export interface SessionListQuery {
 }
 
 /** One page of cloud agent sessions. `nextCursor` is null on the last page, and always from an older Gateway. */
-export interface SessionPage {
-  sessions: Session[];
+export interface SessionPage extends SessionList {
   nextCursor: string | null;
 }
 
@@ -4405,6 +4406,58 @@ export interface ReferredPerson {
    * email for them yet, and their reward needs one. Absent on older Gateways: read a null email as erased.
    */
   erased?: boolean;
+  /** How many of the program's missions the person finished. Absent on older Gateways. */
+  missionsDone?: number;
+  /** True once the person finished every mission. Absent on older Gateways. */
+  missionsComplete?: boolean;
+}
+
+/**
+ * The referral program for the signed-in person (`program` of `GET /v1/referrals`). The tier sets every amount. Absent
+ * on older Gateways: then the apps show no offer. `plan` is an id (`pro`, `v4_plus`); show `planName`, never the id.
+ */
+export interface ReferralProgram {
+  tier: number;
+  foundingUser?: boolean;
+  /** How many missions a new person finishes to unlock their discount. */
+  missions: number;
+  /** What a new person gets: `discountPercent` off their first `interval` of `plan`. */
+  invitee: { plan: string; planName?: string; interval: string; discountPercent: number };
+  /**
+   * What you get: `creditUsdPerInvitee` of promotional credit for each person who finishes every mission, which
+   * expires after `creditExpiresDays`; and a free month of `plan` for each `freeMonthEvery` confirmed paying people.
+   */
+  referrer: { creditUsdPerInvitee: number; creditExpiresDays: number; plan: string; planName?: string; freeMonthEvery: number };
+  /** The credit you earned from missions, in dollars. */
+  creditEarnedUsd: number;
+  /** People who paid, not yet confirmed. */
+  pendingPayers: number;
+  /** People whose payment Nexus confirmed. */
+  confirmedPayers: number;
+  /** Confirmed paying people toward the next free month: 0 to `freeMonthEvery - 1`. */
+  towardNextFreeMonth: number;
+  freeMonthsEarned: number;
+}
+
+/** One of the signed-in person's missions (`GET /v1/missions`). */
+export interface Mission {
+  /** `real_task`, `five_sessions`, `cloud_session`, `assistant` or `outside_model`; a newer Gateway can add more. */
+  key: string;
+  done: boolean;
+  /** ISO time the person finished it. Absent while it is not done. */
+  achievedAt?: string;
+}
+
+/** `GET /v1/missions`: the signed-in person's missions. A Gateway without it answers 404. */
+export interface MissionList {
+  missions: Mission[];
+  done: number;
+  total: number;
+  /**
+   * The discount the missions unlock. Present only when the person signed up through a person's referral link.
+   * `unlocked`: every mission is done. `used`: their first plan subscription started.
+   */
+  referral?: { discountPercent: number; plan?: string; planName?: string; interval?: string; unlocked: boolean; used: boolean };
 }
 
 /** `GET /v1/referrals` (Rust gateway): your referral code and a page of the people who joined through it. */
@@ -4441,6 +4494,8 @@ export interface ReferralList {
    * on older Gateways: read it as false, and promise no money.
    */
   rewardsActive?: boolean;
+  /** The program and your progress in it. Absent on older Gateways: then the apps show no offer. */
+  program?: ReferralProgram;
 }
 
 /**
@@ -4573,32 +4628,6 @@ export interface ApproveDeviceRequest {
 export interface RevokeDeviceRequest {
   revokerDeviceId: string;
   /** Ed25519 over `nexus-device-revoke:v1:{deviceId}`, base64url. */
-  signature: string;
-}
-
-/** A device a person added, which their older devices see until one dismisses it or revokes the device. */
-export interface DeviceNotice {
-  deviceId: string;
-  name: string;
-  /** ISO 3166 alpha-2 country of the request that added it, or null when Gateway does not know it. */
-  country: string | null;
-  /** Milliseconds since the epoch. */
-  createdAt: number;
-  state: "trusted" | "pending";
-}
-
-/** `GET /v1/devices/notices`: newest first. A client hides the notice for its own device. */
-export interface DeviceNoticesResponse {
-  notices: DeviceNotice[];
-}
-
-/**
- * `POST /v1/devices/{id}/notice/dismiss`: "It was me". Only a device older than the new one dismisses
- * (403 `dismisser_not_older`). "Not me" is `RevokeDeviceRequest`.
- */
-export interface DismissNoticeRequest {
-  dismisserDeviceId: string;
-  /** Ed25519 over `nexus-device-notice-dismiss:v1:{deviceId}`, base64url. */
   signature: string;
 }
 

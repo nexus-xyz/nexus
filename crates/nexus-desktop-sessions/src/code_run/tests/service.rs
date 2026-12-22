@@ -136,6 +136,7 @@ pub fn stand_in(root: &Path, gateway: &str, scope: &str) -> LocalService {
             "local".into(),
         ],
         data: root.join("data"),
+        protected_credentials: None,
         socket: root.join("s.sock"),
         worktrees: Some(root.join("wt")),
         reviews: Some(root.join("rv")),
@@ -332,6 +333,7 @@ pub fn the_nexus_app_holding_the_store_itself_starts_no_second_owner() {
         program: PathBuf::from("/nonexistent/nexus-host"),
         command: vec!["local".into()],
         data: data.clone(),
+        protected_credentials: None,
         socket: root.join("s.sock"),
         worktrees: None,
         reviews: None,
@@ -539,6 +541,7 @@ pub fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
     let outside = crate::outside::GpuiOutside {
         local_plans: nexus_workbench::provider::LocalProvidersOptIn::Disabled,
         api: runner.api.clone(),
+        sessions: runner.local_sessions(),
         runtime: runtime(),
         org: Arc::new(|| "acme".into()),
         client: Arc::new(|| None),

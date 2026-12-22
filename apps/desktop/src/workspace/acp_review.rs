@@ -109,6 +109,7 @@ impl Render for ReviewCard {
             };
             let enabled = !action.sending();
             let button = answer_button(id, label, primary, enabled, palette)
+                .debug_selector(move || id.into())
                 .when(enabled, |button| {
                     crate::ui::card_buttons::focusable_control(button, palette.focus_ring)
                 })
@@ -123,9 +124,26 @@ impl Render for ReviewCard {
                 }),
             ));
         }
-        let built = render_action_card(action, &target, &self.content.request, 1, palette)
+        let mark = self
+            .content
+            .icon
+            .as_ref()
+            .map(|icon| nexus_desktop_ui::profile_mark::artwork(icon, 16.).into_any_element());
+        let built = render_action_card(action, &target, &self.content.request, 1, palette, mark)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.key(&key_target, event, window, cx);
+            }))
+            .children(self.content.proposal_json.clone().map(|json| {
+                div()
+                    .id("acp-proposal-json")
+                    .max_h(rems(10.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .bg(palette.hover)
+                    .text_color(palette.foreground)
+                    .font_family(crate::tokens::CODE_FONT)
+                    .child(json)
             }))
             .child(buttons)
             .into_any_element();
@@ -162,79 +180,15 @@ pub(crate) fn session(workspace: &Workspace) -> Option<&str> {
     }
 }
 
-#[derive(Default)]
-struct Dock<'a> {
-    session: Option<&'a str>,
-    center_shown: bool,
-    local_runner: bool,
-    agent_view: bool,
-    agent_switch: bool,
-    editing: bool,
-    ide: bool,
-    session_start: bool,
-    action: bool,
-    secret: bool,
-    tool_approval: bool,
-}
-
-fn use_dock(dock: Dock<'_>, origin: Option<&str>, ready: bool) -> bool {
-    ready
-        && protects_session(dock.session, origin)
-        && dock.center_shown
-        && dock.local_runner
-        && !dock.agent_view
-        && !dock.agent_switch
-        && !dock.editing
-        && !dock.ide
-        && !dock.session_start
-        && !dock.action
-        && !dock.secret
-        && !dock.tool_approval
-}
-
-impl<'a> Dock<'a> {
-    fn for_workspace(workspace: &'a Workspace, center_shown: bool) -> Self {
-        let View::Code(view) = &workspace.view else {
-            return Self::default();
-        };
-        let session = workspace.code_session();
-        Self {
-            session: Some(&view.id),
-            center_shown,
-            local_runner: workspace.runner.is_some(),
-            agent_view: workspace.agent_view_open(),
-            agent_switch: view.agent_switch.is_some(),
-            editing: view.editing.is_some(),
-            ide: workspace.ide_active(),
-            session_start: session.is_some_and(|session| !session.start_choices.is_empty()),
-            action: session.is_some_and(|session| !session.action_requests.is_empty()),
-            secret: workspace.open_secret_request().is_some(),
-            tool_approval: matches!(
-                crate::code::pending_approval(&view.blocks),
-                Some(crate::code::Block::Approval { .. })
-            ),
-        }
-    }
-}
-
 pub(super) fn dock_card(workspace: &Workspace, cx: &App) -> Option<Entity<ReviewCard>> {
     let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
-    use_dock(
-        Dock::for_workspace(workspace, true),
-        content.origin.as_deref(),
-        content.in_dock(),
-    )
-    .then_some(card)
+    protects_session(session(workspace), content.origin.as_deref()).then_some(card)
 }
 
-pub(super) fn window_card(workspace: &Workspace, center_shown: bool, cx: &App) -> Option<Entity<ReviewCard>> {
+/// A load failure with no origin has no session dock where the person can retry it.
+pub(super) fn retry_card(workspace: &Workspace, cx: &App) -> Option<Entity<ReviewCard>> {
     let (card, content) = crate::windows::acp_review::card(workspace.window_handle.window_id(), cx)?;
-    (!use_dock(
-        Dock::for_workspace(workspace, center_shown),
-        content.origin.as_deref(),
-        content.in_dock(),
-    ))
-    .then_some(card)
+    content.retry_without_origin().then_some(card)
 }
 
 pub(super) fn protects_turn(workspace: &Workspace, cx: &App) -> bool {
@@ -248,6 +202,10 @@ fn protects_session(session: Option<&str>, origin: Option<&str>) -> bool {
 
 pub(crate) fn input(workspace: &Workspace) -> CardInput {
     workspace.code_state.card_input.clone()
+}
+
+pub(crate) fn show_save_conflict(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+    workspace.show_notice(message, None, nexus_desktop_core::notice::NOTICE, cx);
 }
 
 #[cfg(test)]

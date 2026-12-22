@@ -154,6 +154,9 @@ pub(super) struct OrgWindow {
     /// The organization shown, and its account and spend reads. The window follows its events (`follow_org`).
     pub(super) entity: Entity<OrgScope>,
     pub(super) team_presence: team_presence::TeamPresence,
+    /// Scoped to this account. Returning to Board reuses the channel list, scroll positions and drafts.
+    pub(super) board: Option<super::channels::ChannelsOpen>,
+    pub(super) board_active: bool,
     /// Whether the organization's Gateway has projects on, and its projects: its own model (`models/projects_mode.rs`).
     pub(super) projects_mode: Entity<ProjectsMode>,
     /// The window's own state for the organization's projects: a name being edited in its row, and the project page
@@ -162,9 +165,17 @@ pub(super) struct OrgWindow {
     /// The organization's bots (`models/bots.rs`), only while `NEXUS_UI_BOTS` is on. It follows each account read and
     /// `Left` itself (`follow_org`, `sync_bots`), so `leave_org` does not list it.
     pub(super) bots: Option<Entity<Bots>>,
+    /// The scope the window writes project links for (Gateway mode's account, None otherwise), and its visit, which each
+    /// `leave_org` ends. The runner reads it again when a queued write is about to run, so a write the window no longer
+    /// stands behind is dropped, one from an earlier visit to the same account included (`send_links`).
+    links_for: Arc<std::sync::Mutex<(Option<String>, u64)>>,
 }
 
 impl OrgWindow {
+    pub(super) fn active_board(&self) -> Option<&super::channels::ChannelsOpen> {
+        self.board.as_ref().filter(|_| self.board_active)
+    }
+
     /// No organization yet. Both models are the window's own, made before the window subscribes to them.
     pub(super) fn new(
         entity: Entity<OrgScope>,
@@ -174,10 +185,38 @@ impl OrgWindow {
         Self {
             entity,
             team_presence: Default::default(),
+            board: None,
+            board_active: false,
             projects_mode,
             project_ui: Default::default(),
             bots,
+            links_for: Default::default(),
         }
+    }
+
+    /// Sets the scope the window writes project links for in this visit (`links_for`).
+    fn write_links_for(&self, scope: Option<String>) {
+        if let Ok(mut links_for) = self.links_for.lock() {
+            links_for.0 = scope;
+        }
+    }
+
+    /// The window left its organization: no scope, and a new visit, so no write queued before runs.
+    fn leave_links(&self) {
+        if let Ok(mut links_for) = self.links_for.lock() {
+            *links_for = (None, links_for.1.wrapping_add(1));
+        }
+    }
+
+    /// Whether the window still writes project links for `scope` in this visit, read when a queued write runs.
+    fn still_writes_for(&self, scope: String) -> Box<dyn Fn() -> bool + Send + Sync> {
+        let links_for = self.links_for.clone();
+        let visit = links_for.lock().map(|now| now.1).unwrap_or_default();
+        Box::new(move || {
+            links_for
+                .lock()
+                .is_ok_and(|now| now.0.as_deref() == Some(scope.as_str()) && now.1 == visit)
+        })
     }
 
     /// Who is signed in and in which organization, while there is an account.
@@ -214,7 +253,11 @@ impl Workspace {
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
+        self.org_scope.board_active = false;
+        self.org_scope.board = None;
         self.cancel_live_chats(cx);
+        // A voice call speaks for the old organization's session (`session_voice.rs`).
+        self.code_state.voice.end_call(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
         self.forget_owner_cloud(cx);
@@ -224,6 +267,8 @@ impl Workspace {
         // The organization's own model forgets its account and sends `Left`: the open palette's search follows it
         // (`follow_org`).
         self.org_scope.entity.update(cx, |scope, cx| scope.leave(cx));
+        // A project links write still queued was for that organization's account: it is dropped.
+        self.org_scope.leave_links();
         // No organization's picks until the next one is entered: a pick made meanwhile is not saved under this one.
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
@@ -287,6 +332,7 @@ impl Workspace {
             return;
         };
         let account = self.org_scope.account(cx);
+        let conversation = account.as_ref().is_some_and(|account| account.bot_conversation);
         let org = account
             .filter(|account| {
                 crate::models::bots_rows::shown(true, crate::services::config::bots_override(), account.bots_served)
@@ -295,7 +341,10 @@ impl Workspace {
         match (org, self.account_gateway()) {
             (Some(org), Some(gateway)) => {
                 let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
-                bots.update(cx, |bots, cx| bots.enter(org, gateway, cx));
+                bots.update(cx, |bots, cx| {
+                    bots.enter(org, gateway, cx);
+                    bots.set_conversation_served(conversation, cx);
+                });
             }
             _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
             _ => {}
@@ -506,11 +555,13 @@ impl Workspace {
             cx.observe(projects_mode, |this, _, cx| {
                 // A bot's Overview names projects from the list: it follows each change.
                 this.sync_bot_projects(cx);
+                this.follow_list_for_import(cx);
                 cx.notify();
             }),
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
+                    this.refresh_import_sheet(cx);
                     this.read_linked_for_offer(cx);
                     super::gateway_project_delete::GatewayDelete::say_left(this, cx);
                 }
@@ -727,11 +778,68 @@ impl Workspace {
             None => (None, Vec::new()),
         };
         crate::services::project_memory::linked::update(account, memory, sign_in, cx);
-        let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
+        let runner = self.runner.clone().map(|runner| runner as Rc<dyn LinkSink>);
+        self.send_links(changed, runner, cx);
+    }
+
+    /// Send the window's `changed` links to the store through `runner`. Links found before the runner held the store
+    /// (the window was read-only then) are written again: the next call with a runner sends them, once. Links the store
+    /// didn't take stay pending, held until they change or the window comes back to Gateway mode or the account. A
+    /// write still queued when the window leaves Gateway mode or the account is dropped before it runs.
+    pub(super) fn send_links(
+        &mut self,
+        changed: Option<(String, Vec<crate::models::project_store::AutoLink>)>,
+        runner: Option<Rc<dyn LinkSink>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = self.org_scope.projects_mode.read(cx);
+        let writes_for = mode
+            .mode()
+            .gateway()
+            .then(|| mode.scope().map(str::to_string))
+            .flatten();
+        self.org_scope.write_links_for(writes_for);
+        let changed = self
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, _| match (changed, &runner) {
+                (Some(changed), Some(_)) => Some(changed),
+                (Some(_), None) => {
+                    mode.mark_unwritten();
+                    None
+                }
+                (None, Some(_)) => mode.take_unwritten(),
+                (None, None) => None,
+            });
+        let (Some((scope, links)), Some(runner)) = (changed, runner) else {
             return;
         };
-        let rows = link_rows(links, &self.groups.groups, crate::code::now_ms());
-        runner.set_project_links(scope, rows);
+        let rows = link_rows(links.clone(), &self.groups.groups, crate::code::now_ms());
+        let still = self.org_scope.still_writes_for(scope.clone());
+        let stayed = self.org_scope.still_writes_for(scope.clone());
+        let answer = runner.set_project_links(scope.clone(), rows, still);
+        cx.spawn(async move |this, cx| {
+            if matches!(answer.await, Ok(Ok(()))) {
+                return;
+            }
+            let left = !stayed();
+            if !left {
+                // Held until the links change: the refusal refreshes the window, which would otherwise send them again
+                // at once, in a loop. A timed retry is a follow-up (#2061).
+                log::warn!("project links: the store didn't take them; written again when they change");
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.org_scope.projects_mode.update(cx, |mode, _| {
+                    if left {
+                        // Dropped because the window left: its next links there are written whole.
+                        mode.forget_if_sent(&scope, &links);
+                    } else {
+                        mode.mark_unwritten_if_sent(&scope, &links);
+                    }
+                })
+            });
+        })
+        .detach();
     }
 
     /// How the project cloud parts are drawn (`projects_mode.rs`); `None` with no account in Local mode.
@@ -858,24 +966,27 @@ impl Workspace {
     }
 }
 
-/// The rows the store gets for the window's `links`. A pick keeps the time it was made, from `groups`: a window that
-/// still holds a pick from before an unlink sends it older than the unlink, and the store leaves it out
-/// (`project_links::replace_automatic`). A pick from an older file counts as made before any unlink. An automatic link
-/// is made `now`.
+/// The rows the store gets for the window's `links`. A pick keeps its revision and the time it was made, from `groups`:
+/// a window that still holds a pick from before an unlink sends it older than the unlink, and the store leaves it out
+/// (`project_links::replace_automatic`). A pick from an older file has revision 0 and counts as made before any unlink.
+/// An automatic link is made `now`.
 fn link_rows(
     links: Vec<crate::models::project_store::AutoLink>,
     groups: &crate::project_groups::Groups,
     now: i64,
 ) -> Vec<nexus_workbench::project_links::ProjectLink> {
+    let signed = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
     links
         .into_iter()
         .map(|link| nexus_workbench::project_links::ProjectLink {
             linked_at: if link.manual {
-                groups
-                    .gateway_linked_at(&link.local_project_id)
-                    .map_or(0, |at| i64::try_from(at).unwrap_or(i64::MAX))
+                groups.gateway_linked_at(&link.local_project_id).map_or(0, signed)
             } else {
                 now
+            },
+            rev: match link.manual {
+                true => groups.gateway_link_rev(&link.local_project_id).map_or(0, signed),
+                false => 0,
             },
             gateway_project_id: link.gateway_project_id,
             repo_key: link.repo_key,
@@ -883,6 +994,29 @@ fn link_rows(
             manual: link.manual,
         })
         .collect()
+}
+
+/// Where the window's links go: the runner, which writes them to the store (`project_links`).
+pub(super) trait LinkSink {
+    /// Write `rows` for `scope`, unless `still` says no when the write runs. The answer says whether the store took
+    /// them; a dropped answer is a failure.
+    fn set_project_links(
+        &self,
+        scope: String,
+        rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        still: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>>;
+}
+
+impl LinkSink for crate::code_run::CodeRunner {
+    fn set_project_links(
+        &self,
+        scope: String,
+        rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        still: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows, still)
+    }
 }
 
 #[cfg(test)]

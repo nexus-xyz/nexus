@@ -28,6 +28,7 @@ use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
+#[cfg(feature = "opencode")]
 pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode. Send a message between turns to apply the change.";
@@ -40,6 +41,9 @@ const MODES: [PermissionMode; 4] = [
 ];
 
 static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
+    #[cfg(not(feature = "opencode"))]
+    prepare: None,
+    #[cfg(feature = "opencode")]
     prepare: Some(super::opencode_launch::check),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "Bash",
@@ -80,7 +84,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     levels: Some(ThinkingLevels {
         option: "effort",
         value: |effort| match effort {
-            Effort::Ultra => None,
+            Effort::Ultra | Effort::Persistent => None,
             effort => Some(effort.as_str()),
         },
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),
@@ -237,7 +241,11 @@ impl Harness for Opencode {
             live_rename: false,
             reads_account: false,
             skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
@@ -282,6 +290,14 @@ impl Harness for Opencode {
 
     fn native_model(&self, id: &str) -> String {
         id.to_owned()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -450,6 +466,10 @@ impl Harness for Opencode {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {
