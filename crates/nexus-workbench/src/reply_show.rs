@@ -27,6 +27,7 @@ impl Workbench {
             {
                 return None;
             }
+            self.text_moved(thread_id);
             let visible = self.emits_scope(&producer.scope);
             if visible {
                 self.show_raw(thread_id, &mut state.raw_streamed, &key, text);
@@ -169,6 +170,7 @@ impl Workbench {
     pub(super) fn stop_reply_input(&self, thread_id: &str, live: &Live, state: &mut LiveState, stop: ReplyStop) {
         let boundary = DraftBoundary::stop(stop);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).settle(&boundary);
+        self.text_moved(thread_id);
         self.settle_replies_locked(thread_id, live, state, boundary);
     }
 
@@ -205,6 +207,7 @@ impl Workbench {
             return;
         }
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).withdraw(target);
+        self.text_moved(thread_id);
         state.replies.discard(target);
         target.remove_from(&mut state.streamed);
         target.remove_from(&mut state.raw_streamed);
