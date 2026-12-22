@@ -1,0 +1,328 @@
+//! The core protocol's commands on a session (docs/protocol, "Turns and prompts"), over the handlers every app uses.
+//! They take the protocol's arguments: a turn's id where [`Api`] takes a `seq`, and an attachment's id for a file.
+//! The caller checks that its client may see the session.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use nexus_protocol::args::{
+    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageAnswer,
+    SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
+};
+use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
+use nexus_protocol::turns::{Decision as Asked, PromptKind};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::api::{Api, UpdateArgs};
+use crate::attachments::{self, About, FileInput};
+use crate::event::{Decision, Image, WbEvent};
+use crate::turn_results::message_turn_id;
+use crate::{IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, git, open_prompts};
+
+/// Why a command was not done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The prompt has its answer, or its agent is gone.
+    PromptNotOpen,
+    /// No message of the session has this turn.
+    NoTurn,
+    /// The argument with this name is at fault.
+    Argument(&'static str, String),
+    /// The person has to agree first: work would be lost.
+    Confirm(String),
+    /// Any other reason, in words for the person.
+    Refused(String),
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Refusal::Refused(reason)
+    }
+}
+
+type Done<T = ()> = std::result::Result<T, Refusal>;
+
+/// A name of the app's as this host keeps it: plain, and of one length.
+fn plain_name(of: &str) -> String {
+    let digest = Sha256::digest(of);
+    digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The answers of a question's prompt. The protocol has one text for the whole prompt, so it answers each question.
+fn answers(input: &Value, text: &str) -> Map<String, Value> {
+    let questions = input.get("questions").and_then(Value::as_array);
+    let names = questions
+        .into_iter()
+        .flatten()
+        .filter_map(|question| question.get("question").and_then(Value::as_str));
+    names.map(|name| (name.to_owned(), text.into())).collect()
+}
+
+/// The queued message to place `message` before, so that it is number `position` (from 1). None: it goes last.
+fn before(waiting: &[i64], message: i64, position: u32) -> Option<i64> {
+    let mut others = waiting.iter().copied().filter(|seq| *seq != message);
+    others.nth((position.max(1) - 1) as usize)
+}
+
+impl Workbench {
+    /// The seqs of the messages that wait for the running turn, first the next one.
+    fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
+        let Some(live) = self.live(thread_id) else {
+            return Vec::new();
+        };
+        let state = live.state();
+        let waiting = state.turns.iter().filter(|turn| turn.held.is_some());
+        waiting.filter_map(|turn| turn.seq).collect()
+    }
+
+    /// The approval that opened prompt `request_id`, while it waits for its answer.
+    fn open_approval(&self, thread_id: &str, request_id: &str) -> Result<Option<WbEvent>> {
+        if self.live(thread_id).is_none() {
+            return Ok(None);
+        }
+        let events = self
+            .reader()
+            .events_of_kinds(thread_id, &["approval", "approvalResolved"], 0, i64::MAX)?;
+        let last = events.into_iter().rev().find(|stored| match &stored.event {
+            WbEvent::Approval { request_id: id, .. } | WbEvent::ApprovalResolved { request_id: id, .. } => {
+                id == request_id
+            }
+            _ => false,
+        });
+        Ok(last
+            .map(|stored| stored.event)
+            .filter(|event| matches!(event, WbEvent::Approval { .. })))
+    }
+}
+
+impl Api {
+    /// `sendSessionMessage`: the message starts a turn, or waits for the running one to end. It is logged once for its
+    /// key.
+    pub async fn send_session_message(&self, args: &SendSessionMessageArgs) -> Done<SendSessionMessageAnswer> {
+        let session = &args.session;
+        if args.turn.is_some() {
+            return Err(Refusal::Argument(
+                "turn",
+                "Only Gateway gives a message its turn.".into(),
+            ));
+        }
+        if args.text.trim().is_empty() && args.attachments.is_empty() {
+            return Err(Refusal::Argument("text", "The message is empty.".into()));
+        }
+        let (images, files) = self.attached(session, &args.attachments)?;
+        let key = plain_name(&args.idempotency_key);
+        self.send_files_once(session, &args.text, images, files, true, Some(&key))
+            .await?;
+        let logged = self.wb.store().sent_seq(session, &key)?;
+        let seq = match logged {
+            Some(seq) => seq,
+            // A command the agent runs itself is logged with no key of its own. This session's commands go one by one.
+            None => {
+                let messages = self.wb.reader().person_messages(session)?;
+                *messages
+                    .first()
+                    .ok_or_else(|| "The message was not logged.".to_owned())?
+            }
+        };
+        let place = self.wb.waiting_messages(session).iter().position(|waits| *waits == seq);
+        Ok(SendSessionMessageAnswer {
+            turn: message_turn_id(session, seq),
+            queued: place.is_some(),
+            position: place.map(|place| u32::try_from(place + 1).unwrap_or(u32::MAX)),
+        })
+    }
+
+    /// The uploads `ids` as a message takes them: an image the agent can see, else a file on the session's computer.
+    fn attached(&self, session: &str, ids: &[String]) -> Done<(Vec<Image>, Vec<FileInput>)> {
+        let (mut images, mut files) = (Vec::new(), Vec::new());
+        if ids.is_empty() {
+            return Ok((images, files));
+        }
+        let root = self.attachments_root()?;
+        for id in ids {
+            let missing = |_| Refusal::Argument("attachments", format!("The session has no upload {id}."));
+            let (About { name, media_type }, path) = attachments::about(&root, session, id).map_err(missing)?;
+            let size = std::fs::metadata(&path)
+                .map_err(|error| missing(error.to_string()))?
+                .len();
+            if IMAGE_TYPES.contains(&media_type.as_str()) && size <= MAX_IMAGE_BYTES as u64 {
+                let bytes = std::fs::read(&path).map_err(|error| missing(error.to_string()))?;
+                images.push(Image {
+                    media_type,
+                    data: STANDARD.encode(bytes),
+                    name: Some(name),
+                });
+            } else {
+                files.push(FileInput {
+                    name,
+                    data: None,
+                    upload: Some(id.clone()),
+                });
+            }
+        }
+        Ok((images, files))
+    }
+
+    /// `uploadAttachment`: adds a chunk. After the last one, the id a message names the file by.
+    pub async fn upload_attachment(&self, args: UploadAttachmentArgs) -> Done<Option<String>> {
+        let Some(session) = args.session else {
+            let reason = "This Nexus host takes uploads for a session that exists.".to_owned();
+            return Err(Refusal::Argument("session", reason));
+        };
+        let root = self.attachments_root()?;
+        let id = plain_name(&args.upload);
+        let about = About {
+            name: args.name,
+            media_type: args.media_type,
+        };
+        let upload = id.clone();
+        let added = nexus_task::spawn_blocking(move || {
+            attachments::append(&root, &session, &upload, &args.data, args.done, &about)
+        });
+        added
+            .await
+            .map_err(|error| Refusal::Refused(error.to_string()))?
+            .map_err(|reason| Refusal::Argument("data", reason))?;
+        Ok(args.done.then_some(id))
+    }
+
+    /// `changeQueuedMessage`. `message` is the turn the message will have.
+    pub async fn change_queued_message(&self, args: ChangeQueuedMessageArgs) -> Done {
+        let session = args.session;
+        let messages = self.wb.reader().person_messages(&session)?;
+        let seq = messages
+            .into_iter()
+            .find(|seq| message_turn_id(&session, *seq) == args.message)
+            .ok_or(Refusal::NoTurn)?;
+        match args.change {
+            QueueChange::Edit { text } => self.queue_edit(session, seq, text).await?,
+            QueueChange::Move { position } => {
+                let before = before(&self.wb.waiting_messages(&session), seq, position);
+                self.queue_move(session, seq, before).await?;
+            }
+            QueueChange::Hold { held } => self.queue_hold(session, seq, held).await?,
+            QueueChange::SendNow => self.queue_steer(session, seq).await?,
+            QueueChange::Cancel => self.queue_cancel(session, seq).await?,
+        }
+        Ok(())
+    }
+
+    /// `answerSessionPrompt`: with one of the decisions the prompt offers.
+    pub async fn answer_session_prompt(&self, args: AnswerSessionPromptArgs) -> Done {
+        let (session, request) = (args.session, args.request_id);
+        let opened = self
+            .wb
+            .open_approval(&session, &request)?
+            .ok_or(Refusal::PromptNotOpen)?;
+        let has_parent = self.wb.record(&session)?.summary.parent_thread_id.is_some();
+        let prompt = open_prompts::opened(&opened, has_parent).ok_or(Refusal::PromptNotOpen)?;
+        let offered = prompt.options.iter().any(|option| option.decision == args.decision);
+        let decision = match args.decision {
+            Asked::Allow => Decision::Allow,
+            // Both hand the agent one of its own rules. That rule says how long it holds.
+            Asked::AllowSession | Asked::AllowAlways if offered => Decision::AllowSession,
+            Asked::Deny => Decision::Deny,
+            _ => {
+                let reason = "The prompt does not offer this decision.".to_owned();
+                return Err(Refusal::Argument("decision", reason));
+            }
+        };
+        let WbEvent::Approval { input, suggestions, .. } = &opened else {
+            return Err(Refusal::PromptNotOpen);
+        };
+        let message = args.message.filter(|message| !message.trim().is_empty());
+        let answers = match (prompt.kind, decision, &message) {
+            (PromptKind::Question, Decision::Allow, None) => {
+                let reason = "An answer to a question needs its text.".to_owned();
+                return Err(Refusal::Argument("message", reason));
+            }
+            (PromptKind::Question, Decision::Allow, Some(text)) => Some(answers(input, text)),
+            _ => None,
+        };
+        let rule = match args.decision {
+            Asked::AllowSession => session_suggestion(suggestions),
+            Asked::AllowAlways => always_suggestion(suggestions),
+            _ => None,
+        };
+        let answered = self.approve(session, request, decision, message, rule, answers).await;
+        answered.map_err(|reason| match reason.as_str() {
+            REQUEST_GONE => Refusal::PromptNotOpen,
+            _ => Refusal::Refused(reason),
+        })
+    }
+
+    /// `configureSession`: another agent first, then what changes with the session's own.
+    pub async fn configure_session(&self, args: ConfigureSessionArgs) -> Done {
+        if args.fast == Some(true) {
+            // No row of this host has `fast` yet.
+            return Err(Refusal::Argument("fast", "This session cannot have fast mode.".into()));
+        }
+        let now = self.wb.record(&args.session)?.summary;
+        let (mut model, mut effort) = (args.model, args.effort);
+        if let Some(agent) = args.agent.filter(|agent| *agent != now.agent.as_str()) {
+            let switch = json!({
+                "threadId": args.session,
+                "expectedAgent": now.agent,
+                "agent": agent,
+                "model": model.take().filter(|model| !model.is_empty()),
+                "effort": effort.take().filter(|effort| !effort.is_empty()),
+                "via": now.via,
+                "account": null,
+                "fast": now.fast,
+            });
+            self.call("wb_thread_switch_agent", switch).await?;
+        }
+        if model.is_none() && effort.is_none() && args.mode.is_none() {
+            return Ok(());
+        }
+        let changes = UpdateArgs {
+            thread_id: args.session,
+            model,
+            effort,
+            permission_mode: args.mode,
+            ..UpdateArgs::default()
+        };
+        self.thread_update(changes).await?;
+        Ok(())
+    }
+
+    /// `updateSession`.
+    pub async fn update_session(&self, args: UpdateSessionArgs) -> Done {
+        if args.continue_at_reset == Some(true) {
+            // No row of this host has `limited` yet.
+            let reason = "The session does not wait for a usage limit's reset.";
+            return Err(Refusal::Argument("continueAtReset", reason.into()));
+        }
+        let changes = UpdateArgs {
+            thread_id: args.session,
+            title: args.title,
+            archived: args.archived,
+            ..UpdateArgs::default()
+        };
+        self.thread_update(changes).await?;
+        Ok(())
+    }
+
+    /// `deleteSession`. Work that is only in the session's worktree keeps it.
+    pub async fn delete_session(&self, session: &str) -> Done {
+        let deleted = self.thread_delete(session).await;
+        deleted.map(drop).map_err(|reason| match reason.as_str() {
+            git::WORKTREE_UNCOMMITTED | git::WORKTREE_UNPUSHED => Refusal::Confirm(reason),
+            _ => Refusal::Refused(reason),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_position_counts_the_other_messages() {
+        let waiting = [10, 11, 12];
+        assert_eq!(before(&waiting, 12, 1), Some(10));
+        assert_eq!(before(&waiting, 10, 2), Some(12));
+        assert_eq!(before(&waiting, 10, 3), None, "last");
+        assert_eq!(before(&waiting, 10, 9), None, "past the end is last too");
+    }
+}

@@ -491,6 +491,10 @@ impl Workspace {
                 Ok(json!({ "changed": view != before, "view": view }))
             }
             WindowCommand::OpenSettings { section } => {
+                // `schedule.open`: Settings › Schedules shows that schedule first.
+                if let Some(id) = section.strip_prefix("schedules#") {
+                    crate::pages::focus_schedule(id);
+                }
                 let path = format!("/settings/{section}");
                 let target = if let Some((found, anchor)) = super::settings_registry::resolve_field(&path) {
                     Target::SettingField(found, anchor)
