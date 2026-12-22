@@ -8,7 +8,11 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::motion::{self, LaunchMark};
-use gpui_kit::{AnyElement, AppContext as _, Context, Entity, IntoElement, Styled};
+use crate::palette::Palette;
+use gpui_kit::component::h_flex;
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Styled, div, px, relative,
+};
 
 /// The home's mark at New session.
 pub(super) const MARK: f32 = 32.;
@@ -33,6 +37,8 @@ pub(super) struct HomeLoad {
     mark: Option<Entity<LaunchMark>>,
     /// When the window opened on the home, for the parts that rise in after the mark.
     opened: Option<Instant>,
+    /// The parts that wait on their own reads, each with its placeholder.
+    pub(super) lanes: Lanes,
 }
 
 impl HomeLoad {
@@ -49,6 +55,7 @@ impl HomeLoad {
             busy,
             mark,
             opened: home.then(Instant::now),
+            lanes: Lanes::default(),
         }
     }
 
@@ -65,6 +72,85 @@ impl HomeLoad {
     pub(super) fn mark(&self) -> Option<&Entity<LaunchMark>> {
         self.mark.as_ref()
     }
+}
+
+/// One part of the window that loads on its own (the sidebar's projects, the home's recents): when it started to wait
+/// and when its data landed, so its placeholder breathes from the start of the wait and its content rises in only just
+/// after it landed. The draw reads it as it goes (`wait` while the placeholder shows, `arrived` once the content does):
+/// nothing else keeps it.
+#[derive(Default)]
+pub(super) struct Lane {
+    since: Cell<Option<Instant>>,
+    landed: Cell<Option<Instant>>,
+}
+
+impl Lane {
+    /// The part waits: since when. A wait after the part had landed (another organization's list) starts again.
+    pub(super) fn wait(&self) -> Instant {
+        if self.landed.take().is_some() {
+            self.since.set(None);
+        }
+        let since = self.since.get().unwrap_or_else(Instant::now);
+        self.since.set(Some(since));
+        since
+    }
+
+    /// The part shows its content: when it landed, or None when it never waited (it shows in place).
+    pub(super) fn arrived(&self) -> Option<Instant> {
+        self.since.get()?;
+        let landed = self.landed.get().unwrap_or_else(Instant::now);
+        self.landed.set(Some(landed));
+        Some(landed)
+    }
+}
+
+/// The parts of the window that wait on their own reads.
+#[derive(Default)]
+pub(super) struct Lanes {
+    /// The sidebar's sections and projects (`sidebar_loading`).
+    pub(super) projects: Lane,
+    /// The home's "Pick up where you left off" (`render_recents`).
+    pub(super) recents: Lane,
+}
+
+/// The head of the home's recents, "Pick up where you left off"; the list adds "All sessions" at its end.
+pub(super) fn recents_head(palette: Palette) -> Div {
+    h_flex()
+        .h(px(28.))
+        .px(px(8.))
+        .justify_between()
+        .text_size(px(12.))
+        .text_color(palette.faint)
+        .child("Pick up where you left off")
+}
+
+/// A recent session's row before the sessions are read, at a row's size: the status mark, the title (`title` of the
+/// width) and the age, as grey bars.
+pub(super) fn recent_placeholder(title: f32, palette: Palette) -> Div {
+    let bar = |width: gpui_kit::DefiniteLength, height: f32| {
+        div()
+            .flex_none()
+            .w(width)
+            .h(px(height))
+            .rounded(px(4.))
+            .bg(palette.selected)
+    };
+    h_flex()
+        .h(px(32.))
+        .px(px(8.))
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(bar(px(10.).into(), 10.).rounded_full()),
+        )
+        .child(bar(relative(title), 10.))
+        .child(div().flex_1())
+        .child(bar(px(28.).into(), 8.))
 }
 
 /// The home's parts in the order they rise in after the mark: each is a row of [`motion::land`]'s stagger.
@@ -95,6 +181,31 @@ mod tests {
         assert!(opens_home(false, true));
         assert!(!opens_home(true, true), "the panel stays on its chat");
         assert!(!opens_home(false, false), "signed out shows the sign-in");
+    }
+
+    #[test]
+    fn a_part_that_never_waited_shows_in_place() {
+        assert_eq!(Lane::default().arrived(), None);
+    }
+
+    #[test]
+    fn a_part_waits_from_its_first_draw_and_lands_once() {
+        let lane = Lane::default();
+        let since = lane.wait();
+        assert_eq!(lane.wait(), since, "drawn again, it keeps waiting from the start");
+        let landed = lane.arrived().expect("it waited, so it lands");
+        assert!(landed >= since);
+        assert_eq!(lane.arrived(), Some(landed), "drawn again, it keeps the landing time");
+    }
+
+    #[test]
+    fn a_new_wait_after_landing_starts_again() {
+        let lane = Lane::default();
+        let first = lane.wait();
+        lane.arrived();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(lane.wait() > first);
+        assert!(lane.landed.get().is_none());
     }
 
     #[test]

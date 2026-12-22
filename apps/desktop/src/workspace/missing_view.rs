@@ -25,6 +25,10 @@ pub(super) enum MissingEvent {
     Cloud,
     /// No repository picked.
     Cancel,
+    /// Clone the Gateway project on the server: its set-up dialog (board N2).
+    SetUp,
+    /// Use a folder already on the server: Project settings › Servers, picking one (board N2).
+    Choose,
 }
 
 pub(super) struct MissingDialog {
@@ -36,6 +40,36 @@ pub(super) struct MissingDialog {
     /// The clone form the second step shows. The window owns the form (`clones.rs`); once it closes the form, the
     /// dialog is back on its first step.
     form: Option<MissingForm>,
+    /// A Gateway project not set up on the server: the dialog sets up the whole project there, not one repository.
+    set_up: Option<SetUpOn>,
+}
+
+/// The Gateway project the dialog sets up on a server (design `pag_CAq2QUD3PExg`, board N2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SetUpOn {
+    /// `prj_…`.
+    pub project: String,
+    pub name: String,
+    pub repos: usize,
+    /// Where a clone goes, as `devbox:~/folder`.
+    pub clone_to: String,
+}
+
+/// The line under the plain dialog's title: a clone on a server goes there, not here.
+pub(super) fn plain_line(on_server: bool, place: &str) -> String {
+    if on_server {
+        format!("Clone it on {place}, or run the session in the cloud with nothing downloaded.")
+    } else {
+        "Clone it here, or run the session in the cloud with nothing downloaded.".into()
+    }
+}
+
+/// What cloning a project on a server does (board N2).
+pub(super) fn set_up_clone_hint(repos: usize) -> String {
+    match repos {
+        1 => "Its repository into one folder, then its setup".into(),
+        n => format!("Its {n} repositories into one folder, then its setup"),
+    }
 }
 
 /// The clone form in the dialog's second step: this computer's, or the server's field.
@@ -54,7 +88,18 @@ impl MissingDialog {
             on,
             place,
             form: None,
+            set_up: None,
         }
+    }
+
+    /// The dialog for a Gateway project not set up on the server (board N2).
+    pub(super) fn setting_up(mut self, set_up: SetUpOn) -> Self {
+        self.set_up = Some(set_up);
+        self
+    }
+
+    pub(super) fn set_up_on(&self) -> Option<&SetUpOn> {
+        self.set_up.as_ref()
     }
 
     /// The clone form the window opened in New session's project menu, for the second step.
@@ -114,6 +159,14 @@ impl Render for MissingDialog {
             )
             .into_any_element();
         }
+        if let Some(set_up) = &self.set_up {
+            return motion::fade_in(
+                div().child(render_set_up(set_up, &place, palette, cx)),
+                "missing-set-up",
+            )
+            .into_any_element();
+        }
+        let line = plain_line(self.on.is_some(), &place);
         let first = v_flex()
             .gap(px(14.))
             .child(
@@ -126,12 +179,7 @@ impl Render for MissingDialog {
                             .font_weight(FontWeight::MEDIUM)
                             .child(format!("{} isn't on {place}", self.repo.name)),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(palette.muted)
-                            .child("Clone it here, or run the session in the cloud with nothing downloaded."),
-                    ),
+                    .child(div().text_size(px(12.5)).text_color(palette.muted).child(line)),
             )
             .child(
                 v_flex()
@@ -141,7 +189,8 @@ impl Render for MissingDialog {
                             "missing-clone",
                             Lucide::Download,
                             format!("Clone to {place}"),
-                            "Pick a folder, then the session starts there",
+                            "Pick a folder, then the session starts there".into(),
+                            None,
                             true,
                             palette,
                         )
@@ -152,7 +201,8 @@ impl Render for MissingDialog {
                             "missing-cloud",
                             Lucide::Cloud,
                             "Run in the cloud".into(),
-                            "Nothing downloads to this computer",
+                            "Nothing downloads to this computer".into(),
+                            None,
                             false,
                             palette,
                         )
@@ -180,12 +230,92 @@ impl Render for MissingDialog {
     }
 }
 
-/// One of the dialog's two choices: an icon, the action and what it means; the default one carries Enter's mark.
+/// The first step for a Gateway project not set up on server `place` (board N2): clone it there, or use a folder
+/// already there. The footer says the message waits, and offers the cloud instead.
+fn render_set_up(set_up: &SetUpOn, place: &str, palette: Palette, cx: &mut Context<MissingDialog>) -> Div {
+    let footer_button = h_flex()
+        .id("missing-cloud")
+        .gap(px(6.))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .text_size(px(12.5))
+        .text_color(palette.muted)
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette).text_color(palette.foreground))
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(MissingEvent::Cloud)))
+        .child(glyph(Lucide::Cloud, palette.icon).size(px(14.)))
+        .child("Run in the cloud instead");
+    v_flex()
+        .gap(px(14.))
+        .child(
+            v_flex()
+                .gap(px(4.))
+                .px(px(4.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("{} isn't set up on {place}", set_up.name)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(palette.muted)
+                        .child("Set it up there once; this session and the next ones start in that folder."),
+                ),
+        )
+        .child(
+            v_flex()
+                .gap(px(2.))
+                .child(
+                    choice(
+                        "missing-set-up-clone",
+                        Lucide::Download,
+                        format!("Clone it on {place}"),
+                        set_up_clone_hint(set_up.repos),
+                        Some(set_up.clone_to.clone()),
+                        true,
+                        palette,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(MissingEvent::SetUp))),
+                )
+                .child(
+                    choice(
+                        "missing-set-up-existing",
+                        Lucide::FolderOpen,
+                        format!("Use a folder already on {place}"),
+                        "Nothing is copied.".into(),
+                        None,
+                        false,
+                        palette,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(MissingEvent::Choose))),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .justify_between()
+                .child(
+                    div()
+                        .px(px(4.))
+                        .text_size(px(12.))
+                        .text_color(palette.faint)
+                        .child("Your message waits until it is set up."),
+                )
+                .child(footer_button),
+        )
+}
+
+/// One of the dialog's choices: an icon, the action and what it means, with a path under it when it has one; the
+/// default one carries Enter's mark.
 fn choice(
     id: &'static str,
     icon: Lucide,
     title: String,
-    hint: &'static str,
+    hint: String,
+    detail: Option<String>,
     default: bool,
     palette: Palette,
 ) -> Stateful<Div> {
@@ -214,7 +344,15 @@ fn choice(
                 .min_w(px(0.))
                 .gap(px(1.))
                 .child(div().text_size(px(13.5)).child(title))
-                .child(div().text_size(px(12.)).text_color(palette.faint).child(hint)),
+                .child(div().text_size(px(12.)).text_color(palette.faint).child(hint))
+                .children(detail.map(|detail| {
+                    div()
+                        .text_size(px(11.5))
+                        .font_family(crate::pages::ui::MONO)
+                        .text_color(palette.faint)
+                        .truncate()
+                        .child(detail)
+                })),
         )
         .when(default, |row| row.child(key_hint("↵", palette)))
 }
@@ -229,4 +367,26 @@ fn key_hint(key: &'static str, palette: Palette) -> Div {
         .text_size(px(11.))
         .text_color(palette.muted)
         .child(key)
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that brings GPUI's `test` macro in over the standard one.
+    use super::{plain_line, set_up_clone_hint};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_plain_dialog_clones_on_the_server_it_was_picked_for() {
+        assert!(plain_line(false, "this computer").starts_with("Clone it here,"));
+        assert!(plain_line(true, "devbox").starts_with("Clone it on devbox,"));
+    }
+
+    #[test]
+    fn a_project_s_clone_counts_its_repositories() {
+        assert_eq!(set_up_clone_hint(1), "Its repository into one folder, then its setup");
+        assert_eq!(
+            set_up_clone_hint(3),
+            "Its 3 repositories into one folder, then its setup"
+        );
+    }
 }

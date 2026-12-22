@@ -3,7 +3,11 @@
 
 use std::collections::BTreeMap;
 
+use nexus_protocol::conformance::SetupTool;
 use serde_json::{Map, Value, json};
+
+use crate::terminals::Terminal;
+use crate::workspace::Workspace;
 
 /// One session.
 #[derive(Debug, Clone)]
@@ -22,10 +26,13 @@ pub struct Session {
     pub queue: Vec<String>,
     /// The last top-level text of each turn: its result.
     last_text: BTreeMap<String, String>,
+    pub workspace: Workspace,
+    pub terminals: Vec<Terminal>,
+    pub tools: Vec<SetupTool>,
 }
 
 impl Session {
-    pub fn new(row: Map<String, Value>) -> Self {
+    pub fn new(row: Map<String, Value>, workspace: Workspace) -> Self {
         Session {
             row,
             events: Vec::new(),
@@ -35,6 +42,9 @@ impl Session {
             running: None,
             queue: Vec::new(),
             last_text: BTreeMap::new(),
+            workspace,
+            terminals: Vec::new(),
+            tools: Vec::new(),
         }
     }
 
@@ -109,7 +119,7 @@ impl Session {
             }
             "approval" => {
                 let summary = event.get("description").or_else(|| event.get("tool")).cloned();
-                let prompt = json!({
+                let mut prompt = json!({
                     "requestId": field("requestId"),
                     "kind": "approval",
                     "summary": summary.unwrap_or_else(|| "".into()),
@@ -119,6 +129,11 @@ impl Session {
                         {"decision": "deny", "label": "Deny"},
                     ],
                 });
+                if event.get("feature").is_some() {
+                    prompt["kind"] = "ui".into();
+                    prompt["feature"] = event["feature"].clone();
+                    prompt["options"] = json!([{"decision": "deny", "label": "Deny"}]);
+                }
                 self.prompts.push((field("requestId"), prompt));
             }
             "approvalResolved" => {
@@ -180,11 +195,13 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use nexus_protocol::conformance::SetupWorkspace;
+
     use super::*;
 
     #[test]
     fn a_delta_offset_counts_utf16_units() {
-        let mut session = Session::new(Map::new());
+        let mut session = Session::new(Map::new(), Workspace::new(&SetupWorkspace::default(), ""));
         session.delta("m", "a😀b", None);
         // "a" is one unit and the emoji is two, so offset 3 keeps "a😀".
         session.delta("m", "c", Some(3));

@@ -2,7 +2,12 @@
 //!
 //! It implements [`Target`], so it plays the conformance scenarios directly, with no socket. It offers the session
 //! reads, `watchSession`, `getTurn`, `sendSessionMessage`, `answerSessionPrompt` and `deleteSession`; other operations
-//! get `unknown_call`. Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
+//! get `unknown_call`. It also offers the workspace and terminal operations, over files and output it keeps in memory.
+//! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
+//! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
+//! app of the owner. Any other token is the owner's Nexus app.
+//! Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
+//! [`serve`] puts it on a loopback WebSocket for a client that needs a real socket.
 //! Its TypeScript twin, `packages/kit/src/protocol/fake-server.ts`, behaves the same way.
 
 // A refusal is half of what the fake answers, and the fake serves tests: boxing every `ErrorObject` buys nothing.
@@ -14,21 +19,38 @@
 mod calls;
 mod clock;
 mod engine;
+#[cfg(not(target_family = "wasm"))]
+pub mod serve;
+mod start;
+mod terminals;
+mod tools;
+mod workspace;
+mod workspace_calls;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use nexus_protocol::conformance::{Received, Setup, Target};
+use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
 use nexus_protocol::wire::Time;
+use nexus_protocol::workspace::ChangedFile;
 use serde_json::{Map, Value, json};
 
 use crate::engine::Session;
+use crate::terminals::Terminal;
+use crate::tools::UiWait;
+use crate::workspace::{Reader, Workspace};
 
 /// A connection that sends no hello within this time closes with 1008.
 const HELLO_WITHIN_MS: u64 = 10_000;
 /// The fake's queue per connection, in messages, when a scenario names none.
 const QUEUE: usize = 1024;
+
+/// The token of a person each session is shared with. A scenario names it, and the fake needs no value for it.
+const GUEST_TOKEN: &str = "$var:guestToken";
+
+/// The token of a third-party app that the owner allowed, with every scope.
+const APP_TOKEN: &str = "$var:appToken";
 
 /// One frame waiting for the app, with the subscription and the last seq it carries.
 #[derive(Debug, Clone)]
@@ -48,10 +70,20 @@ struct Waiting {
     deadline: u64,
 }
 
+/// What a subscription follows in its session.
+#[derive(Debug, Clone, PartialEq)]
+enum Follows {
+    Events,
+    /// The changed files, and the list it sent last.
+    Changes(Vec<ChangedFile>),
+    Terminal(String),
+}
+
 /// One subscription to a session.
 #[derive(Debug, Clone)]
 struct Watch {
     session: String,
+    follows: Follows,
     /// The last seq the app has read on it: what `lagged` names.
     read: u64,
 }
@@ -72,11 +104,26 @@ pub struct FakeServer {
     token_expires_ms: Option<u64>,
     queue_limit: usize,
     sessions: BTreeMap<String, Session>,
-    remembered: BTreeMap<String, Remembered>,
+    /// By who sent the key: one person's key never gets another person's answer.
+    remembered: BTreeMap<(bool, String), Remembered>,
     turn_counter: u64,
+    terminal_counter: u64,
+    session_counter: u64,
+    attachment_counter: u64,
+    attachments: BTreeSet<String>,
+    start: SetupStart,
+    /// The tools that wait for an app.
+    ui_waits: Vec<UiWait>,
+    limits: Limits,
     connections: u64,
 
     helloed: bool,
+    /// The connection is a guest's, not the owner's.
+    guest: bool,
+    /// The connection is a third-party app's.
+    third_party: bool,
+    /// The features the app listed in its hello.
+    offered: Vec<String>,
     opened_at: u64,
     closing: Option<u16>,
     outbox: VecDeque<Queued>,
@@ -91,6 +138,9 @@ impl FakeServer {
         FakeServer {
             queue_limit: QUEUE,
             turn_counter: 100,
+            terminal_counter: 100,
+            session_counter: 100,
+            attachment_counter: 100,
             next_sub: 1,
             ..FakeServer::default()
         }
@@ -109,8 +159,8 @@ impl FakeServer {
                 connection: format!("co_{}", self.connections),
                 machine: None,
             },
-            features: vec![Feature::Sessions],
-            limits: Limits::default(),
+            features: vec![Feature::Sessions, Feature::Workspace, Feature::Terminals],
+            limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
                 person: "pe_fake".into(),
                 org: None,
@@ -132,8 +182,15 @@ impl FakeServer {
                 .with_detail("hello", ours);
             return self.close_with(1008, json!({"error": error}));
         }
-        if let Some(token) = &self.token
-            && hello.get("token").and_then(Value::as_str) != Some(token.as_str())
+        let token = hello.get("token").and_then(Value::as_str);
+        self.guest = token == Some(GUEST_TOKEN);
+        self.third_party = token == Some(APP_TOKEN);
+        let offered = hello.get("features").and_then(Value::as_array).into_iter().flatten();
+        self.offered = offered
+            .filter_map(|feature| Some(feature.as_str()?.to_owned()))
+            .collect();
+        if let Some(accepted) = &self.token
+            && token != Some(accepted.as_str())
         {
             let error = ErrorObject::new("invalid_token", "The token is not valid.");
             return self.close_with(1008, json!({"error": error}));
@@ -141,6 +198,7 @@ impl FakeServer {
         self.helloed = true;
         let hello = json!({"hello": self.server_hello()});
         self.push(hello, None, None);
+        self.send_waiting_requests();
     }
 
     fn close_with(&mut self, code: u16, frame: Value) {
@@ -152,25 +210,40 @@ impl FakeServer {
         self.outbox.push_back(Queued { frame, sub, seq });
     }
 
-    /// Sends a push to each watch of a session. A full queue ends the watch with `lagged`.
+    /// Sends a push to each watch of a session's events.
     fn fan_out(&mut self, session: &str, event: &str, payload: &Value, seq: Option<u64>) {
-        let subs: Vec<(u32, u64)> = self
-            .watches
-            .iter()
-            .filter(|(_, watch)| watch.session == session)
-            .map(|(sub, watch)| (*sub, watch.read))
-            .collect();
-        for (sub, read) in subs {
-            if self.outbox.len() >= self.queue_limit {
-                self.outbox.retain(|item| item.sub != Some(sub));
-                self.watches.remove(&sub);
-                let lagged = json!({"event": "lagged", "sub": sub, "payload": {"session": session, "after": read}});
-                self.push(lagged, None, None);
-                continue;
-            }
-            let frame = json!({"event": event, "sub": sub, "payload": payload});
-            self.push(frame, Some(sub), seq);
+        for sub in self.subs(session, |follows| *follows == Follows::Events) {
+            self.send_to(sub, event, payload.clone(), seq);
         }
+    }
+
+    /// The subscriptions to one part of a session.
+    fn subs(&self, session: &str, follows: impl Fn(&Follows) -> bool) -> Vec<u32> {
+        let of = |watch: &Watch| watch.session == session && follows(&watch.follows);
+        let watches = self.watches.iter().filter(|(_, watch)| of(watch));
+        watches.map(|(sub, _)| *sub).collect()
+    }
+
+    /// Sends a push to one subscription. A full queue ends it with `lagged`. False: it ended.
+    fn send_to(&mut self, sub: u32, event: &str, payload: Value, seq: Option<u64>) -> bool {
+        if self.outbox.len() < self.queue_limit {
+            self.push(json!({"event": event, "sub": sub, "payload": payload}), Some(sub), seq);
+            return true;
+        }
+        self.outbox.retain(|item| item.sub != Some(sub));
+        if let Some(watch) = self.watches.remove(&sub) {
+            let payload = match watch.follows {
+                Follows::Events => json!({"session": watch.session, "after": watch.read}),
+                Follows::Changes(_) => json!({"session": watch.session}),
+                Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
+            };
+            self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
+        }
+        false
+    }
+
+    fn reader(&self) -> Reader {
+        if self.guest { Reader::Guest } else { Reader::Owner }
     }
 
     /// Stores an event in a session and sends it to the session's watches.
@@ -211,6 +284,15 @@ impl FakeServer {
     }
 }
 
+/// The example limits, with a scenario's own values over them.
+fn with_limits(changed: &Map<String, Value>) -> Limits {
+    let mut limits = serde_json::to_value(Limits::default()).unwrap_or_default();
+    for (name, value) in changed {
+        limits[name] = value.clone();
+    }
+    serde_json::from_value(limits).unwrap_or_default()
+}
+
 fn not_found(id: &str) -> ErrorObject {
     ErrorObject::new("session_not_found", format!("No session {id}.")).with_param("session")
 }
@@ -225,9 +307,23 @@ impl Target for FakeServer {
         self.token_expires_ms = setup.token_expires_ms;
         self.queue_limit = setup.queue.map_or(QUEUE, |queue| queue as usize);
         let at = self.now();
+        self.limits = with_limits(&setup.limits);
+        self.start = setup.start.clone().unwrap_or_default();
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);
-            let mut session = Session::new(row);
+            let empty = SetupWorkspace::default();
+            let workspace = Workspace::new(start.workspace.as_ref().unwrap_or(&empty), &at);
+            let mut session = Session::new(row, workspace);
+            session.tools.clone_from(&start.tools);
+            for open in &start.terminals {
+                let state = open.state.as_deref().unwrap_or("running");
+                let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
+                terminal.print(
+                    open.output.as_bytes(),
+                    workspace_calls::most(self.limits.terminal_kept_bytes),
+                );
+                session.terminals.push(terminal);
+            }
             for event in &start.events {
                 session.store(event.clone(), None, &at);
             }
@@ -294,6 +390,7 @@ impl Target for FakeServer {
 
     fn advance(&mut self, ms: u64) {
         self.clock += ms;
+        self.end_waits();
         if self.closing.is_some() {
             return;
         }
@@ -307,6 +404,9 @@ impl Target for FakeServer {
     }
 
     fn emit(&mut self, emit: &Value) {
+        if emit.get("event").is_none() {
+            return self.act(emit);
+        }
         let turn = emit.get("turn").and_then(Value::as_str).map(str::to_owned);
         let event = emit.get("event").cloned().unwrap_or(Value::Null);
         // A scenario that names an unknown session is wrong; the next expect step says where.
