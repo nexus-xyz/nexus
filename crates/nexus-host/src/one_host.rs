@@ -151,11 +151,9 @@ pub fn end_replaced_hosts(dir: &Path, lock: &Path) {
         eprintln!("nexus-host: could not read its own process, so it cannot end a host whose folder was replaced");
         return;
     }
+    // This host's own folder is where it just took its lock: relative to its working folder, not its `PWD`.
     let Ok(cwd) = std::env::current_dir() else { return };
-    let start = std::env::var_os("PWD")
-        .map(PathBuf::from)
-        .filter(|pwd| pwd.is_absolute());
-    let ends = replaced(&listed, me, &resolved(start.as_deref().unwrap_or(&cwd), dir), live);
+    let ends = replaced(&listed, me, &resolved(&cwd, dir), live);
     let mut ended = Vec::new();
     for (host, pidfd) in found.into_iter().filter(|(host, _)| ends.contains(&host.pid)) {
         match pidfd_send_signal(&pidfd, Signal::KILL) {
