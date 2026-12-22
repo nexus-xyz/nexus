@@ -1655,7 +1655,7 @@ impl Workspace {
                     let prompt = &self.prompts.remote_control_prompt;
                     prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), signed_in_at, cx));
                     let asks = &self.prompts.control_ask_prompt;
-                    asks.update(cx, |prompt, cx| prompt.watch(projects, cx));
+                    asks.update(cx, |prompt, cx| prompt.watch(projects, signed_in_at, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
