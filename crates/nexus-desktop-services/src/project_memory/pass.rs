@@ -38,11 +38,18 @@ pub async fn sync_once(
     project: &str,
     now: fn() -> u64,
 ) -> io::Result<Status> {
-    match run(cache, gateway, project, now).await {
+    let known = cache.memory_generation().ok().flatten();
+    let status = match run(cache, gateway, project, now).await {
         // A reset, purge or removal moved the cache under this pass: the next pass starts from what it is now.
         Err(error) if is_stale(&error) => Ok(Status::Retry),
         other => other,
+    };
+    // A purge dropped the notes an open Memory page shows: it reads again, even when the rest of this pass retries.
+    let now = cache.memory_generation().ok().flatten();
+    if known.is_some_and(|known| now.is_some_and(|now| now > known)) {
+        nexus_workbench::project_memory_launch::touch();
     }
+    status
 }
 
 async fn run(cache: &mut ProjectCache, gateway: &dyn Gateway, project: &str, now: fn() -> u64) -> io::Result<Status> {
