@@ -43,6 +43,10 @@ mod project_row_count_tests;
 // The new design's rail and its lists (Settings › Appearance › New design).
 #[path = "sidebar_rail.rs"]
 mod rail;
+#[path = "sidebar_rail_account.rs"]
+pub(super) mod rail_account;
+#[path = "sidebar_rail_chat.rs"]
+mod rail_chat;
 #[cfg(test)]
 #[path = "sidebar_rail_tests.rs"]
 mod rail_tests;
@@ -167,6 +171,8 @@ impl Workspace {
             SidebarEvent::NewSession => self.start_new_session(window, cx),
             SidebarEvent::OpenSearch => self.open_palette(window, cx),
             SidebarEvent::OpenChannels => super::channels::ChannelsOpen::open(self, window, cx),
+            SidebarEvent::ResumeChat => rail_chat::resume(self, window, cx),
+            SidebarEvent::LeaveChannels => rail_chat::leave(self, cx),
             SidebarEvent::OpenInbox => self.open_inbox(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(window, cx),
             SidebarEvent::OpenBot(id) => self.open_bot(id, cx),
@@ -497,7 +503,7 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .hover(move |style| style.bg(palette.hover))
-                .focus_visible(move |style| style.shadow(vec![palette.focus_ring()]))
+                .focus_visible(move |style| style.shadow(vec![palette.focus_ring_inside()]))
                 .child(glyph(chevron, palette.icon).size(px(14.)))
                 .on_click(sb.on(|sb, _, _, cx| {
                     cx.stop_propagation();
@@ -1857,7 +1863,7 @@ impl Workspace {
         foot.when_some(
             motion::presence("person-menu", self.overlay.person_menu(), cx),
             |foot, phase| {
-                let menu = phase.menu("person-menu", 4., self.render_person_menu(palette, cx));
+                let menu = phase.menu("person-menu", 4., self.render_person_menu(None, palette, cx));
                 foot.child(
                     div().absolute().top_0().left(px(8.)).child(
                         deferred(
@@ -1874,7 +1880,26 @@ impl Workspace {
         )
     }
 
-    fn render_person_menu(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The person's menu. `orgs` is the new design's list of organizations (`sidebar_rail_account.rs`), which goes over
+    /// the person's own rows; the classic sidebar has its switcher at the top and gives none.
+    fn render_person_menu(
+        &self,
+        orgs: Option<AnyElement>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rail = crate::paths::new_design();
+        // The new design's rows take Tab, and say what they are.
+        let menu_row = move |id: &'static str, icon: Lucide, label: SharedString, palette: Palette| {
+            let row = menu_row(id, icon, label.clone(), palette);
+            if rail {
+                crate::ui::buttons::focusable(row, palette)
+                    .role(gpui_kit::accesskit::Role::Button)
+                    .aria_label(label)
+            } else {
+                row
+            }
+        };
         if self.is_local() {
             return v_flex()
                 .id("local-account-menu")
@@ -1933,6 +1958,7 @@ impl Workspace {
                         .child(email),
                 )
             })
+            .children(orgs)
             .child(
                 menu_row("menu-settings", Lucide::Settings, tr("Settings"), palette).on_click(cx.listener(
                     |this, _, window, cx| {
