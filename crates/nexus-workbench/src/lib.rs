@@ -7305,7 +7305,6 @@ impl Workbench {
                 record.summary.permission_mode,
                 &launch.session_mcp,
                 files.path(),
-                session_memory.as_ref().and_then(startup_memory::SessionPrompt::file),
             )
         {
             drop(local_run.take());

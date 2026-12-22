@@ -1799,4 +1799,4 @@ mod tests {
     }
 }
 
-pub use agents::copilot::{prepare_copilot_probe, prepare_copilot_run};
+pub use agents::copilot::{extend_copilot_instruction_dirs, prepare_copilot_probe, prepare_copilot_run};

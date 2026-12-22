@@ -87,7 +87,7 @@ fn lists_each_agents_mcp_delivery() {
         #[cfg(feature = "grok")]
         (Grok, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "copilot")]
-        (Copilot, NotOffered, false, AppDelivery::NotOffered),
+        (Copilot, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "vibe")]
         (Vibe, NotOffered, false, AppDelivery::NotOffered),
         #[cfg(feature = "muse")]

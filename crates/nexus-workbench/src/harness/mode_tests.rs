@@ -171,8 +171,6 @@ fn every_agents_mode_settings() {
             }
         }
         for agent in [
-            #[cfg(feature = "copilot")]
-            SessionAgent::Copilot,
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe,
         ] {
@@ -194,6 +192,19 @@ fn every_agents_mode_settings() {
         ] {
             let expected = profile.map_or_else(|| settings(&[]), |profile| settings(&[("permissionProfile", profile)]));
             assert_eq!(harness(SessionAgent::Muse).mode_settings(mode, &run), expected);
+        }
+        #[cfg(feature = "copilot")]
+        for (mode, native, allow) in [
+            (M::Default, "agent", "off"),
+            (M::Plan, "plan", "off"),
+            (M::Auto, "agent", "auto"),
+            (M::BypassPermissions, "agent", "on"),
+        ] {
+            let native = format!("https://agentclientprotocol.com/protocol/session-modes#{native}");
+            assert_eq!(
+                harness(SessionAgent::Copilot).mode_settings(mode, &run),
+                settings(&[("modeId", &native), ("allow_all", allow)])
+            );
         }
         for mode in EVERY_MODE {
             let (mode_id, permission, forced) = agy(mode, run.auto_offered);
@@ -273,7 +284,7 @@ fn every_agent_has_a_supported_default_mode() {
                 PermissionMode::Plan,
             ],
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot => &[M::Default],
+            SessionAgent::Copilot => &[M::Default, M::Plan, M::Auto, M::BypassPermissions],
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => &[M::Default],
             #[cfg(feature = "muse")]
@@ -289,7 +300,7 @@ fn every_agent_has_a_supported_default_mode() {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => None,
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot => Some("GitHub Copilot has no Auto mode in this build."),
+            SessionAgent::Copilot => None,
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => Some("Mistral Vibe has no Auto mode in this build."),
             #[cfg(feature = "muse")]
@@ -315,7 +326,7 @@ fn restart_policy_matches_every_acp_mode_mapping() {
             #[cfg(feature = "grok")]
             SessionAgent::Grok => grok::ACP_PROFILE,
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot => continue,
+            SessionAgent::Copilot => super::copilot::ACP_PROFILE,
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => continue,
             #[cfg(feature = "muse")]

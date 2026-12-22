@@ -73,7 +73,7 @@ static APP_HTTP: AppHttp = AppHttp {
     discovery_notification: None,
 };
 
-const PROFILE: Profile = Profile {
+pub(crate) const ACP_PROFILE: Profile = Profile {
     kind: ProfileKind::BuiltIn {
         meta: |_, _, _, _| json!({}),
         #[cfg(feature = "grok")]
@@ -145,7 +145,7 @@ impl Harness for Copilot {
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        let mut driver = Driver::new(start, PROFILE);
+        let mut driver = Driver::new(start, ACP_PROFILE);
         if let Some(model) = start.model {
             driver.require_launch_model(model);
         }

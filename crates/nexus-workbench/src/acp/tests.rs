@@ -7,6 +7,8 @@ use nexus_agents::Antigravity;
 
 mod antigravity_app;
 mod context_usage;
+#[cfg(feature = "copilot")]
+mod copilot;
 mod extra_folders;
 mod generic;
 mod grok;

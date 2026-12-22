@@ -115,3 +115,42 @@ async fn revoked_during_commit_lookup_cannot_launch_and_a_fresh_owner_can_stage(
     assert_eq!(fresh["status"], "awaitingUser");
     assert_ne!(fresh["id"], staged["id"]);
 }
+
+#[cfg(feature = "copilot")]
+#[tokio::test]
+async fn copilot_in_plan_cannot_run_or_stage_a_terminal_command() {
+    let store = super::tests::terminal_test_store("scope", "plan", &["copilot-plan"]);
+    let mut record = store
+        .thread("copilot-plan")
+        .expect("read session")
+        .expect("fixture session");
+    record.summary.agent = crate::event::SessionAgent::Copilot;
+    record.summary.via = crate::event::Via::Subscription;
+    store.save_thread(&record).expect("save Copilot session");
+    let workbench = Workbench::new(
+        store,
+        Arc::new(HeldHost(Mutex::new(None))),
+        Config {
+            terminal: true,
+            scope: "scope".into(),
+            ..Config::default()
+        },
+    )
+    .expect("fixture workbench");
+
+    for op in ["run", "stage_shell"] {
+        let result = workbench
+            .terminal(
+                "copilot-plan",
+                op,
+                json!({"command":"echo fixture","request_id":op}),
+                false,
+            )
+            .await;
+        assert!(
+            result
+                .expect_err("Plan must refuse the command")
+                .starts_with("terminal_plan_mode:")
+        );
+    }
+}
