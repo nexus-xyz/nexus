@@ -1454,6 +1454,7 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::CloudMachines | Dest::CloudPolicy => Lucide::Cloud,
         Dest::Installed => Lucide::Blocks,
         Dest::KeepAwake => Lucide::Clock,
+        Dest::Schedules => Lucide::AlarmClock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,
         Dest::ApiKeys => Lucide::KeyRound,
@@ -1701,8 +1702,13 @@ impl Workspace {
                 let Some(workspace) = this.upgrade() else {
                     return crate::pages::CodeAccess::default();
                 };
+                let weak = this.clone();
+                let open_bot: std::rc::Rc<dyn Fn(String, &mut App)> = std::rc::Rc::new(move |id, cx| {
+                    weak.update(cx, |workspace, cx| workspace.open_bot(&id, cx)).ok();
+                });
                 let workspace = workspace.read(cx);
                 crate::pages::CodeAccess {
+                    open_bot: Some(open_bot),
                     scope: workspace.code_scope.clone(),
                     schedules: workspace.runner.as_ref().map(|runner| runner.schedules()),
                     projects: workspace.runner.as_ref().map(|runner| runner.projects()),

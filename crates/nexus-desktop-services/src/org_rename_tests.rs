@@ -146,6 +146,48 @@ fn the_new_handles_own_sections_stay_but_a_first_reads_empty_ones_give_way() {
     assert_eq!(all["old"]["projects"][0]["id"], "p1");
 }
 
+/// #2099 step 4: when both handles have groups, the old handle's folder picks join the new handle's. A folder the new
+/// handle has a pick for keeps it, at a revision above every old one, so the window sends it again and it replaces the
+/// new handle's older row. A later sign-in merges nothing again.
+#[test]
+fn the_old_handles_folder_picks_join_the_new_handles_groups() {
+    let (_temp, dirs) = dirs();
+    let groups = dirs.own.join(GROUPS_FILE);
+    let old = serde_json::json!({
+        "projects": [{"id": "p1"}],
+        "gateway_links": {"a": "g1", "b": "g2"},
+        "gateway_linked_at": {"a": 10, "b": 20},
+        "gateway_link_revs": {"a": 3, "b": 5},
+        "gateway_drops": {"c": 4},
+        "pick_rev": 5
+    });
+    let new = serde_json::json!({
+        "projects": [{"id": "mine"}],
+        "gateway_links": {"b": "g9"},
+        "gateway_link_revs": {"b": 1},
+        "pick_rev": 1
+    });
+    write_json(&groups, &serde_json::json!({"old": old, "new": new})).expect("test setup");
+
+    assert!(carry(&dirs, &rename("old", "new")).shown);
+    let all = json(&groups);
+    let merged = &all["new"];
+    assert_eq!(merged["projects"][0]["id"], "mine", "the new handle's groups stay");
+    assert_eq!(merged["gateway_links"], serde_json::json!({"a": "g1", "b": "g9"}));
+    assert_eq!(merged["gateway_linked_at"], serde_json::json!({"a": 10}));
+    assert_eq!(merged["gateway_link_revs"], serde_json::json!({"a": 3, "b": 6}));
+    assert_eq!(merged["gateway_drops"], serde_json::json!({"c": 4}));
+    assert_eq!(merged["pick_rev"], 6);
+    assert_eq!(
+        all["old"],
+        serde_json::json!({"projects": [{"id": "p1"}]}),
+        "the picks left the old handle; the rest stays"
+    );
+
+    assert!(!carry(&dirs, &rename("old", "new")).shown, "nothing to merge again");
+    assert_eq!(json(&groups), all);
+}
+
 #[test]
 fn the_first_sign_in_lists_other_handles_and_later_ones_use_the_record() {
     let (_temp, dirs) = dirs();
