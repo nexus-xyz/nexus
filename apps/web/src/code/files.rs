@@ -178,7 +178,7 @@ impl Files {
     }
 
     /// Reads the open folders and the open file again, with a pause between two readings.
-    fn read_again(&mut self, cx: &mut Context<Self>) {
+    pub fn read_again(&mut self, cx: &mut Context<Self>) {
         if self.settle.is_some() {
             self.again = true;
             return;
