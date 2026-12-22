@@ -17,30 +17,33 @@ const SLOW: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone)]
 pub struct Health {
     status: Status,
-    /// When it was last up, or when the app started.
-    down_since: Duration,
+    /// When it last came up or went down, or when the app started.
+    since: Duration,
     /// A try failed since it was last up.
     failed: bool,
     /// Why nexus.inc gave no token last time.
     sign_in: Option<Failure>,
     /// This Gateway has no core protocol yet, or it is switched off.
     unsupported: bool,
+    /// The chats came at least once. The client asks again by itself for a list that a busy server did not give.
+    has_list: bool,
 }
 
 impl Health {
     pub fn new(now: Duration) -> Health {
         Health {
             status: Status::Connecting,
-            down_since: now,
+            since: now,
             failed: false,
             sign_in: None,
             unsupported: false,
+            has_list: false,
         }
     }
 
     pub fn status(&mut self, status: Status, now: Duration) {
-        if self.is_up() && status != Status::Up {
-            self.down_since = now;
+        if self.is_up() != (status == Status::Up) {
+            self.since = now;
         }
         match status {
             Status::Up => {
@@ -63,6 +66,10 @@ impl Health {
         self.unsupported = true;
     }
 
+    pub fn listed(&mut self) {
+        self.has_list = true;
+    }
+
     pub fn is_up(&self) -> bool {
         self.status == Status::Up
     }
@@ -83,7 +90,8 @@ impl Health {
             return Some("You're offline. Nexus connects again by itself once you're back.".into());
         }
         if self.is_up() {
-            return None;
+            let late = !self.has_list && now.saturating_sub(self.since) >= SLOW;
+            return late.then(|| "Your chats are taking a while. Trying again.".into());
         }
         if self.outdated() {
             return Some("Nexus has a new version. Reload this page to keep going.".into());
@@ -93,8 +101,7 @@ impl Health {
                 "This server can't open Nexus on the web yet. It opens here by itself once the server can.".into(),
             );
         }
-        let wait = if self.failed { QUIET } else { SLOW };
-        if now.saturating_sub(self.down_since) < wait {
+        if now.saturating_sub(self.since) < self.patience() {
             return None;
         }
         Some(match &self.sign_in {
@@ -105,12 +112,15 @@ impl Health {
 
     /// When [`notice`](Self::notice) can change with no news, from `now`.
     pub fn wake_in(&self, now: Duration) -> Option<Duration> {
-        if self.is_up() {
+        if self.is_up() && self.has_list {
             return None;
         }
-        let down = now.saturating_sub(self.down_since);
-        let wait = if self.failed { QUIET } else { SLOW };
-        wait.checked_sub(down).filter(|left| !left.is_zero())
+        let waited = now.saturating_sub(self.since);
+        self.patience().checked_sub(waited).filter(|left| !left.is_zero())
+    }
+
+    fn patience(&self) -> Duration {
+        if self.failed { QUIET } else { SLOW }
     }
 }
 
@@ -150,6 +160,7 @@ mod tests {
             "the first connection takes a while"
         );
         health.status(Status::Up, ms(2500));
+        health.listed();
         assert_eq!(health.wake_in(ms(2500)), None);
         health.status(waiting(), ms(10_000));
         assert_eq!(health.notice(true, ms(11_000)), None);
@@ -162,6 +173,21 @@ mod tests {
         );
         health.status(Status::Up, ms(12_000));
         assert_eq!(health.notice(true, ms(12_000)), None);
+    }
+
+    #[test]
+    fn a_list_that_does_not_come_is_said_and_one_that_came_is_not() {
+        let mut health = Health::new(ms(0));
+        health.status(Status::Up, ms(20_000));
+        assert_eq!(
+            health.notice(true, ms(20_100)),
+            None,
+            "a slow connection is not a slow list"
+        );
+        assert_eq!(health.wake_in(ms(21_000)), Some(ms(7000)));
+        assert!(health.notice(true, ms(28_000)).is_some());
+        health.listed();
+        assert_eq!(health.notice(true, ms(28_000)), None);
     }
 
     #[test]

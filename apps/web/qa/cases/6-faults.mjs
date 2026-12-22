@@ -6,15 +6,18 @@ const cases = {};
 
 for (const status of [403, 404, 429, 500, 503]) {
   cases[`${status} on the chat list`] = async (t) => {
-    t.gateway.core.fail("watchSessions", status, { times: 1, retryAfterMs: status === 429 ? 2000 : undefined });
+    // It fails until the person can have read why: the app asks again by itself.
+    t.gateway.core.fail("watchSessions", status, { times: Infinity, retryAfterMs: status === 429 ? 2000 : undefined });
     const app = await t.open("/acme", { ready: false });
     await app.drawn();
     const text = await app.until((x) => x.alert !== "", 15_000);
     await app.quiet(); await t.shot("list");
     t.note({ alert: text?.alert });
     t.check(text?.alert && !RAW.test(text.alert), `says what went wrong, got "${text?.alert}"`);
-    const again = await app.until((x) => x.chats.length > 0, 6000);
-    t.check(again?.chats.length > 0, "the list comes back by itself, or a button asks again");
+    t.gateway.core.faults = [];
+    const again = await app.until((x) => x.chats.length > 0 && x.alert === "", 25_000);
+    t.check(again?.chats.length > 0, "the list comes back by itself");
+    t.check(again?.alert === "", `the message goes away, got "${again?.alert}"`);
   };
   cases[`${status} on sending`] = async (t) => {
     t.gateway.core.fail("sendSessionMessage", status, { times: 1, retryAfterMs: status === 429 ? 2000 : undefined });
@@ -54,12 +57,15 @@ Object.assign(cases, {
   },
 
   async "a page of HTML in place of an answer"(t) {
-    t.gateway.fail("UPGRADE", /core$/, 502, { times: 2, body: "<html><h1>Bad gateway</h1></html>" });
+    t.gateway.fail("UPGRADE", /core$/, 502, { times: Infinity, body: "<html><h1>Bad gateway</h1></html>" });
     const app = await t.open("/acme", { ready: false });
     await app.drawn();
     const text = await app.until((x) => x.alert !== "", 15_000); await app.quiet(); await t.shot("html");
     t.note({ alert: text.alert });
     t.check(text.alert && !/</.test(text.alert) && !RAW.test(text.alert), `a sentence, not HTML, got "${text.alert}"`);
+    t.gateway.faults = [];
+    const again = await app.until((x) => x.chats.length > 0 && x.alert === "", 25_000);
+    t.check(again.chats.length > 0 && again.alert === "", `it connects by itself, got "${again.alert}"`);
   },
 
   async "an answer with fields missing"(t) {
