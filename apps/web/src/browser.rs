@@ -41,19 +41,35 @@ pub fn boot_json() -> Option<String> {
         .text_content()
 }
 
-/// Adds `path` to the tab's history, as following a link does.
-pub fn push(path: &str) {
+/// Adds `path` to the tab's history at `place`, as following a link does.
+pub fn push(path: &str, place: u32) {
     if let Some(history) = web_sys::window().and_then(|window| window.history().ok())
-        && let Err(error) = history.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path))
+        && let Err(error) = history.push_state_with_url(&place.into(), "", Some(path))
     {
         log::warn!("history: {error:?}");
     }
 }
 
-/// Puts `path` in place of the address, with no new history entry.
-pub fn replace(path: &str) {
+/// Puts `path` in place of the address, with no new history entry. The entry stays at `place`.
+pub fn replace(path: &str, place: u32) {
     if let Some(history) = web_sys::window().and_then(|window| window.history().ok())
-        && let Err(error) = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path))
+        && let Err(error) = history.replace_state_with_url(&place.into(), "", Some(path))
+    {
+        log::warn!("history: {error:?}");
+    }
+}
+
+/// The place [`push`] gave the current history entry; 0 for the entry the page opened on.
+pub fn place() -> u32 {
+    web_sys::window()
+        .and_then(|window| window.history().ok()?.state().ok()?.as_f64())
+        .map_or(0, |place| place as u32)
+}
+
+/// Moves as the browser's own Back (`-1`) or Forward (`1`) does.
+pub fn travel(by: i32) {
+    if let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+        && let Err(error) = history.go_with_delta(by)
     {
         log::warn!("history: {error:?}");
     }

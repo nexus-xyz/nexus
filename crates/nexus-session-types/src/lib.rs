@@ -5,7 +5,10 @@
 //! No I/O: nothing here reads files, runs processes or opens connections, so the crate builds for every target,
 //! WebAssembly included. Desktop and the browser app share it. `nexus-workbench` re-exports each module at its old
 //! path, and keeps the methods that touch the computer as extension traits (`SessionAgentExt`, `HostOfRepo`).
-//! [`limit_stop`] reads what a plan's usage limit says, and [`attention`] when a session needs the person.
+//!
+//! What the sidebar reads is here too: what a session asks of the person ([`attention`], [`limit_stop`]), its crew line
+//! ([`crew_chips`], [`crew`]), a Code session and its project ([`code_sessions`], [`plain_project`]), its pickers'
+//! values ([`picker_values`]) and a custom agent's artwork ([`profile_image`]).
 
 pub mod app_actions;
 pub mod attention;
@@ -21,3 +24,11 @@ pub mod session_tree;
 pub mod snooze;
 pub mod source_host;
 pub mod turn_files;
+
+// What the sidebar reads.
+pub mod code_sessions;
+pub mod crew;
+pub mod crew_chips;
+pub mod picker_values;
+pub mod plain_project;
+pub mod profile_image;
