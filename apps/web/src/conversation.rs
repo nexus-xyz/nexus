@@ -323,7 +323,9 @@ impl Conversation {
         let Some(sent) = self.outbox.take(&key) else { return };
         cx.spawn(async move |this, cx| {
             for step in samples::answer(&sent.text) {
-                cx.background_executor().timer(samples::GAP).await;
+                if let samples::Step::Text(..) = step {
+                    cx.background_executor().timer(samples::GAP).await;
+                }
                 if this.update(cx, |this, cx| this.show(step, cx)).is_err() {
                     return;
                 }
