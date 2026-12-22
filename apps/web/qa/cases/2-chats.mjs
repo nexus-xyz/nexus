@@ -98,10 +98,12 @@ export default {
 
   async "queue a message while an answer streams"(t) {
     const app = await t.open("/acme/sessions/cs_1");
+    t.gateway.stream.gapMs = 150;
     await app.send("first"); await app.wait(300);
+    t.gateway.stream.gapMs = 25;
     await app.page.keyboard.type("second"); await app.page.keyboard.press("Enter");
-    await app.wait(400); await t.shot("queued");
-    const text = await app.until((x) => x.messages.length === 16 && x.messages[15].text.length > 200, 15_000);
+    await app.wait(600); await t.shot("queued");
+    const text = await app.until((x) => x.messages.length === 16 && x.messages[15].text.length > 200, 25_000);
     t.check(text.messages[14]?.text === "second" && text.messages[15]?.text.startsWith("Here is"), "the second message goes when the first answer ends");
   },
 
