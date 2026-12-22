@@ -3421,12 +3421,13 @@
         },
         "held": {
           "type": "boolean",
-          "description": "It waits until a person lets it go. Absent: false."
+          "description": "It waits until a person lets it go."
         }
       },
       "required": [
         "turn",
-        "text"
+        "text",
+        "held"
       ],
       "description": "A message that waits for its turn. Whoever may read the session may read it."
     },
