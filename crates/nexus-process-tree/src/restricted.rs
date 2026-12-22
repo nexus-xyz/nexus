@@ -312,13 +312,6 @@ pub fn make_private_directory(path: &std::path::Path) -> io::Result<()> {
     )
 }
 
-/// Keep a restricted child from closing the handles that pin its launcher's sandbox folders.
-pub fn close_sandbox_launcher() -> io::Result<()> {
-    // SAFETY: the return value is this process's pseudo handle.
-    let process = unsafe { GetCurrentProcess() };
-    set_owner_dacl(process, SE_KERNEL_OBJECT, "D:P(D;;GA;;;RC)(A;;GA;;;OW)")
-}
-
 fn set_owner_dacl(
     handle: HANDLE,
     object_type: windows_sys::Win32::Security::Authorization::SE_OBJECT_TYPE,
@@ -368,4 +361,17 @@ fn set_owner_dacl(
     // SAFETY: ConvertStringSecurityDescriptorToSecurityDescriptorW allocated the descriptor.
     unsafe { LocalFree(descriptor) };
     result
+}
+
+/// Count the directory entries that name this open file.
+pub fn file_link_count(file: &std::fs::File) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns the handle and info is writable for the duration of the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks)
 }

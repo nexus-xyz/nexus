@@ -7,7 +7,7 @@ use nix::errno::Errno;
 use nix::fcntl::{OFlag, openat};
 use nix::sys::stat::Mode;
 
-use super::{copy_if_newer, regular, session_name};
+use super::{check_session_file, copy_legacy, regular, session_name};
 
 pub(super) struct SourceDirectory(Dir);
 
@@ -43,9 +43,8 @@ impl SourceDirectory {
             let entry = entry?;
             if let Ok(name) = entry.file_name().to_str()
                 && session_name(name)
-                && let Some(source) = file(&parent, name)?
             {
-                copy_if_newer(source, &to.join(name))?;
+                copy_legacy(file(&parent, name), name, to)?;
             }
         }
         Ok(())
@@ -59,7 +58,9 @@ fn file(directory: impl std::os::fd::AsFd, name: &str) -> io::Result<Option<File
         Err(Errno::ENOENT | Errno::ELOOP) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata()?;
-    Ok((regular(&metadata) && metadata.nlink() == 1).then_some(file))
+    if !regular(&file.metadata()?) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    check_session_file(&file)?;
+    Ok(Some(file))
 }

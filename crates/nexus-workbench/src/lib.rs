@@ -413,9 +413,12 @@ pub trait Host: Send + Sync + 'static {
     /// agent's binary with `request.args` and the environment that routes it through Nexus).
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>>;
 
-    /// Prepare the Nexus agent's local state. True means the sandbox skipped legacy model context.
-    fn prepare_nexus_agent<'a>(&'a self, _spawn: &'a mut Spawn) -> BoxFuture<'a, Result<bool>> {
-        Box::pin(async { Ok(false) })
+    /// Prepare the Nexus agent's local state and return a pending notice if its model context was skipped.
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        _spawn: &'a mut Spawn,
+    ) -> BoxFuture<'a, Result<Option<agent_cli_config::desktop::ContextReset>>> {
+        Box::pin(async { Ok(None) })
     }
     /// Current model choices for changing a saved server session.
     fn saved_server_models(&self, _provider: &nexus_providers::InstanceId) -> Result<Vec<String>> {
@@ -1960,9 +1963,13 @@ fn conversation(events: &[StoredEvent], agent: SessionAgent) -> (Vec<(i64, Optio
                     Some(point.map_or(Rewind::Tell, Rewind::At))
                 };
             }
-            WbEvent::AgentSwitched { .. } => {
+            WbEvent::AgentSwitched { .. }
+            | WbEvent::Notice {
+                kind: Some(event::NoticeKind::AgentContextReset),
+                ..
+            } => {
                 provider_boundary = stored.seq;
-                // Native cursors belong to the previous provider's conversation.
+                // Native cursors belong to the previous conversation.
                 for (_, cursor) in &mut kept {
                     *cursor = None;
                 }
@@ -2365,10 +2372,17 @@ fn copied_until(all: &[StoredEvent], at: i64) -> Vec<StoredEvent> {
 /// `thread/fork`): only at its end. Nothing may have been said after `at` (a running turn has), the agent has nothing
 /// reverted still to forget (`rewinds`), and its conversation has started.
 fn forks_at_end(all: &[StoredEvent], at: i64, rewinds: bool, native_started: bool) -> bool {
-    all.iter()
-        .filter(|stored| stored.seq > at)
-        .all(|stored| !matches!(stored.event, WbEvent::User { .. } | WbEvent::TurnStart { .. }))
-        && !rewinds
+    all.iter().filter(|stored| stored.seq > at).all(|stored| {
+        !matches!(
+            stored.event,
+            WbEvent::User { .. }
+                | WbEvent::TurnStart { .. }
+                | WbEvent::Notice {
+                    kind: Some(event::NoticeKind::AgentContextReset),
+                    ..
+                }
+        )
+    }) && !rewinds
         && native_started
 }
 
@@ -6681,7 +6695,11 @@ impl Workbench {
                 .rev()
                 .find_map(|event| match event.event {
                     WbEvent::Rewind { .. } => Some(true),
-                    WbEvent::Revert { .. } => Some(false),
+                    WbEvent::Revert { .. }
+                    | WbEvent::Notice {
+                        kind: Some(event::NoticeKind::AgentContextReset),
+                        ..
+                    } => Some(false),
                     _ => None,
                 })
                 .unwrap_or(false),
@@ -7094,28 +7112,32 @@ impl Workbench {
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
         }
-        if agent == SessionAgent::Nexus {
-            let missing_context = match self.inner.host.prepare_nexus_agent(&mut launch.spawn).await {
-                Ok(missing) => missing,
-                Err(error) => return fail(self, error, None),
-            };
-            if missing_context && (resumed || fork.is_some()) {
-                let notice = self.reader().events_after(&thread_id, 0).and_then(|rows| {
-                    let kind = event::NoticeKind::AgentContextReset;
-                    if rows.iter().any(|row| row.event.notice_kind() == Some(kind.clone())) {
-                        return Ok(());
+        let context_reset = if agent == SessionAgent::Nexus {
+            let prepared = self.inner.host.prepare_nexus_agent(&mut launch.spawn).await;
+            if stopped(&live) {
+                drop(local_run.take());
+                return self
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                    .await;
+            }
+            match prepared {
+                Ok(Some(reset)) => {
+                    let args = &mut launch.spawn.args;
+                    if let Some(index) = args.windows(2).position(|pair| pair[0] == "--rewind") {
+                        args.drain(index..index + 2);
                     }
-                    self.append(
-                        &thread_id,
-                        kind.notice("Nexus's agent starts this session without its earlier context. The transcript is unchanged."),
-                    )?;
-                    Ok(())
-                });
-                if let Err(error) = notice {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                    Some((reset, resumed || fork.is_some()))
+                }
+                Ok(None) => None,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
                 }
             }
-        }
+        } else {
+            None
+        };
         if agent == SessionAgent::Codex
             && let Err(error) = mcp_servers::codex_fallback::check(&launch.spawn, &launch.session_mcp.left_out).await
         {
@@ -7345,7 +7367,7 @@ impl Workbench {
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads
         // anything. Otherwise the stop sees `spawned` and signals the pid stored with it.
-        let stopped = {
+        let stopped_before_input = {
             let mut state = live.state();
             state.pid = child.id();
             state.nexus_session = launch.nexus_session.clone();
@@ -7359,7 +7381,7 @@ impl Workbench {
             }
             !state.spawned
         };
-        if stopped {
+        if stopped_before_input {
             drop(local_run.take());
             process::kill(child.id());
         }
@@ -7418,7 +7440,7 @@ impl Workbench {
         };
         let mut rx = rx;
         // A killed agent gets no input: its stdin closes here.
-        if !stopped {
+        if !stopped_before_input {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
             nexus_task::spawn(async move {
@@ -7462,6 +7484,7 @@ impl Workbench {
         });
         let this = self.clone();
         nexus_task::spawn(async move {
+            let mut context_reset = context_reset;
             let pid = child.id();
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
@@ -7485,6 +7508,19 @@ impl Workbench {
                             last_line = tokio::time::Instant::now();
                         }
                         for out in outs {
+                            if matches!(out, Out::Init { .. })
+                                && !stopped(&live)
+                                && let Some((reset, show_notice)) = context_reset.take()
+                            {
+                                let saved = if show_notice {
+                                    this.notice_agent_context_reset(&thread_id, &live)
+                                } else {
+                                    Ok(())
+                                };
+                                if let Err(error) = saved.and_then(|()| reset.started().map_err(|error| error.to_string())) {
+                                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                                }
+                            }
                             if let Err(error) = this.handle(&thread_id, &live, out) {
                                 eprintln!("nexus-workbench: {thread_id}: {error}");
                             }
@@ -7529,7 +7565,23 @@ impl Workbench {
             this.finish(&thread_id, &live, exit_of(status), started).await;
             let _ = exited_tx.send(true);
         });
-        Ok(!stopped)
+        Ok(!stopped_before_input)
+    }
+
+    fn notice_agent_context_reset(&self, thread_id: &str, live: &Live) -> Result<()> {
+        let kind = event::NoticeKind::AgentContextReset;
+        let rows = self.reader().events_after(thread_id, 0)?;
+        if rows.iter().any(|row| row.event.notice_kind() == Some(kind.clone())) {
+            return Ok(());
+        }
+        self.append_from(
+            thread_id,
+            live,
+            kind.notice(
+                "Nexus's agent started without some or all of its earlier context. The transcript is unchanged.",
+            ),
+        )?;
+        Ok(())
     }
 
     /// An agent spawned that nothing will read: killed and waited for, and the Nexus session its launch opened ended.

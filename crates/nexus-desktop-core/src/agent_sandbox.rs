@@ -66,6 +66,7 @@
 //! The legacy files stay in place.
 //! With that setting off, a custom `NEXUS_CONFIG` outside the closed folders remains accessible.
 //! The agent's saved sessions beside that config also remain accessible.
+//! On Windows, the sandbox does not yet protect the parent folder of the agent state.
 //!
 //! Desktop leaves the sandbox off by default.
 //! With the sandbox on, Nexus's agent uses the protected installation directory and skips CLI candidates on `PATH`.

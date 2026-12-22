@@ -2,11 +2,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
-use super::{copy_if_newer, open_regular, session_name};
+use super::{check_session_file, copy_legacy, open_regular, session_name};
 
 pub(super) struct SourceDirectory {
     path: PathBuf,
-    #[cfg(windows)]
     _parents: Vec<File>,
 }
 
@@ -15,27 +14,21 @@ impl SourceDirectory {
         if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
             return Err(ErrorKind::InvalidInput.into());
         }
-        #[cfg(windows)]
         let parents = match pin_directories(path) {
             Ok(parents) => parents,
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => return Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        #[cfg(not(windows))]
-        if !path.is_dir() {
-            return Ok(None);
-        }
         Ok(Some(Self {
             path: path.to_path_buf(),
-            #[cfg(windows)]
             _parents: parents,
         }))
     }
 
     pub(super) fn file(&self, name: &str) -> io::Result<Option<File>> {
         match open_regular(&self.path.join(name), OpenOptions::new().read(true)) {
-            Ok(file) => Ok(Some(file)),
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => Ok(None),
+            Ok(file) => check_session_file(&file).map(|()| Some(file)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -45,17 +38,14 @@ impl SourceDirectory {
             let entry = entry?;
             if let Some(name) = entry.file_name().to_str()
                 && session_name(name)
-                && entry.file_type()?.is_file()
-                && let Some(source) = self.file(name)?
             {
-                copy_if_newer(source, &to.join(name))?;
+                copy_legacy(self.file(name), name, to)?;
             }
         }
         Ok(())
     }
 }
 
-#[cfg(windows)]
 pub(super) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
     use std::os::windows::fs::OpenOptionsExt;
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
@@ -70,7 +60,13 @@ pub(super) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
             .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
             .open(parent)?;
         if !super::directory(&handle.metadata()?) {
-            return Err(ErrorKind::InvalidData.into());
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "Nexus cannot protect {}. Set your home folder to a path without junctions or links.",
+                    parent.display()
+                ),
+            ));
         }
         parents.push(handle);
     }

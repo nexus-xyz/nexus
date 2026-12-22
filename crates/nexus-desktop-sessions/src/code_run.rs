@@ -3176,11 +3176,11 @@ impl Host for GpuiHost {
     fn prepare_nexus_agent<'a>(
         &'a self,
         spawn: &'a mut nexus_workbench::process::Spawn,
-    ) -> BoxFuture<'a, Result<bool, String>> {
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
         let data = self.data.clone();
         Box::pin(async move {
             if !nexus_desktop_core::agent_cli_config::enabled() {
-                return Ok(false);
+                return Ok(None);
             }
             nexus_desktop_core::agent_cli_config::desktop::prepare_launch(
                 spawn,

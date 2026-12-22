@@ -944,17 +944,3 @@ fn bubblewrap_keeps_nexus_agent_state_closed_with_its_parent() {
     assert_eq!(std::fs::read_to_string(config).expect("config"), "{}\n");
     assert_eq!(std::fs::read_to_string(session).expect("session"), "earlier context");
 }
-
-#[cfg(windows)]
-#[test]
-fn windows_pins_the_closed_nexus_directory_and_its_home() {
-    let temp = tempfile::tempdir().expect("fixture");
-    let home = temp.path().join("home");
-    let nexus = home.join(".nexus");
-    std::fs::create_dir_all(&nexus).expect("sandbox folder");
-    let held = nexus_workbench::agent_cli_config::desktop::hold_sandbox_root(&home).expect("hold sandbox folders");
-    assert!(std::fs::rename(&nexus, home.join("moved")).is_err());
-    assert!(std::fs::rename(&home, temp.path().join("moved")).is_err());
-    drop(held);
-    std::fs::rename(&home, temp.path().join("moved")).expect("home can move after the sandbox ends");
-}

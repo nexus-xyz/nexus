@@ -387,20 +387,16 @@ fn save(file: Option<&Path>, history: &Arc<Mutex<Vec<Value>>>) {
     let (Some(file), Ok(history)) = (file, history.lock()) else {
         return;
     };
-    if let Some(folder) = file.parent() {
-        let _ = nexus_client::config::create_private_dir(folder);
-    }
-    if let Ok(text) = serde_json::to_string(&*history) {
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut options = std::fs::OpenOptions::new();
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let _ = options
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(file)
-            .and_then(|mut file| file.write_all(text.as_bytes()));
+    let saved = serde_json::to_vec(&*history)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| {
+            if let Some(folder) = file.parent() {
+                nexus_client::config::create_private_dir(folder)?;
+            }
+            nexus_client::config::write_private(file, &bytes)
+        });
+    if let Err(error) = saved {
+        eprintln!("Nexus could not save this agent session at {}. {error}", file.display());
     }
 }
 

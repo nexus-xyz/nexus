@@ -123,9 +123,10 @@ async fn on_a_server_with_the_switch_on_an_agent_starts_on_an_empty_cli_config()
         .expect("launch with the switch on");
     let before = launched.spawn.env.clone();
     assert!(
-        !on.prepare_nexus_agent(&mut launched.spawn)
+        on.prepare_nexus_agent(&mut launched.spawn)
             .await
             .expect("no Desktop state")
+            .is_none()
     );
     assert_eq!(launched.spawn.env, before);
     assert_eq!(
@@ -166,10 +167,10 @@ async fn on_a_cloud_machine_the_switch_leaves_the_sessions_own_config() {
         .expect("cloud launch");
     let before = launched.spawn.env.clone();
     assert!(
-        !host
-            .prepare_nexus_agent(&mut launched.spawn)
+        host.prepare_nexus_agent(&mut launched.spawn)
             .await
             .expect("no Desktop state")
+            .is_none()
     );
     assert_eq!(launched.spawn.env, before);
     assert_ne!(
@@ -210,8 +211,8 @@ async fn the_service_and_window_share_one_migration_for_a_desktop_data_folder() 
         desktop::prepare_launch(&mut window, home.clone(), data.clone(), false),
         host.prepare_desktop_nexus_state(&mut service, home.clone(), false),
     );
-    assert!(!window_done.expect("window state"));
-    assert!(!service_done.expect("service state"));
+    assert!(window_done.expect("window state").is_none());
+    assert!(service_done.expect("service state").is_none());
     assert_eq!(service.env[CONFIG_ENV], window.env[CONFIG_ENV]);
     let config = Path::new(&service.env[CONFIG_ENV]);
     let sessions = config.with_file_name(SESSIONS);

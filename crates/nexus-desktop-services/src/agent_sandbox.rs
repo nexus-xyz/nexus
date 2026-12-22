@@ -801,21 +801,12 @@ fn outer(command: Vec<String>, probe: bool) -> i32 {
         eprintln!("Nexus could not locate the sandbox folders. Restart Nexus and try again.");
         return 2;
     }
-    let prepared = ensure_folders(&home, install.as_deref()).and_then(|()| {
-        let held = nexus_workbench::agent_cli_config::desktop::hold_sandbox_root(&home)
-            .map_err(|error| sandbox_start_error(&format!("Nexus could not secure the home folders. {error}")))?;
-        windows_access::close_folders_with(&plan, &icacls)?;
-        nexus_process_tree::restricted::close_sandbox_launcher()
-            .map_err(|error| sandbox_start_error(&format!("Nexus could not secure the Windows launcher. {error}")))?;
-        Ok(held)
-    });
-    let _held = match prepared {
-        Ok(held) => held,
-        Err(error) => {
-            eprintln!("{error}");
-            return 1;
-        }
-    };
+    let prepared =
+        ensure_folders(&home, install.as_deref()).and_then(|()| windows_access::close_folders_with(&plan, &icacls));
+    if let Err(error) = prepared {
+        eprintln!("{error}");
+        return 1;
+    }
     if !probe {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !nexus_process_tree::restricted::in_job() && std::time::Instant::now() < deadline {

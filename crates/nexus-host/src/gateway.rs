@@ -471,9 +471,9 @@ impl HeadlessHost {
         spawn: &mut process::Spawn,
         home: PathBuf,
         sandbox: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<agent_cli_config::desktop::ContextReset>, String> {
         if !self.uses_desktop_nexus_state() {
-            return Ok(false);
+            return Ok(None);
         }
         agent_cli_config::desktop::prepare_launch(spawn, home, self.data.clone(), sandbox).await
     }
@@ -1339,7 +1339,10 @@ impl Host for HeadlessHost {
         })
     }
 
-    fn prepare_nexus_agent<'a>(&'a self, spawn: &'a mut process::Spawn) -> BoxFuture<'a, Result<bool, String>> {
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
         Box::pin(async move {
             let home = std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
