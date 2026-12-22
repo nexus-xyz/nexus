@@ -23,7 +23,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use nexus_credentials::plan_sign_in::looks_like_setup_token;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
-use crate::agent_sandbox::{self, Policy, ProbeEnd};
+use crate::agent_sandbox::{self, ProbeEnd};
 use crate::event::SessionAgent;
 use crate::process::{self, Spawn};
 
@@ -157,7 +157,7 @@ fn approve(request: &Request, cancelled: &AtomicBool, events: &UnboundedSender<E
     spawn.env.insert("TERM".into(), "xterm-256color".into());
     let policy = agent_sandbox::policy(SessionAgent::Claude);
     #[cfg(windows)]
-    if policy != Policy::Exempt {
+    if policy != agent_sandbox::Policy::Exempt {
         return Err(End::NotStarted(SANDBOX_UNAVAILABLE.into()));
     }
     let deadline = Instant::now() + request.deadline;
