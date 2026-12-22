@@ -13,20 +13,11 @@ appId: ${APP_ID}
     timeout: 300000
 
 # action: auth.see-sign-in-methods
-# Apple on the iPhone only (app-sign-in.ts `signInMethods`). Android's lack of it is half of the open bug "an account
-# made with Apple on the iPhone opens on no other device" (devices.test.ts).
+# Every phone offers Apple (app-sign-in.ts `signInMethods`), so an account made with Apple on the iPhone has the same
+# button on Android (devices.test.ts).
 - assertVisible: "Continue with Google"
+- assertVisible: "Continue with Apple"
 - assertVisible: "Sign in with email"
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - assertVisible: "Continue with Apple"
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - assertNotVisible: "Continue with Apple"
 - tapOn: "I agree to the Customer Terms.*"
 
 # action: phone.open

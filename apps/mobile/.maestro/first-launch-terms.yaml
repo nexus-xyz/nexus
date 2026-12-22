@@ -20,14 +20,10 @@ appId: ${APP_ID}
 - assertVisible:
     text: "Sign in with email"
     enabled: false
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - assertVisible:
-          text: "Continue with Apple"
-          enabled: false
-      - tapOn: "Continue with Apple"
+- assertVisible:
+    text: "Continue with Apple"
+    enabled: false
+- tapOn: "Continue with Apple"
 - tapOn: "Continue with Google"
 - tapOn: "Sign in with email"
 - assertNotVisible: "Opening sign-in…"

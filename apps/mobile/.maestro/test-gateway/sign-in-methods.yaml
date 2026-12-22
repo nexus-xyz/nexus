@@ -1,9 +1,8 @@
 # Settings' "Sign-in methods" row opens Nexus UI's account page in the system browser (web-links.ts
-# `openSignInMethods`). The browser holds no Nexus session, so the person cannot add a sign-in method there.
+# `openSignInMethods`). The browser holds no Nexus session, so the person signs in there before they add a method.
 #
-# Today's behaviour, and half of the open bug "an account made with Apple on the iPhone opens on no other device".
-# devices.test.ts holds the rule it breaks, every device opens the account, as an expected failure. When a fix opens
-# the page signed in, this flow fails at its last step: change SESSION to "present".
+# Today's behaviour. devices.test.ts holds the rule it misses, the row opens the page signed in, as an expected
+# failure. When a fix opens the page signed in, this flow fails at its last step: change SESSION to "present".
 appId: ${APP_ID}
 ---
 - runFlow: ../common/sign-in-with-key.yaml
