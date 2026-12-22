@@ -13,8 +13,10 @@ fn preview(cx: &mut TestAppContext) -> (Entity<NexusWeb>, &mut VisualTestContext
         gpui_kit::base::Root::new(app, window, cx)
     });
     let app = window
-        .update(cx, |root, _, _| root.view().clone().downcast::<NexusWeb>().unwrap())
-        .unwrap();
+        .update(cx, |root, _, _| {
+            root.view().clone().downcast::<NexusWeb>().expect("the app's view")
+        })
+        .expect("an open window");
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1440.), px(900.)));
     app.update(cx, |app, cx| app.start_preview(cx));
