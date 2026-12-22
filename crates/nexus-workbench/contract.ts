@@ -1528,6 +1528,8 @@ export interface Commands {
   /** Adds a schedule (no `scheduleId`) or replaces one, and answers with what was saved. Refused with a reason Settings shows. */
   wb_schedule_save: { args: { scheduleId?: string | null; schedule: ScheduleInput }; result: Schedule };
   wb_schedule_delete: { args: { scheduleId: string }; result: null };
+  /** Turns it off, whatever its project's state, and answers with it. Only `enabled` changes; it never turns one on. */
+  wb_schedule_pause: { args: { scheduleId: string }; result: Schedule };
   /** Run now: its session starts at once, even while it is off, counted against its daily cap. */
   wb_schedule_run: { args: { scheduleId: string }; result: ThreadSummary };
   /** Turns its webhook on with a new token, shown only in this answer, or off (null). Refused where webhooks are not available (a remote host). */

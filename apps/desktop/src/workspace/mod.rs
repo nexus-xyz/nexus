@@ -416,6 +416,7 @@ mod sidebar_history;
 mod sidebar_hold;
 mod sidebar_host;
 mod sidebar_machines;
+mod sidebar_schedules;
 // The sidebar's session marks (`crates/nexus-desktop-ui/src/status_marks.rs`), at their old path.
 use nexus_desktop_composer::status_marks as sidebar_marks;
 mod session_hints;
@@ -1468,6 +1469,9 @@ impl Workspace {
             onboarding: onboarding::Onboarding::new(cx),
         };
         workspace.side.side_chat_arc = Some(cx.new(|_| side_chat_status::TurningMark));
+        if !panel {
+            sidebar_schedules::watch(cx);
+        }
         if remembered_local
             && matches!(workspace.auth, Auth::Restoring)
             && workspace.gateway.saved_sign_in() == Some(false)

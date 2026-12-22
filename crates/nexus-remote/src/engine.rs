@@ -1292,6 +1292,14 @@ impl Engine {
         }
     }
 
+    /// Turns the schedule off, whatever its project's state: never on.
+    pub async fn schedule_pause(&self, schedule_id: String) -> Result<ScheduleView, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_schedule_pause", json!({ "scheduleId": schedule_id })).await,
+            None => self.api.schedule_pause(schedule_id).await,
+        }
+    }
+
     pub async fn schedule_run(&self, schedule_id: &str) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_schedule_run", json!({ "scheduleId": schedule_id })).await,

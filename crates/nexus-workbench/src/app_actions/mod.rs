@@ -22,6 +22,7 @@ pub mod acp_setup;
 mod confirm;
 mod outside;
 mod owned;
+pub mod schedules;
 pub mod settings;
 pub mod setup_rights;
 mod store;
@@ -252,6 +253,14 @@ pub const CATALOG: &[Action] = &[
         ui: None,
     },
     Action {
+        id: "schedule.list",
+        summary: "List scheduled sessions, the person's and agents': project, when, on or off, next run, who added it.",
+        args: schedules::list_args,
+        tier: Tier::Read,
+        runs: Runs::Store(schedules::list),
+        ui: None,
+    },
+    Action {
         id: "window.read",
         summary: "Read what the person's Nexus window shows: the open session or page, the side pane, the sidebar.",
         args: window::read_args,
@@ -382,6 +391,46 @@ pub const CATALOG: &[Action] = &[
         args: window::settings_open_args,
         tier: Tier::Reversible,
         runs: Runs::Window(window::settings_open),
+        ui: None,
+    },
+    Action {
+        id: "schedule.open",
+        summary: "Open Settings › Schedules at a schedule, where the person turns it on, edits or deletes it.",
+        args: schedules::id_args,
+        tier: Tier::Reversible,
+        runs: Runs::Window(schedules::open),
+        ui: None,
+    },
+    Action {
+        id: "schedule.pause",
+        summary: "Turn scheduled sessions off. Only the person turns one on again, in Settings › Schedules.",
+        args: schedules::ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(schedules::pause),
+        ui: None,
+    },
+    Action {
+        id: "schedule.delete",
+        summary: "Delete a schedule an agent added. Its undo brings it back turned off.",
+        args: schedules::id_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(schedules::delete),
+        ui: None,
+    },
+    Action {
+        id: "schedule.delete_person",
+        summary: "Delete a schedule the person added. The person confirms first; undo brings it back turned off.",
+        args: schedules::id_args,
+        tier: Tier::Confirm,
+        runs: Runs::Store(schedules::delete_person),
+        ui: None,
+    },
+    Action {
+        id: "schedule.restore",
+        summary: "Undo only: bring back a deleted schedule, turned off, by the undo_token schedule.delete gave.",
+        args: schedules::restore_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(schedules::restore),
         ui: None,
     },
     Action {
