@@ -94,6 +94,9 @@ export interface LinkPeerInfo {
   computer: LinkPeer;
 }
 
+/** A command's state on its way: a link's own, or `queued` when Gateway holds it for the computer. */
+export type CarriedState = CommandState | "queued";
+
 /**
  * Gateway's session server, when it serves this phone (`session-server-carrier.ts`). It carries every computer it
  * knows: requests, commands, control state and watches go through it, and a computer it knows counts as live. A direct
@@ -106,11 +109,13 @@ export interface LinkCarrier {
   linkless?(computerId: string): boolean;
   /** Gateway says the computer's own socket is up. */
   online(computerId: string): boolean;
+  /** The computer's name, as Gateway lists it. */
+  name?(computerId: string): string | undefined;
   /** The computer as the session server sees it, or why Gateway refused this phone; `undefined` when it says nothing. */
   state(computerId: string): LinkState | undefined;
   subscribe(listener: () => void): () => void;
   request(computerId: string, request: object, options?: { id?: string; timeoutMs?: number }): Promise<unknown>;
-  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
+  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CarriedState, reason?: string) => void): { id: string; sent: boolean; done: Promise<{ state: "completed" | "rejected"; reason?: string }> };
   watch(computerId: string, threadId: string, after: number, listener: WatchListener): () => void;
   control(computerId: string, threadId: string): ReturnType<LinkSession["control"]>;
   /** Gateway holds the session: the computer uploaded its row, so the phone can open it. */
@@ -346,6 +351,11 @@ export class ComputerLinks {
     return this.status(computerId) === "live" || !!this.deps.carrier?.online(computerId) || (this.connected.has(computerId) && this.status(computerId) !== "offline");
   }
 
+  /** The computer's name, when Gateway's session server lists it. */
+  name(computerId: string): string | undefined {
+    return this.deps.carrier?.name?.(computerId);
+  }
+
   /** Gateway lists a live host connection for the computer (`GET /v1/computers/connected`). */
   listed(computerId: string): boolean {
     return this.connected.has(computerId);
@@ -490,7 +500,7 @@ export class ComputerLinks {
    * A code command over the live link. `sent`: the command's frame went out (or waits in the session for a resume), so
    * it may run even if no result comes back; with no live link nothing was sent.
    */
-  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CommandState, reason?: string) => void) {
+  command(computerId: string, input: { id?: string; threadId: string; action: object }, onState?: (state: CarriedState, reason?: string) => void) {
     const carrier = this.carrierFor(computerId);
     if (carrier) return carrier.command(computerId, input, onState);
     const session = this.liveSession(computerId);

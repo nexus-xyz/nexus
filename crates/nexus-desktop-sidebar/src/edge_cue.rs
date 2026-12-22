@@ -14,12 +14,12 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
-use nexus_desktop_composer::status_marks::Marks;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::status_marks::Marks;
 
 use crate::host::SidebarHost;
 use crate::rows::ROW_TEXT;
