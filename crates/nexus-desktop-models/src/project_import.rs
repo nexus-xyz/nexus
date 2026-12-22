@@ -4,6 +4,8 @@
 //! organization linked, and no project lists, becomes a new project with it; the rest stay on this computer. Nothing local is deleted. The sheet that runs it is
 //! `workspace/project_import_run.rs`.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::code_sessions::CodeProject;
 use crate::plain_project::PlainProject;
 use crate::project_create::{LinkedRepo, linked_for};
@@ -203,6 +205,69 @@ pub fn plan(
     // What moves first, in the order the person knows them; what stays after.
     plan.rows.sort_by_key(|row| !row.outcome.moves());
     plan
+}
+
+/// The person's checks and picks on `before`, carried to `after`: the same sheet planned again from a newer Gateway
+/// list (#2069 item 2). A row that moved and still moves keeps its check; a row that moves only now starts checked,
+/// as every row that moves does when the sheet opens. A pick stays only while its row still links and still offers
+/// that project. A row whose picked project left waits for a new pick, even when one project is left (`repick`):
+/// the person chose a project, and a folder never joins one they didn't choose.
+pub fn carry(before: &Plan, after: &Plan, choices: &Choices) -> Choices {
+    let moved = |local: &str| before.rows.iter().any(|row| row.local == local && row.outcome.moves());
+    let link = |local: &str| {
+        after.rows.iter().find_map(|row| match &row.outcome {
+            Outcome::Link { choices, .. } if row.local == local => Some(choices),
+            _ => None,
+        })
+    };
+    let checked = after
+        .rows
+        .iter()
+        .filter(|row| row.outcome.moves())
+        .filter(|row| choices.checked.contains(&row.local) || !moved(&row.local))
+        .map(|row| row.local.clone())
+        .collect();
+    let mut picks = HashMap::new();
+    let mut repick: HashSet<String> = choices
+        .repick
+        .iter()
+        .filter(|local| link(local).is_some())
+        .cloned()
+        .collect();
+    for (local, pick) in &choices.picks {
+        match link(local) {
+            Some(offered) if offered.iter().any(|(id, _)| id == pick) => {
+                picks.insert(local.clone(), pick.clone());
+            }
+            Some(_) => {
+                repick.insert(local.clone());
+            }
+            None => {}
+        }
+    }
+    Choices { checked, picks, repick }
+}
+
+/// What the person chose in the sheet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choices {
+    /// The rows to import, by local id.
+    pub checked: HashSet<String>,
+    /// A row's picked project.
+    pub picks: HashMap<String, String>,
+    /// Rows whose picked project left the list: no project is picked for them until the person picks again.
+    pub repick: HashSet<String>,
+}
+
+/// A Link row's project: its pick, else its only choice. A repository in several projects has none until picked, and
+/// neither has a row whose picked project left the list (`repick`).
+pub fn row_pick(row: &Row, picks: &HashMap<String, String>, repick: &HashSet<String>) -> Option<String> {
+    if let Some(pick) = picks.get(&row.local) {
+        return Some(pick.clone());
+    }
+    (!repick.contains(&row.local))
+        .then(|| row.outcome.default_pick().map(str::to_owned))
+        .flatten()
 }
 
 /// What a plan reads of this computer and of the Gateway list, taken at once: the sheet keeps it until the linked

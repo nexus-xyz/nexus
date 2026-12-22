@@ -14,7 +14,7 @@ pub mod tools;
 pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, scope_label};
 pub use cloud::{COPY_BYTES, COPY_NOTES, CloudNotes, CopyMark};
 pub use exchange::{NativeEntry, markdown};
-pub use queue::{Applied, Change, ChangeQueue, QUEUE_BYTES, QUEUE_CHANGES, QueuedChange};
+pub use queue::{Applied, Change, ChangeQueue, PushError, QUEUE_BYTES, QUEUE_CHANGES, QueuedChange};
 pub use repository::Repository;
 pub use sharing::{Destination, Sharing};
 
@@ -118,6 +118,9 @@ impl Drop for StoreLock {
         let _ = self.0.unlock();
     }
 }
+
+/// What a store refuses with while the person's shared memory switch is off.
+pub(crate) const STORE_OFF: &str = "Shared memory is off. Turn it on to see and add notes.";
 
 impl Store {
     pub fn local() -> io::Result<Self> {
@@ -307,10 +310,7 @@ impl Store {
         if self.enabled()? {
             Ok(())
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Shared memory is off. Turn it on to see and add notes.",
-            ))
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, STORE_OFF))
         }
     }
 

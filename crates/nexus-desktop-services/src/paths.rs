@@ -500,6 +500,29 @@ pub fn save_board_groups(scope: &str, value: Value) {
     });
 }
 
+/// The conversations with messages the person has not seen, and the Board's place they were read at, for the exact
+/// Board and signed-in actor.
+pub fn board_unread(scope: &str) -> Option<Value> {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return None;
+    }
+    stored_setting("boardUnread").and_then(|marks| marks.get(scope).cloned())
+}
+
+pub fn save_board_unread(scope: &str, value: Value) {
+    #[cfg(any(test, feature = "test-support"))]
+    if !app_settings_isolated() {
+        return;
+    }
+    update_app_settings(|stored| {
+        let scopes = stored.entry("boardUnread").or_insert_with(|| serde_json::json!({}));
+        if let Some(scopes) = scopes.as_object_mut() {
+            scopes.insert(scope.to_owned(), value);
+        }
+    });
+}
+
 /// Only remember the dismissed prompt. Link status always comes from the board.
 pub fn slack_intro_dismissed(key: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
@@ -1095,7 +1118,7 @@ thread_local! {
 static SIDEBAR_TEAM: AtomicU8 = AtomicU8::new(LOGOS_UNREAD);
 
 /// Settings › Appearance's "New design" (`newDesign`): the sidebar splits into a rail of tabs (Work, Chat, Inbox,
-/// Board, Artifacts) and the list of the tab picked (the app's `sidebar_rail.rs`). Off by default; on keeps `true`.
+/// Artifacts) and the list of the tab picked (the app's `sidebar_rail.rs`). Off by default; on keeps `true`.
 /// The sidebar reads it while it draws, so the value is kept in memory, as `agent_logos`'s.
 pub fn new_design() -> bool {
     #[cfg(any(test, feature = "test-support"))]

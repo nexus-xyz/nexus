@@ -148,6 +148,11 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
     if on.allows(SessionAgent::Nexus) {
         route += " Nexus's built-in agent always runs through Nexus Gateway.";
     }
+    let mut start_agent =
+        "The agent the subsession runs, on this session's route or the person's own sign-in to it.".to_string();
+    if on.allows(SessionAgent::Nexus) {
+        start_agent.push_str(" nexus: Nexus's agent, on any model the organization allows.");
+    }
     let session_id =
         json!({"type": "string", "description": "A subsession this session started (start_session's session_id)."});
     let mut tools = vec![
@@ -175,7 +180,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": agents,
-                        "description": "The agent the subsession runs, on this session's route or the person's own sign-in to it. nexus: Nexus's agent, on any model the organization allows."},
+                        "description": start_agent},
                     "account": {"type": "string",
                         "description": "The account ID from check_usage for this agent. Use own for its own login. Supported on local plan routes for agents with multiple accounts. Cloud placement refuses account selection even when Cloud is unavailable. Omit to keep default routing. An unpinned Claude login can settle after the reply, which leaves account absent."},
                     "prompt": {"type": "string", "description": format!("The subsession's first message: the whole task, 1 to {MAX_PROMPT} characters ({MAX_CLOUD_PROMPT} on a cloud machine).")},

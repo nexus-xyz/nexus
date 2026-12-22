@@ -256,6 +256,8 @@ impl Workspace {
         self.org_scope.board_active = false;
         self.org_scope.board = None;
         self.cancel_live_chats(cx);
+        // A voice call speaks for the old organization's session (`session_voice.rs`).
+        self.code_state.voice.end_call(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
         self.forget_owner_cloud(cx);
@@ -553,11 +555,13 @@ impl Workspace {
             cx.observe(projects_mode, |this, _, cx| {
                 // A bot's Overview names projects from the list: it follows each change.
                 this.sync_bot_projects(cx);
+                this.follow_list_for_import(cx);
                 cx.notify();
             }),
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
+                    this.refresh_import_sheet(cx);
                     this.read_linked_for_offer(cx);
                     super::gateway_project_delete::GatewayDelete::say_left(this, cx);
                 }

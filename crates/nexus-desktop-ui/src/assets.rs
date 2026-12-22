@@ -275,6 +275,27 @@ fn colored_or_stand_in((path, bytes): MarkFile, inset: bool) -> Mark {
     }
 }
 
+/// The app's own small drawings: its mark, whole and in layers, and the marks its controls and rows draw. The browser
+/// app has these too ([`web_icons::WebAssets`]).
+fn drawing(path: &str) -> Option<&'static [u8]> {
+    Some(match path {
+        APP_MARK => held!("brand/app-mark.svg"),
+        PANEL_GRIP => include_bytes!("../../../apps/desktop/assets/panel/grip.svg"),
+        STOP_ARC => include_bytes!("../../../apps/desktop/assets/composer/stop-arc.svg"),
+        ORBIT_RING => include_bytes!("../../../apps/desktop/assets/sidebar/orbit-ring.svg"),
+        ORBIT_DOT => include_bytes!("../../../apps/desktop/assets/sidebar/orbit-dot.svg"),
+        WAKE_HANDS => include_bytes!("../../../apps/desktop/assets/sidebar/wake-hands.svg"),
+        _ => {
+            let index = path
+                .strip_prefix(MARK_LAYER)?
+                .strip_suffix(".svg")?
+                .parse::<usize>()
+                .ok()?;
+            return mark_layers().get(index).map(Vec::as_slice);
+        }
+    })
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == MARK_STAND_IN {
@@ -282,9 +303,6 @@ impl AssetSource for Assets {
         }
         if path == WORDMARK {
             return Ok(Some(Cow::Borrowed(held!("brand/nexus-wordmark.svg"))));
-        }
-        if path == APP_MARK {
-            return Ok(Some(Cow::Borrowed(held!("brand/app-mark.svg"))));
         }
         if path == APP_ICON {
             return Ok(Some(Cow::Borrowed(held!("brand/app-icon.svg"))));
@@ -296,37 +314,12 @@ impl AssetSource for Assets {
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if path == PANEL_GRIP {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/panel/grip.svg"
-            ))));
+        if let Some(drawing) = drawing(path) {
+            return Ok(Some(Cow::Borrowed(drawing)));
         }
-        if path == STOP_ARC {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/composer/stop-arc.svg"
-            ))));
-        }
-        if path == ORBIT_RING {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/orbit-ring.svg"
-            ))));
-        }
-        if path == ORBIT_DOT {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/orbit-dot.svg"
-            ))));
-        }
-        if path == WAKE_HANDS {
-            return Ok(Some(Cow::Borrowed(include_bytes!(
-                "../../../apps/desktop/assets/sidebar/wake-hands.svg"
-            ))));
-        }
-        if let Some(index) = path
-            .strip_prefix(MARK_LAYER)
-            .and_then(|file| file.strip_suffix(".svg"))
-            .and_then(|index| index.parse::<usize>().ok())
-        {
-            return Ok(mark_layers().get(index).map(|layer| Cow::Borrowed(layer.as_slice())));
+        if path.starts_with(MARK_LAYER) {
+            // Past the mark's last layer.
+            return Ok(None);
         }
         if path.starts_with("file_icons/") {
             return Ok(crate::file_icons::load(path));
@@ -360,16 +353,78 @@ fn kit() -> &'static gpui_kit::assets::AllAssets {
     &gpui_kit::assets::AllAssets
 }
 
-/// GPUI Kit's icons in the browser: fetched from the page's origin when first drawn, and kept.
+/// GPUI Kit's icons in the browser, built into the bundle ([`web_icons`]). Kit's own web source would fetch each icon
+/// from the page's origin, which does not serve them.
 #[cfg(target_family = "wasm")]
-fn kit() -> &'static gpui_kit::assets::AllAssets {
-    static KIT: std::sync::LazyLock<gpui_kit::assets::AllAssets> = std::sync::LazyLock::new(Default::default);
-    &KIT
+fn kit() -> &'static web_icons::WebIcons {
+    &web_icons::WebIcons
+}
+
+/// The browser app's assets, embedded: the icons GPUI Kit's components draw by default (its `default-icons.txt`), the
+/// ones this crate's widgets and the sidebar draw on top of those, and the app's own [`drawing`]s. The whole catalog
+/// would add about 64 KB to the compressed bundle, and [`Assets`] also the marks and logos, about 1 MB. An icon that is
+/// not here draws nothing: the browser console names it (`WebAssets::load`).
+#[cfg(any(target_family = "wasm", test))]
+pub mod web_icons {
+    use std::borrow::Cow;
+
+    use gpui_kit::{AssetSource, Result, SharedString};
+
+    gpui_kit::assets::icon_assets!(pub WebIcons, [
+        // GPUI Kit's default set.
+        ALargeSmall, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Asterisk, Ban, BatteryCharging, BatteryFull,
+        BatteryLow, BatteryMedium, BatteryWarning, Battery, Bell, BookOpen, Bot, Building2, Calendar, CaseSensitive,
+        ChartPie, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck,
+        CircleUser, CircleX, Close, Copy, Cpu, Dash, Delete, EllipsisVertical, Ellipsis, ExternalLink, EyeOff, Eye,
+        FileText, File, FolderClosed, FolderOpen, Folder, Frame, GalleryVerticalEnd, Github, Globe, HardDrive,
+        HeartOff, Heart, Inbox, Info, Inspector, LayoutDashboard, LoaderCircle, Loader, Map, Maximize, MemoryStick,
+        Menu, Mic, Minimize, Minus, Moon, Network, Palette, PanelBottomOpen, PanelBottom, PanelLeftClose,
+        PanelLeftOpen, PanelLeft, PanelRightClose, PanelRightOpen, PanelRight, Pause, Play, Plus, Redo2, Redo,
+        RefreshCw, Replace, ResizeCorner, RotateCw, Search, Settings2, Settings, SortAscending, SortDescending,
+        SquareTerminal, Square, StarFill, StarOff, Star, Sun, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, Undo, User,
+        WholeWord, WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
+        // What this crate's widgets and the sidebar draw besides.
+        Bookmark, CircleQuestionMark, CloudOff, FilePenLine, FilePlus, FolderSearch, Gauge, GripVertical, House,
+        Kanban, KeyRound, Laptop, ListFilter, ListOrdered, ListPlus, ListTodo, Lock, LogOut, MessageCircle, Monitor,
+        Pencil, Pin, PinOff, Plug, RotateCcw, Rows3, Server, ShieldCheck, ShieldOff, SquarePen, Trash, Wallet, Wrench,
+        X,
+    ]);
+
+    /// What the browser app draws with: [`WebIcons`] and the app's own [`super::drawing`]s.
+    pub struct WebAssets;
+
+    impl AssetSource for WebAssets {
+        fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+            if let Some(drawing) = super::drawing(path) {
+                return Ok(Some(Cow::Borrowed(drawing)));
+            }
+            let icon = WebIcons.load(path)?;
+            if icon.is_none() {
+                log::error!("{path} is not in the browser app's icons (web_icons): it draws nothing");
+            }
+            Ok(icon)
+        }
+
+        fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+            WebIcons.list(path)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The browser build has every icon GPUI Kit's components draw: the default set native builds embed.
+    #[test]
+    fn the_browser_has_the_kit_default_icons() {
+        for path in gpui_kit::assets::Assets.list("icons/").unwrap() {
+            assert!(
+                web_icons::WebAssets.load(&path).unwrap().is_some(),
+                "{path} is not in web_icons"
+            );
+        }
+    }
 
     #[test]
     #[cfg_attr(nexus_marks_held, ignore = "this build uses stand-in marks")]

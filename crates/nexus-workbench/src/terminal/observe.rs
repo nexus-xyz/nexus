@@ -122,6 +122,7 @@ impl Workbench {
             ended_at: None,
             stop_requested: false,
             agent_written: false,
+            agent_opened: false,
             deleted: false,
             watched: false,
             nexus_closed: false,
