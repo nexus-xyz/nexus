@@ -9,10 +9,6 @@ mod usage;
 pub(super) struct Grok;
 
 impl AgentUi for Grok {
-    fn brand_slug(&self) -> &'static str {
-        "grok"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-grok"
     }

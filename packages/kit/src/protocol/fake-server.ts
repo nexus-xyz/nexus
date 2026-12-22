@@ -665,15 +665,15 @@ export class FakeServer implements Target {
         const requestId = String(args.requestId);
         const prompt = session.prompts.get(requestId);
         if (!prompt) throw new Refusal("prompt_not_open", `Prompt ${requestId} is not open.`, "requestId");
+        if (args.answers !== undefined && args.decision !== "allow") {
+          throw new Refusal("invalid_request", "Only an allowed prompt has answers.", "answers");
+        }
         if (prompt.feature !== undefined) {
           this.mustOffer(prompt.feature);
           if (args.decision !== "deny") {
             throw new Refusal("invalid_request", "Answer this prompt with answerUiRequest, or deny.", "decision");
           }
           this.uiWaits = this.uiWaits.filter((wait) => wait.request.id !== requestId);
-        }
-        if (args.answers !== undefined && args.decision !== "allow") {
-          throw new Refusal("invalid_request", "Only an allowed prompt has answers.", "answers");
         }
         session.prompts.delete(requestId);
         const event = { kind: "approvalResolved", requestId, decision: String(args.decision), message: args.message ?? null };
