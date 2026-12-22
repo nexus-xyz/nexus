@@ -1,0 +1,68 @@
+// The fake server's start resolver: from an intent and the scenario's settings to `{start, choices}`. The twin of
+// crates/nexus-protocol-fake/src/start.rs.
+import type { Json, JsonObject, SetupStart } from "./conformance";
+import { Refusal } from "./fake-refusal";
+
+/** The fields with a list of choices, `agent` before `model`, whose list depends on it. */
+const LISTED = ["where", "agent", "model", "effort", "mode", "provider", "worktree", "base"];
+
+type Start = Record<string, { value: Json; from: string }>;
+
+export function refused(field: string): Refusal {
+  return new Refusal("start_refused", `A new session may not use this ${field}.`, field);
+}
+
+export function resolveStart(setup: SetupStart, intent: JsonObject, thirdParty: boolean): { start: Start; choices: JsonObject } {
+  const settings = setup.projects?.[String(intent.project)];
+  if (!settings) throw refused("project");
+  const sources: [string, JsonObject][] = [
+    ["project", settings],
+    ["person", setup.person ?? {}],
+  ];
+  const start: Start = {};
+  const choices: JsonObject = {};
+  const has = (list: Json[], value: Json) => list.some((item) => JSON.stringify(item) === JSON.stringify(value));
+  for (const field of LISTED) {
+    const known = knownValues(setup, field, start);
+    const limits = [setup.policy?.[field], thirdParty ? setup.app?.[field] : undefined];
+    const allowed = known.filter((value) => limits.every((limit) => !limit || has(limit, value)));
+    // Any branch of the repository can be a base, also one that the list has no room for.
+    const may = (value: Json) => has(allowed, value) || (field === "base" && setup.moreBases === true);
+    const asked = intent[field] ?? null;
+    const noFolder = field === "base" && start.worktree?.value !== true;
+    if (asked !== null) {
+      // A branch to start from means nothing in the project's own folder.
+      if (noFolder || !may(asked)) throw refused(field);
+      start[field] = { value: asked, from: "asked" };
+    } else {
+      const named = noFolder ? [] : sources.flatMap(([from, map]) => (field in map ? [{ value: map[field] as Json, from }] : []));
+      const limited = named.some(({ value }) => has(known, value)) && allowed.length > 0;
+      start[field] = named.find(({ value }) => may(value)) ?? (limited ? { value: allowed[0] as Json, from: "policy" } : fallback(field));
+    }
+    choices[field] = allowed.map((value) => {
+      if (field === "worktree") return value;
+      if (field !== "where") return { value, name: value };
+      const place = value as JsonObject;
+      return { value, name: place.machine ?? place.kind ?? null };
+    });
+  }
+  for (const field of ["branch", "review"]) {
+    const value = intent[field] ?? null;
+    if (field === "branch" && value !== null && start.worktree?.value !== true) throw refused(field);
+    start[field] = { value, from: value === null ? "default" : "asked" };
+  }
+  choices.moreBases = setup.moreBases === true;
+  return { start, choices };
+}
+
+function fallback(field: string): { value: Json; from: string } {
+  const value = field === "worktree" ? false : field === "where" ? { kind: "local" } : null;
+  return { value, from: "default" };
+}
+
+/** The values there are for a field. The models are those of the start's agent. */
+function knownValues(setup: SetupStart, field: string, start: Start): Json[] {
+  const list = setup.choices?.[field];
+  const found = field === "model" ? (list as JsonObject | undefined)?.[String(start.agent?.value)] : list;
+  return Array.isArray(found) ? found : [];
+}
