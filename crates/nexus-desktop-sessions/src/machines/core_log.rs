@@ -243,4 +243,4 @@ fn clear_drafts(machine: &str, thread: &str) {
 
 #[cfg(test)]
 #[path = "core_log_tests.rs"]
-mod tests;
+pub(super) mod tests;

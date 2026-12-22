@@ -10,7 +10,7 @@ use super::super::tests::{Fake, machines, until};
 use super::*;
 
 /// A cloud machine with session `t1`, which Gateway calls `cs_1`. The window read events 1 and 2 of it from Gateway.
-fn opened(machine: &str) -> Arc<Machines> {
+pub(in super::super) fn opened(machine: &str) -> Arc<Machines> {
     let machines = machines(&Fake::new(PROTOCOL));
     let cloud = nexus_desktop_core::settings::CloudSetting {
         session_id: Some("cs_1".into()),
@@ -40,7 +40,7 @@ fn said(text: &str) -> WbEvent {
     serde_json::from_value(json!({"kind": "user", "text": text})).expect("an event")
 }
 
-fn connect(machines: &Machines) -> (Client, MemoryServer) {
+pub(in super::super) fn connect(machines: &Machines) -> (Client, MemoryServer) {
     let (transport, connections) = pair();
     let config = Config::new("test", "1", "t".to_owned());
     let (client, driver) = Client::new(config, transport, TokioRuntime::default());
@@ -51,7 +51,7 @@ fn connect(machines: &Machines) -> (Client, MemoryServer) {
 }
 
 /// The server's side, once it took the watch from event `after`.
-async fn watched(connections: &mut MemoryServer, after: u64) -> ServerSide {
+pub(in super::super) async fn watched(connections: &mut MemoryServer, after: u64) -> ServerSide {
     let mut side = connections.next().await.expect("a connection");
     side.receive().await.expect("the client's hello");
     let hello = json!({"hello": {
@@ -72,7 +72,7 @@ async fn watched(connections: &mut MemoryServer, after: u64) -> ServerSide {
     side
 }
 
-fn push(side: &ServerSide, event: &str, payload: Value) {
+pub(in super::super) fn push(side: &ServerSide, event: &str, payload: Value) {
     side.send(Incoming::Text(
         json!({"event": event, "sub": 1, "payload": payload}).to_string(),
     ));
@@ -84,7 +84,7 @@ fn events(side: &ServerSide, from: u64, events: &[Value]) {
     push(side, "sessionEvents", json!({"session": "cs_1", "events": events}));
 }
 
-fn live(side: &ServerSide, head: u64, partials: &Value) {
+pub(in super::super) fn live(side: &ServerSide, head: u64, partials: &Value) {
     let live = json!({"session": "cs_1", "head": head, "partials": partials, "prompts": [], "turn": null});
     push(side, "sessionLive", live);
 }

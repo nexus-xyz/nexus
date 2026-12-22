@@ -38,10 +38,12 @@ use serde_json::{Value, json};
 use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
+mod core_calls;
 mod core_log;
 mod hooks;
 mod machine_browser;
 mod server_tools;
+pub(crate) use core_calls::Unheard;
 pub use hooks::{MachineHooks, Told};
 pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
@@ -1221,8 +1223,15 @@ impl Machines {
                 return answered;
             }
         };
+        let over_core = self.call_over_core(machine, call, &args);
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
+            if let Some(done) = over_core
+                && done.await
+            {
+                let _ = answer.send(Ok(Value::Null));
+                return;
+            }
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);
             let result = remote.call(&call, args).await;
             if let (Ok(value), Some(machines)) = (&result, me.upgrade()) {
