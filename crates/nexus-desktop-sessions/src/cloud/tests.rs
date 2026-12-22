@@ -872,7 +872,7 @@ async fn a_create_with_no_sure_answer_is_no_refusal() {
     for (status, code) in [
         (504, "gateway_timeout"),
         (409, "idempotency_in_progress"),
-        (502, ""),
+        (502, "bad_gateway"),
         (500, ""),
     ] {
         gateway.refuse(Some((status, code)));
