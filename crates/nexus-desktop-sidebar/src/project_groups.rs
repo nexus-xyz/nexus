@@ -452,6 +452,16 @@ impl Groups {
             .flatten()
     }
 
+    /// The saved drops (folder, revision): folders taken out of their Gateway project and not put in one since, with a
+    /// revision the file gave them. The window sends them with its links, so the store drops the pick too.
+    pub fn gateway_drops(&self) -> Vec<(String, u64)> {
+        self.gateway_drops
+            .iter()
+            .filter(|(local, _)| !self.gateway_links.contains_key(*local) && !self.changed_picks.contains(*local))
+            .map(|(local, rev)| (local.clone(), *rev))
+            .collect()
+    }
+
     /// The revision of local project `local`'s saved pick or drop. None before its first save.
     pub fn gateway_link_rev(&self, local: &str) -> Option<u64> {
         if self.changed_picks.contains(local) {
