@@ -22,6 +22,9 @@ path = "src/helper.rs"
 # Offer Grok on the person's subscription.
 default = ["grok"]
 grok = ["nexus-desktop-sessions/grok", "nexus-desktop-pages/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+copilot = ["nexus-desktop-sessions/copilot", "nexus-desktop-pages/copilot", "nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
+vibe = ["nexus-desktop-sessions/vibe", "nexus-desktop-pages/vibe", "nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
+muse = ["nexus-desktop-sessions/muse", "nexus-desktop-pages/muse", "nexus-workbench/muse", "nexus-desktop-agents/muse", "nexus-desktop-setup/muse", "nexus-desktop-models/muse"]
 
 [dependencies]
 nexus-task = { path = "../../crates/nexus-task" }
@@ -74,6 +77,11 @@ nexus-desktop-setup = { path = "../../crates/nexus-desktop-setup" }
 # Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web" }
 nexus-desktop-gateway = { path = "../../crates/nexus-desktop-gateway" }
+# Chats over the core protocol (`docs/protocol`): the feed the open chat follows (`src/workspace/gateway_chat/followed.rs`).
+nexus-desktop-protocol = { path = "../../crates/nexus-desktop-protocol" }
+nexus-protocol = { path = "../../crates/nexus-protocol" }
+nexus-protocol-client = { path = "../../crates/nexus-protocol-client" }
+nexus-session-store = { path = "../../crates/nexus-session-store" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
 # The session browser's rules (`crates/nexus-desktop-side/src/browser/`, `src/web/handlers.rs`): the addresses it

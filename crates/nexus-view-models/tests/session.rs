@@ -54,6 +54,7 @@ fn stored(seq: usize, event: &Value) -> StoredEvent {
         seq: Seq(seq as u64),
         at: Time("2026-12-01T00:00:00Z".into()),
         turn: None,
+        message_id: None,
         event: serde_json::from_value(event.clone()).expect("an event"),
     }
 }
@@ -237,6 +238,7 @@ fn the_view_follows_a_session_store() {
         }],
         prompts: Vec::new(),
         turn: Some(serde_json::from_value(json!({"id": "t", "state": "running"})).expect("a turn")),
+        queue: None,
     }));
 
     let mut view = SessionView::default();

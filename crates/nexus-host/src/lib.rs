@@ -39,6 +39,7 @@ pub mod memory_queue;
 #[cfg(target_os = "linux")]
 pub mod one_host;
 pub mod outputs;
+pub mod own_account;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
@@ -172,8 +173,8 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
 }
 
 /// The host `serve_as` runs. A server follows its credentials file: a cloud wake writes a fresh token there, and
-/// this process keeps its memory across a wake. The app's own service has no sign-in of its own to follow (the app
-/// hands it one in each hello).
+/// this process keeps its memory across a wake. The app's own service follows no file: the app hands it a sign-in in
+/// each hello, and with no app it reads the app's ([`own_account`]).
 fn build_host(
     mode: &Mode,
     credentials: Option<&Credentials>,
@@ -319,8 +320,8 @@ async fn listen_on_port(
     Ok((Listening::Port(port), accept))
 }
 
-/// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
-/// its own in each hello, and the lost sessions are ended once it has one. It also stops by itself once no app has
+/// [`serve`] as a server or as the desktop app's service. The app hands the service its sign-in in each hello; with no
+/// app, the service reads the one the app saved ([`own_account`]). The lost sessions are ended once it has one. It also stops by itself once no app has
 /// been connected and no session has been busy for its `idle_exit`.
 pub async fn serve_as(
     mode: Mode,
@@ -641,6 +642,12 @@ pub async fn serve_locked(
         (quit, stop)
     };
 
+    // With no app to sign it in, the app's service signs in with what the app saved.
+    let own_source = local.as_ref().and_then(|_| local::own_account());
+    if let (Some(host), Some(_)) = (&server.local, &own_source) {
+        host.own_account().begins();
+    }
+
     let (listening, accept) = match listen {
         Listen::Socket => listen_on_socket(&paths, server.clone(), stop.clone()).await?,
         Listen::Port(port) => listen_on_port(port, &paths, server.clone(), stop.clone()).await?,
@@ -657,6 +664,8 @@ pub async fn serve_locked(
             }
         });
     ready(&listening);
+
+    let own_account = own_source.map(|source| nexus_task::spawn(own_account::sign_in(server.clone(), source)));
 
     let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();
@@ -825,6 +834,9 @@ pub async fn serve_locked(
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
     upkeep.abort();
+    if let Some(own_account) = own_account {
+        own_account.abort();
+    }
     if let Some(heartbeat) = heartbeat {
         heartbeat.abort();
     }

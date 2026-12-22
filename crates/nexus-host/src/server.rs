@@ -31,7 +31,8 @@
 //!
 //! The desktop app's own service ([`crate::local`]) also takes the app's Gateway sign-in: in the hello
 //! (`{ "hello": { "token", "protocol", "signIn": { "gateway", "token", "scope" } } }`), so nothing starts before it,
-//! and again with `host_sign_in` when the person signs in to another organization. With the app's session sync on, the
+//! and again with `host_sign_in` when the person signs in to another organization. With no app, the service signs in
+//! with what the app saved ([`crate::own_account`]). With the app's session sync on, the
 //! sign-in also carries this computer's device key (`deviceKey`), so the service syncs as the app would. A server refuses both: it signs in
 //! with its own device token. The service also says where a session's folder
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
@@ -813,9 +814,30 @@ impl Server {
     /// The desktop app's sign-in, for its own service: agents start on it from now on, its organization's sessions
     /// are the ones shown, and the Nexus sessions a crash left open are ended with it.
     pub fn sign_in(&self, body: &SignInBody) -> Result<(), String> {
-        let Some(host) = &self.local else {
-            return Err("This Nexus host signs in with `nexus-host login`.".into());
-        };
+        let host = self.own_service()?;
+        host.own_account().apply_from_app(|| self.apply_sign_in(host, body))
+    }
+
+    /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.
+    pub(crate) fn sign_in_own(&self, body: &SignInBody) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().own(|| self.apply_sign_in(host, body))
+    }
+
+    /// Until the service has tried to sign itself in ([`crate::own_account`]); at once on any other host.
+    async fn own_first_try(&self) {
+        if let Some(host) = &self.local {
+            host.own_account().first_try().await;
+        }
+    }
+
+    fn own_service(&self) -> Result<&Arc<crate::gateway::HeadlessHost>, String> {
+        self.local
+            .as_ref()
+            .ok_or_else(|| "This Nexus host signs in with `nexus-host login`.".into())
+    }
+
+    fn apply_sign_in(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<(), String> {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
@@ -1223,15 +1245,25 @@ where
                 HelloSession::LocalAccountPending { mcp, accounts } => (mcp, accounts, true),
                 HelloSession::SignedIn(_) => unreachable!("only local hello variants reach this branch"),
             };
-            if host.set_local_account_pending(pending).is_err() {
-                return Err("This Nexus host cannot start a session without a sign-in.".into());
+            if pending && host.own_account().is_own() {
+                // The app still reads its organization, and hands its sign-in over next: the service keeps its own.
+            } else {
+                host.own_account().app_signed_out(|| {
+                    host.sign_out();
+                    host.local_sync().set_device(None);
+                    server.api.workbench().set_scope(&host.scope());
+                });
+                if host.set_local_account_pending(pending).is_err() {
+                    return Err("This Nexus host cannot start a session without a sign-in.".into());
+                }
             }
             if let Some(tools) = host.app_tools() {
                 tools.set_servers(mcp);
             }
             server.api.workbench().apply_account_choices(&accounts);
         }
-        None => {}
+        // A client that is not an app works on the service's own sign-in.
+        None => server.own_first_try().await,
     }
     let active = hello
         .hello
@@ -1352,6 +1384,7 @@ pub async fn serve_socket<S>(
     let mut source = source.peekable();
     let hello = match crate::v2::speaks(&mut source).await {
         Ok(true) => {
+            server.own_first_try().await;
             let limits = crate::v2::limits(&server);
             return crate::v2::serve(sink, source, server, stop, peer, limits).await;
         }
@@ -1599,7 +1632,7 @@ pub(crate) mod tests {
         assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
     }
 
-    async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
+    pub(crate) async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
         let mcp_field = if pending { "localAccountPendingMcp" } else { "localMcp" };
         let packet = json!({"hello":{
             "token": server.token,

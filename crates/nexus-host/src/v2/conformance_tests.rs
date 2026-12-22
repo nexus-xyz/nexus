@@ -56,11 +56,24 @@ const SKIPPED: &[(&str, &str)] = &[
         "terminal-shared-command",
         "this host does not offer the commands that the agent and the person share yet",
     ),
+    ("queue", NO_WORDS),
+    ("interrupt", NO_WORDS),
+    ("queue-words", NO_WORDS),
+    ("stop-holds-queue", NO_WORDS),
+    (
+        "session-list",
+        "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
+    ),
+    (
+        "chat-settings",
+        "this host runs coding sessions, so it has no chat to set a team or web search on",
+    ),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
 
 const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
+const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
 
 /// The folders of scenarios for operations this host does not offer.
 const NOT_OFFERED: &[&str] = &["computer", "start"];
