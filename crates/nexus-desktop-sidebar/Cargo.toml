@@ -36,6 +36,8 @@ nexus-session-types = { workspace = true }
 nexus-client-core = { workspace = true }
 # The session rows over the core protocol (`client_host.rs`).
 nexus-desktop-protocol = { path = "../nexus-desktop-protocol" }
+# The order, family, section and search rules every app shares.
+nexus-view-models = { path = "../nexus-view-models" }
 serde = { version = "1", features = ["derive"] }
 # The snooze presets' times when a drag rests on Snoozed (`drag_edge.rs`).
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }

@@ -1,0 +1,206 @@
+//! A session with an agent that a test plays, for the core protocol's scenarios (feature `core-test-support`). It has
+//! no agent process: the workbench's own code stores what the test makes the agent do.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use crate::driver::{self, Out, Start};
+use crate::event::{PermissionMode, SessionAgent, WbEvent};
+use crate::store::ThreadRecord;
+use crate::{Asked, Input, Live, Result, Turn, TurnPhase, Workbench, now_ms, test_live};
+
+/// The session's facts, as a test sets them.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    pub id: String,
+    pub title: String,
+    pub scope: String,
+    pub parent: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Where its agent works. The session has no project all the same.
+    pub folder: PathBuf,
+}
+
+/// One session, and its agent's side of it.
+pub struct PlayedSession {
+    workbench: Workbench,
+    id: String,
+    live: Arc<Live>,
+    told: mpsc::UnboundedReceiver<String>,
+}
+
+fn record(facts: &Facts, status: &str) -> Result<ThreadRecord> {
+    let summary = json!({
+        "id": facts.id, "projectId": "", "title": facts.title, "agent": "claude", "model": null,
+        "permissionMode": "default", "via": "nexus", "status": status, "costUsd": 0.0, "nexusSessions": [],
+        "contextTokens": null, "contextWindow": null, "createdAt": facts.created_at, "updatedAt": facts.updated_at,
+        "archived": false, "worktree": null, "parentThreadId": facts.parent,
+    });
+    Ok(ThreadRecord {
+        summary: serde_json::from_value(summary).map_err(|error| error.to_string())?,
+        native_id: "native".into(),
+        native_started: true,
+        scope: facts.scope.clone(),
+        fork_from: None,
+        seed: None,
+        automatic_title: false,
+        delivered_seq: 0,
+        halt: None,
+    })
+}
+
+impl Workbench {
+    /// A running session whose log holds `events`. The turn they leave open is the one under way.
+    pub fn play_session(&self, facts: &Facts, events: &[WbEvent]) -> Result<PlayedSession> {
+        let running = events.iter().rev().find_map(|event| match event {
+            WbEvent::TurnStart { turn_id } => Some(Some(turn_id.clone())),
+            WbEvent::TurnEnd { .. } => Some(None),
+            _ => None,
+        });
+        let running = running.flatten();
+        let status = if running.is_some() { "running" } else { "idle" };
+        {
+            let store = self.store();
+            store.set_folder_of_no_project(&facts.folder)?;
+            store.insert_thread(&record(facts, status)?)?;
+            for event in events {
+                store.append(&facts.id, facts.updated_at, event)?;
+            }
+        }
+        let start = Start {
+            on_subscription: false,
+            mode: PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: "native",
+            resume: true,
+            fork: false,
+            cwd: "/",
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        };
+        let protocol = driver::protocol(SessionAgent::Claude, &start);
+        let (live, mut input) = test_live::live_in(protocol, &facts.scope);
+        {
+            let mut state = live.state();
+            state.spawned = true;
+            state.initialized = true;
+            state.turns.extend(running.map(Turn::played));
+        }
+        for event in events {
+            asks(&live, event);
+        }
+        self.inner
+            .live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(facts.id.clone(), live.clone());
+        // The agent reads its input, and ends when that closes.
+        let (tells, told) = mpsc::unbounded_channel();
+        let (workbench, id) = (self.clone(), facts.id.clone());
+        nexus_task::spawn(async move {
+            while let Some(Input::Line(line)) = input.recv().await {
+                let _ = tells.send(line);
+            }
+            let mut agents = workbench
+                .inner
+                .live
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            agents.remove(&id);
+        });
+        Ok(PlayedSession {
+            workbench: self.clone(),
+            id: facts.id.clone(),
+            live,
+            told,
+        })
+    }
+}
+
+/// The agent waits for the answer to an `approval`.
+fn asks(live: &Live, event: &WbEvent) {
+    if let WbEvent::Approval {
+        request_id,
+        tool,
+        input,
+        tool_use_id,
+        ..
+    } = event
+    {
+        let asked = Asked {
+            tool: tool.clone(),
+            input: input.clone(),
+            owner: None,
+            tool_use_id: tool_use_id.clone(),
+            at: now_ms(),
+        };
+        live.state().pending.insert(request_id.clone(), asked);
+    }
+}
+
+impl PlayedSession {
+    /// The lines the agent was told since the last call.
+    pub fn told(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        while let Ok(line) = self.told.try_recv() {
+            lines.push(line);
+        }
+        lines
+    }
+
+    /// The agent does this: its event goes in the session's log.
+    pub fn does(&self, event: WbEvent) -> Result<()> {
+        asks(&self.live, &event);
+        self.workbench.append_from(&self.id, &self.live, event).map(drop)
+    }
+
+    /// The agent streams this: message `id` is `text` so far.
+    pub fn streams(&self, id: &str, parent: Option<&str>, text: &str) -> Result<()> {
+        let delta = Out::Delta {
+            id: id.to_owned(),
+            text: text.to_owned(),
+            parent: parent.map(str::to_owned),
+        };
+        self.workbench.handle(&self.id, &self.live, delta)
+    }
+
+    /// The agent takes back what it streamed of message `id`.
+    pub fn takes_back(&self, id: &str) -> Result<()> {
+        let draft = Out::WithdrawDraft {
+            id: id.to_owned(),
+            parent: None,
+        };
+        self.workbench.handle(&self.id, &self.live, draft)
+    }
+}
+
+impl Turn {
+    fn played(id: String) -> Turn {
+        Turn {
+            id,
+            phase: TurnPhase::Active,
+            started: std::time::Instant::now(),
+            stopping: false,
+            held: None,
+            editing: false,
+            seq: None,
+            person_input: true,
+            person: true,
+            setup_authority: None,
+            notice: false,
+            watch_turn: false,
+            spontaneous: false,
+            parked_for_notice: false,
+            waited: false,
+        }
+    }
+}

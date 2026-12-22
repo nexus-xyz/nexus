@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"name": "each value the row says", "row": {"model": "opus", "effort": "high", "mode": "plan"}, "expect": {"model": "opus", "effort": "high", "mode": "plan"}},
+    {"name": "a mode and no effort is the model's default", "row": {"model": null, "mode": "default"}, "expect": {"model": null, "effort": null, "mode": "default"}},
+    {"name": "an older server says neither", "row": {"model": "opus"}, "expect": {"model": "opus"}},
+    {"name": "fast mode, on or off, where the session can have it", "row": {"model": "opus", "mode": "default", "fast": false}, "expect": {"model": "opus", "effort": null, "mode": "default", "fast": false}},
+    {"name": "fast mode that is on", "row": {"model": "opus", "effort": "high", "mode": "default", "fast": true}, "expect": {"model": "opus", "effort": "high", "mode": "default", "fast": true}},
+    {"name": "a value this build does not know still shows", "row": {"model": "opus", "effort": "cosmic", "mode": "hologram"}, "expect": {"model": "opus", "effort": "cosmic", "mode": "hologram"}}
+  ]
+}

@@ -115,6 +115,16 @@ pub fn next_step(run: &HeldRun, turn: Option<(bool, Option<String>)>, live: bool
     }
 }
 
+/// The session creation id of attempt `attempt` of run `run_id`: a UUID, as [`crate::creation_thread_id`] needs, the
+/// same for the same run and attempt, so a run is never started twice.
+pub fn run_request_id(run_id: &str, attempt: u64) -> String {
+    uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_OID,
+        format!("nexus-bot-run:{run_id}:{attempt}").as_bytes(),
+    )
+    .to_string()
+}
+
 /// The agent Gateway names `id` by, the inverse of [`agent_id`]. Claude Code has two names: the registry's
 /// `claude-code`, and the sessions' `claude` that the New bot page and Gateway's Nexus bot write. Gateway takes both as
 /// one agent (its `same_agent`), so both run here.
@@ -171,16 +181,6 @@ pub fn bot_project(claim: &Value, links: &[ProjectLink]) -> std::result::Result<
         [one] => Ok(one.to_string()),
         _ => Err(PROJECT_UNCLEAR.into()),
     }
-}
-
-/// The session id run `run_id`'s attempt `attempt` gets: a UUID, as a creation request needs
-/// ([`crate::creation_thread_id`]), the same for the same attempt, so a second start finds the first's session.
-pub fn run_request_id(run_id: &str, attempt: u64) -> String {
-    uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_OID,
-        format!("botrun:{run_id}:{attempt}").as_bytes(),
-    )
-    .to_string()
 }
 
 /// The session a claimed run starts, from the claim (`bot`, `trigger`, `prompt`); an error names what is missing. The
@@ -410,10 +410,8 @@ impl Workbench {
         run.began = true;
         self.hold_bot_run(&run);
         let attempt = run.claim["run"]["attempt"].as_u64().unwrap_or(1);
-        let thread = match self
-            .create_thread_once(new, &run_request_id(&run.run_id, attempt))
-            .await
-        {
+        let request_id = run_request_id(&run.run_id, attempt);
+        let thread = match self.create_thread_once(new, &request_id).await {
             Ok(thread) => thread,
             Err(why) => {
                 let why = format!("its session did not start: {why}");

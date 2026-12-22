@@ -153,3 +153,58 @@ fn a_stream_landing_does_not_cut_the_sentence_under_way() {
     assert_eq!(landed.sentences, ["The runner waits."]);
     assert!(landed.paused);
 }
+
+#[test]
+fn the_brief_keeps_what_it_left_out_sentence_by_sentence_for_say_more() {
+    let mut stream = AnswerStream::brief("session");
+    let long = "First point is short. ".repeat(20);
+    stream.read(writing(&long));
+    let end = stream.read(done(&format!(
+        "{long}The code is below:\n\n```sh\nls\n```\n\nLast one."
+    )));
+    assert_eq!(say(end.end), "The rest is in the session.");
+    let rest = stream.take_rest();
+    let spoken = stream.said().matches("First point is short.").count();
+    assert_eq!(
+        rest.iter()
+            .filter(|sentence| *sentence == "First point is short.")
+            .count(),
+        20 - spoken,
+        "each sentence left out, once"
+    );
+    assert_eq!(
+        rest[rest.len() - 3..],
+        ["The code is below:", "The code is in the session.", "Last one."],
+        "said as the voice says them"
+    );
+    assert!(stream.take_rest().is_empty(), "taken once");
+}
+
+#[test]
+fn a_first_sentence_cut_short_keeps_its_words_after_the_cut() {
+    let mut stream = AnswerStream::brief("chat");
+    let words: Vec<String> = (0..80).map(|n| format!("w{n}")).collect();
+    let one = format!("{}.", words.join(" "));
+    let said = stream.read(done(&one));
+    let head = said.sentences[0].trim_end_matches('…').to_string();
+    let rest = stream.take_rest();
+    assert_eq!(rest.len(), 1);
+    assert!(one.ends_with(&rest[0]), "the sentence's end: {}", rest[0]);
+    let start = one.len() - rest[0].len();
+    assert!(start <= head.len() + 1, "no word lost between the cut and the rest");
+    assert!(
+        head.len().saturating_sub(start) < 4,
+        "only the word cut in two is said again"
+    );
+    assert!(
+        start == 0 || one.as_bytes()[start - 1] == b' ',
+        "the rest starts on a whole word"
+    );
+}
+
+#[test]
+fn an_answer_said_whole_leaves_nothing_for_say_more() {
+    let mut stream = AnswerStream::brief("session");
+    stream.read(done("Short answer. All of it said."));
+    assert!(stream.take_rest().is_empty());
+}
