@@ -316,7 +316,8 @@ impl Palette {
     }
 
     /// The keyboard focus ring (`--nx-focus-ring`): a 2 px ring outside the box, no blur. Add it to the focused box's
-    /// shadows.
+    /// shadows. GPUI paints the shadow behind the whole box, not only around it: a box with no fill, or a see-through
+    /// one, would show it as a dark block. Use it only on a solid fill, and `focus_ring_inside` on every other box.
     pub fn focus_ring(&self) -> BoxShadow {
         BoxShadow {
             color: self.focus_ring,
@@ -324,6 +325,14 @@ impl Palette {
             blur_radius: px(0.),
             spread_radius: px(crate::tokens::FOCUS_RING),
             inset: false,
+        }
+    }
+
+    /// `focus_ring` drawn inside the box's edge, so the box needs no fill.
+    pub fn focus_ring_inside(&self) -> BoxShadow {
+        BoxShadow {
+            inset: true,
+            ..self.focus_ring()
         }
     }
 

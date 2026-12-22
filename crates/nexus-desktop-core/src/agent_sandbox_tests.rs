@@ -28,17 +28,14 @@ fn only_codex_on_macos_is_left_out() {
 }
 
 #[test]
-fn every_plan_closes_the_cli_folder_and_keeps_pages_open() {
+fn every_plan_keeps_pages_writable_and_the_cli_read_only() {
     let home = Path::new("/home/a");
     for os in [Os::Mac, Os::Linux, Os::Windows] {
         let plan = plan(os, home, &env(&[]), None, false, None, Some(1000));
         assert_eq!(plan.closed[0], home.join(".nexus"), "{os:?}");
         let nexus = home.join(".nexus");
-        assert_eq!(
-            plan.open,
-            [nexus.join("pages"), nexus.join("bin"), nexus.join("lib")],
-            "{os:?}"
-        );
+        assert_eq!(plan.open, [nexus.join("pages")], "{os:?}");
+        assert_eq!(plan.read_only, [nexus.join("bin"), nexus.join("lib")], "{os:?}");
     }
 }
 
@@ -180,6 +177,11 @@ fn an_open_folder_whose_link_leaves_its_closed_folder_is_dropped() {
     // The session folder as a link out of the secrets base is dropped. (`secret_files` refuses a linked one.)
     let moved = |path: &Path| (path == session).then(|| home.join("elsewhere"));
     assert_eq!(without_escaping_open(&plan, &moved).1, std::slice::from_ref(&session));
+    let bin = home.join(".nexus/bin");
+    let moved = |path: &Path| (path == bin).then(|| home.join("elsewhere"));
+    let (safe, dropped) = without_escaping_open(&plan, &moved);
+    assert_eq!(dropped, [bin]);
+    assert_eq!(safe.read_only, [home.join(".nexus/lib")]);
 }
 
 #[test]
@@ -187,6 +189,7 @@ fn the_seatbelt_profile_denies_then_allows_again() {
     let plan = Plan {
         closed: vec![PathBuf::from("/Users/a/.nexus"), PathBuf::from("/Users/a/we\"ird\\dir")],
         open: vec![PathBuf::from("/Users/a/.nexus/pages")],
+        read_only: vec![PathBuf::from("/Users/a/.nexus/bin")],
         files: vec![PathBuf::from("/run/bus")],
         ..Plan::default()
     };
@@ -200,6 +203,8 @@ fn the_seatbelt_profile_denies_then_allows_again() {
     assert!(profile.contains("(subpath \"/Users/a/we\\\"ird\\\\dir\")"), "{profile}");
     assert!(profile.contains("(literal \"/run/bus\")"));
     assert!(profile.contains("(subpath \"/Users/a/.nexus/pages\")"));
+    let read_only = "(allow file-read*\n  (subpath \"/Users/a/.nexus/bin\"))";
+    assert!(profile.find(read_only).is_some_and(|at| deny < at));
     // Balanced parentheses outside strings: sandbox-exec refuses a profile that is not.
     let mut depth = 0i32;
     let mut in_string = false;
@@ -227,6 +232,10 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
             PathBuf::from("/home/a/.config/xyz.nexus.desktop"),
         ],
         open: vec![PathBuf::from("/home/a/.nexus/pages")],
+        read_only: vec![
+            PathBuf::from("/home/a/.nexus/bin"),
+            PathBuf::from("/home/a/.nexus/missing"),
+        ],
         files: [
             "/home/a/.nexus/pages/runtime/bus",
             "/home/a/.nexus/pages/runtime/missing",
@@ -247,6 +256,9 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
         "--bind",
         "/home/a/.nexus/pages",
         "/home/a/.nexus/pages",
+        "--ro-bind",
+        "/home/a/.nexus/bin",
+        "/home/a/.nexus/bin",
         "--tmpfs",
         "/home/a/.nexus/pages/runtime/systemd",
         "--ro-bind",
@@ -267,26 +279,39 @@ fn bwrap_hides_what_exists_and_binds_the_open_folders_back() {
 }
 
 #[test]
-fn icacls_denies_restricted_and_reopens_with_an_explicit_grant() {
+fn icacls_replaces_an_older_modify_grant_for_read_only_folders() {
     let dir = Path::new("dir");
-    assert_eq!(icacls_args(dir, false), ["dir", "/deny", "*S-1-5-12:(OI)(CI)(R)"]);
-    assert_eq!(icacls_args(dir, true), ["dir", "/grant", "*S-1-5-12:(OI)(CI)(M)"]);
+    assert_eq!(
+        icacls_args(dir, WindowsAccess::ReadExecute),
+        ["dir", "/grant:r", "*S-1-5-12:(OI)(CI)(RX)"]
+    );
 }
 
 #[test]
 fn an_entry_already_there_is_not_added_again() {
-    let closed = "C:\\Users\\a\\.nexus NT AUTHORITY\\RESTRICTED:(OI)(CI)(DENY)(R)\r\n               \
-                  NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\r\n";
-    assert!(icacls_has_entry(closed, false));
-    assert!(!icacls_has_entry(closed, true));
-    let open = "pages NT-AUTORITÄT\\EINGESCHRÄNKT:(OI)(CI)(M)\r\n      \
-                NT-AUTORITÄT\\EINGESCHRÄNKT:(I)(OI)(CI)(DENY)(R)\r\n";
-    assert!(icacls_has_entry(open, true));
+    use WindowsAccess::*;
+    let closed = "D:AI(D;OICI;FA;;;RC)(A;OICI;FA;;;OW)";
+    assert!(icacls_has_entry(closed, Closed));
+    assert!(icacls_has_entry(closed, Owner));
+    assert!(!icacls_has_entry(closed, Open));
+    let open = "D:AI(A;OICI;0x1301bf;;;RC)(D;OICIID;FA;;;RC)";
+    assert!(icacls_has_entry(open, Open));
     assert!(
-        !icacls_has_entry(open, false),
+        !icacls_has_entry(open, Closed),
         "an inherited deny is not this folder's own"
     );
-    assert!(!icacls_has_entry("dir BUILTIN\\Users:(I)(RX)\r\n", false));
+    assert!(!icacls_has_entry(open, ReadExecute));
+    for read_only in [
+        "D:AI(D;OICI;0xd0156;;;S-1-5-12)(A;OICI;FRFX;;;S-1-5-12)",
+        "D:AI(D;OICI;DCLCRPDTCRSDWDWO;;;RC)(A;OICI;0x1200a9;;;RC)",
+    ] {
+        assert!(icacls_has_entry(read_only, ReadExecute));
+        assert_eq!(icacls_entry_count(read_only, DenyChanges), 1);
+    }
+    let other_account = "D:AI(D;OICI;FA;;;BU)(A;OICI;0x1200a9;;;BU)(A;OICI;FA;;;BA)";
+    assert!(!icacls_has_entry(other_account, Closed));
+    assert!(!icacls_has_entry(other_account, ReadExecute));
+    assert!(!icacls_has_entry(other_account, Owner));
 }
 
 #[test]
@@ -294,6 +319,7 @@ fn claude_gets_read_denies_merged_into_its_settings() {
     let home = Path::new("/home/a");
     let plan = Plan {
         closed: vec![home.join(".nexus"), PathBuf::from("/opt/sealed")],
+        open: vec![home.join(".nexus/pages"), PathBuf::from("/opt/sealed/open")],
         ..Plan::default()
     };
     let mut args = vec!["-p".to_string()];
@@ -331,12 +357,13 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
     let plan = Plan {
         closed: vec![home.join(".nexus"), PathBuf::from("/opt/sealed")],
         open: vec![home.join(".nexus").join("pages")],
+        read_only: vec![home.join(".nexus/bin"), home.join(".nexus/lib")],
         files: vec![PathBuf::from("/run/user/1/bus")],
         ..Plan::default()
     };
     let mut args = vec![
         "--settings".to_string(),
-        r#"{"sandbox":{"filesystem":{"denyRead":["~/.aws"]}}}"#.to_string(),
+        r#"{"sandbox":{"filesystem":{"denyRead":["~/.aws"],"denyWrite":["~/other"]}}}"#.to_string(),
     ];
     with_claude_denies(&mut args, &plan, home, false, &[]);
     let settings: serde_json::Value = serde_json::from_str(&args[1]).expect("JSON");
@@ -346,7 +373,21 @@ fn claude_code_s_own_sandbox_gets_the_closed_folders() {
     );
     assert_eq!(
         settings["sandbox"]["filesystem"]["allowRead"],
-        serde_json::json!(["~/.nexus/pages"])
+        serde_json::json!(["~/.nexus/pages", "~/.nexus/bin", "~/.nexus/lib"])
+    );
+    assert_eq!(
+        settings["sandbox"]["filesystem"]["denyWrite"],
+        serde_json::json!(["~/other", "~/.nexus/bin", "~/.nexus/lib", "/opt/sealed"])
+    );
+    assert_eq!(
+        settings["permissions"]["deny"],
+        serde_json::json!([
+            "Read(~/.nexus/**)",
+            "Read(//opt/sealed/**)",
+            "Edit(~/.nexus/bin/**)",
+            "Edit(~/.nexus/lib/**)",
+            "Edit(//opt/sealed/**)"
+        ])
     );
     assert!(settings["sandbox"].get("allowUnsandboxedCommands").is_none());
     assert!(settings["sandbox"].get("enabled").is_none(), "never turned on by Nexus");

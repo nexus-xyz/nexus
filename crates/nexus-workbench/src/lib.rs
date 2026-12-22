@@ -115,6 +115,7 @@ pub mod moving;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
+pub mod open_prompts;
 pub mod opencode_catalog;
 pub mod orchestra;
 pub mod output_files;
@@ -206,6 +207,7 @@ mod title;
 mod tool_images;
 pub mod tool_rows;
 pub mod turn_files;
+pub mod turn_results;
 mod turn_stop;
 pub mod update_restart;
 pub mod usage;
@@ -1597,6 +1599,8 @@ struct Inner {
     live: Mutex<HashMap<String, Arc<Live>>>,
     shutdown: std::sync::atomic::AtomicU8,
     inbox_admissions: watch::Sender<HashMap<(String, i64), usize>>,
+    /// Counts the events that can end a turn: what [`Workbench::turn`] waits on (turn_results.rs).
+    turns_moved: watch::Sender<u64>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
     update_restart: std::sync::atomic::AtomicBool,
     /// A host's reservation for a stop ([`lease`]): set under `live` and every state, as `update_restart` is.
@@ -2495,6 +2499,7 @@ impl Workbench {
                 live: Mutex::new(HashMap::new()),
                 shutdown: std::sync::atomic::AtomicU8::new(Shutdown::None as u8),
                 inbox_admissions: watch::channel(HashMap::new()).0,
+                turns_moved: watch::channel(0).0,
                 update_restart: std::sync::atomic::AtomicBool::new(false),
                 reserved: Mutex::new(None),
                 lease_sources: Mutex::new(Vec::new()),
@@ -2806,6 +2811,7 @@ impl Workbench {
         }
         drop(lives);
         self.note_action(thread_id, producer.is_some(), &event);
+        self.note_turn_moved(&event);
         let shown = self.shown(thread_id);
         if shown {
             self.inner.host.emit(Emit::Event(stored.clone()));
@@ -2849,6 +2855,7 @@ impl Workbench {
         drop(lives);
         for event in &stored {
             self.note_action(&event.thread_id, false, &event.event);
+            self.note_turn_moved(&event.event);
             if self.shown(&event.thread_id) {
                 self.inner.host.emit(Emit::Event(event.clone()));
             }
@@ -5856,7 +5863,11 @@ impl Workbench {
         cause: steered_notices::TurnCause<'_>,
     ) -> Result<bool> {
         use steered_notices::TurnCause;
-        let turn_id = format!("turn_{}", short_id());
+        // The person's message has its turn's id from when it was logged (turn_results.rs).
+        let turn_id = seq
+            .filter(|_| person)
+            .and_then(|seq| self.unused_turn_id(thread_id, seq))
+            .unwrap_or_else(|| format!("turn_{}", short_id()));
         let setup_authority = match cause {
             TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) | TurnCause::Message(authority) => {
                 authority.cloned()

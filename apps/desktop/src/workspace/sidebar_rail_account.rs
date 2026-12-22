@@ -8,9 +8,9 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::rail::focusable;
 use crate::i18n::tr;
 use crate::palette::Palette;
+use crate::ui::buttons::focusable;
 use crate::ui::tooltip::Tip as _;
 use crate::workspace::account_states::key_of;
 use crate::workspace::org_menu::Org;

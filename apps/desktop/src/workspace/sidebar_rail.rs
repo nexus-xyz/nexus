@@ -15,6 +15,7 @@ use crate::i18n::tr;
 use crate::inbox::Filter;
 use crate::library::Tab;
 use crate::palette::Palette;
+use crate::ui::buttons::focusable;
 use crate::ui::tooltip::Tip as _;
 use crate::workspace::{View, Workspace, glyph};
 
@@ -137,22 +138,6 @@ fn rail_column(
                 })),
         )
         .child(super::rail_account::foot(ws, palette, window, cx))
-}
-
-/// Keyboard focus for a control of the new design's sidebar. The shared ring is a shadow outside the box, and most of
-/// these controls have no solid fill to cover its middle, so theirs is drawn inside. The classic sidebar keeps its own.
-pub(in crate::workspace) fn focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
-    let control = crate::ui::buttons::focusable(control, palette);
-    if !crate::paths::new_design() {
-        return control;
-    }
-    control.focus_visible(move |style| {
-        style.shadow(vec![BoxShadow {
-            color: palette.muted,
-            inset: true,
-            ..palette.focus_ring()
-        }])
-    })
 }
 
 /// A 36px rail button with its icon, filled while it is the tab that shows.
