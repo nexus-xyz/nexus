@@ -4,6 +4,7 @@
 use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
 
 use super::*;
+use crate::code::Side;
 
 /// One cloud Code session, `cs_c`, whose first turn ended and whose second one runs.
 fn code_setup() -> Setup {
@@ -364,14 +365,17 @@ fn folder() -> Value {
 fn changed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
     app.read_with(cx, |app, cx| {
         let code = app.code.as_ref().expect("a Code session").read(cx);
-        code.side().expect("the pane is open").read(cx).paths(cx)
+        match code.side().expect("the pane is open") {
+            Side::Changes(changes) => changes.read(cx).paths(cx),
+            Side::Files(_) => panic!("Files shows"),
+        }
     })
 }
 
 #[gpui_kit::test]
 fn the_side_pane_shows_what_the_session_changed(cx: &mut TestAppContext) {
     let (app, mut server, cx) = with_folder(cx, folder());
-    assert!(drawn("side-tab-changes", cx) && drawn("changes-diff", cx));
+    assert!(drawn("side-tab-Changes", cx) && drawn("changes-diff", cx));
     assert_eq!(changed(&app, cx), ["src/login page.ts", "src/new.ts"]);
 
     // The agent writes another file: the list and its diff come by themselves, after the pause between two readings.
@@ -440,4 +444,79 @@ fn a_folder_with_nothing_to_show_says_why(cx: &mut TestAppContext) {
 fn a_folder_with_no_repository_offers_no_picks(cx: &mut TestAppContext) {
     let (_app, _server, cx) = with_folder(cx, json!({"repository": false, "files": {"a.txt": {"text": "a"}}}));
     assert!(drawn("changes", cx) && !drawn("changes-source", cx));
+}
+
+fn files<T>(app: &Entity<NexusWeb>, cx: &mut VisualTestContext, read: impl Fn(&crate::code::Files) -> T) -> T {
+    app.read_with(cx, |app, cx| {
+        match app.code.as_ref().expect("a Code session").read(cx).side() {
+            Some(Side::Files(files)) => read(files.read(cx)),
+            _ => panic!("Files does not show"),
+        }
+    })
+}
+
+#[gpui_kit::test]
+fn the_tree_reads_a_folder_when_it_opens(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_folder(cx, folder());
+    press("side-tab-Files", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.tree()), ["src •", "notes.txt"]);
+    assert_eq!(
+        server.calls("listSessionFiles").len(),
+        1,
+        "the folder inside waits for its press"
+    );
+
+    press("file-src", &mut server, cx);
+    assert_eq!(
+        files(&app, cx, |files| files.tree()),
+        ["src •", "  login page.ts M", "  new.ts A", "notes.txt"]
+    );
+    press("file-src/new.ts", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.text()).as_deref(), Some("new\n"));
+
+    // The agent writes to the file that is open.
+    server
+        .fake
+        .emit(&json!({"session": "cs_c", "file": {"path": "src/new.ts", "text": "newer\n"}}));
+    server.settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    assert_eq!(files(&app, cx, |files| files.text()).as_deref(), Some("newer\n"));
+
+    press("file-back", &mut server, cx);
+    press("file-src", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.tree()), ["src •", "notes.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_filter_finds_files_in_folders_that_are_closed(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_folder(cx, folder());
+    press("side-tab-Files", &mut server, cx);
+    press("files-filter", &mut server, cx);
+    cx.simulate_input("LOGIN");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    assert_eq!(files(&app, cx, |files| files.tree()), ["src/login page.ts M"]);
+}
+
+#[gpui_kit::test]
+fn a_long_file_is_read_in_ranges(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    setup.limits.insert("fileBytes".into(), 10.into());
+    let long = "one line of text\n".repeat(4);
+    let folder = json!({"files": {"long.txt": {"text": long}, "picture.png": {"base64": "/9j/AA=="}}});
+    setup.sessions.last_mut().expect("cs_c").workspace = Some(serde_json::from_value(folder).expect("a folder"));
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    press("side-tab-Files", &mut server, cx);
+    press("file-long.txt", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.text()), Some(long));
+    press("file-back", &mut server, cx);
+    press("file-picture.png", &mut server, cx);
+    assert_eq!(
+        files(&app, cx, |files| files.text()),
+        None,
+        "bytes that are not text do not show as text"
+    );
 }

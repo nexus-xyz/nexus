@@ -29,6 +29,7 @@ use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
 
 use crate::app::{NexusWeb, narrow};
 use crate::chat_list::RowOpen;
+use crate::code::{Side, Tab};
 use crate::gateway::Session;
 
 /// The browser app as the sidebar's host: what the sidebar's view needs from its window.
@@ -120,6 +121,7 @@ pub struct Shell {
     pub person_menu: bool,
     /// The person opened the side pane. It stays open from one Code session to the next.
     pub(crate) side: bool,
+    pub(crate) side_tab: Tab,
     /// The server has shown that it reads a session's folder.
     pub(crate) side_offered: bool,
     /// The menu or the name field open on a chat's row.
@@ -144,6 +146,7 @@ impl Shell {
             open: true,
             person_menu: false,
             side: false,
+            side_tab: Tab::Changes,
             side_offered: false,
             row: None,
             marks: overlay,
@@ -192,7 +195,7 @@ impl NexusWeb {
                 .when(!narrow(window), |pane| {
                     pane.border_l(px(tokens::HAIRLINE)).border_color(palette.border)
                 })
-                .child(side)
+                .child(side.element())
         });
         // In a narrow window the pane takes the conversation's place.
         let main = main.filter(|_| side.is_none() || !narrow(window));
@@ -322,9 +325,13 @@ impl NexusWeb {
     }
 
     /// The side pane of the open session, while it is open.
-    fn side(&self, cx: &App) -> Option<AnyElement> {
-        let side = self.code.as_ref()?.read(cx).side()?.clone();
-        Some(side.into_any_element())
+    fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
+        self.code.as_ref()?.read(cx).side()
+    }
+
+    fn pick_side(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.shell.side_tab = tab;
+        self.sync(cx);
     }
 
     fn toggle_side(&mut self, cx: &mut Context<Self>) {
@@ -340,27 +347,41 @@ impl NexusWeb {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tab = h_flex()
-            .debug_selector(|| "side-tab-changes".into())
-            .flex_none()
-            .h(px(26.))
-            .px(px(8.))
-            .gap(px(6.))
-            .rounded(px(tokens::radius::CONTROL))
-            .bg(palette.selected)
-            .text_size(px(12.))
-            .child(Icon::new(Lucide::FileDiff).size(px(14.)))
-            .child("Changes");
+        let chosen = self.side(cx).map(Side::tab);
+        let tabs = Tab::ALL.map(|tab| {
+            let chosen = chosen == Some(tab);
+            let pill = h_flex()
+                .id(("side-tab", tab as usize))
+                .debug_selector(move || format!("side-tab-{}", tab.label()))
+                .flex_none()
+                .h(px(26.))
+                .px(px(8.))
+                .gap(px(6.))
+                .rounded(px(tokens::radius::CONTROL))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .when(chosen, |pill| pill.bg(palette.selected))
+                .when(!chosen, |pill| {
+                    pill.text_color(palette.muted)
+                        .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_side(tab, cx)))
+                .child(Icon::new(tab.icon()).size(px(14.)))
+                .child(tab.label());
+            focusable(pill, palette)
+        });
         h_flex()
             .h_full()
             // The first tab's icon sits over the pane's content.
             .pl(px(INSET - 8.))
             .pr(px(8.))
+            .gap(px(4.))
             .map(|head| match narrow(window) {
                 true => head.flex_1(),
                 false => head.flex_none().w(px(side_width(window, sidebar))),
             })
-            .child(tab)
+            .children(tabs)
             .child(div().flex_1())
             .child(
                 focusable(bar_button("close-side-pane", Lucide::PanelRightClose, palette), palette)

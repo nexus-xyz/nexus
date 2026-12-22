@@ -610,7 +610,11 @@ impl NexusWeb {
         };
         let offered = self.chat.read(cx).client(cx).and_then(|(client, _)| client.hello());
         self.shell.side_offered |= offered.is_some_and(|hello| hello.features.contains(&Feature::Workspace));
-        let side = self.shell.side && self.shell.side_offered;
+        let side = self
+            .shell
+            .side
+            .then_some(self.shell.side_tab)
+            .filter(|_| self.shell.side_offered);
         code.update(cx, |code, cx| {
             code.listed_as(row.as_ref(), listed.into_iter());
             code.show_side(side, cx);

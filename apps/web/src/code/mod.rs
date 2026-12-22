@@ -2,12 +2,14 @@
 //! `nexus_desktop_transcript::transcript`), and under it what the agent asks, or the composer (`cards.rs`, `asks.rs`).
 //!
 //! It follows the session's [`Conversation`], which owns the connection, the messages on their way and the text that
-//! streams. Beside it, once the person opens the side pane, are the session's changes (`changes.rs`). README.md lists
+//! streams. Beside it, once the person opens the side pane, are the session's changes and files (`changes.rs`,
+//! `files.rs`). README.md lists
 //! what of Desktop's side pane is not here.
 
 mod asks;
 mod cards;
 mod changes;
+mod files;
 mod log;
 mod rows;
 
@@ -15,6 +17,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -32,7 +35,8 @@ use crate::conversation::{Conversation, State, Waiting};
 use crate::lines::{Kind, Line};
 use crate::transcript::Move;
 use asks::Dock;
-use changes::Changes;
+pub use changes::Changes;
+pub use files::Files;
 use log::{Asks, Log};
 
 /// What the session asks of the app around it.
@@ -42,6 +46,54 @@ pub enum Asked {
     Open(String),
     /// Open this one again: it did not load.
     TryAgain,
+}
+
+/// A tab of the side pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Changes,
+    Files,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 2] = [Tab::Changes, Tab::Files];
+
+    /// Desktop's names and icons.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Changes => "Changes",
+            Tab::Files => "Files",
+        }
+    }
+
+    pub fn icon(self) -> Lucide {
+        match self {
+            Tab::Changes => Lucide::FileDiff,
+            Tab::Files => Lucide::Files,
+        }
+    }
+}
+
+/// The tab that shows.
+pub enum Side {
+    Changes(Entity<Changes>),
+    Files(Entity<Files>),
+}
+
+impl Side {
+    pub fn tab(&self) -> Tab {
+        match self {
+            Side::Changes(_) => Tab::Changes,
+            Side::Files(_) => Tab::Files,
+        }
+    }
+
+    pub fn element(&self) -> AnyElement {
+        match self {
+            Side::Changes(changes) => changes.clone().into_any_element(),
+            Side::Files(files) => files.clone().into_any_element(),
+        }
+    }
 }
 
 /// An answer's text view, and the Markdown it was made from.
@@ -74,8 +126,8 @@ pub struct CodeSession {
     fonts: usize,
     asks: Asks,
     dock: Dock,
-    /// The side pane's Changes, while the pane is open.
-    changes: Option<Entity<Changes>>,
+    /// The side pane's tab that shows, while the pane is open. Another tab follows nothing.
+    side: Option<Side>,
     /// The transcript's focus: a press between its rows takes the keys off the composer.
     pub focus: FocusHandle,
     lines: Vec<Line>,
@@ -107,7 +159,7 @@ impl CodeSession {
             fonts: 0,
             asks: Asks::default(),
             dock: Dock::new(cx),
-            changes: None,
+            side: None,
             focus: cx.focus_handle(),
             lines: Vec::new(),
             wants_caret: false,
@@ -126,18 +178,21 @@ impl CodeSession {
         }
     }
 
-    /// Opens or closes the side pane. Closed, it follows nothing.
-    pub fn show_side(&mut self, open: bool, cx: &mut Context<Self>) {
-        if open == self.changes.is_some() {
+    /// Opens the side pane at `tab`, or closes it. Closed, it follows nothing.
+    pub fn show_side(&mut self, tab: Option<Tab>, cx: &mut Context<Self>) {
+        if tab == self.side.as_ref().map(Side::tab) {
             return;
         }
-        let place = self.chat.read(cx).client(cx).filter(|_| open);
-        self.changes = place.map(|(client, session)| cx.new(|cx| Changes::new(client, session, cx)));
+        let place = self.chat.read(cx).client(cx);
+        self.side = tab.zip(place).map(|(tab, (client, session))| match tab {
+            Tab::Changes => Side::Changes(cx.new(|cx| Changes::new(client, session, cx))),
+            Tab::Files => Side::Files(cx.new(|cx| Files::new(client, session, cx))),
+        });
     }
 
     /// What the side pane shows. None: it is closed.
-    pub fn side(&self) -> Option<&Entity<Changes>> {
-        self.changes.as_ref()
+    pub fn side(&self) -> Option<&Side> {
+        self.side.as_ref()
     }
 
     /// What to say at the transcript's foot, and whether Try again helps.
