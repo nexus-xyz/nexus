@@ -61,7 +61,9 @@ describe("the session server as the links' carrier", () => {
     last().receive({ type: "command.state", id: sent.id, state: "queued" });
     last().receive({ type: "command.state", id: sent.id, state: "expired" });
     await expect(sent.done).resolves.toEqual({ state: "rejected", reason: "expired" });
-    expect(states).toEqual([]);
+    // The phone hears that Gateway holds it, and which computer it waits for.
+    expect(states).toEqual(["queued"]);
+    expect(links.name("mini")).toBe("Mini");
   });
 
   it("gives the control state in the link's words", async () => {

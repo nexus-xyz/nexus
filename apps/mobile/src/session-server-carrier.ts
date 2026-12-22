@@ -26,6 +26,7 @@ export function serverCarrier(connection: SessionServerClient, allowed: () => bo
     serves,
     linkless: cloud,
     online: (computerId) => serves(computerId) && connection.computer(computerId)?.online === true,
+    name: (computerId) => (allowed() ? connection.computer(computerId)?.name : undefined),
     state(computerId) {
       if (!allowed()) return undefined;
       const state = connection.state;
@@ -38,7 +39,7 @@ export function serverCarrier(connection: SessionServerClient, allowed: () => bo
     request: (computerId, request, options) => connection.request(computerId, request, options),
     command(computerId, input, onState) {
       const { id, done } = connection.command({ ...(input.id ? { id: input.id } : {}), computerId, sessionId: input.threadId, action: input.action }, (state, reason) => {
-        if (state === "claimed") onState?.("claimed", reason);
+        if (state === "claimed" || state === "queued") onState?.(state, reason);
       });
       // Gateway stores it, and the connection sends it again under this id until it ends: it may run, as a sent one may.
       return {
