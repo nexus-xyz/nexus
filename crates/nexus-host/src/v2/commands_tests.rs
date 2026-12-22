@@ -2,10 +2,11 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use nexus_protocol::conformance::AsyncTarget;
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, on_a_still_clock};
-use super::watch_tests::{call, host};
+use super::watch_tests::{call, frame, host};
 
 async fn command(host: &mut Host, name: &str, mut args: Value) -> Value {
     static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -154,5 +155,24 @@ fn always_allow_hands_the_agent_its_saved_rule() {
             Some(&rule),
             "{line}"
         );
+    });
+}
+
+/// The app did not get the answer, so it sends the same call again on a new connection.
+#[test]
+fn a_retry_after_a_reconnect_gets_the_first_answer() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let args = |text: &str| json!({"session": "a", "text": text, "idempotencyKey": "k"});
+        let first = call(&mut host, "sendSessionMessage", args("Hi")).await;
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+        frame(&mut host).await;
+        let again = call(&mut host, "sendSessionMessage", args("Hi")).await;
+        assert!(first["ok"]["turn"].is_string(), "{first}");
+        assert_eq!(again, first);
+        assert_eq!(events(&mut host, "user").await.len(), 1);
+        let other = call(&mut host, "sendSessionMessage", args("Bye")).await;
+        assert_eq!(other["error"]["code"], "idempotency_key_reused");
     });
 }

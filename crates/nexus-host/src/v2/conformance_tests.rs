@@ -32,7 +32,6 @@ const SKIPPED: &[(&str, &str)] = &[
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",
     ),
-    ("idempotency", "the host does not keep the answers of keys yet"),
     ("token-expiry", "the host's token does not end"),
 ];
 

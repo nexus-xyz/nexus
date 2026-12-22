@@ -10,8 +10,9 @@ use nexus_protocol::args::{
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_workbench::command_answers::Kept;
 use nexus_workbench::session_commands::Refusal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, read};
@@ -153,9 +154,9 @@ fn refused(refusal: Refusal) -> ErrorObject {
 }
 
 /// The key a retry of a command carries.
-fn keyed(call: &Call) -> Answer<()> {
+fn key(call: &Call) -> Answer<String> {
     match call.args.get("idempotencyKey") {
-        Some(Value::String(_)) => Ok(()),
+        Some(Value::String(key)) => Ok(key.clone()),
         _ => {
             let message = format!("{} changes state: send idempotencyKey.", call.call);
             Err(ErrorObject::new("idempotency_key_required", message).with_param("idempotencyKey"))
@@ -163,13 +164,48 @@ fn keyed(call: &Call) -> Answer<()> {
     }
 }
 
+/// An app corrects a call that got `invalid_request`, and tries again after a fault of the host's: both run anew with
+/// the same key.
+fn is_first_answer(error: &ErrorObject) -> bool {
+    !matches!(error.code.as_str(), "invalid_request" | "server_error")
+}
+
+/// An answer as the store keeps it.
+fn kept(answer: Answer) -> Value {
+    match answer {
+        Ok(ok) => json!({ "ok": ok }),
+        Err(error) => json!({ "error": error }),
+    }
+}
+
+fn first(mut kept: Value) -> Answer {
+    if let Value::Object(ok) = kept["ok"].take() {
+        return Ok(ok);
+    }
+    Err(serde_json::from_value(kept["error"].take()).unwrap_or_else(|error| failed(error.to_string())))
+}
+
 impl Client {
     pub(super) async fn command(&self, call: Call) -> Answer {
         self.reachable()?;
-        keyed(&call)?;
+        let key = key(&call)?;
         // The person is at work here: an idle machine stays up.
         self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
-        self.run(call).await
+        let (name, mut args) = (call.call.clone(), call.args.clone());
+        args.remove("idempotencyKey");
+        let run = async {
+            let answer = self.run(call).await;
+            let keep = answer.as_ref().err().is_none_or(is_first_answer);
+            (kept(answer), keep)
+        };
+        match self.workbench().command_once(&name, &args, &key, run).await {
+            Ok(Kept::Answer(answer)) => first(answer),
+            Ok(Kept::Reused) => {
+                let error = ErrorObject::new("idempotency_key_reused", "This key went with other arguments.");
+                Err(error.with_param("idempotencyKey"))
+            }
+            Err(error) => Err(failed(error)),
+        }
     }
 
     async fn held(&self, session: &str) -> Answer<()> {

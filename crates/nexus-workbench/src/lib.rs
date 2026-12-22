@@ -61,6 +61,7 @@ mod deleted_copies;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 pub mod code_skills;
+pub mod command_answers;
 mod commands;
 pub mod composer_drafts;
 pub mod computer;
