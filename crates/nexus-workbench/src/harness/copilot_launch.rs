@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::driver;
 use crate::event::PermissionMode;
 use crate::harness::ToolNames;
-use crate::mcp_servers::{BROWSER, BUILTIN, SessionMcp};
+use crate::mcp_servers::{BROWSER, BUILTIN, SessionMcp, nexus_read_only_tools};
 use crate::orchestra::{self, Toolsets};
 use crate::process::Spawn;
 
@@ -40,11 +40,10 @@ fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, tools: Option<T
         args.push(format!("--excluded-tools={}", excluded.join(",")));
     }
     if let Some(tools) = tools {
-        for tool in orchestra::definitions(tools, false, crate::linked::SubsessionAgents::all()) {
-            if tool["annotations"]["readOnlyHint"] == true
-                && let Some(name) = tool["name"].as_str()
-            {
-                args.push(format!("--allow-tool={}({name})", orchestra::SERVER));
+        let delivered = orchestra::definitions(tools, false, crate::linked::SubsessionAgents::all());
+        for (server, name) in nexus_read_only_tools(terminal) {
+            if server == orchestra::SERVER && delivered.iter().any(|tool| tool["name"] == name.as_str()) {
+                args.push(format!("--allow-tool={server}({name})"));
             }
         }
     }
@@ -69,6 +68,14 @@ mod tests {
                 Some(terminal),
                 Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
             ),
+            (
+                PermissionMode::Default,
+                Some(Toolsets {
+                    crew: false,
+                    ..terminal
+                }),
+                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
+            ),
             (PermissionMode::Plan, None, Some("run_dynamic_workflow,task")),
             (
                 PermissionMode::Plan,
@@ -87,8 +94,8 @@ mod tests {
                 .filter_map(|arg| arg.strip_prefix("--allow-tool=nexus_app("))
                 .filter_map(|arg| arg.strip_suffix(')'))
                 .collect::<Vec<_>>();
-            if tools.is_some() {
-                assert!(grants.contains(&"list_sessions"));
+            if let Some(tools) = tools {
+                assert_eq!(grants.contains(&"list_sessions"), tools.crew);
                 assert!(grants.contains(&"terminal_read"));
                 assert!(!grants.contains(&"terminal_run"));
                 assert!(!grants.contains(&"start_session"));

@@ -579,6 +579,8 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
 
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 mod antigravity_grants;
+#[cfg(feature = "copilot")]
+pub(crate) use antigravity_grants::nexus_read_only_tools;
 #[cfg(any(feature = "opencode", feature = "memory-mcp"))]
 pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
