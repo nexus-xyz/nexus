@@ -53,7 +53,7 @@ use nexus_workbench::cleanup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, Usage, Via, WbEvent};
 use nexus_workbench::owner::StoreOwner;
-use nexus_workbench::process::{self, Shell};
+use nexus_workbench::process::Shell;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
@@ -2053,9 +2053,10 @@ impl CodeRunner {
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         let (done, answer) = futures::channel::oneshot::channel();
+        let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
             let written = api
-                .project_links_set(gateway, links, drops, &*still)
+                .project_links_set(gateway, links, drops, still)
                 .await
                 .map_err(|error| error.to_string());
             let _ = done.send(written.clone());
@@ -3637,26 +3638,9 @@ async fn subscription_check(client: Option<Client>) -> Result<bool, String> {
     }
 }
 
-/// An agent on this computer: where it is and its version, its models not read yet.
 fn agent_info(agent: SessionAgent) -> AgentInfo {
-    // Nexus's own agent is no coding agent: it is the nexus CLI.
-    if agent == SessionAgent::Nexus {
-        return nexus_runtime::info(&nexus_runtime::select(&agent_env()));
-    }
-    let coding = agent.coding();
-    let path = coding.and_then(|_| find(agent));
-    let (version, problem) = match coding.zip(path.as_deref()).map(|(agent, path)| version(agent, path)) {
-        Some(Ok(version)) => (version, None),
-        Some(Err(error)) => (None, Some(error.to_string())),
-        None => (None, None),
-    };
-    AgentInfo {
-        agent,
-        path: path.map(|p| p.to_string_lossy().to_string()),
-        version,
-        models: None,
-        problem,
-    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| home());
+    nexus_workbench::agent_launch::agent_info(agent, &agent_env(), &cwd)
 }
 
 /// The vendor login checks used by start readiness; each command has the shared five-second deadline. With them, the
@@ -3877,8 +3861,9 @@ pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     let home = Some(home()).filter(|home| !home.as_os_str().is_empty());
-    let path =
-        PATH.get_or_init(|| process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell()));
+    let path = PATH.get_or_init(|| {
+        nexus_workbench::process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell())
+    });
     env.insert("PATH".into(), path.clone());
     env
 }
@@ -3909,43 +3894,6 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
     let env = agent_env();
     let cwd = std::env::current_dir().unwrap_or_else(|_| home());
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
-}
-
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
-    type Versions = HashMap<(nexus_client::agent_entries::Agent, PathBuf), Option<String>>;
-    static VERSIONS: OnceLock<std::sync::Mutex<Versions>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    let key = (agent, path.to_path_buf());
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(&key).cloned()) {
-        return Ok(known);
-    }
-    let found = version_of(agent, path)?;
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(key, found.clone());
-    }
-    Ok(found)
-}
-
-fn version_of(agent: nexus_client::agent_entries::Agent, path: &Path) -> std::io::Result<Option<String>> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env().get("PATH").cloned().unwrap_or_default());
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let version = nexus_client::local_agents::probe::command(agent, version, true, deadline)?;
-    let Some((status, stdout)) = process::stdout_before(version, deadline) else {
-        return Ok(None);
-    };
-    if !status.success() {
-        return Ok(None);
-    }
-    // Only the first line: a leftover process may print into the output after the command exited.
-    Ok(stdout
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_owned))
 }
 
 /// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.

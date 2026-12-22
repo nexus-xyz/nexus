@@ -7,28 +7,26 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use crate::event::SessionAgent;
+use crate::event::{NoticeKind, SessionAgent};
 use crate::process::Spawn;
 
-/// The policy selected for an agent launch. Claude can apply its own Seatbelt profile on macOS.
+/// The policy selected for an agent launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     Exempt,
     Desktop,
-    Claude,
 }
 
-#[derive(Clone, Copy)]
-pub enum Use {
-    Agent(Policy),
+pub enum Use<'a> {
+    Agent(Policy, &'a mut Option<&'static str>),
     Probe(Policy, Instant, ProbeEnd),
     Terminal,
 }
 
 /// The sandboxed command, or `None` to start the command as it is.
-pub type Wrap = fn(&Spawn, SessionAgent, Option<&str>, Use) -> io::Result<Option<Spawn>>;
+pub type Wrap = fn(&Spawn, SessionAgent, Option<&str>, Use<'_>) -> io::Result<Option<Spawn>>;
 
-type Classify = fn(SessionAgent, Option<&Spawn>) -> Policy;
+type Classify = fn(SessionAgent) -> Policy;
 static HOOK: OnceLock<(Wrap, Classify)> = OnceLock::new();
 
 /// Sets the hook for this process. Only the first call counts.
@@ -42,22 +40,45 @@ pub(crate) fn installed() -> bool {
     HOOK.get().is_some()
 }
 
-pub(crate) fn policy(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
-    HOOK.get()
-        .map_or(Policy::Exempt, |(_, classify)| classify(agent, spawn))
+pub(crate) fn policy(agent: SessionAgent) -> Policy {
+    HOOK.get().map_or(Policy::Exempt, |(_, classify)| classify(agent))
 }
 
 pub(crate) fn wrapped<'a>(spawn: &'a Spawn, agent: SessionAgent, thread: Option<&str>) -> io::Result<Cow<'a, Spawn>> {
-    wrap_launch(spawn, agent, thread, policy(agent, Some(spawn)))
+    wrap_launch(spawn, agent, thread, policy(agent), &mut None)
 }
 
-pub(crate) fn wrap_launch<'a>(
+fn wrap_launch<'a>(
     spawn: &'a Spawn,
     agent: SessionAgent,
     thread: Option<&str>,
     policy: Policy,
+    notice: &mut Option<&'static str>,
 ) -> io::Result<Cow<'a, Spawn>> {
-    Ok(wrap(spawn, agent, thread, Use::Agent(policy))?.map_or(Cow::Borrowed(spawn), Cow::Owned))
+    Ok(wrap(spawn, agent, thread, Use::Agent(policy, notice))?.map_or(Cow::Borrowed(spawn), Cow::Owned))
+}
+
+pub(crate) async fn prepare_launch<'a>(
+    spawn: &'a Spawn,
+    agent: SessionAgent,
+    thread: &str,
+    policy: Policy,
+) -> io::Result<(Cow<'a, Spawn>, Option<&'static str>)> {
+    if cfg!(target_os = "macos") && agent == SessionAgent::Claude && policy == Policy::Desktop {
+        let spawn = spawn.clone();
+        let thread = thread.to_owned();
+        let (start, notice) = nexus_task::spawn_blocking(move || {
+            let mut notice = None;
+            let start = wrap_launch(&spawn, agent, Some(&thread), policy, &mut notice)?;
+            Ok::<_, io::Error>((start.into_owned(), notice))
+        })
+        .await
+        .map_err(io::Error::other)??;
+        return Ok((Cow::Owned(start), notice));
+    }
+    let mut notice = None;
+    let start = wrap_launch(spawn, agent, Some(thread), policy, &mut notice)?;
+    Ok((start, notice))
 }
 
 pub(crate) fn shared_terminal_available(platform: &str, policy: Policy) -> bool {
@@ -68,7 +89,7 @@ pub(crate) fn terminal(spawn: &Spawn, agent: SessionAgent, thread: &str) -> io::
     wrap(spawn, agent, Some(thread), Use::Terminal)
 }
 
-fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
+fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {
     HOOK.get()
         .map_or(Ok(None), |(wrap, _)| wrap(spawn, agent, thread, purpose))
 }
@@ -84,6 +105,13 @@ pub(crate) fn allow_nexus(policy: Policy, target: SessionAgent) -> Result<(), cr
 }
 
 impl crate::Workbench {
+    pub(crate) fn record_claude_sandbox_notice(&self, thread: &str, text: &str) -> crate::Result<()> {
+        if !self.store().has_claude_sandbox_notice(thread)? {
+            self.append(thread, NoticeKind::ClaudeSandboxDisabled.notice(text))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn allow_nexus(
         &self,
         caller: &crate::store::ThreadRecord,
@@ -98,7 +126,7 @@ impl crate::Workbench {
         };
         self.live(thread)
             .and_then(|live| live.state().sandbox)
-            .unwrap_or_else(|| classify(agent, None))
+            .unwrap_or_else(|| classify(agent))
     }
 }
 
@@ -136,13 +164,7 @@ pub async fn prepare_probe(
     }
     let spawn = spawn.clone();
     nexus_local_agents::probe::prepare_async(deadline, move || {
-        wrap(
-            &spawn,
-            agent,
-            None,
-            Use::Probe(policy(agent, Some(&spawn)), deadline, end),
-        )
-        .map(|protected| protected.unwrap_or(spawn))
+        wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end)).map(|protected| protected.unwrap_or(spawn))
     })
     .await
     .map(Cow::Owned)
@@ -220,13 +242,7 @@ fn wrap_probe_command(
             agent.entry().identity.name
         ))
     })?;
-    let Some(protected) = wrap(
-        &spawn,
-        agent,
-        None,
-        Use::Probe(policy(agent, Some(&spawn)), deadline, end),
-    )?
-    else {
+    let Some(protected) = wrap(&spawn, agent, None, Use::Probe(policy(agent), deadline, end))? else {
         return Ok(None);
     };
     let mut command = crate::process::command(&protected.program);
@@ -260,34 +276,53 @@ mod tests {
     const SESSION_PROGRAM: &str = "agent-sandbox-hook-test";
     #[cfg(unix)]
     const PROBE_PROGRAM: &str = "agent-sandbox-probe-test";
+    #[cfg(unix)]
+    const INFO_FOLDER: &str = "agent-sandbox-info-test";
 
+    /// Tests run at the same time, so each waits until the first has set the launch hook and the probe hook.
     fn install_fixture() {
-        install(
-            |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
-                Some(SESSION_PROGRAM) => {
-                    assert_eq!(agent, SessionAgent::Claude);
-                    if thread == Some("blocked-session") {
-                        return Err(io::Error::other("cannot prepare sandbox"));
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            install(
+                |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
+                    Some(SESSION_PROGRAM) => {
+                        assert_eq!(agent, SessionAgent::Claude);
+                        if thread == Some("blocked-session") {
+                            return Err(io::Error::other("cannot prepare sandbox"));
+                        }
+                        let mut spawn = spawn.clone();
+                        spawn.args.push(thread.expect("session id").to_string());
+                        Ok(Some(spawn))
                     }
-                    let mut spawn = spawn.clone();
-                    spawn.args.push(thread.expect("session id").to_string());
-                    Ok(Some(spawn))
-                }
-                #[cfg(unix)]
-                Some(PROBE_PROGRAM) => {
-                    assert_eq!(thread, None, "a probe must leave all session secrets closed");
-                    if spawn.env.contains_key("BLOCK_PROBE") {
-                        return Err(io::Error::other("cannot prepare sandbox"));
+                    #[cfg(unix)]
+                    Some(PROBE_PROGRAM) => {
+                        assert_eq!(thread, None, "a probe must leave all session secrets closed");
+                        if spawn.env.contains_key("BLOCK_PROBE") {
+                            return Err(io::Error::other("cannot prepare sandbox"));
+                        }
+                        assert_eq!(agent, SessionAgent::Claude);
+                        let mut spawn = spawn.clone();
+                        spawn.env.insert("SANDBOXED".into(), "1".into());
+                        Ok(Some(spawn))
                     }
-                    assert_eq!(agent, SessionAgent::Claude);
-                    let mut spawn = spawn.clone();
-                    spawn.env.insert("SANDBOXED".into(), "1".into());
-                    Ok(Some(spawn))
-                }
-                _ => Ok(None),
-            },
-            |_, _| Policy::Exempt,
-        );
+                    #[cfg(unix)]
+                    _ if spawn
+                        .program
+                        .parent()
+                        .is_some_and(|folder| folder.ends_with(INFO_FOLDER)) =>
+                    {
+                        if spawn.program.with_extension("blocked").exists() {
+                            return Err(io::Error::other("cannot prepare sandbox"));
+                        }
+                        let mut spawn = spawn.clone();
+                        spawn.env.insert("SANDBOXED".into(), "1".into());
+                        Ok(Some(spawn))
+                    }
+                    _ => Ok(None),
+                },
+                |_| Policy::Exempt,
+            );
+        });
     }
 
     #[test]
@@ -333,6 +368,39 @@ fi
         let found = nexus_local_agents::local_with(nexus_agents::Agent::Claude, Some(&program), &env, folder.path());
         assert_eq!(found.version.as_deref(), Some("9.9.9"));
         assert_eq!(found.login, Some(nexus_local_agents::Login::Plan));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_info_checks_the_version_in_the_sandbox_and_retries_after_its_error() {
+        install_fixture();
+        let root = tempfile::tempdir().expect("temporary home");
+        let folder = root.path().join(INFO_FOLDER);
+        std::fs::create_dir(&folder).expect("agent folder");
+        let program = folder.join("claude");
+        crate::process::write_fake_script(
+            &program,
+            "#!/bin/sh\nprintf started > \"$0.started\"\ntest \"$SANDBOXED\" = 1 && printf '9.9.9\\n'\n",
+        );
+        let env = [
+            ("HOME".into(), root.path().display().to_string()),
+            ("PATH".into(), folder.display().to_string()),
+        ]
+        .into();
+        let info = || crate::agent_launch::agent_info(SessionAgent::Claude, &env, root.path());
+
+        let blocked = program.with_extension("blocked");
+        std::fs::write(&blocked, "").expect("block the sandbox");
+        let refused = info();
+        assert_eq!(refused.path.as_deref(), program.to_str());
+        assert_eq!(refused.version, None);
+        assert_eq!(refused.problem.as_deref(), Some("cannot prepare sandbox"));
+        assert!(!program.with_extension("started").exists());
+
+        std::fs::remove_file(&blocked).expect("restore the sandbox");
+        let found = info();
+        assert_eq!(found.version.as_deref(), Some("9.9.9"));
+        assert_eq!(found.problem, None);
     }
 
     #[cfg(unix)]

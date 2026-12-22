@@ -8,9 +8,9 @@
 //! - macOS: the agent starts under `/usr/bin/sandbox-exec -p <profile>`.
 //!   A custom ACP agent that starts `sandbox-exec` itself cannot apply a second Seatbelt profile.
 //! - Linux: `bwrap` masks the bus and systemd paths in `$XDG_RUNTIME_DIR` and `/run/user/<uid>` that exist at launch.
-//!   It also masks configured filesystem bus sockets and `~/.dbus/session-bus`. Later sockets stay open. The launch
-//!   removes the D-Bus address and activation variables. Abstract and temporary addresses without a known socket path
-//!   stay reachable on the shared network namespace and trigger a warning. The sandbox isolates SysV IPC and POSIX
+//!   It prepares the closed Nexus folders and covers known session bus sockets and existing `~/.dbus`.
+//!   The launch removes the D-Bus address and activation variables. Desktop refuses to launch if it uses the
+//!   Secret Service and cannot cover a session bus address. The sandbox isolates SysV IPC and POSIX
 //!   message queues. It leaves `/dev/shm` and memfd shared for Chromium, PipeWire, and Wayland. X11 MIT-SHM can fall
 //!   back to the socket. The sandbox requires a separate process namespace and `/proc`. Desktop uses fixed system
 //!   locations for bubblewrap. The executable and its directory must be root-owned and writable only by root.
@@ -37,6 +37,10 @@ use nexus_workbench::process::Spawn;
 
 use crate::paths::home;
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod claude_settings;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(all(test, target_os = "linux"))]
 mod local_acp_tests;
 #[cfg(all(test, target_os = "macos"))]
@@ -120,22 +124,32 @@ fn remove_unless_linked(root: &Path, dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// This computer's plan, with `session` the launching session's secrets folder. An open folder whose link leads out
-/// of its closed folder is left out, and logged once.
-fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>) -> Plan {
-    let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+/// This computer's plan before reopening the launching session's folders.
+fn plan_with_install(home: &Path, install: Option<&Path>) -> Plan {
     #[cfg(target_os = "linux")]
-    // SAFETY: geteuid reads the process identity and does not use pointers.
-    let linux_uid = Some(unsafe { libc::geteuid() });
+    let config = linux::settings_dir();
+    let env = |name: &str| {
+        #[cfg(target_os = "linux")]
+        if name == "XDG_CONFIG_HOME" {
+            return config.as_deref()?.parent()?.to_str().map(str::to_owned);
+        }
+        std::env::var(name).ok().filter(|value| !value.is_empty())
+    };
+    #[cfg(target_os = "linux")]
+    let (linux_uid, keyring) = (
+        Some(nix::unistd::geteuid().as_raw()),
+        nexus_desktop_core::secrets::linux_keyring_on()
+            || crate::keychain::uses_linux_keyring(&crate::keychain::vault()),
+    );
     #[cfg(not(target_os = "linux"))]
-    let linux_uid = None;
+    let (linux_uid, keyring) = (None, false);
     let mut plan = policy::plan(
         Os::this(),
         home,
         &env,
         sealed_dir().as_deref(),
-        cfg!(target_os = "linux") && nexus_desktop_core::secrets::linux_keyring_on(),
-        session,
+        keyring,
+        None,
         linux_uid,
     );
     if let Some(dir) = install.filter(|dir| *dir != home.join(".nexus")) {
@@ -143,20 +157,16 @@ fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>
         plan.read_only.extend(["bin", "lib"].map(|name| dir.join(name)));
     }
     #[cfg(target_os = "linux")]
-    if let Some(address) = env("DBUS_SESSION_BUS_ADDRESS")
-        && add_session_bus_paths(&mut plan, &address)
-    {
-        static BUS_REACHABLE: OnceLock<()> = OnceLock::new();
-        log_once(&BUS_REACHABLE, || {
-            "agent sandbox: the session bus has a non-path address and stays reachable inside the sandbox".into()
-        });
-    }
+    let data = SERVICE_DATA.get().cloned().or_else(crate::paths::data_dir);
+    #[cfg(not(target_os = "linux"))]
+    let data = crate::paths::data_dir();
     if cfg!(unix)
-        && let Some(data) = crate::paths::data_dir()
+        && let Some(data) = data
     {
         use nexus_desktop_core::{service, settings::APP_IDENTIFIER};
         plan.files
             .extend(["token", "outside-access.json"].map(|name| data.join(name)));
+        // The allowed sessions socket shares these directories with the service socket.
         let fallback = service::socket(APP_IDENTIFIER, &data, None);
         let current = service::socket_here(APP_IDENTIFIER, &data);
         if current != fallback {
@@ -164,7 +174,11 @@ fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>
         }
         plan.files.push(fallback);
     }
-    let (plan, dropped) = policy::without_escaping_open(&plan, &|path| path.canonicalize().ok());
+    plan
+}
+
+fn reopen_safe_folders(plan: &Plan) -> Plan {
+    let (plan, dropped) = policy::without_escaping_open(plan, &|path| path.canonicalize().ok());
     if !dropped.is_empty() {
         static ESCAPING: OnceLock<()> = OnceLock::new();
         log_once(&ESCAPING, || {
@@ -176,30 +190,6 @@ fn plan_with_install(home: &Path, session: Option<&Path>, install: Option<&Path>
     plan
 }
 
-/// Add the filesystem sockets named by the session bus. Return whether it also has a non-path address.
-#[cfg(target_os = "linux")]
-fn add_session_bus_paths(plan: &mut Plan, addresses: &str) -> bool {
-    use std::os::unix::fs::FileTypeExt;
-
-    let mut non_path = false;
-    for address in addresses.split(';').filter(|address| !address.is_empty()) {
-        let path = address
-            .strip_prefix("unix:")
-            .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("path=")))
-            .and_then(|path| percent_encoding::percent_decode_str(path).decode_utf8().ok());
-        let Some(path) = path.as_deref().map(Path::new).filter(|path| path.is_absolute()) else {
-            non_path = true;
-            continue;
-        };
-        if !plan.files.iter().any(|file| file == path)
-            && path.metadata().is_ok_and(|metadata| metadata.file_type().is_socket())
-        {
-            plan.files.push(path.to_path_buf());
-        }
-    }
-    non_path
-}
-
 /// Logs `message` once per process for each `key`.
 fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
     if key.set(()).is_ok() {
@@ -209,6 +199,7 @@ fn log_once(key: &'static OnceLock<()>, message: impl FnOnce() -> String) {
 
 /// Create `~/.nexus` and `~/.nexus/pages` when missing so the sandbox can mount them or set their access.
 /// Refuse links and non-folders at `.nexus` and at its `pages`, `bin` and `lib` entries.
+#[cfg(not(target_os = "linux"))]
 fn ensure_folders(home: &Path, install: Option<&Path>) -> io::Result<()> {
     let nexus = home.join(".nexus");
     ensure_directory(&nexus, true)?;
@@ -234,6 +225,7 @@ fn check_install_folders(dir: &Path) -> io::Result<()> {
     ensure_directory(&dir.join("lib"), false)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn check_reopened_nexus_folders(nexus: &Path, create_pages: bool) -> io::Result<()> {
     for (name, create) in [("pages", create_pages), ("bin", false), ("lib", false)] {
         ensure_directory(&nexus.join(name), create)?;
@@ -262,30 +254,25 @@ fn ensure_directory(path: &Path, create: bool) -> io::Result<()> {
     }
 }
 
-fn classify(agent: SessionAgent, spawn: Option<&Spawn>) -> Policy {
-    sandbox_policy(policy::enabled(), Os::this(), agent, || {
-        spawn
-            .zip(home().as_deref())
-            .is_some_and(|(spawn, home)| policy::claude_sandbox_on(&claude_settings(spawn, home)))
-    })
+fn classify(agent: SessionAgent) -> Policy {
+    sandbox_policy(policy::enabled(), Os::this(), agent)
 }
 
-fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent, claude_owns_sandbox: impl FnOnce() -> bool) -> Policy {
+fn sandbox_policy(enabled: bool, os: Os, agent: SessionAgent) -> Policy {
     if !enabled || agent.kind() == SessionKind::Nexus || policy::left_out(os, agent) {
         Policy::Exempt
-    } else if os == Os::Mac && agent == SessionAgent::Claude && claude_owns_sandbox() {
-        Policy::Claude
     } else {
         Policy::Desktop
     }
 }
 
 /// The workbench's hook for agent launches, probes and shared terminals.
-fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) -> io::Result<Option<Spawn>> {
-    let (policy, configure_agent, deadline) = match purpose {
-        Use::Agent(policy) => (policy, true, None),
-        Use::Probe(policy, deadline, _) => (policy, true, Some(deadline)),
-        Use::Terminal => (Policy::Desktop, false, None),
+fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use<'_>) -> io::Result<Option<Spawn>> {
+    let configure_agent = !matches!(&purpose, Use::Terminal);
+    let (policy, deadline) = match &purpose {
+        Use::Agent(policy, _) => (*policy, None),
+        Use::Probe(policy, deadline, _) => (*policy, Some(*deadline)),
+        Use::Terminal => (Policy::Desktop, None),
     };
     #[cfg(windows)]
     if !configure_agent {
@@ -300,36 +287,45 @@ fn wrap(spawn: &Spawn, agent: SessionAgent, thread: Option<&str>, purpose: Use) 
     let Some((home, sandbox)) = launch_decision(policy, home.as_deref(), || tool(deadline))? else {
         return Ok(None);
     };
+    #[cfg(target_os = "macos")]
+    let mut configured;
+    #[cfg(target_os = "macos")]
+    let spawn = if configure_agent && agent == SessionAgent::Claude {
+        configured = spawn.clone();
+        let notice = match purpose {
+            Use::Agent(_, notice) => Some(notice),
+            _ => None,
+        };
+        let session = notice.is_some() && thread.is_some();
+        let text = claude_settings::configure(&mut configured, home, session)?;
+        if let Some(notice) = notice {
+            *notice = text;
+        }
+        &configured
+    } else {
+        spawn
+    };
     let wrapped = wrap_with(spawn, agent, thread, home, sandbox, configure_agent)?;
     #[cfg(target_os = "linux")]
     let wrapped = match purpose {
         Use::Probe(_, _, end) => bwrap_probe_lifetime(wrapped, Some(end)),
         _ => wrapped,
     };
+    if let Some(deadline) = deadline {
+        nexus_workbench::agent_sandbox::probe_remaining(deadline)?;
+    }
     Ok(Some(wrapped))
-}
-
-#[derive(Debug)]
-enum Sandbox<T> {
-    Desktop(T),
-    Claude,
 }
 
 fn launch_decision<T>(
     policy: Policy,
     home: Option<&Path>,
     tool: impl FnOnce() -> io::Result<T>,
-) -> io::Result<Option<(&Path, Sandbox<T>)>> {
+) -> io::Result<Option<(&Path, T)>> {
     if policy == Policy::Exempt {
         return Ok(None);
     }
-    let home = sandbox_home(home)?;
-    let sandbox = if policy == Policy::Claude {
-        Sandbox::Claude
-    } else {
-        Sandbox::Desktop(tool()?)
-    };
-    Ok(Some((home, sandbox)))
+    Ok(Some((sandbox_home(home)?, tool()?)))
 }
 
 fn sandbox_home(home: Option<&Path>) -> io::Result<&Path> {
@@ -355,12 +351,16 @@ fn wrap_with(
     agent: SessionAgent,
     thread: Option<&str>,
     home: &Path,
-    sandbox: Sandbox<SandboxTool>,
-    configure_agent: bool,
+    sandbox: SandboxTool,
+    #[cfg_attr(target_os = "macos", allow(unused_variables))] configure_agent: bool,
 ) -> io::Result<Spawn> {
     // A sandbox applies from here on. Its folders exist first, so bubblewrap covers and binds them.
     let install = protected_install(home);
+    #[cfg(not(target_os = "linux"))]
     ensure_folders(home, install.as_deref())?;
+    let mut plan = plan_with_install(home, install.as_deref());
+    #[cfg(target_os = "linux")]
+    linux::prepare(&plan)?;
     let session = if matches!(Os::this(), Os::Mac | Os::Linux) {
         use nexus_workbench::secret_files;
 
@@ -378,43 +378,41 @@ fn wrap_with(
     } else {
         None
     };
-    let plan = plan_with_install(home, session.as_deref(), install.as_deref());
+    plan.open.extend(session.iter().cloned());
+    let plan = reopen_safe_folders(&plan);
     if session.as_ref().is_some_and(|path| !plan.open.contains(path)) {
         return Err(std::io::Error::other(
             "The sandbox cannot open this session's secrets folder.",
         ));
     }
-    let mut spawn = spawn.clone();
-    let own_sandbox = matches!(sandbox, Sandbox::Claude);
-    if configure_agent && agent == SessionAgent::Claude && (thread.is_some() || own_sandbox) {
-        #[cfg(target_os = "macos")]
-        let (plan, shell_only) = if own_sandbox {
-            (
-                with_resolved_paths(&plan),
-                with_resolved_spellings(vec![policy::secrets_base(home)]),
-            )
-        } else {
-            (plan.clone(), Vec::new())
-        };
-        #[cfg(not(target_os = "macos"))]
-        let shell_only: Vec<PathBuf> = Vec::new();
-        policy::with_claude_denies(&mut spawn.args, &plan, home, own_sandbox, &shell_only);
+    let spawn = spawn.clone();
+    #[cfg(windows)]
+    {
+        let mut spawn = spawn;
+        if configure_agent && agent == SessionAgent::Claude && thread.is_some() {
+            policy::with_claude_denies(&mut spawn.args, &plan, home, &[]);
+        }
+        windows_launcher(spawn, sandbox, plan, home, install)
     }
-    match sandbox {
-        #[cfg(windows)]
-        Sandbox::Desktop(tool) => windows_launcher(spawn, tool, plan, home, install),
-        #[cfg(target_os = "linux")]
-        Sandbox::Desktop(tool) if !configure_agent => sandboxed_terminal(spawn, &plan, tool),
-        #[cfg(not(windows))]
-        Sandbox::Desktop(tool) => Ok(sandboxed_with(spawn, &plan, tool)),
-        Sandbox::Claude => {
-            static OWN: OnceLock<()> = OnceLock::new();
-            log_once(&OWN, || {
-                "agent sandbox: Claude Code keeps its own sandbox here, with the closed folders denied".to_string()
-            });
-            Ok(spawn)
+    #[cfg(target_os = "linux")]
+    {
+        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+        let keyring = crate::keychain::uses_linux_keyring(&crate::keychain::vault());
+        if !configure_agent {
+            sandboxed_terminal(spawn, &plan, sandbox, bus.as_deref(), keyring)
+        } else {
+            sandboxed_with(
+                spawn,
+                &plan,
+                sandbox,
+                bus.as_deref(),
+                keyring,
+                (agent == SessionAgent::Claude && thread.is_some()).then_some(home),
+            )
         }
     }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    Ok(sandboxed_with(spawn, &plan, sandbox))
 }
 
 #[cfg(target_os = "linux")]
@@ -426,36 +424,6 @@ fn bwrap_probe_lifetime(mut wrapped: Spawn, end: Option<nexus_workbench::agent_s
         wrapped.args.remove(flag);
     }
     wrapped
-}
-
-/// Claude Code's settings layers for `spawn`, from lowest to highest precedence: user (`CLAUDE_CONFIG_DIR` or
-/// `~/.claude`), the project's shared and local files, the launch's inline `--settings`, and managed settings.
-fn claude_settings(spawn: &Spawn, home: &Path) -> Vec<Option<serde_json::Value>> {
-    let read = |path: PathBuf| {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-    };
-    let user = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
-    let inline = spawn
-        .args
-        .iter()
-        .position(|arg| arg == "--settings")
-        .and_then(|at| spawn.args.get(at + 1))
-        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
-    let project = spawn.cwd.join(".claude");
-    vec![
-        read(user.join("settings.json")),
-        read(project.join("settings.json")),
-        read(project.join("settings.local.json")),
-        inline,
-        read(PathBuf::from(
-            "/Library/Application Support/ClaudeCode/managed-settings.json",
-        )),
-    ]
 }
 
 #[cfg(target_os = "macos")]
@@ -483,7 +451,12 @@ fn with_resolved_spellings(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
 
 #[cfg(all(test, unix))]
 fn sandboxed(spawn: Spawn, plan: &Plan) -> Spawn {
-    sandboxed_with(spawn, plan, tool(None).expect("sandbox available"))
+    let tool = tool(None).expect("sandbox available");
+    #[cfg(target_os = "linux")]
+    let wrapped = sandboxed_with(spawn, plan, tool, None, false, None).expect("checked Linux plan");
+    #[cfg(not(target_os = "linux"))]
+    let wrapped = sandboxed_with(spawn, plan, tool);
+    wrapped
 }
 
 #[cfg(target_os = "macos")]
@@ -542,7 +515,7 @@ fn tool(deadline: Option<std::time::Instant>) -> io::Result<SandboxTool> {
     for bwrap in candidates {
         let mut command = nexus_workbench::process::command(&bwrap);
         command
-            .args(policy::bwrap_args(&Plan::default(), &|_| false))
+            .args(policy::bwrap_args(&Plan::default()))
             .args(["--", "/bin/sh", "-c", ":"]);
         if probe_sandbox(command, deadline) {
             return Ok(bwrap);
@@ -605,8 +578,32 @@ fn protected_owner_mode(owner: u32, mode: u32, ancestor: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn sandboxed_with(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> Spawn {
-    let mut args = policy::bwrap_args(plan, &|path| path.exists());
+fn sandboxed_with(
+    mut spawn: Spawn,
+    requested: &Plan,
+    bwrap: PathBuf,
+    bus: Option<&std::ffi::OsStr>,
+    keyring: bool,
+    claude_home: Option<&Path>,
+) -> io::Result<Spawn> {
+    let mut plan = linux::checked_mounts(requested)?;
+    let mut bus_aliases = Vec::new();
+    if let Some(address) = bus {
+        linux::add_session_bus_paths(&mut plan, &mut bus_aliases, address, keyring)?;
+    }
+    if let Some(home) = claude_home {
+        let mut rules = plan.clone();
+        rules.closed.extend(requested.closed.iter().cloned());
+        rules.open.extend(requested.open.iter().cloned());
+        rules.read_only.extend(requested.read_only.iter().cloned());
+        rules.runtime_dirs.extend(requested.runtime_dirs.iter().cloned());
+        rules.files.extend(requested.files.iter().cloned());
+        rules.files.extend(bus_aliases);
+        let secrets = policy::secrets_base(home);
+        let shell_only: Vec<_> = secrets.canonicalize().into_iter().collect();
+        policy::with_claude_denies(&mut spawn.args, &rules, home, &shell_only);
+    }
+    let mut args = policy::bwrap_args(&plan);
     for name in [
         "DBUS_SESSION_BUS_ADDRESS",
         "DBUS_STARTER_ADDRESS",
@@ -617,11 +614,11 @@ fn sandboxed_with(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> Spawn {
     args.push("--".into());
     args.push(spawn.program.to_string_lossy().into_owned());
     args.extend(spawn.args);
-    Spawn {
+    Ok(Spawn {
         program: bwrap,
         args,
         ..spawn
-    }
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -656,7 +653,13 @@ fn terminal_env() -> Option<&'static Path> {
 
 /// Keep terminal signals from ending the Bubblewrap monitor before the foreground command can handle them.
 #[cfg(target_os = "linux")]
-fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Result<Spawn> {
+fn sandboxed_terminal(
+    mut spawn: Spawn,
+    plan: &Plan,
+    bwrap: PathBuf,
+    bus: Option<&std::ffi::OsStr>,
+    keyring: bool,
+) -> io::Result<Spawn> {
     let env = terminal_env().ok_or_else(|| {
         io::Error::other("Nexus could not start the sandboxed terminal. Install GNU coreutils and restart Nexus.")
     })?;
@@ -668,7 +671,7 @@ fn sandboxed_terminal(mut spawn: Spawn, plan: &Plan, bwrap: PathBuf) -> io::Resu
     args.extend(spawn.args);
     spawn.args = args;
     spawn.program = env.into();
-    let wrapped = sandboxed_with(spawn, plan, bwrap);
+    let wrapped = sandboxed_with(spawn, plan, bwrap, bus, keyring, None)?;
     let mut args = vec![
         "--ignore-signal=INT,QUIT,TSTP".into(),
         "--".into(),
@@ -869,7 +872,7 @@ fn inner(command: Vec<String>) -> i32 {
 #[path = "agent_sandbox_tests.rs"]
 mod tests;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "linux")))]
 mod folder_tests {
     use super::*;
     use std::os::unix::fs::symlink;

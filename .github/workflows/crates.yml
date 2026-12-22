@@ -7,7 +7,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "packages/kit/src/fixtures/served-requests.json", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py"]
+    paths: ["crates/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
@@ -21,12 +21,16 @@ concurrency:
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
   CI_PATHS: >-
-    crates/** packages/kit/src/fixtures/served-requests.json Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
+    crates/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
   # Every crate in crates/: the workspace minus the two apps, which have their own workflows.
   CRATES: --workspace --exclude nexus-desktop-gpui --exclude nexus-cli
+  # Crates that other repositories pin by git revision and build with their own toolchain. They may claim WIRE_RUST
+  # instead of rust-toolchain.toml's version.
+  WIRE_CRATES: nexus-protocol nexus-session-types nexus-agents nexus-providers
+  WIRE_RUST: "1.94"
 
 jobs:
   # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so
@@ -87,20 +91,53 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
         run: cargo fmt --all -- --check
-      # CI builds every crate with rust-toolchain.toml's toolchain only, so that is the one rust-version a crate can claim.
+      # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate can claim.
+      # WIRE_CRATES can claim WIRE_RUST instead, and the next step builds those with it.
       - name: rust-version equals rust-toolchain.toml
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           wrong="$(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r --arg want "$channel" '.packages[] | select(.rust_version != $want) | "\(.name): \(.rust_version // "none")"')"
+            | jq -r --arg channel "$channel" --arg wire "$WIRE_RUST" --arg crates "$WIRE_CRATES" '
+              .packages[]
+              | select(.rust_version != $channel)
+              | select((.rust_version == $wire and (.name | IN($crates | split(" ")[]))) | not)
+              | "\(.name): \(.rust_version // "none")"')"
           if [[ -n "$wrong" ]]; then
-            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel. Set rust-version.workspace = true:"
+            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel (WIRE_CRATES: or $WIRE_RUST). Set rust-version.workspace = true:"
             echo "$wrong"
             exit 1
+          fi
+      - name: Wire crates build with their own rust-version
+        run: |
+          mapfile -t wire < <(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r --arg wire "$WIRE_RUST" '.packages[] | select(.rust_version == $wire) | .name')
+          if [[ ${#wire[@]} -gt 0 ]]; then
+            rustup toolchain install "$WIRE_RUST" --profile minimal --no-self-update
+            cargo "+$WIRE_RUST" check --locked --all-features "${wire[@]/#/-p}"
           fi
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
         run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
+      # The base's crates/nexus-protocol/protocol.json, for the breaking-change test in that crate (tests/checks.rs).
+      # A run without a base, or a base without the file, gets `{}`, which the test passes. A base that cannot be
+      # fetched fails the job: a check that did not run must not look green.
+      - name: protocol.json on the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          out="$RUNNER_TEMP/protocol-base.json"
+          file=crates/nexus-protocol/protocol.json
+          echo '{}' > "$out"
+          if [[ -n "$BASE" ]]; then
+            git fetch --quiet --depth=1 origin "$BASE" || { sleep 10; git fetch --quiet --depth=1 origin "$BASE"; } || {
+              echo "::error::Could not fetch the base $BASE, so the protocol breaking-change check cannot run. Run the job again."
+              exit 1
+            }
+            if git cat-file -e "$BASE:$file" 2>/dev/null; then
+              git show "$BASE:$file" > "$out"
+            fi
+          fi
+          echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
       - name: cargo nextest
         run: cargo nextest run --locked $CRATES --all-features
       - name: cargo deny (licenses and sources)

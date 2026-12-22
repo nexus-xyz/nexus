@@ -3280,6 +3280,23 @@ impl Workbench {
         self.store().set_project_links(gateway, links, drops)
     }
 
+    /// [`Workbench::set_project_links`] for a caller whose authority can end: `still` is asked once the store's lock is
+    /// held, just before the write, so a caller that lost its authority while the write waited for the store writes
+    /// nothing (#2061).
+    pub fn set_project_links_while(
+        &self,
+        gateway: &str,
+        links: &[project_links::ProjectLink],
+        drops: &[project_links::LinkDrop],
+        still: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let store = self.store();
+        if !still() {
+            return Err("This command's original source authority expired.".into());
+        }
+        store.set_project_links(gateway, links, drops)
+    }
+
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
     /// started here stops ([`linked::cross_project`]).
     pub fn remove_project(&self, project_id: &str) -> Result<()> {
@@ -4701,7 +4718,13 @@ impl Workbench {
                 if turn_count == 1 { "turn" } else { "turns" }
             ),
         };
-        let copied = events.iter().map(|stored| (stored.at, &stored.event));
+        let copied = events
+            .iter()
+            .filter(|stored| {
+                record.summary.agent == SessionAgent::Claude
+                    || stored.event.notice_kind() != Some(NoticeKind::ClaudeSandboxDisabled)
+            })
+            .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
         let saved =
@@ -6646,7 +6669,7 @@ impl Workbench {
         let after = (!after.is_empty()).then(|| after.join("\n\n"));
         let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
         // Windows uses an agent-only policy so the prompt and grant can agree before the host builds the spawn.
-        let windows_policy = cfg!(windows).then(|| agent_sandbox::policy(record.summary.agent, None));
+        let windows_policy = cfg!(windows).then(|| agent_sandbox::policy(record.summary.agent));
         let terminal_guidance =
             windows_policy.is_none_or(|policy| agent_sandbox::shared_terminal_available(std::env::consts::OS, policy));
         let prompt = startup_memory::inline_prompt(
@@ -7324,15 +7347,19 @@ impl Workbench {
         let started = Instant::now();
         // The app's sandbox opens this session's secrets folder ([`agent_sandbox`]).
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
-        let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent, Some(&launch.spawn)));
+        let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
         live.state().sandbox = Some(sandbox);
-        let spawned = agent_sandbox::wrap_launch(&launch.spawn, agent, Some(&thread_id), sandbox).and_then(|start| {
-            if live.saved_provider {
-                local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
-            } else {
-                tied_spawn::spawn_tied(&start)
-            }
-        });
+        let mut sandbox_notice = None;
+        let spawned = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox)
+            .await
+            .and_then(|(start, notice)| {
+                sandbox_notice = notice;
+                if live.saved_provider {
+                    local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
+                } else {
+                    tied_spawn::spawn_tied(&start)
+                }
+            });
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
@@ -7391,6 +7418,9 @@ impl Workbench {
             process::kill(child.id());
         }
         let saved = (|| {
+            if let Some(text) = sandbox_notice {
+                self.record_claude_sandbox_notice(&thread_id, text)?;
+            }
             if let Some(session) = &launch.nexus_session {
                 self.store().open_session(session, &thread_id, now_ms())?;
             }
@@ -10099,6 +10129,9 @@ mod local_run_tests;
 
 #[cfg(test)]
 mod saved_provider_tests;
+
+#[cfg(test)]
+mod project_links_while_tests;
 
 #[cfg(test)]
 mod test_live;

@@ -29,6 +29,8 @@ pub enum NoticeKind {
     AgentContextReset,
     /// The agent stopped between turns, and what it left running in the background stopped with it.
     BackgroundEnded,
+    /// Desktop runs Claude Code under its own sandbox on macOS.
+    ClaudeSandboxDisabled,
     /// The session moved into a new worktree (`moving`): its agent is told at its next start.
     Moved,
     /// Nexus interrupted an automatic turn at the crew's spend cap (`linked::spend`).

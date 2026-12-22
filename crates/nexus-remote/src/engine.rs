@@ -1116,17 +1116,18 @@ impl Engine {
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
         drops: Vec<nexus_workbench::project_links::LinkDrop>,
-        valid: &(dyn Fn() -> bool + Send + Sync),
+        valid: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
                 let args = json!({ "gateway": gateway, "links": links, "drops": drops });
-                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(valid))
+                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(&*valid))
                     .await
                     .map(drop)
             }
             None if !valid() => Err("This command's original source authority expired.".into()),
-            None => self.api.project_links_set(gateway, links, drops).await,
+            // Asked again on the database worker: the window may leave the account while the write waits for one.
+            None => self.api.project_links_set_while(gateway, links, drops, valid).await,
         }
     }
 
@@ -1300,3 +1301,5 @@ impl Engine {
 
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_tests;

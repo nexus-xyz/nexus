@@ -4187,6 +4187,64 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn the_claude_sandbox_notice_appears_once_across_start_and_resume() {
+    use nexus_workbench::agent_sandbox::{self, Policy, Use};
+    use nexus_workbench::event::NoticeKind;
+
+    const CASE: &str = "NEXUS_TEST_CLAUDE_SANDBOX_NOTICE";
+    if std::env::var_os(CASE).is_none() {
+        let output = process::command(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "claude_session::the_claude_sandbox_notice_appears_once_across_start_and_resume",
+                "--nocapture",
+            ])
+            .env(CASE, "1")
+            .output()
+            .expect("run the test with an isolated sandbox hook");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    agent_sandbox::install(
+        |_, _, thread, purpose| {
+            if let (Some(_), Use::Agent(Policy::Desktop, notice)) = (thread, purpose) {
+                *notice = Some("Claude Code uses the Desktop sandbox.");
+            }
+            Ok(None)
+        },
+        |_| Policy::Desktop,
+    );
+    let s = setup("claude-sandbox-notice");
+    let id = s
+        .workbench
+        .create_thread(new_thread(&s.project, "hello"))
+        .await
+        .expect("start Claude")
+        .id;
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    s.workbench.restart(&id).expect("restart Claude");
+    until_stopped(&s.workbench, &id).await;
+    s.workbench.send(&id, "again").await.expect("resume Claude");
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    let events = s.workbench.events(&id, 0).expect("read session events");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| row.event.notice_kind() == Some(NoticeKind::ClaudeSandboxDisabled))
+            .count(),
+        1
+    );
+    assert_eq!(s.host.launches.lock().expect("read launches").len(), 2);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
 async fn a_restart_ends_the_agent_says_so_and_the_next_message_resumes() {
     let s = setup("restart");
     let id = s
