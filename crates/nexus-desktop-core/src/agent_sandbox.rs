@@ -77,7 +77,7 @@
 //! Commands the person writes or edits and shells they open run outside it.
 //! Agents in the Desktop sandbox cannot send input to those processes.
 //! Nexus's own agent runs outside the sandbox and is unavailable through orchestration from sandboxed sessions.
-//! On Linux and macOS, the Desktop service token and outside access grants use a protected folder while sandboxed.
+//! On Linux and macOS, the sandbox closes the Desktop service token, socket, and outside access grants.
 //! The window and the service must use the same sandbox setting.
 //! The first sandboxed launch asks clients to approve outside access again. Existing grants stay in place.
 //! Stop a running protected Desktop service before opening an older app.
@@ -85,8 +85,8 @@
 //! `nexus sessions send` needs a separate client grant and the session's own send token.
 //! Use `inbox_send` to send messages from inside the session.
 //! On Linux, the display server remains accessible.
-//! On Linux, runtime bus, systemd, keyring, and background service paths can stay reachable if they appear later.
-//! The same applies to `~/.dbus`, the service token, and `outside-access.json` if they are absent at launch.
+//! On Linux, runtime bus, systemd, keyring, and `~/.dbus` paths can stay reachable if they appear after launch.
+//! The same applies to legacy service paths and outside access grants in the Desktop data folder.
 //! On Linux, replacing a covered host file can remove its cover in a running sandbox.
 //! Use real paths for closed folders when Desktop refuses a folder with a user-controlled link.
 //! Set `XDG_CONFIG_HOME` to the real configuration parent if its path contains such a link.
