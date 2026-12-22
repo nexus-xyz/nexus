@@ -76,6 +76,7 @@ impl CloudEnv for TestEnv {
                 error: payload["error"].as_str().map(String::from),
                 code: None,
                 wake: payload["wake"].as_bool().unwrap_or(false),
+                retry: payload["retry"].as_u64().and_then(|n| u32::try_from(n).ok()),
             };
             self.progress.lock().expect("progress").push(progress);
         }

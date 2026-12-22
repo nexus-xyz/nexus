@@ -29,6 +29,7 @@ use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
 use super::code_dock::{effort, menu_box};
+use super::cold_start::{recent_placeholder, recents_head};
 use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
 #[cfg(test)]
@@ -1186,9 +1187,9 @@ impl Workspace {
     }
 
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
-    /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
-    /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
-    /// name before the project and section truncate (`where_fit.rs`).
+    /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project" and the machine,
+    /// with no branch chip. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the
+    /// machine's name before the project and section truncate (`where_fit.rs`).
     pub(super) fn render_where_line(
         &self,
         plain: bool,
@@ -1602,7 +1603,10 @@ impl Workspace {
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let open = self.overlay.launch_menu();
         // The mark says what runs: the agent's (rule M1). Who pays is the gauge's mark, after this chip.
-        let mark = maker_mark(harness_mark(agent), 14., palette).into_any_element();
+        let mark = profile.map_or_else(
+            || maker_mark(harness_mark(agent), 14., palette),
+            |row| nexus_desktop_ui::profile_mark::mark(&row.label, row.icon.as_ref(), 14., palette),
+        );
         let effort_tip = if efforts.is_empty() {
             String::new()
         } else {
@@ -2462,7 +2466,12 @@ impl Workspace {
                 let look = ModelRowLook {
                     name: profile.label.clone(),
                     runs_by: None,
-                    mark: Some(maker_mark(harness_mark(SessionAgent::Acp), 13., palette)),
+                    mark: Some(nexus_desktop_ui::profile_mark::mark(
+                        &profile.label,
+                        profile.icon.as_ref(),
+                        13.,
+                        palette,
+                    )),
                     favorite: false,
                     picked: launch.selected_profile == Some(profile.id),
                 };
@@ -2899,7 +2908,7 @@ impl Workspace {
 
     /// The latest sessions, the picked project's first, under the where line: "Pick up where you left off". Plain rows,
     /// no card: the status mark, the title, "{project} · {agent}" and the age.
-    pub(super) fn render_recents(&self, palette: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_recents(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.code_form.project.as_deref();
         // A deleted or archived session leaves this list with its sidebar row, not when the call answers.
         let exits = &self.sidebar.state(cx).row_exits;
@@ -2914,100 +2923,122 @@ impl Workspace {
                     .map(move |session| (project.id.as_str(), project.name.as_str(), session))
             })
             .collect();
+        // Before the first read, placeholder rows wait where the list goes, still and then breathing. They take no
+        // height: the read may find no session, and the centred home must not jump when they leave.
+        if sessions.is_empty() && self.sidebar_loading(cx) {
+            let since = self.home_load.lanes.recents.wait();
+            let rows = self
+                .recents_frame(palette, cx)
+                .child(recents_head(palette))
+                .children([0.46, 0.62, 0.38].map(|title| recent_placeholder(title, palette)));
+            let rows = motion::waiting(rows, "recents-waiting", since, cx);
+            return Some(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(0.))
+                    .child(div().absolute().top_0().left_0().right_0().child(rows))
+                    .into_any_element(),
+            );
+        }
         if sessions.is_empty() {
             return None;
         }
+        let landed = self.home_load.lanes.recents.arrived();
         sessions.sort_by(|(a_project, _, a), (b_project, _, b)| {
             (Some(*b_project) == current)
                 .cmp(&(Some(*a_project) == current))
                 .then_with(|| crate::code::list_order(a, b))
         });
         let now = crate::code::now_ms();
-        let rows = sessions.into_iter().take(RECENTS).map(|(_, project, session)| {
-            let id = session.id.clone();
-            h_flex()
-                .id(SharedString::from(format!("recent-{}", session.id)))
-                .h(px(32.))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_code(&id, window, cx)))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(16.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(super::sidebar::status_mark(&session.id, session.status, palette)),
-                )
-                .child(
-                    div()
-                        .flex_shrink(1.)
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_color(palette.foreground)
-                        .child(session.title.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(palette.faint)
-                        .child(format!(
-                            "{project} · {}",
-                            super::session_peek::session_agent_label(session, label)
-                        )),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(palette.faint)
-                        .child(crate::code::age(session.updated_at, now)),
-                )
-        });
-        let head = h_flex()
-            .h(px(28.))
-            .px(px(8.))
-            .justify_between()
-            .text_size(px(12.))
-            .text_color(palette.faint)
-            .child("Pick up where you left off")
-            .child(
-                div()
-                    .id("recents-all")
+        let rows = sessions
+            .into_iter()
+            .take(RECENTS)
+            .enumerate()
+            .map(|(row, (_, project, session))| {
+                let id = session.id.clone();
+                let landing = SharedString::from(format!("recent-landed-{}", session.id));
+                let item = h_flex()
+                    .id(SharedString::from(format!("recent-{}", session.id)))
+                    .h(px(32.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
                     .cursor_pointer()
-                    .text_color(palette.muted)
-                    .hover(|style| style.text_color(palette.foreground))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-                    .child("All sessions"),
-            );
-        // On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
-        let frosted = self.frosted(cx);
+                    .hover(|style| style.bg(palette.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_code(&id, window, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(super::sidebar::status_mark(&session.id, session.status, palette)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_color(palette.foreground)
+                            .child(session.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(format!(
+                                "{project} · {}",
+                                super::session_peek::session_agent_label(session, label)
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(crate::code::age(session.updated_at, now)),
+                    );
+                // Just after the first read, the rows rise into the placeholders' place one after another.
+                motion::land(item, landing, landed, row + 1)
+            });
+        let head = recents_head(palette).child(
+            div()
+                .id("recents-all")
+                .cursor_pointer()
+                .text_color(palette.muted)
+                .hover(|style| style.text_color(palette.foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
+                .child("All sessions"),
+        );
         Some(
-            v_flex()
-                .w_full()
-                .when(frosted, |list| {
-                    list.relative()
-                        .p(px(6.))
-                        .rounded(px(16.))
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(super::backdrop::frost(
-                            16.,
-                            crate::frost::Look::now(&palette).surface,
-                            Some(palette.border),
-                        ))
-                })
-                .child(head)
-                .children(rows),
+            self.recents_frame(palette, cx)
+                .child(motion::land(head, "recents-head-landed", landed, 0))
+                .children(rows)
+                .into_any_element(),
         )
+    }
+
+    /// The recents' column. On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
+    fn recents_frame(&self, palette: Palette, cx: &App) -> Div {
+        let frosted = self.frosted(cx);
+        v_flex().w_full().when(frosted, |list| {
+            list.relative()
+                .p(px(6.))
+                .rounded(px(16.))
+                .border_1()
+                .border_color(palette.border)
+                .child(super::backdrop::frost(
+                    16.,
+                    crate::frost::Look::now(&palette).surface,
+                    Some(palette.border),
+                ))
+        })
     }
 
     pub(super) fn render_new_code(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
