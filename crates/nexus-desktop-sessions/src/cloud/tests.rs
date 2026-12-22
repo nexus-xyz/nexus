@@ -776,15 +776,37 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
         .expect("started on the other device");
     let session = plan.run.session().expect("Gateway's session");
 
+    // It goes to sleep before the laptop looks. A machine listed awake would be connected in the background by the
+    // laptop's list, so whether the archive below finds it running would be a race.
+    let id = only(&desktop).id;
+    desktop_cloud.sleep(&id).await.expect("asleep");
+    for _ in 0..100 {
+        desktop_cloud.refresh().await;
+        if only(&desktop).info.state == CloudState::Sleeping {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(only(&desktop).info.state, CloudState::Sleeping);
+
     // The laptop lists the session made on the other device once Gateway is asked.
     laptop_cloud.sync().await.expect("listed");
     assert!(laptop_env.saw("cloud:machines"));
     let listed = only(&laptop);
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
+    assert_eq!(listed.info.state, CloudState::Sleeping);
 
-    // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
+    // It does not run, so archiving it there asks first instead of waking it to look for unpushed commits.
+    let ended = end_session(&laptop, &laptop_cloud, &listed.id, words::End::Archive, false).await;
+    assert_eq!(ended, Ok(Ended::Unchecked(Unchecked::NotRunning)));
+    let woken = || gateway.calls().iter().any(|call| call.path.ends_with("/wake"));
+    assert!(!woken());
+    assert_eq!(laptop.cloud().len(), 1, "nothing deleted before the person answers");
+
+    // Archive anyway deletes the machine everywhere, still without waking it.
     let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
+    assert!(!woken());
     assert!(desktop.cloud().is_empty());
     laptop_cloud.sync().await.expect("listed");
     assert!(laptop.cloud().is_empty(), "forgotten on the laptop at its next look");
