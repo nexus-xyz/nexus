@@ -3,6 +3,7 @@
 #![cfg(not(target_family = "wasm"))]
 
 mod server;
+mod terminals;
 mod trouble;
 
 use std::sync::{Arc, Mutex};

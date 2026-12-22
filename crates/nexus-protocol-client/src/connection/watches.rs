@@ -186,7 +186,7 @@ impl Connection {
         let Some(watched) = self.watches.get_mut(&key) else {
             return;
         };
-        if error.code == "seq_ahead" && watched.subject.restart(&error) {
+        if watched.subject.restart(&error) {
             return self.start_watch(key, now);
         }
         if matches!(error.kind, ErrorType::RateLimit | ErrorType::ServerError) || error.code == "host_offline" {
@@ -248,6 +248,7 @@ impl Subject {
             }
             Subject::Sessions { filter, .. } => ("watchSessions", object(json!(filter))),
             Subject::Account { .. } => ("watchAccount", Map::new()),
+            Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
             Subject::Terminal {
                 session,
                 terminal,
@@ -265,6 +266,7 @@ impl Subject {
             Subject::Session { after, items, .. } => items.send(WatchItem::Started { after: *after, head }),
             Subject::Sessions { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Account { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
                 head,
@@ -277,15 +279,22 @@ impl Subject {
             Subject::Session { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Sessions { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Account { items } => items.send(WatchItem::Ended(error)),
+            Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
     }
 
-    /// `seq_ahead`: start from 0. False when it already did, so the error stands.
+    /// The app has more than the server: start from 0. False for another error, or when it already did, so the error
+    /// stands.
     fn restart(&mut self, error: &ErrorObject) -> bool {
         match self {
-            Subject::Session { after, items, .. } if after.0 > 0 => {
+            Subject::Session { after, items, .. } if error.code == "seq_ahead" && after.0 > 0 => {
                 *after = Seq(0);
+                items.send(WatchItem::Restarted(Box::new(error.clone())));
+                true
+            }
+            Subject::Terminal { after, items, .. } if error.param.as_deref() == Some("after") && after.0 > 0 => {
+                *after = Bytes(0);
                 items.send(WatchItem::Restarted(Box::new(error.clone())));
                 true
             }
@@ -299,6 +308,7 @@ impl Subject {
             Subject::Session { after, items, .. } => session_push(after, items, push, bytes),
             Subject::Sessions { items, .. } => list_push(items, "sessionsChanged", push, bytes),
             Subject::Account { items } => list_push(items, "accountChanged", push, bytes),
+            Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
     }
@@ -309,6 +319,7 @@ impl Subject {
             Subject::Session { items, .. } => items.behind(),
             Subject::Sessions { items, .. } => items.behind(),
             Subject::Account { items } => items.behind(),
+            Subject::Changes { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }
     }
@@ -354,20 +365,7 @@ fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push, bytes: 
     }
 }
 
-/// Keeps the events that follow `after` one by one, and moves `after` on. Returns whether the page has a gap.
-fn keep_next(after: &mut Seq, page: &mut SessionEvents) -> bool {
-    let mut gap = false;
-    page.events.retain(|event| {
-        gap |= event.seq.0 > after.0 + 1;
-        let next = !gap && event.seq.0 == after.0 + 1;
-        if next {
-            *after = event.seq;
-        }
-        next
-    });
-    gap
-}
-
+/// Passes output on only when it goes on from `after`, or from a later byte that the server says is its first.
 fn terminal_push(after: &mut Bytes, items: &Items<TerminalPush>, push: Push, bytes: usize) -> (bool, Then) {
     let push = match TerminalPush::read(push) {
         Ok(Some(push)) => push,
@@ -378,17 +376,14 @@ fn terminal_push(after: &mut Bytes, items: &Items<TerminalPush>, push: Push, byt
         }
     };
     match push {
-        // Bytes are missing, or came before: ask again from the app's cursor. After `truncated` the server has none
-        // from before `at`.
-        TerminalPush::Output(output) if output.at != *after && !output.truncated => {
-            (false, Then::WatchAgain { unwatch: true })
-        }
         TerminalPush::Output(output) => {
+            if output.at != *after && !(output.truncated && output.at > *after) {
+                return (false, Then::WatchAgain { unwatch: true });
+            }
             *after = output.end();
             items.push(TerminalPush::Output(output), bytes);
             (true, Then::GoOn)
         }
-        // The subscription ends with it.
         TerminalPush::Exit(_) => {
             items.push(push, bytes);
             (true, Then::Remove { unwatch: false })
@@ -402,6 +397,20 @@ fn terminal_push(after: &mut Bytes, items: &Items<TerminalPush>, push: Push, byt
             (false, Then::Remove { unwatch: false })
         }
     }
+}
+
+/// Keeps the events that follow `after` one by one, and moves `after` on. Returns whether the page has a gap.
+fn keep_next(after: &mut Seq, page: &mut SessionEvents) -> bool {
+    let mut gap = false;
+    page.events.retain(|event| {
+        gap |= event.seq.0 > after.0 + 1;
+        let next = !gap && event.seq.0 == after.0 + 1;
+        if next {
+            *after = event.seq;
+        }
+        next
+    });
+    gap
 }
 
 fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push, bytes: usize) -> (bool, Then) {

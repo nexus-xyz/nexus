@@ -180,7 +180,7 @@ impl Shell {
             match tokio::time::timeout(left.min(LOOK), watch.next()).await {
                 Ok(Some(WatchItem::Push(TerminalPush::Output(bytes)))) => {
                     read.next = bytes.end().0;
-                    read.truncated = bytes.truncated;
+                    read.truncated |= bytes.truncated;
                     read.data = bytes.data;
                     break;
                 }
@@ -198,6 +198,8 @@ impl Shell {
                         error.message
                     });
                 }
+                // Gateway has less than the screen shows: the output starts over.
+                Ok(Some(WatchItem::Restarted(_))) => read.truncated = true,
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     *output = None;

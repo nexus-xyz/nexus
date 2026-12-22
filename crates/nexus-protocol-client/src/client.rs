@@ -12,6 +12,7 @@ use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq};
+use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
 use nexus_protocol::{Operation, ServerHello};
 use serde_json::{Map, Value};
 
@@ -164,8 +165,13 @@ impl Client {
         self.watch(|items| Subject::Account { items })
     }
 
-    /// Watches one terminal from the cursor after the last byte the app has, or 0. No byte is lost or comes twice,
-    /// through every reconnect. The stream is over after [`TerminalPush::Exit`].
+    /// Watches the files a session changed. Each change brings the whole list again, in pages, with `reset` on the first.
+    pub fn watch_changes(&self, args: WatchSessionChangesArgs) -> Watch<SessionChanges> {
+        self.watch(|items| Subject::Changes { args, items })
+    }
+
+    /// Watches a terminal from the cursor after the last byte the app has, or 0. No byte is lost or comes twice,
+    /// through every reconnect. The stream ends after [`TerminalPush::Exit`].
     pub fn watch_terminal(
         &self,
         session: impl Into<String>,

@@ -15,6 +15,7 @@ use nexus_protocol::hello::{Limits, ServerKind};
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged};
 use nexus_protocol::terminals::TerminalPush;
 use nexus_protocol::wire::{Bytes, Seq, Time};
+use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
 use nexus_protocol::{ServerFrame, ServerHello};
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
@@ -80,6 +81,10 @@ pub(crate) enum Subject {
     },
     Account {
         items: Items<AccountChanged>,
+    },
+    Changes {
+        args: WatchSessionChangesArgs,
+        items: Items<SessionChanges>,
     },
     Terminal {
         session: String,

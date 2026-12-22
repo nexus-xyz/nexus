@@ -119,15 +119,6 @@ pub struct TerminalOutput {
     pub truncated: bool,
 }
 
-impl TerminalOutput {
-    /// The cursor after its last byte.
-    pub fn end(&self) -> Bytes {
-        let padding = self.data.bytes().rev().take_while(|byte| *byte == b'=').count();
-        let bytes = (self.data.len() / 4 * 3).saturating_sub(padding);
-        Bytes(self.at.0.saturating_add(bytes as u64))
-    }
-}
-
 /// `terminalExit`: the terminal ended, after its last output. The subscription ends too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -138,7 +129,15 @@ pub struct TerminalExit {
     pub exit_code: Option<i32>,
 }
 
-/// Everything a `watchTerminal` subscription pushes, read into its type.
+impl TerminalOutput {
+    /// The cursor after the push's last byte.
+    pub fn end(&self) -> Bytes {
+        let digits = self.data.trim_end_matches('=').len() as u64;
+        Bytes(self.at.0 + digits * 3 / 4)
+    }
+}
+
+/// A push on a `watchTerminal` subscription.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TerminalPush {
     Output(TerminalOutput),
