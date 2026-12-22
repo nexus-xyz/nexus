@@ -309,14 +309,19 @@ fn row_status(row: &SessionRow) -> &str {
     }
 }
 
-/// A 404 for one session, with the code that ends a wait.
+/// No such session, said the same over both ways: which one, with the code that ends a wait.
 fn not_found(error: Error, id: &str) -> Error {
     match error {
-        Error::Core(core) if core.status == 404 => CliError::new(format!("No session {id}."))
-            .with_code(SESSION_NOT_FOUND)
-            .into(),
+        Error::Core(core) if core.status == 404 => no_session(id),
+        Error::Cli(refusal) if refusal.code == Some(SESSION_NOT_FOUND) => no_session(id),
         error => error,
     }
+}
+
+fn no_session(id: &str) -> Error {
+    CliError::new(format!("No session {id}."))
+        .with_code(SESSION_NOT_FOUND)
+        .into()
 }
 
 /// A 404 for the list: this Gateway has no cloud sessions.
@@ -461,7 +466,9 @@ impl Cloud {
     fn facts(&self, id: &str) -> Result<Facts> {
         if let Some(link) = self.link() {
             let args = SessionArgs { session: id.to_owned() };
-            if let Some(answer) = read(link.call::<GetSession>(&args, self.within(ANSWER)))? {
+            if let Some(answer) =
+                read(link.call::<GetSession>(&args, self.within(ANSWER))).map_err(|error| not_found(error, id))?
+            {
                 let row = &answer.row;
                 return Ok(Facts {
                     summary: summary_of_row(row),
@@ -645,7 +652,10 @@ impl Cloud {
                 web_search: None,
                 idempotency_key: Core::new_key(),
             };
-            if changed(link.call::<SendSessionMessage>(&args, ANSWER))?.is_some() {
+            if changed(link.call::<SendSessionMessage>(&args, ANSWER))
+                .map_err(|error| not_found(error, id))?
+                .is_some()
+            {
                 return Ok(());
             }
         }
@@ -663,7 +673,10 @@ impl Cloud {
                 session: id.to_owned(),
                 idempotency_key: Core::new_key(),
             };
-            if changed(link.call::<InterruptSession>(&args, ANSWER))?.is_some() {
+            if changed(link.call::<InterruptSession>(&args, ANSWER))
+                .map_err(|error| not_found(error, id))?
+                .is_some()
+            {
                 return Ok(());
             }
         }
