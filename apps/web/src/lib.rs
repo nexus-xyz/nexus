@@ -18,11 +18,13 @@ pub mod route;
 pub mod saved;
 mod shell;
 
-/// The fonts the app draws with. The browser exposes no system fonts to GPUI; [`fonts`] fetches the rest on need.
-pub const FONTS: [&[u8]; 4] = [
+/// The fonts the app draws with, Desktop's weights of them. The browser exposes no system fonts to GPUI; [`fonts`]
+/// fetches the rest on need.
+pub const FONTS: [&[u8]; 5] = [
     include_bytes!("../../desktop/assets/fonts/DMSans-Regular.ttf"),
     include_bytes!("../../desktop/assets/fonts/DMSans-Medium.ttf"),
     include_bytes!("../../desktop/assets/fonts/DMSans-SemiBold.ttf"),
+    include_bytes!("../../desktop/assets/fonts/DMSans-Bold.ttf"),
     include_bytes!("../../desktop/assets/fonts/GeistMono-Regular.ttf"),
 ];
 
@@ -54,7 +56,7 @@ pub fn start() {
         gpui_kit::web::WebBackendPreference::Auto,
         gpui_kit::web::CanvasFontFallback::EmojiAndCjk,
     );
-    // The icons GPUI Kit's components draw, built into the bundle. The app shows none of Desktop's marks or logos.
+    // The icons and drawings the app shows, built into the bundle. It has none of Desktop's makers' marks or logos.
     gpui_kit::Application::with_platform(std::rc::Rc::new(platform))
         .with_assets(nexus_desktop_ui::assets::web_icons::WebAssets)
         .run(run);
