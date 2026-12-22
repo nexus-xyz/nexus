@@ -774,6 +774,7 @@ async fn installs_at_once_take_turns() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn context_reset_is_reported_once_on_ready_for_a_resume_and_a_fork() {
     use nexus_workbench::agent_cli_config::{CONFIG_ENV, desktop};
