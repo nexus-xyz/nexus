@@ -1,8 +1,8 @@
 [
   {"name": "the messages that wait come with sessionLive and after each change", "steps": [
-    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null, "queue": [{"turn": "tu_2", "text": "a"}]}}, "expect": {"queue": ["a"]}},
-    {"push": {"event": "sessionQueue", "sub": 1, "payload": {"session": "cs_a", "queue": [{"turn": "tu_2", "text": "a"}, {"turn": "tu_3", "text": "b", "held": true}]}}, "applied": "changed", "expect": {"queue": ["a", "b"]}},
-    {"push": {"event": "sessionQueue", "sub": 1, "payload": {"session": "cs_a", "queue": [{"turn": "tu_2", "text": "a"}, {"turn": "tu_3", "text": "b", "held": true}]}}, "applied": "unchanged"},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null, "queue": [{"turn": "tu_2", "text": "a", "held": false}]}}, "expect": {"queue": ["a"]}},
+    {"push": {"event": "sessionQueue", "sub": 1, "payload": {"session": "cs_a", "queue": [{"turn": "tu_2", "text": "a", "held": false}, {"turn": "tu_3", "text": "b", "held": true}]}}, "applied": "changed", "expect": {"queue": ["a", "b"]}},
+    {"push": {"event": "sessionQueue", "sub": 1, "payload": {"session": "cs_a", "queue": [{"turn": "tu_2", "text": "a", "held": false}, {"turn": "tu_3", "text": "b", "held": true}]}}, "applied": "unchanged"},
     {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}, {"seq": 2, "at": "2026-12-21T07:00:01Z", "turn": "tu_2", "event": {"kind": "turnStart", "turnId": "tu_2"}}]}}, "applied": "changed", "expect": {"queue": ["b"]}},
     {"push": {"event": "sessionQueue", "sub": 1, "payload": {"session": "cs_a", "queue": [{"turn": "tu_3", "text": "b", "held": true}]}}, "applied": "unchanged"}
   ]},
