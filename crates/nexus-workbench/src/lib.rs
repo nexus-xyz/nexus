@@ -495,6 +495,10 @@ pub trait Host: Send + Sync + 'static {
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
         None
     }
+    /// Whether this computer is a cloud machine that Gateway started.
+    fn on_cloud_machine(&self) -> bool {
+        false
+    }
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {

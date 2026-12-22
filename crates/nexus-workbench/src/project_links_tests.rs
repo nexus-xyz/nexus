@@ -45,6 +45,24 @@ fn automatic_links_are_replaced_per_gateway_and_keep_when_they_were_made() {
 }
 
 #[test]
+fn a_folder_is_in_a_project_of_its_own_gateway_and_organization_only() {
+    let db = db();
+    replace(&db, "https://gw|user_1|org_1", &[link("p1", "l1", 10)]);
+    let within = |local, scope| in_gateway_project(&db, local, scope).expect("the links read");
+    assert!(within("l1", "https://gw|org_1"));
+    assert!(within("l1", "https://gw/|org_1"));
+    for (local, scope) in [
+        ("l2", "https://gw|org_1"),
+        ("l1", "https://gw|org_2"),
+        ("l1", "https://other|org_1"),
+        ("l1", "|"),
+        ("l1", ""),
+    ] {
+        assert!(!within(local, scope), "{local} {scope}");
+    }
+}
+
+#[test]
 fn only_a_folder_the_person_put_in_a_project_is_its_own_copy() {
     let db = db();
     replace(
