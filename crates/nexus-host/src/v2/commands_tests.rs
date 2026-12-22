@@ -125,3 +125,34 @@ fn a_question_takes_its_answer_as_text() {
         assert!(told.contains(r#""Which one?":"The second""#), "{told}");
     });
 }
+
+/// The agent gets its own rule back unchanged, so it saves it where it said.
+#[test]
+fn always_allow_hands_the_agent_its_saved_rule() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let rule = json!({"type": "addRules", "destination": "localSettings", "behavior": "allow",
+            "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}]});
+        let approval = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "Bash",
+            "input": {"command": "npm test"}, "description": null,
+            "suggestions": [{"type": "addRules", "label": "Always", "raw": rule}]});
+        asks(&mut host, approval).await;
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        let offered = &now["ok"]["prompts"][0]["options"][1];
+        assert_eq!(
+            (&offered["decision"], &offered["rule"]),
+            (&json!("allowAlways"), &json!("Bash(npm test:*)"))
+        );
+        let args = json!({"session": "a", "requestId": "rq", "decision": "allowAlways"});
+        let answered = command(&mut host, "answerSessionPrompt", args).await;
+        assert_eq!(answered["ok"], json!({}), "{answered}");
+        host.settle().await;
+        let told = host.sessions.get_mut("a").expect("the session").told();
+        let line: Value = serde_json::from_str(told.last().expect("an answer")).expect("a line");
+        assert_eq!(
+            line.pointer("/response/response/updatedPermissions/0"),
+            Some(&rule),
+            "{line}"
+        );
+    });
+}

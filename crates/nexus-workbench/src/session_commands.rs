@@ -8,8 +8,8 @@ use nexus_protocol::args::{
     AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageAnswer,
     SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
-use nexus_protocol::prompt_events::session_suggestion;
-use nexus_protocol::turns::{Decision as Asked, OpenPrompt, PromptKind};
+use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
+use nexus_protocol::turns::{Decision as Asked, PromptKind};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -17,7 +17,7 @@ use crate::api::{Api, UpdateArgs};
 use crate::attachments::{self, About, FileInput};
 use crate::event::{Decision, Image, WbEvent};
 use crate::turn_results::message_turn_id;
-use crate::{IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, git};
+use crate::{IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, git, open_prompts};
 
 /// Why a command was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,11 +211,13 @@ impl Api {
             .wb
             .open_approval(&session, &request)?
             .ok_or(Refusal::PromptNotOpen)?;
-        let prompt = OpenPrompt::from_event(&opened).ok_or(Refusal::PromptNotOpen)?;
+        let has_parent = self.wb.record(&session)?.summary.parent_thread_id.is_some();
+        let prompt = open_prompts::opened(&opened, has_parent).ok_or(Refusal::PromptNotOpen)?;
         let offered = prompt.options.iter().any(|option| option.decision == args.decision);
         let decision = match args.decision {
             Asked::Allow => Decision::Allow,
-            Asked::AllowSession if offered => Decision::AllowSession,
+            // Both hand the agent one of its own rules. That rule says how long it holds.
+            Asked::AllowSession | Asked::AllowAlways if offered => Decision::AllowSession,
             Asked::Deny => Decision::Deny,
             _ => {
                 let reason = "The prompt does not offer this decision.".to_owned();
@@ -234,9 +236,11 @@ impl Api {
             (PromptKind::Question, Decision::Allow, Some(text)) => Some(answers(input, text)),
             _ => None,
         };
-        let rule = (decision == Decision::AllowSession)
-            .then(|| session_suggestion(suggestions))
-            .flatten();
+        let rule = match args.decision {
+            Asked::AllowSession => session_suggestion(suggestions),
+            Asked::AllowAlways => always_suggestion(suggestions),
+            _ => None,
+        };
         let answered = self.approve(session, request, decision, message, rule, answers).await;
         answered.map_err(|reason| match reason.as_str() {
             REQUEST_GONE => Refusal::PromptNotOpen,
