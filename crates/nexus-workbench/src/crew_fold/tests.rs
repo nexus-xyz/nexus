@@ -114,6 +114,7 @@ impl Log {
                 description: None,
                 suggestions: vec![],
                 parent: parent.map(str::to_string),
+                feature: None,
             },
         )
     }

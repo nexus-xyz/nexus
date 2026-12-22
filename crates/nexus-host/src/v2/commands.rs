@@ -293,6 +293,7 @@ impl Client {
             name if name == ops::AnswerSessionPrompt::INFO.name => {
                 let args: AnswerSessionPromptArgs = args::<ops::AnswerSessionPrompt>(call.args)?;
                 self.held(&args.session).await?;
+                self.may_close(&args.session, &args.request_id)?;
                 api.answer_session_prompt(args).await.map_err(refused)?;
                 ok::<ops::AnswerSessionPrompt>(&done)
             }

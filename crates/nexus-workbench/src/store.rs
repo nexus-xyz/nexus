@@ -3079,6 +3079,7 @@ mod tests {
                 description: None,
                 suggestions: vec![],
                 parent: None,
+                feature: None,
             },
         )?;
         assert_eq!((first.seq, second.seq), (1, 2));

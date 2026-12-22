@@ -1101,6 +1101,8 @@ export type WbEvent =
       suggestions: PermissionSuggestion[];
       /** The sub-agent that asks: its Agent call's id, or its task id when its call is not known. Absent: the session's own agent, or not said. */
       parent?: string | null;
+      /** A tool that waits for an app with this feature: only that app answers it, and anyone else can only say no. */
+      feature?: string | null;
     }
   /** `expired`: the agent stopped before the person answered. */
   | { kind: "approvalResolved"; requestId: string; decision: Decision | "expired"; message: string | null }

@@ -92,7 +92,7 @@ pub struct Hub {
     /// A turn started after an idle heartbeat ([`Hub::beat_now`]).
     beat: Arc<tokio::sync::Notify>,
     /// The clients that speak version 2 of the protocol.
-    pub(crate) v2: crate::v2::Clients,
+    pub(crate) v2: crate::v2::ui::Clients,
     /// What changed, for the watches of those clients ([`Hub::moves`]).
     moves: broadcast::Sender<Moved>,
 }
@@ -285,7 +285,7 @@ impl Hub {
             raw: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
-            v2: crate::v2::Clients::default(),
+            v2: crate::v2::ui::Clients::default(),
             moves: broadcast::channel(PUSH_QUEUE).0,
         }
     }
@@ -395,6 +395,11 @@ impl Hub {
     /// How many clients are connected now (each one is subscribed from its hello until it leaves).
     pub fn clients(&self) -> usize {
         self.tx.receiver_count() + self.desktop.receiver_count() + self.raw.receiver_count()
+    }
+
+    /// Whether a version 1 app is connected that asks the person for a secret this service keeps.
+    pub(crate) fn takes_secrets(&self) -> bool {
+        self.desktop.receiver_count() > 0
     }
 }
 

@@ -438,6 +438,7 @@ async fn an_approval_on_a_reaped_run_is_done_and_stays_pending_for_cleanup() {
             owner: None,
             tool_use_id: None,
             at: 0,
+            ui: None,
         },
     );
     live.mark_reaped();

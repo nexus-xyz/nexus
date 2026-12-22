@@ -98,6 +98,7 @@ fn log_events_map_to_turn_finished_and_needs_you() {
         description: None,
         suggestions: vec![],
         parent: None,
+        feature: None,
     };
     assert_eq!(
         fire_for("t", &stored(approval)).map(|f| f.event),

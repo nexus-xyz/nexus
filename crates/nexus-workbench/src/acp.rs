@@ -1741,6 +1741,7 @@ impl Driver {
             description: call.get("title").and_then(Value::as_str).map(String::from),
             suggestions,
             parent: None,
+            feature: None,
         }));
         out
     }

@@ -44,6 +44,7 @@ const SKIPPED: &[(&str, &str)] = &[
     ("continue-after-limit", NOT_SAID),
     ("fast-mode", NOT_SAID),
     ("session-name", NOT_SAID),
+    ("ui-who-answers", GUEST),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
@@ -51,7 +52,7 @@ const GUEST: &str = "a client with the host's token is the owner, and Gateway ke
 const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
 
 /// The folders of scenarios for operations this host does not offer.
-const NOT_OFFERED: &[&str] = &["computer", "start", "terminals", "tools"];
+const NOT_OFFERED: &[&str] = &["computer", "start", "terminals"];
 
 const SCOPE: &str = "gw|org_1";
 
@@ -214,6 +215,17 @@ impl AsyncTarget for Host {
             if let Some(workspace) = &session.workspace {
                 super::played_folder::make(self.folder(), workspace);
             }
+            if !session.tools.is_empty() {
+                let tools = session.tools.iter().map(|tool| super::tools::Listed {
+                    tool: nexus_workbench::session_tools::Tool {
+                        name: tool.name.clone(),
+                        description: None,
+                    },
+                    server: tool.server.clone(),
+                    requires: tool.requires.iter().map(|feature| feature.as_str().into()).collect(),
+                });
+                self.server.hub.v2.play_tools(&facts.id, tools.collect());
+            }
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
             let played = workbench.play_session(&facts, &events).expect("a session");
@@ -272,6 +284,13 @@ impl AsyncTarget for Host {
             }
             // A watch finds it when it looks.
             tokio::time::advance(super::workspace::LOOK_EVERY).await;
+            return;
+        }
+        if let Some(ui) = emit.get("ui") {
+            let session = emit["session"].as_str().expect("a session");
+            super::ui_tests::asks(self, session, ui);
+            // The tool's wait starts before the clock moves again.
+            self.settle().await;
             return;
         }
         let session = &self.sessions[emit["session"].as_str().expect("a session")];

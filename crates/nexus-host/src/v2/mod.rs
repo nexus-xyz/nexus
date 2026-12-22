@@ -19,6 +19,10 @@ mod commands_tests;
 mod conformance_tests;
 #[cfg(test)]
 mod played_folder;
+mod tools;
+pub(crate) mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod watch;
 #[cfg(test)]
 mod watch_tests;
@@ -28,7 +32,7 @@ mod workspace_tests;
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::stream::Peekable;
@@ -62,37 +66,11 @@ pub(crate) fn limits() -> Limits {
     Limits {
         calls_per_minute: Some(CALLS_PER_MINUTE),
         // Of operations it does not offer yet.
-        tools: None,
         terminals: None,
         terminal_output_bytes: None,
         terminal_write_bytes: None,
         terminal_kept_bytes: None,
         ..Limits::default()
-    }
-}
-
-/// How many version 2 clients are connected. They keep the app's service up as version 1's do, and are not in the
-/// [`Hub`](crate::server::Hub)'s own count: that one says whether an app is there to answer an agent's tool call.
-#[derive(Clone, Default)]
-pub(crate) struct Clients(Arc<AtomicUsize>);
-
-impl Clients {
-    pub(crate) fn connected(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    fn joins(&self) -> Joined {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        Joined(self.0.clone())
-    }
-}
-
-/// A client that is connected until this is dropped.
-struct Joined(Arc<AtomicUsize>);
-
-impl Drop for Joined {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -155,8 +133,14 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     }
 }
 
-/// Reads the client's hello, and answers this host's. `Err`: what the client is told before it is let go.
-fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> Result<ServerHello, ErrorObject> {
+/// Reads the client's hello: this host's answer, and the features the app offers. `Err`: what the client is told before
+/// it is let go.
+fn hello(
+    first: Option<Frame>,
+    server: &Server,
+    peer: Peer,
+    limits: Limits,
+) -> Result<(ServerHello, Vec<Feature>), ErrorObject> {
     let not_a_hello = || ErrorObject::new("invalid_request", "The first message is a hello.").with_param("hello");
     let Some(Ok(Message::Text(text))) = first else {
         return Err(not_a_hello());
@@ -181,7 +165,15 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if !trusted {
         return Err(ErrorObject::new("invalid_token", "The token is not this Nexus host's.").with_param("token"));
     }
-    Ok(ours)
+    // As in version 1: an app that Gateway relays to a person's own computer answers none of its agents' requests.
+    let offers = match peer == Peer::Relayed && !server.on_cloud() {
+        true => Vec::new(),
+        false => frame
+            .pointer("/hello/features")
+            .and_then(|features| serde_json::from_value(features.clone()).ok())
+            .unwrap_or_default(),
+    };
+    Ok((ours, offers))
 }
 
 fn text(frame: &ServerFrame) -> Message {
@@ -251,7 +243,7 @@ pub(crate) async fn serve<Si, St>(
     Si: Sink<Message> + Unpin,
     St: Stream<Item = Frame> + Unpin,
 {
-    let hello = match hello(source.next().await, &server, peer, limits) {
+    let (hello, offers) = match hello(source.next().await, &server, peer, limits) {
         Ok(hello) => hello,
         Err(error) => {
             let _ = sink.send(text(&ServerFrame::Error { id: None, error })).await;
@@ -259,10 +251,11 @@ pub(crate) async fn serve<Si, St>(
             return;
         }
     };
-    let _joined = server.hub.v2.joins();
     if sink.send(text(&ServerFrame::Hello { hello })).await.is_err() {
         return;
     }
+    let (joined, mut requests) = server.hub.v2.joins(offers.clone());
+    let _joined = joined;
     let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
     let mut watches = watch::Watches::new(limits.subscriptions);
     let mut lanes = commands::Lanes::default();
@@ -272,6 +265,7 @@ pub(crate) async fn serve<Si, St>(
         peer,
         limits,
         running: commands::Running::new(),
+        offers,
     });
     let mut pace = Pace {
         limit: limits.calls_per_minute.unwrap_or(u32::MAX),
@@ -295,6 +289,7 @@ pub(crate) async fn serve<Si, St>(
                 Some(frame) => text(&frame),
                 None => continue,
             },
+            Some(request) = requests.recv() => text(&ui::push(&request)),
             message = source.next() => {
                 silence.as_mut().reset(Instant::now() + quiet);
                 let body = match message {

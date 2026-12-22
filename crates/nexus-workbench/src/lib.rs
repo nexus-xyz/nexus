@@ -191,6 +191,7 @@ pub mod session_rows;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
+pub mod session_tools;
 pub use nexus_session_types::session_tree;
 mod settle;
 pub mod setup;
@@ -217,6 +218,7 @@ pub mod tool_rows;
 pub mod turn_files;
 pub mod turn_results;
 mod turn_stop;
+pub mod ui_prompts;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
@@ -1232,6 +1234,8 @@ struct Asked {
     tool_use_id: Option<String>,
     /// When the agent asked, epoch ms: a cloud machine's question counts as work for the person's answer wait.
     at: i64,
+    /// A tool that waits for an app ([`ui_prompts`]): where its answer goes. None: the agent itself asks.
+    ui: Option<tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
 }
 
 struct LiveState {
@@ -7850,6 +7854,7 @@ impl Workbench {
                         owner: parent.clone(),
                         tool_use_id: tool_use_id.clone(),
                         at: now_ms(),
+                        ui: None,
                     };
                     // A one-time answer carries no permission rules.
                     let unasked = self.record(thread_id).is_ok_and(|record| {
@@ -9009,6 +9014,9 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
+        if let Some(answered) = self.answer_as_permission(thread_id, request_id, decision) {
+            return answered;
+        }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the
         // session. An answer to nothing is not the person's mistake, so it does nothing and says nothing.
         let Some(live) = self.live(thread_id) else {
