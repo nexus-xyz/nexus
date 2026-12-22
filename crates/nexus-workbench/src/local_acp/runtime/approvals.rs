@@ -49,12 +49,17 @@ impl Approvals {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn publish(&self, id: String, emit: impl FnOnce() -> bool) {
-        if let Admission::Open(live) = &mut *self.admission()
-            && emit()
-        {
-            // A recipient cannot reserve until publication and insertion both complete.
+    pub(super) fn register(&self, id: String) {
+        if let Admission::Open(live) = &mut *self.admission() {
             live.insert(id, Reservation::Available);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn publish(&self, id: &str, emit: impl FnOnce()) {
+        let state = self.admission();
+        if matches!(&*state, Admission::Open(live) if live.contains_key(id)) {
+            emit();
         }
     }
 
@@ -116,14 +121,14 @@ mod tests {
         let approvals = Approvals::default();
         let (send, mut receive) = mpsc::channel(2);
         approvals.begin_turn();
-        approvals.publish("undelivered".into(), || false);
+        approvals.publish("undelivered", || panic!("an unregistered approval was published"));
         assert!(approvals.reserve(&send, "undelivered".into(), true).is_err());
-        approvals.publish("old".into(), || true);
+        approvals.register("old".into());
         approvals
             .reserve(&send, "old".into(), true)
             .expect("reserve old approval");
         approvals.expire("old");
-        approvals.publish("replacement".into(), || true);
+        approvals.register("replacement".into());
         let queued = receive.try_recv().expect("old vote remains queued");
         assert!(approvals.while_reserved(&queued.request_id, || ()).is_none());
         assert!(approvals.while_reserved("replacement", || ()).is_none());

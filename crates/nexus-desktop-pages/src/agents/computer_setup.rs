@@ -118,6 +118,7 @@ mod tests {
             installation: None,
             login,
             plan: None,
+            problem: None,
         }
     }
 
