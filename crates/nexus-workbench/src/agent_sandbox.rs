@@ -174,8 +174,7 @@ pub async fn prepare_probe(
     }
     let spawn = spawn.clone();
     nexus_local_agents::probe::prepare_async(deadline, move || {
-        wrap_probe(&spawn, agent, policy(agent), deadline, end)
-            .map(|protected| protected.unwrap_or(spawn))
+        wrap_probe(&spawn, agent, policy(agent), deadline, end).map(|protected| protected.unwrap_or(spawn))
     })
     .await
     .map(Cow::Owned)

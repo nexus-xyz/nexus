@@ -39,10 +39,10 @@ use crate::paths::home;
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod claude_settings;
-#[cfg(target_os = "linux")]
-mod linux;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod cloud_approval_tests;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(all(test, target_os = "linux"))]
 mod local_acp_tests;
 #[cfg(all(test, target_os = "macos"))]
