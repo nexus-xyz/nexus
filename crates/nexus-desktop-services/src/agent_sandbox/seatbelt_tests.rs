@@ -105,6 +105,10 @@ fn assert_registry_is_closed(home: &Path) {
         if /bin/cat "$registry/profiles.sqlite3"; then exit 1; fi
         if (printf 'changed\n' >> "$registry/profiles.sqlite3"); then exit 2; fi
         if (printf 'new\n' > "$registry/new"); then exit 3; fi
+        # Seatbelt matches paths, so a second name for a closed file must not work either.
+        if /bin/ln "$registry/profiles.sqlite3" linked; then exit 5; fi
+        if /bin/cp -c "$registry/profiles.sqlite3" cloned; then exit 6; fi
+        if /bin/mv "${registry%/*}" moved; then exit 7; fi
         /bin/cat input > result
     "#;
     let spawn = Spawn {
