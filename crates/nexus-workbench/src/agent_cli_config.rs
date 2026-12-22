@@ -8,16 +8,20 @@
 //! machine needs neither: its host already points every agent's `NEXUS_CONFIG` at a config holding only the session's
 //! own agent key.
 //!
-//! Nexus's own agent is the `nexus` CLI, and keeps its conversations in [`SESSIONS`] beside the config it is given. Its
-//! launch first carries its conversation there from beside the CLI's config ([`carry_conversation`]): once, and again
-//! only when the CLI's copy changed since (the switch was off meanwhile). The CLI's copy stays, so with the switch off
-//! the conversation goes on from there.
+//! The Desktop window gives Nexus's own agent a config and model context under `~/.nexus/desktop-agent-state`.
+//! Each Desktop data folder has its own state. The sandbox switch does not change this location.
+//! The first launch imports legacy model context only with the sandbox off. The legacy files stay in place.
+//!
+//! Nexus's own agent keeps its conversations in [`SESSIONS`] beside the config it is given.
+//! Hosts carry its conversation from the CLI folder with [`carry_conversation`].
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::event::SessionAgent;
+
+pub mod desktop;
 
 /// The desktop app's switch: `on`, `1` or `true`. Off, which is the default, agents start with the app's own
 /// environment, as before.
@@ -26,13 +30,13 @@ pub const FLAG: &str = "NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG";
 /// The headless hosts' switch (`nexus devices serve`, `nexus-host` on a person's own server), read as [`FLAG`] is.
 pub const HOST_FLAG: &str = "NEXUS_HOST_AGENT_EMPTY_CLI_CONFIG";
 
-/// The agents' folder, in the host's own data folder.
+/// The host's agent config folder and the Desktop window's legacy Nexus agent state folder.
 pub const DIR: &str = "agent-cli";
 
 /// The variable the `nexus` CLI reads its config path from.
 pub const CONFIG_ENV: &str = nexus_credentials::machine_key::CLI_CONFIG_ENV;
 
-/// The config's file name in the agents' folder. The app never writes it: the CLI reads a missing config as signed out.
+/// The config file in the agents' folder. The CLI reads a missing or empty config as signed out.
 pub const FILE: &str = "config.json";
 
 /// The folder beside its config where `nexus __agent --session <id>` keeps the conversation, as `<id>.json`.
@@ -114,9 +118,11 @@ fn var(env: &HashMap<String, String>, name: &str) -> Option<String> {
 /// and `_`, at most 128. So it never names a path outside [`SESSIONS`].
 fn session_id(args: &[String]) -> Option<&str> {
     let id = args.windows(2).find(|pair| pair[0] == "--session")?[1].as_str();
-    let valid =
-        !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    valid.then_some(id)
+    valid_id(id).then_some(id)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Copy the conversation `args` names from [`SESSIONS`] in `from` (the CLI's config folder) to the one in `to`, when

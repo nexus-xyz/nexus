@@ -388,10 +388,19 @@ fn save(file: Option<&Path>, history: &Arc<Mutex<Vec<Value>>>) {
         return;
     };
     if let Some(folder) = file.parent() {
-        let _ = std::fs::create_dir_all(folder);
+        let _ = nexus_client::config::create_private_dir(folder);
     }
     if let Ok(text) = serde_json::to_string(&*history) {
-        let _ = std::fs::write(file, text);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let _ = options
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(file)
+            .and_then(|mut file| file.write_all(text.as_bytes()));
     }
 }
 

@@ -412,6 +412,11 @@ pub trait Host: Send + Sync + 'static {
     /// Before an agent process starts: choose the model, open the Nexus agent session, and say what to run (the
     /// agent's binary with `request.args` and the environment that routes it through Nexus).
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>>;
+
+    /// Prepare the Nexus agent's local state. True means the sandbox skipped legacy model context.
+    fn prepare_nexus_agent<'a>(&self, _spawn: &'a mut Spawn) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Current model choices for changing a saved server session.
     fn saved_server_models(&self, _provider: &nexus_providers::InstanceId) -> Result<Vec<String>> {
         Err("This computer cannot look up saved server models.".into())
@@ -7088,6 +7093,28 @@ impl Workbench {
             return self
                 .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
                 .await;
+        }
+        if agent == SessionAgent::Nexus {
+            let missing_context = match self.inner.host.prepare_nexus_agent(&mut launch.spawn).await {
+                Ok(missing) => missing,
+                Err(error) => return fail(self, error, None),
+            };
+            if missing_context && (resumed || fork.is_some()) {
+                let notice = self.reader().events_after(&thread_id, 0).and_then(|rows| {
+                    let kind = event::NoticeKind::AgentContextReset;
+                    if rows.iter().any(|row| row.event.notice_kind() == Some(kind.clone())) {
+                        return Ok(());
+                    }
+                    self.append(
+                        &thread_id,
+                        kind.notice("Nexus's agent starts this session without its earlier context. The transcript is unchanged."),
+                    )?;
+                    Ok(())
+                });
+                if let Err(error) = notice {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
         }
         if agent == SessionAgent::Codex
             && let Err(error) = mcp_servers::codex_fallback::check(&launch.spawn, &launch.session_mcp.left_out).await

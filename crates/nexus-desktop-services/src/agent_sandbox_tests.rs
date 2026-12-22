@@ -894,3 +894,67 @@ fn a_sandboxed_terminal_refuses_to_start_on_windows() {
             .contains("Shared terminals are unavailable in sandboxed Windows sessions.")
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bubblewrap_keeps_nexus_agent_state_closed_with_its_parent() {
+    if !can_sandbox() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("home");
+    let home = temp.path();
+    let data = home.join("data");
+    let mut agent = Spawn {
+        program: "nexus".into(),
+        args: vec!["__agent".into(), "--session".into(), "one".into()],
+        env: Default::default(),
+        cwd: home.into(),
+    };
+    nexus_workbench::agent_cli_config::desktop::prepare(&mut agent, home, &data, &data, false)
+        .expect("protected Desktop state");
+    ensure_folders(home, None).expect("sandbox folders");
+    let config = Path::new(&agent.env["NEXUS_CONFIG"]);
+    let session = config.with_file_name("agent-sessions").join("one.json");
+    std::fs::write(&session, "earlier context").expect("saved conversation");
+    let closed = home.join(".nexus");
+    let plan = policy::plan(Os::Linux, home, &|_| None, None, false, None, None);
+    let check = Spawn {
+        program: "/bin/sh".into(),
+        args: [
+            "-c",
+            r#"! (printf changed > "$1") &&
+               ! (printf changed > "$2") &&
+               ! mv "$3" "$3.old" &&
+               ! mv "$4" "$4.old" &&
+               touch "$5""#,
+            "sh",
+            config.to_str().expect("config path"),
+            session.to_str().expect("session path"),
+            config.parent().expect("state folder").to_str().expect("folder path"),
+            closed.to_str().expect("parent path"),
+            home.join("writable").to_str().expect("writable path"),
+        ]
+        .map(String::from)
+        .to_vec(),
+        env: Default::default(),
+        cwd: home.into(),
+    };
+    assert!(run(&sandboxed(check, &plan)).0);
+    assert!(home.join("writable").is_file());
+    assert_eq!(std::fs::read_to_string(config).expect("config"), "{}\n");
+    assert_eq!(std::fs::read_to_string(session).expect("session"), "earlier context");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_pins_the_closed_nexus_directory_and_its_home() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let home = temp.path().join("home");
+    let nexus = home.join(".nexus");
+    std::fs::create_dir_all(&nexus).expect("sandbox folder");
+    let held = nexus_workbench::agent_cli_config::desktop::hold_sandbox_root(&home).expect("hold sandbox folders");
+    assert!(std::fs::rename(&nexus, home.join("moved")).is_err());
+    assert!(std::fs::rename(&home, temp.path().join("moved")).is_err());
+    drop(held);
+    std::fs::rename(&home, temp.path().join("moved")).expect("home can move after the sandbox ends");
+}

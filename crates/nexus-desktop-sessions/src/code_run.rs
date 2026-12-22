@@ -3154,9 +3154,7 @@ impl Host for GpuiHost {
         };
         Box::pin(async move {
             let mut launch = launched.await?;
-            // With the switch on, an agent's `nexus` does not use the person's CLI sign-in; Nexus's own agent takes its
-            // conversation along, a file copy, so off the async workers.
-            if nexus_desktop_core::agent_cli_config::enabled() {
+            if agent_kind != SessionAgent::Nexus && nexus_desktop_core::agent_cli_config::enabled() {
                 launch = nexus_task::spawn_blocking(move || {
                     let dir = crate::paths::agent_cli_config_dir();
                     let spawn = &mut launch.spawn;
@@ -3172,6 +3170,38 @@ impl Host for GpuiHost {
                 .map_err(|e| e.to_string())?;
             }
             Ok(launch)
+        })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        let data = self.data.clone();
+        Box::pin(async move {
+            let empty_config = nexus_desktop_core::agent_cli_config::enabled();
+            let sandbox = nexus_desktop_core::agent_sandbox::enabled();
+            if !empty_config && !sandbox {
+                return Ok(false);
+            }
+            let mut prepared = spawn.clone();
+            let (prepared, missing_context) = nexus_task::spawn_blocking(move || {
+                let home = home();
+                let missing = if empty_config {
+                    let legacy = crate::paths::agent_cli_config_dir()
+                        .ok_or("Nexus could not locate its previous session folder. Restart Nexus and try again.")?;
+                    nexus_desktop_core::agent_cli_config::desktop::prepare(&mut prepared, &home, &data, &legacy, sandbox)
+                } else {
+                    nexus_desktop_core::agent_cli_config::desktop::restrict_cli_config(&mut prepared, &home)
+                        .map(|()| false)
+                }
+                .map_err(|error| format!("Nexus could not open its agent state. Check your home folder permissions and try again. {error}"))?;
+                Ok::<_, String>((prepared, missing))
+            })
+            .await
+            .map_err(|error| error.to_string())??;
+            *spawn = prepared;
+            Ok(missing_context)
         })
     }
 
