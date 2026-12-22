@@ -93,8 +93,8 @@ impl SessionPrompt {
         (self.channel == Channel::Metadata).then_some(self.text)
     }
 
-    #[cfg(feature = "opencode")]
-    fn file(&self) -> Option<&str> {
+    #[cfg(any(feature = "opencode", feature = "copilot"))]
+    pub(crate) fn file(&self) -> Option<&str> {
         (self.channel == Channel::File).then_some(&self.text)
     }
 }

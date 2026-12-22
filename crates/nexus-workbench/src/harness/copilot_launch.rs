@@ -12,10 +12,17 @@ use crate::process::Spawn;
 #[cfg(test)]
 const INSTRUCTION_DIRS: &str = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS";
 
-pub(crate) fn configure(spawn: &mut Spawn, mode: PermissionMode, mcp: &SessionMcp, dir: &Path) -> std::io::Result<()> {
+pub(crate) fn configure(
+    spawn: &mut Spawn,
+    mode: PermissionMode,
+    mcp: &SessionMcp,
+    dir: &Path,
+    memory: Option<&str>,
+) -> std::io::Result<()> {
     let tools = mcp.app_servers.session_tools;
     configure_tools(&mut spawn.args, mode, mcp);
     let mut text = driver::session_tool_instructions_for(ToolNames::ServerQualified, tools);
+    crate::startup_memory::append(&mut text, memory);
     for server in [BUILTIN, BROWSER, orchestra::SERVER] {
         text = text.replace(&format!("{server}__"), &format!("{server}-"));
     }
@@ -31,7 +38,8 @@ fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, mcp: &SessionMc
     let plan = mode == PermissionMode::Plan;
     let mut excluded = Vec::new();
     if terminal {
-        excluded.extend(["bash", "read_bash", "stop_bash", "list_bash"]);
+        // Task agents inherit the shell exclusions. Workflow management only manages definitions.
+        excluded.extend(["bash", "read_bash", "write_bash", "stop_bash", "list_bash"]);
     }
     if plan || terminal {
         excluded.push("run_dynamic_workflow");
@@ -81,7 +89,7 @@ mod tests {
             (
                 PermissionMode::Default,
                 Some(terminal),
-                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
+                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
             ),
             (
                 PermissionMode::Default,
@@ -89,23 +97,23 @@ mod tests {
                     crew: false,
                     ..terminal
                 }),
-                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
+                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
             ),
             (
                 PermissionMode::Auto,
                 Some(terminal),
-                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
+                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
             ),
             (
                 PermissionMode::BypassPermissions,
                 Some(terminal),
-                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow"),
+                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
             ),
             (PermissionMode::Plan, None, Some("run_dynamic_workflow,task")),
             (
                 PermissionMode::Plan,
                 Some(terminal),
-                Some("bash,read_bash,stop_bash,list_bash,run_dynamic_workflow,task"),
+                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow,task"),
             ),
         ] {
             let mut args = vec!["--acp".into()];
@@ -134,6 +142,38 @@ mod tests {
             } else {
                 assert!(grants.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn only_terminal_reads_are_granted_and_only_when_the_terminal_is_on() {
+        use crate::terminal;
+
+        let read_tools = ["terminal_read", "terminal_list"];
+        for tool in terminal::definitions(false) {
+            let name = tool["name"].as_str().expect("terminal tool name");
+            assert_eq!(tool["annotations"]["readOnlyHint"] == true, read_tools.contains(&name));
+        }
+        for enabled in [false, true] {
+            let mcp = SessionMcp {
+                servers: vec![json!({"name":orchestra::SERVER})],
+                app_servers: crate::mcp_servers::AppServers {
+                    session_tools: Some(Toolsets {
+                        terminal: enabled,
+                        ..Toolsets::default()
+                    }),
+                    ..Default::default()
+                },
+                ..SessionMcp::default()
+            };
+            let mut args = Vec::new();
+            configure_tools(&mut args, PermissionMode::Default, &mcp);
+            let mut grants: Vec<_> = args
+                .iter()
+                .filter_map(|arg| arg.strip_prefix("--allow-tool=nexus_app(terminal_"))
+                .collect();
+            grants.sort_unstable();
+            assert_eq!(grants, if enabled { &["list)", "read)"][..] } else { &[] });
         }
     }
 
@@ -169,7 +209,14 @@ mod tests {
             terminal: true,
             ..Toolsets::default()
         });
-        configure(&mut spawn, PermissionMode::Default, &mcp, run.path()).expect("configure Copilot");
+        configure(
+            &mut spawn,
+            PermissionMode::Default,
+            &mcp,
+            run.path(),
+            Some("Use `nexus__recall` to read the seeded memory note."),
+        )
+        .expect("configure Copilot");
         let path = run.path().canonicalize().expect("run path");
         assert_eq!(
             spawn.env[INSTRUCTION_DIRS],
@@ -177,6 +224,7 @@ mod tests {
         );
         let contents = std::fs::read_to_string(path.join("nexus.instructions.md")).expect("run instructions");
         assert!(contents.contains("nexus_app-terminal_run"));
+        assert!(contents.contains("Use `nexus-recall` to read the seeded memory note."));
         assert!(
             std::fs::read_dir(project.path())
                 .expect("read project")

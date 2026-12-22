@@ -1462,6 +1462,22 @@ pub(crate) mod tests {
                 )
                 .await;
                 assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+            } else {
+                let request = crate::LaunchRequest {
+                    args: vec!["--acp".into()],
+                    ..local_request(agent)
+                };
+                let launch = local_subscription(
+                    SubscriptionAdmission(()),
+                    &request,
+                    program.clone(),
+                    env.clone(),
+                    |_| {},
+                )
+                .await
+                .expect("Copilot accepts a local subscription");
+                assert_eq!(launch.spawn.args, ["--acp"]);
+                assert!(launch.nexus_session.is_none());
             }
         }
         server.abort();

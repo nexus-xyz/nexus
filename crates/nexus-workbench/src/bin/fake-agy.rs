@@ -32,10 +32,13 @@ fn main() {
     }
     let grok_dir = std::env::var("FAKE_GROK_DIR").ok();
     let grok = grok_dir.is_some();
+    let copilot_dir = std::env::var("FAKE_COPILOT_DIR").ok();
+    let copilot = copilot_dir.is_some();
     let mut app_tools = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
     let folder = std::path::PathBuf::from(
         grok_dir
+            .or(copilot_dir)
             .or_else(|| std::env::var("FAKE_AGY_DIR").ok())
             .unwrap_or_else(|| ".".into()),
     );
@@ -64,6 +67,21 @@ fn main() {
         assert_eq!(args, ["agent", "--no-leader", "stdio"]);
     }
     append("args", &json!(args).to_string());
+    if copilot {
+        let registry = std::path::PathBuf::from(std::env::var("COPILOT_PROVIDERS_CONFIG").expect("run registry"));
+        let dirs = std::env::var("COPILOT_CUSTOM_INSTRUCTIONS_DIRS").expect("instruction directories");
+        let (_, instructions) = dirs.rsplit_once(',').expect("Nexus appends its directory");
+        let dir = std::path::Path::new(instructions);
+        assert!(registry.is_absolute() && registry.parent() == Some(dir));
+        append(
+            "copilot-registry",
+            &std::fs::read_to_string(registry).expect("read run registry"),
+        );
+        append(
+            "copilot-instructions",
+            &std::fs::read_to_string(dir.join("nexus.instructions.md")).expect("read run instructions"),
+        );
+    }
     // OpenCode's limit on the project's own config (`claude_trust.rs`): its value, or an empty line when unset.
     append(
         "project_config_off",
@@ -201,6 +219,13 @@ fn main() {
             Some("session/new" | "session/load" | "authenticate") if signed_out => say(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } }),
             ),
+            Some("session/new" | "session/set_config_option") if copilot => say(answer(json!({
+                "sessionId":"fake-copilot-session",
+                "configOptions":[
+                    {"id":"mode","currentValue":"https://agentclientprotocol.com/protocol/session-modes#agent"},
+                    {"id":"allow_all","currentValue":"off"},
+                ],
+            }))),
             Some(method @ ("session/new" | "session/load")) => {
                 if let Some(servers) = params.get("mcpServers").and_then(Value::as_array) {
                     let names_and_types: Vec<_> = servers

@@ -124,19 +124,24 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: Duration::ZERO,
 };
 
+// Copilot uses read and execute for MCP calls too. This split supplies display names only.
+// The terminal exclusions remove native shell calls, and grants use Copilot's actual server and tool.
 fn split_mcp_title<'a>(title: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a str)> {
     let mut matches = servers.iter().filter_map(|server| {
         let tool = title.strip_prefix(server.as_str())?.strip_prefix('-')?;
-        crate::acp::mcp_name_segment(tool).then_some((server.as_str(), tool))
+        Some((server.as_str(), tool))
     });
-    let matched = matches.next()?;
-    matches.next().is_none().then_some(matched)
+    let (server, tool) = matches.next()?;
+    (matches.next().is_none()
+        && crate::acp::mcp_name_segment(server)
+        && crate::acp::mcp_name_segment(tool)
+        && !server.ends_with('_')
+        && !tool.starts_with('_'))
+    .then_some((server, tool))
 }
 
 /// Copilot can load servers outside the ACP server list. Only attribute known Nexus tool names.
 fn known_tool(server: &str, tool: &str) -> bool {
-    use nexus_client::mcp_catalog::{ASK_TOOL_NAME, DOCS_TOOL_NAMES, tool_names};
-
     static APP_TOOLS: LazyLock<HashSet<String>> = LazyLock::new(|| {
         let local = orchestra::Toolsets {
             crew: true,
@@ -166,19 +171,7 @@ fn known_tool(server: &str, tool: &str) -> bool {
     match server {
         orchestra::SERVER => APP_TOOLS.contains(tool),
         BROWSER => BROWSER_TOOLS.contains(tool),
-        BUILTIN => {
-            tool_names().iter().any(|name| name == tool)
-                || [
-                    ASK_TOOL_NAME,
-                    crate::app_tools::SECRET_TOOL_NAME,
-                    crate::app_tools::RELEASE_TOOL_NAME,
-                ]
-                .into_iter()
-                .chain(crate::app_tools::PULL_WATCH_TOOL_NAMES)
-                .chain(nexus_agent_memory::tools::NAMES)
-                .chain(DOCS_TOOL_NAMES)
-                .any(|name| name == tool)
-        }
+        BUILTIN => crate::driver::builtin_tool_names().any(|name| name == tool),
         _ => true,
     }
 }
@@ -187,7 +180,7 @@ fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
     let (server, tool) = split_mcp_title(update["title"].as_str()?, servers)?;
     known_tool(server, tool).then(|| McpTool {
         name: format!("mcp__{server}__{tool}"),
-        input: update.get("rawInput").map(Cow::Borrowed),
+        input: None,
     })
 }
 
@@ -231,7 +224,7 @@ impl Harness for Copilot {
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
-            steers_mid_turn: true,
+            steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
     }
 

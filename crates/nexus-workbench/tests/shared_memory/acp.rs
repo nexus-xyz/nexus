@@ -23,6 +23,26 @@ async fn grok_sends_qualified_memory_on_new_only() {
     check_startup(SessionAgent::Grok, "nexus__").await;
 }
 
+#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn copilot_starts_on_subscription_with_a_run_registry_and_memory_instructions() {
+    let s = setup("copilot");
+    seed(&Store::new(s.root.join("shared-memory")));
+    s.host
+        .extra
+        .lock()
+        .expect("fake environment")
+        .insert("COPILOT_CUSTOM_INSTRUCTIONS_DIRS".into(), "fixture-person".into());
+    let started = root(&s, request(&s, SessionAgent::Copilot)).await;
+    assert_eq!(started.via, Via::Subscription);
+    assert_eq!(last_record(&s, "args"), json!(["--acp"]));
+    assert_eq!(last_record(&s, "copilot-registry"), json!({}));
+    let prompt =
+        std::fs::read_to_string(s.host.memory.join("copilot-instructions")).expect("read fixture instructions");
+    assert_present(&prompt, "nexus-");
+    cleanup(s).await;
+}
+
 #[cfg(feature = "opencode")]
 #[tokio::test]
 async fn opencode_loads_memory_from_a_store_owned_instruction_file() {

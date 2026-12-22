@@ -42,15 +42,7 @@ fn approval_driver(mode: PermissionMode, servers: &[&str]) -> Driver {
 }
 
 fn request_permission(driver: &mut Driver, id: &str, wire_name: &str, name: &str, args: &Value) -> Vec<Out> {
-    driver.read(
-        &json!({
-            "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{
-                "sessionUpdate":"tool_call","toolCallId":id,"title":wire_name,"kind":"other",
-                "status":"pending","rawInput":args,
-            }}
-        })
-        .to_string(),
-    );
+    tool_update(driver, id, json!({"title":wire_name,"kind":"other","rawInput":{}}));
     driver.read(
         &json!({
             "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
@@ -65,6 +57,69 @@ fn request_permission(driver: &mut Driver, id: &str, wire_name: &str, name: &str
     )
 }
 
+fn tool_update(driver: &mut Driver, id: &str, mut update: Value) -> Vec<Out> {
+    update["sessionUpdate"] = json!("tool_call");
+    update["toolCallId"] = json!(id);
+    update["status"] = json!("pending");
+    driver.read(
+        &json!({
+            "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":update}
+        })
+        .to_string(),
+    )
+}
+
+#[test]
+fn qualified_mcp_updates_and_native_calls_keep_their_display_names() {
+    let mut driver = approval_driver(PermissionMode::Default, &["nexus_app", "nexus"]);
+    for (id, update, expected) in [
+        (
+            "mcp-read",
+            json!({"title":"nexus_app-list_sessions","kind":"read","rawInput":{}}),
+            "mcp__nexus_app__list_sessions",
+        ),
+        (
+            "mcp-run",
+            json!({"title":"nexus_app-terminal_run","kind":"execute","rawInput":{"command":"echo fixture"}}),
+            "mcp__nexus_app__terminal_run",
+        ),
+        (
+            "native-read",
+            json!({"title":"Viewing nexus-search_nexus_docs","kind":"read","locations":[{"path":"nexus-search_nexus_docs"}]}),
+            "Read",
+        ),
+        (
+            "native-run",
+            json!({"title":"echo fixture","kind":"execute","rawInput":{"command":"echo fixture"}}),
+            "Bash",
+        ),
+    ] {
+        let out = tool_update(&mut driver, id, update);
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::Tool { name, .. }) if name == expected)),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn some_mcp_names_cannot_be_represented_with_double_underscore_separators() {
+    let mut driver = approval_driver(PermissionMode::Default, &["foo_", "other__notes", "plain"]);
+    for (title, bare) in [
+        ("foo_-run", "run"),
+        ("other__notes-ping", "ping"),
+        ("plain-_run", "_run"),
+    ] {
+        let result = request_permission(&mut driver, title, title, bare, &json!({}));
+        assert!(
+            result
+                .iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::Approval { tool, .. }) if tool == bare))
+        );
+    }
+}
+
 #[test]
 fn approval_cards_keep_the_names_of_unambiguous_mounted_servers() {
     let mut driver = approval_driver(
@@ -77,7 +132,7 @@ fn approval_cards_keep_the_names_of_unambiguous_mounted_servers() {
         ("browser", "nexus_browser", "browser_read"),
         ("external", "team-tools_read", "task-name_read"),
     ] {
-        let args = json!({"mode":"fixture"});
+        let args = json!({"command":"echo fixture", "mode":"fixture"});
         let result = request_permission(&mut driver, id, &format!("{server}-{name}"), name, &args);
         assert!(
             result
