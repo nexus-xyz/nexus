@@ -2,8 +2,9 @@
 //! `invalid_request` with its name, as a real server answers.
 
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs, SendSessionMessageArgs,
-    SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
+    AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs, ListSessionsArgs,
+    SendSessionMessageArgs, SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
+    WatchSessionsArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
@@ -13,6 +14,7 @@ use nexus_session_types::session_name;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::queue::Message;
 use crate::{FakeServer, Follows, Remembered, Waiting, Watch, clock};
 
 /// The operations the fake offers. Every other name gets `unknown_call` before any other check.
@@ -20,11 +22,14 @@ const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
     "listSessions",
+    "watchSessions",
     "getSession",
     "listSessionEvents",
     "watchSession",
     "getTurn",
     "sendSessionMessage",
+    "changeQueuedMessage",
+    "interruptSession",
     "answerSessionPrompt",
     "configureSession",
     "updateSession",
@@ -59,6 +64,12 @@ const PAGE: usize = 100;
 pub(crate) enum Effect {
     /// The first pushes of a new watch: the stored events after `after`, then `sessionLive`.
     CatchUp { sub: u32, session: String, after: u64 },
+    /// The first pushes of a new watch on the list.
+    List { sub: u32, filter: WatchSessionsArgs },
+    /// The session's turn stops.
+    Interrupt(String),
+    /// The next message that waits starts, when no turn runs.
+    RunQueue(String),
     /// The session goes away, and each subscription to it ends.
     Delete { session: String },
     /// The engine stores an event.
@@ -88,7 +99,7 @@ pub(crate) enum Effect {
     Exit { session: String, exit: Value },
 }
 
-type Answer = Result<Value, ErrorObject>;
+pub(crate) type Answer = Result<Value, ErrorObject>;
 
 impl FakeServer {
     pub(crate) fn call(&mut self, name: &str, args: &Value, after: &mut Vec<Effect>) -> Answer {
@@ -146,8 +157,14 @@ impl FakeServer {
                 Ok(json!({}))
             }
             "listSessions" => {
-                let rows: Vec<Value> = self.sessions.values().map(|session| session.row()).collect();
-                Ok(json!({"rows": rows, "next": null}))
+                let args: ListSessionsArgs = parse(args)?;
+                Ok(json!({"rows": self.rows(&args.filter), "next": null}))
+            }
+            "watchSessions" => {
+                let filter: WatchSessionsArgs = parse(args)?;
+                let sub = self.new_sub()?;
+                after.push(Effect::List { sub, filter });
+                Ok(json!({"sub": sub}))
             }
             "getSession" => {
                 let args: SessionArgs = parse(args)?;
@@ -200,7 +217,11 @@ impl FakeServer {
                 self.turn_counter += 1;
                 if busy {
                     let session = self.session_mut(&args.session)?;
-                    session.queue.push(id.clone());
+                    session.queue.push(Message {
+                        id: id.clone(),
+                        text: args.text,
+                        held: false,
+                    });
                     return Ok(json!({"turn": id, "queued": true, "position": session.queue.len()}));
                 }
                 after.push(Effect::Store {
@@ -215,6 +236,8 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "changeQueuedMessage" => self.change_queued(args, after),
+            "interruptSession" => self.stop_turn(args, after),
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;
                 let session = self.session(&args.session)?;
@@ -476,6 +499,9 @@ impl FakeServer {
                     None,
                 );
             }
+            Effect::List { sub, filter } => self.start_list(sub, filter),
+            Effect::Interrupt(session) => self.interrupt(&session),
+            Effect::RunQueue(session) => self.run_queue(&session),
             Effect::Delete { session } => {
                 self.sessions.remove(&session);
                 self.forget_requests(|of, _| of == session);

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use nexus_protocol::conformance::SetupTool;
 use serde_json::{Map, Value, json};
 
+use crate::queue::Message;
 use crate::terminals::Terminal;
 use crate::workspace::Workspace;
 
@@ -22,8 +23,8 @@ pub struct Session {
     pub turns: BTreeMap<String, Value>,
     /// The turn that runs now.
     pub running: Option<String>,
-    /// Turns that wait, in order.
-    pub queue: Vec<String>,
+    /// The messages that wait, in order.
+    pub(crate) queue: Vec<Message>,
     /// The last top-level text of each turn: its result.
     last_text: BTreeMap<String, String>,
     pub workspace: Workspace,
@@ -116,7 +117,7 @@ impl Session {
                 let id = field("turnId");
                 self.turns
                     .insert(id.clone(), json!({"id": id, "state": "running", "startedAt": at}));
-                self.queue.retain(|queued| *queued != id);
+                self.queue.retain(|queued| queued.id != id);
                 self.running = Some(id);
                 self.row.remove("background");
                 self.unsettle();

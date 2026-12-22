@@ -4,6 +4,7 @@
 import type { Json, JsonObject, Received, Setup, SetupStart, SetupTool, Target } from "./conformance";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
+import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
 import { decode, FakeWorkspace, page, total } from "./fake-workspace";
 
@@ -83,11 +84,14 @@ const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
   listSessions: [],
+  watchSessions: [],
   getSession: ["session"],
   listSessionEvents: ["session"],
   watchSession: ["session", "after"],
   getTurn: ["session", "turn"],
   sendSessionMessage: ["session", "text"],
+  changeQueuedMessage: ["session", "message", "change"],
+  interruptSession: ["session"],
   answerSessionPrompt: ["session", "requestId", "decision"],
   configureSession: ["session"],
   updateSession: ["session"],
@@ -156,7 +160,8 @@ interface Session {
   prompts: Map<string, Prompt>;
   turns: Map<string, Turn>;
   running?: string;
-  queue: string[];
+  /** The messages that wait, in order. */
+  queue: QueuedMessage[];
   /** The last text of each turn, for its result. */
   lastText: Map<string, string>;
   workspace: FakeWorkspace;
@@ -181,9 +186,14 @@ interface Waiting {
 }
 
 interface Watch {
+  /** The session. Empty for a watch on the list. */
   session: string;
-  /** What it follows: the session's events, its changed files (with the list sent last), or a terminal. */
-  follows: { kind: "events" } | { kind: "changes"; sent: string } | { kind: "terminal"; terminal: string };
+  /** What it follows: a session's events, its changed files (with the list sent last), a terminal, or the list. */
+  follows:
+    | { kind: "events" }
+    | { kind: "changes"; sent: string }
+    | { kind: "terminal"; terminal: string }
+    | ({ kind: "sessions" } & ListWatch);
   /** The last seq the app has read on this subscription. */
   read: number;
 }
@@ -298,6 +308,7 @@ export class FakeServer implements Target {
     const answer = this.call(frame.call, args, after);
     this.push({ frame: { id, ...answer } });
     for (const effect of after) effect();
+    this.sendLists();
   }
 
   receive(): Received {
@@ -320,22 +331,28 @@ export class FakeServer implements Target {
     this.continueAtResets();
     if (this.closing !== undefined) return;
     this.answerWaits((wait) => wait.deadline <= this.clock);
+    this.sendLists();
     if (!this.helloed && this.clock - this.openedAt >= HELLO_WITHIN_MS) this.closing = 1008;
     else if (this.helloed && this.tokenExpiresMs !== undefined && this.clock >= this.tokenExpiresMs) this.closing = 4001;
   }
 
   emit(emit: JsonObject): void {
-    if (emit.event === undefined) {
-      this.act(emit);
-      return;
-    }
+    if (emit.event === undefined) this.act(emit);
+    else this.happen(emit);
+    this.sendLists();
+  }
+
+  /** The engine stores an event, and does what follows from it. */
+  private happen(emit: JsonObject): void {
     const session = this.session(emit.session);
     const stored = this.store(session, emit.event as JsonObject, emit.turn as string | undefined);
+    session.row.updatedAt = this.now();
     const sessionId = String(emit.session);
     this.fanOut(sessionId, "sessionEvents", { session: sessionId, events: [stored] }, Number(stored.seq));
     const event = emit.event as JsonObject;
     if (event.kind === "turnEnd") {
       this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
+      this.runQueue(sessionId);
     }
   }
 
@@ -426,7 +443,7 @@ export class FakeServer implements Target {
     const watch = this.watches.get(sub);
     if (watch) {
       this.watches.delete(sub);
-      const lagged: JsonObject = { session: watch.session };
+      const lagged: JsonObject = watch.follows.kind === "sessions" ? {} : { session: watch.session };
       if (watch.follows.kind === "events") lagged.after = watch.read;
       if (watch.follows.kind === "terminal") lagged.terminal = watch.follows.terminal;
       this.push({ frame: { event: "lagged", sub, payload: lagged } });
@@ -478,7 +495,17 @@ export class FakeServer implements Target {
         this.watches.delete(Number(args.sub));
         return {};
       case "listSessions":
-        return { rows: [...this.sessions.values()].map((session) => this.row(session)), next: null };
+        return { rows: this.rows(args), next: null };
+      case "watchSessions": {
+        const sub = this.newSub();
+        after.push(() => {
+          const rows = this.rows(args);
+          const sent = new Map(rows.map((row) => [String(row.id), JSON.stringify(row)]));
+          this.watches.set(sub, { session: "", follows: { kind: "sessions", filter: args, sent }, read: 0 });
+          for (const payload of listPages(rows)) if (!this.sendTo(sub, "sessionsChanged", payload)) return;
+        });
+        return { sub };
+      }
       case "getSession": {
         const session = this.session(args.session);
         return { row: this.row(session), prompts: [...session.prompts.values()] as unknown as Json[], turn: this.current(session) };
@@ -525,16 +552,27 @@ export class FakeServer implements Target {
         relist(session, { settled: false });
         if (session.running) {
           session.turns.set(id, { id, state: "queued" });
-          session.queue.push(id);
+          session.queue.push({ id, text: String(args.text), held: false });
           return { turn: id, queued: true, position: session.queue.length };
         }
         session.turns.set(id, { id, state: "queued" });
         after.push(() => {
-          this.emit({ session: sessionId, event: { kind: "user", text: String(args.text) } });
-          this.emit({ session: sessionId, turn: id, event: { kind: "turnStart", turnId: id } });
+          this.happen({ session: sessionId, event: { kind: "user", text: String(args.text) } });
+          this.happen({ session: sessionId, turn: id, event: { kind: "turnStart", turnId: id } });
         });
         return { turn: id, queued: false };
       }
+      case "changeQueuedMessage": {
+        const { queue, turn } = changeQueue(session.queue, String(args.message), args.change as JsonObject);
+        session.queue = queue;
+        if (turn) session.turns.set(String(args.message), { id: String(args.message), state: turn });
+        const now = (args.change as JsonObject).kind === "sendNow";
+        after.push(() => (now && session.running ? this.interrupt(sessionId) : this.runQueue(sessionId)));
+        return {};
+      }
+      case "interruptSession":
+        after.push(() => this.interrupt(sessionId));
+        return {};
       case "answerSessionPrompt": {
         const requestId = String(args.requestId);
         const prompt = session.prompts.get(requestId);
@@ -548,7 +586,7 @@ export class FakeServer implements Target {
         }
         session.prompts.delete(requestId);
         const event = { kind: "approvalResolved", requestId, decision: String(args.decision), message: args.message ?? null };
-        after.push(() => this.emit({ session: sessionId, event }));
+        after.push(() => this.happen({ session: sessionId, event }));
         return {};
       }
       case "configureSession":
@@ -638,8 +676,8 @@ export class FakeServer implements Target {
     const row = this.row(session);
     this.sessions.set(id, session);
     after.push(() => {
-      this.emit({ session: id, event: { kind: "user", text } });
-      this.emit({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
+      this.happen({ session: id, event: { kind: "user", text } });
+      this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
     });
     return { row, start, turn };
   }
@@ -678,7 +716,7 @@ export class FakeServer implements Target {
       suggestions: [],
       feature,
     };
-    this.emit({ session: sessionId, event });
+    this.happen({ session: sessionId, event });
     const request = { id, session: sessionId, feature, command, args };
     this.uiWaits.push({ session: sessionId, request, deadline: this.clock + Number(waitMs ?? 600_000) });
     this.sendRequest(request);
@@ -700,7 +738,7 @@ export class FakeServer implements Target {
 
   private closeRequest({ session, request }: UiWait, decision: string, message: string | null): void {
     const event = { kind: "approvalResolved", requestId: request.id ?? null, decision, message };
-    this.emit({ session, event });
+    this.happen({ session, event });
   }
 
   /** Closes the prompts whose tool waited long enough. The tool gets `ui_unavailable`. */
@@ -729,8 +767,44 @@ export class FakeServer implements Target {
       if (limited?.scheduled !== true || Date.parse(String(limited.resetsAt)) > START_MS + this.clock) continue;
       delete session.row.limited;
       const turn = `tu_${this.turnCounter++}`;
-      this.emit({ session: id, event: { kind: "user", text: CONTINUE } });
-      this.emit({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
+      this.happen({ session: id, event: { kind: "user", text: CONTINUE } });
+      this.happen({ session: id, turn, event: { kind: "turnStart", turnId: turn } });
+    }
+  }
+
+  /** Stops the turn that runs. What its answer said so far stays, and the queue goes on. */
+  private interrupt(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session?.running) return;
+    const turn = session.running;
+    for (const [id, text] of [...session.partials]) {
+      this.happen({ session: sessionId, turn, event: { kind: "text", id, text, parent: null } });
+    }
+    const event = { kind: "turnEnd", turnId: turn, status: "interrupted", costUsd: null, durationMs: 0, error: null };
+    this.happen({ session: sessionId, turn, event });
+  }
+
+  /** Starts the first message that waits and is not held, when no turn runs. */
+  private runQueue(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    const next = session?.queue.find(({ held }) => !held);
+    if (!session || session.running || !next) return;
+    session.queue = session.queue.filter((queued) => queued !== next);
+    this.happen({ session: sessionId, event: { kind: "user", text: next.text } });
+    this.happen({ session: sessionId, turn: next.id, event: { kind: "turnStart", turnId: next.id } });
+  }
+
+  /** The rows a list's filter takes, as the server sends them. */
+  private rows(filter: JsonObject): JsonObject[] {
+    return [...this.sessions.values()].map((session) => this.row(session)).filter((row) => listed(row, filter));
+  }
+
+  /** Sends each watch on the list what changed in it since its last push. */
+  private sendLists(): void {
+    for (const [sub, { follows }] of [...this.watches]) {
+      if (follows.kind !== "sessions") continue;
+      const change = listChange(follows, this.rows(follows.filter));
+      if (change) this.sendTo(sub, "sessionsChanged", change);
     }
   }
 
@@ -1045,7 +1119,7 @@ export class FakeServer implements Target {
         const id = String(event.turnId);
         session.turns.set(id, { id, state: "running", startedAt: at });
         session.running = id;
-        session.queue = session.queue.filter((queued) => queued !== id);
+        session.queue = session.queue.filter((queued) => queued.id !== id);
         delete session.row.background;
         relist(session, { settled: false });
         break;

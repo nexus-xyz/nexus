@@ -1,0 +1,80 @@
+//! The session list: which rows a filter takes, and what each `watchSessions` push holds.
+
+use std::collections::BTreeMap;
+
+use nexus_protocol::args::WatchSessionsArgs;
+use serde_json::{Value, json};
+
+use crate::{FakeServer, Follows, Watch, text};
+
+/// The most rows in one `sessionsChanged` push.
+const ROWS: usize = 100;
+
+fn by_id(rows: &[Value]) -> BTreeMap<String, Value> {
+    rows.iter().map(|row| (text(row, "id"), row.clone())).collect()
+}
+
+fn takes(filter: &WatchSessionsArgs, row: &Value) -> bool {
+    let state = || filter.state.iter().any(|state| json!(state) == row["state"]);
+    filter
+        .project
+        .as_ref()
+        .is_none_or(|project| row["project"] == project.as_str())
+        && (filter.state.is_empty() || state())
+        && filter
+            .archived
+            .is_none_or(|archived| (row["archived"] == true) == archived)
+}
+
+impl FakeServer {
+    pub(crate) fn rows(&self, filter: &WatchSessionsArgs) -> Vec<Value> {
+        let rows = self.sessions.values().map(|session| session.row());
+        rows.filter(|row| takes(filter, row)).collect()
+    }
+
+    /// The first pushes of a list: every row, in pages. An empty list is one empty page.
+    pub(crate) fn start_list(&mut self, sub: u32, filter: WatchSessionsArgs) {
+        let rows = self.rows(&filter);
+        let sent = by_id(&rows);
+        let watch = Watch {
+            session: String::new(),
+            follows: Follows::Sessions { filter, sent },
+            read: 0,
+        };
+        self.watches.insert(sub, watch);
+        let pages = rows.len().div_ceil(ROWS).max(1);
+        for page in 0..pages {
+            let rows: Vec<&Value> = rows.iter().skip(page * ROWS).take(ROWS).collect();
+            let payload = json!({"reset": page == 0, "more": page + 1 < pages, "rows": rows, "removed": []});
+            if !self.send_to(sub, "sessionsChanged", payload, None) {
+                return;
+            }
+        }
+    }
+
+    /// Sends each watch on the list what changed in it since its last push.
+    pub(crate) fn send_lists(&mut self) {
+        let subs: Vec<u32> = self.watches.keys().copied().collect();
+        for sub in subs {
+            let Some(Follows::Sessions { filter, sent }) = self.watches.get(&sub).map(|watch| &watch.follows) else {
+                continue;
+            };
+            let rows = self.rows(filter);
+            let changed: Vec<Value> = rows
+                .iter()
+                .filter(|row| sent.get(&text(row, "id")) != Some(row))
+                .cloned()
+                .collect();
+            let now = by_id(&rows);
+            let removed: Vec<String> = sent.keys().filter(|id| !now.contains_key(*id)).cloned().collect();
+            if changed.is_empty() && removed.is_empty() {
+                continue;
+            }
+            if let Some(Follows::Sessions { sent, .. }) = self.watches.get_mut(&sub).map(|watch| &mut watch.follows) {
+                *sent = now;
+            }
+            let payload = json!({"reset": false, "more": false, "rows": changed, "removed": removed});
+            self.send_to(sub, "sessionsChanged", payload, None);
+        }
+    }
+}
