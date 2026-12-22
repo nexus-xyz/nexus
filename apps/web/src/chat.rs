@@ -7,7 +7,7 @@ use gpui_kit::component::{IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::assets::APP_MARK;
-use nexus_desktop_ui::buttons::{focusable, focusable};
+use nexus_desktop_ui::buttons::focusable;
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
 use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
