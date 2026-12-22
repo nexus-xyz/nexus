@@ -3,6 +3,7 @@
 #   index.html, boot.js, vercel.json   fixed names, revalidated on every load
 #   assets/nexus_web.<hash>.js         wasm-bindgen's JavaScript glue
 #   assets/nexus_web_bg.<hash>.wasm    the app
+#   assets/fonts/<name>.<hash>.ttf     fallback fonts, fetched on first need (fonts/, src/fonts.rs)
 # The hash is the file's content hash, so a file under assets/ never changes and its host caches it for a year
 # (vercel.json). boot.js names the current hashes; it is the only entry point a page loads.
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at the version Cargo.lock pins (README.md).
@@ -64,5 +65,7 @@ fill() {
 fill "$here/web/boot.js" "$here/dist/boot.js"
 fill "$here/web/index.html" "$here/dist/index.html"
 cp "$here/web/vercel.json" "$here/dist/"
+mkdir -p "$here/dist/assets/fonts"
+cp "$here"/fonts/*.ttf "$here/fonts/OFL.txt" "$here/dist/assets/fonts/"
 size=$(du -h "$here/dist/$wasm")
 echo "built $here/dist (${size%%[[:space:]]*} of WebAssembly)"
