@@ -242,6 +242,7 @@ impl Client {
                 description: None,
                 suggestions: vec![],
                 parent: None,
+                feature: None,
             });
         }
         let (tool, input) = if command {
@@ -291,6 +292,7 @@ impl Client {
                 .map(String::from),
             suggestions,
             parent: None,
+            feature: None,
         });
     }
 

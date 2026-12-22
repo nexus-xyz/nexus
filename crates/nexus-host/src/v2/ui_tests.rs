@@ -1,0 +1,162 @@
+//! Requests to an app, beyond the shared scenarios: who gets one, and how it ends.
+
+use std::time::Duration;
+
+use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_workbench::app_socket;
+use nexus_workbench::event::Decision;
+use nexus_workbench::mcp_servers::{REPLY_WAIT, SECRET_TOOLS};
+use nexus_workbench::ui_prompts::UiAsk;
+use serde_json::{Value, json};
+use tokio::task::JoinHandle;
+
+use super::conformance_tests::{Host, on_a_still_clock};
+use super::ui::Unanswered;
+use super::watch_tests::{call, host, made};
+use crate::app_relay::{AppRelay, FileLocation};
+
+/// A tool of `session` asks for an app, as a scenario's `emit.ui` says.
+pub(super) fn asks(host: &Host, session: &str, ui: &Value) -> JoinHandle<Result<Value, Unanswered>> {
+    let text = |field: &str| ui[field].as_str().expect("a text").to_owned();
+    let ask = UiAsk {
+        id: text("id"),
+        feature: text("feature"),
+        command: text("command"),
+        args: ui["args"].clone(),
+        summary: text("summary"),
+    };
+    let wait = Duration::from_millis(ui["waitMs"].as_u64().expect("a wait"));
+    let (server, session) = (host.server.clone(), session.to_owned());
+    nexus_task::spawn(async move { server.hub.v2.ask(server.api.workbench(), &session, ask, wait).await })
+}
+
+fn secret(id: &str) -> Value {
+    json!({"id": id, "feature": "secret", "command": "request_secret", "args": {"name": "API key"},
+        "summary": "Give the agent the API key", "waitMs": 60_000})
+}
+
+#[test]
+fn an_app_without_the_feature_answers_nothing() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let asked = asks(&host, "a", &secret("rq_1"));
+        host.settle().await;
+        let answer = call(
+            &mut host,
+            "answerUiRequest",
+            json!({"request": "rq_1", "answer": {"value": "x"}}),
+        )
+        .await;
+        assert_eq!(answer["error"]["code"], "feature_required", "{answer}");
+        let deny = json!({"session": "a", "requestId": "rq_1", "decision": "deny", "idempotencyKey": "k"});
+        let answer = call(&mut host, "answerSessionPrompt", deny).await;
+        assert_eq!(answer["error"]["code"], "feature_required", "{answer}");
+        assert!(!asked.is_finished());
+    });
+}
+
+/// A version 1 app shows the prompt as a permission. Its "Allow" must not count as the work, and its "Deny" ends it.
+#[test]
+fn a_permission_answer_can_only_deny_the_request() {
+    on_a_still_clock(async {
+        let host = host(&["a"], json!({})).await;
+        let asked = asks(&host, "a", &secret("rq_1"));
+        host.settle().await;
+        let api = &host.server.api;
+        let answer = async |decision| api.approve("a".into(), "rq_1".into(), decision, None, None, None).await;
+        assert!(answer(Decision::Allow).await.is_err());
+        host.settle().await;
+        assert!(!asked.is_finished());
+        answer(Decision::Deny).await.expect("denied");
+        assert_eq!(asked.await.expect("ended"), Err(Unanswered::Denied));
+    });
+}
+
+#[test]
+fn a_request_ends_when_its_agent_takes_it_back() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let asked = asks(&host, "a", &secret("rq_1"));
+        host.settle().await;
+        host.sessions["a"].withdraws("rq_1").expect("withdrawn");
+        assert_eq!(asked.await.expect("ended"), Err(Unanswered::Ended));
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"], json!([]), "{now}");
+    });
+}
+
+/// One app has the request at a time. When it leaves, the next one that can take it gets it.
+#[test]
+fn a_request_goes_on_to_the_next_app() {
+    on_a_still_clock(async {
+        let host = host(&["a"], json!({})).await;
+        let clients = &host.server.hub.v2;
+        let secret_app = || clients.joins(vec!["secret".into()]);
+        let (_window, mut window_gets) = clients.joins(vec!["window".into()]);
+        let (_first, mut first_gets) = secret_app();
+        let (second, mut second_gets) = secret_app();
+        let _asked = asks(&host, "a", &secret("rq_1"));
+        host.settle().await;
+        assert_eq!(second_gets.try_recv().expect("the request").id, "rq_1");
+        assert!(first_gets.try_recv().is_err());
+        drop(second);
+        assert_eq!(first_gets.try_recv().expect("the request").id, "rq_1");
+        assert!(window_gets.try_recv().is_err());
+    });
+}
+
+/// The next frame, on a clock that runs.
+async fn comes(host: &mut Host) -> Value {
+    for _ in 0..500 {
+        if let Received::Frame(frame) = host.receive().await {
+            return frame;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no frame came");
+}
+
+/// An agent's `request_secret`, from its socket to the app and back. The value is in a file, and nowhere else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_from_an_app_goes_to_a_file() {
+    let mut host = made(&["a"], json!({})).await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let current = || ("gw|org_1".to_owned(), "me".to_owned());
+    let relay = AppRelay::bind(host.server.hub.clone(), std::sync::Arc::new(current)).expect("bound");
+    relay.write_secrets_in(FileLocation::Server(folder.path().join("files")));
+    relay.serves(&host.server);
+    let token = relay.grant("a", "gw|org_1", "run", "me");
+    let address = relay.address();
+
+    host.connect().await;
+    let hello = json!({"hello": {"protocol": 2, "token": "t", "features": ["secret"]}});
+    host.send(hello).await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    let message = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "request_secret",
+        "arguments": {"name": "API key", "reason": "To deploy."}}});
+    let request = json!({"token": token, "tools": SECRET_TOOLS, "message": message});
+    let agent = nexus_task::spawn_blocking(move || app_socket::relay(&address, &request, REPLY_WAIT));
+
+    let asked = comes(&mut host).await;
+    assert_eq!(asked["event"], "uiRequest", "{asked}");
+    assert_eq!(
+        asked["payload"]["args"],
+        json!({"name": "API key", "reason": "To deploy."})
+    );
+    let answer = json!({"request": asked["payload"]["id"], "answer": {"value": "sk-fixture"}});
+    host.send(json!({"id": 1, "call": "answerUiRequest", "args": answer}))
+        .await;
+    let answer = comes(&mut host).await;
+    assert_eq!(answer["ok"], json!({}), "{answer}");
+
+    let reply = agent.await.expect("joined").expect("a reply");
+    assert!(!reply.contains("sk-fixture"), "{reply}");
+    let reply: Value = serde_json::from_str(&reply).expect("JSON");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let path = reply["result"]["structuredContent"]["path"].as_str().expect("a path");
+    assert_eq!(std::fs::read_to_string(path).expect("the file"), "sk-fixture");
+    let log = json!({"id": 2, "call": "listSessionEvents", "args": {"session": "a"}});
+    host.send(log).await;
+    let log = comes(&mut host).await.to_string();
+    assert!(log.contains("request_secret") && !log.contains("sk-fixture"), "{log}");
+}

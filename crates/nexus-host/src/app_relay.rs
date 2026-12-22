@@ -41,17 +41,19 @@ use nexus_workbench::app_socket::{
     self, CALL_EVENT, Checked, Grant, Grants, Launchables, RUN_ENDED_EVENT, Relayed, WINDOW_EVENT, WindowRelayed,
     read_request, relayed,
 };
-use nexus_workbench::app_tools::SECRET_TTL;
+use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::OrchError;
 use nexus_workbench::mcp_servers::{
     self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 use nexus_workbench::secret_files;
+use nexus_workbench::ui_prompts::UiAsk;
 use serde_json::{Value, json};
 
 use crate::project_memory::service::{Handled, ProjectMemory};
-use crate::server::Hub;
+use crate::server::{Hub, Server};
+use crate::v2::ui::Unanswered;
 
 pub(crate) async fn launch_saved_provider(
     local: &nexus_workbench::provider::LocalProviders,
@@ -117,6 +119,25 @@ pub struct AppRelay {
     /// The store owner creates and expires files, even while no window is connected.
     secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
     written: Arc<secret_files::Grants>,
+    /// The host whose sessions the calls belong to, for the calls that version 2 apps answer ([`AppRelay::serves`]).
+    server: std::sync::OnceLock<(Weak<Server>, tokio::runtime::Handle)>,
+}
+
+/// `request_secret`'s arguments, when they are ones a person can read.
+fn secret_asked(message: &Value) -> Result<(String, String), &'static str> {
+    let params = &message["params"];
+    let text = |field: &str, most: usize| {
+        let text = params["arguments"][field].as_str().unwrap_or_default().trim();
+        let fits = !text.is_empty() && text.chars().count() <= most;
+        fits.then(|| text.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    if params["name"] != SECRET_TOOL_NAME {
+        return Err("No Nexus app that can run this tool is connected.");
+    }
+    let name = text("name", SECRET_MAX_NAME).ok_or("Say what the secret is, in `name`, in a few words.")?;
+    let reason =
+        text("reason", SECRET_MAX_REASON).ok_or("Say why you need the secret, in `reason`, in one sentence.")?;
+    Ok((name, reason))
 }
 
 fn secret_error(message: &Value, text: &str) -> Value {
@@ -142,6 +163,7 @@ impl AppRelay {
             memory: std::sync::OnceLock::new(),
             project_memory: std::sync::OnceLock::new(),
             written: Arc::default(),
+            server: std::sync::OnceLock::new(),
         });
         let weak: Weak<AppRelay> = Arc::downgrade(&relay);
         std::thread::Builder::new()
@@ -203,6 +225,27 @@ impl AppRelay {
             }
             (base, tokio::runtime::Handle::current())
         });
+    }
+
+    /// The calls belong to the sessions of `server`, on the runtime this is called on. Its version 2 apps can then
+    /// answer a `request_secret` ([`AppRelay::ask_for_secret`]).
+    pub(crate) fn serves(&self, server: &Arc<Server>) {
+        let _ = self
+            .server
+            .set((Arc::downgrade(server), tokio::runtime::Handle::current()));
+    }
+
+    /// Whether the agents can ask for a secret here: this host has a place for its file.
+    pub(crate) fn takes_secrets(&self) -> bool {
+        self.secret_files.get().is_some()
+    }
+
+    /// Whether a version 1 app is connected that asks the person for a secret.
+    pub(crate) fn secrets_go_to_version_1(&self) -> bool {
+        match self.secret_files.get() {
+            Some((FileLocation::Desktop(_), _)) => self.hub.takes_secrets(),
+            _ => self.hub.clients() > 0,
+        }
     }
 
     /// On a cloud machine: the agents' browser calls run on `browsers`, the machine's own, not in the app.
@@ -325,6 +368,11 @@ impl AppRelay {
         {
             return kept;
         }
+        if input["tools"] == SECRET_TOOLS
+            && let Some(reply) = self.ask_for_secret(&grant, input)
+        {
+            return reply;
+        }
         let local_secret =
             input["tools"] == SECRET_TOOLS && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
         if !local_secret && self.hub.clients() == 0 {
@@ -366,16 +414,7 @@ impl AppRelay {
         lock(&self.waiting).remove(&call.id);
         match reply {
             Ok(reply) if reply.get(secret_files::VALUE_FIELD).is_some() => {
-                // Serialize the final consent check and registration with run end.
-                let grants = lock(&self.grants);
-                let (scope, sign_in) = (self.current)();
-                let token = input["token"].as_str().unwrap_or_default();
-                if input["tools"] != SECRET_TOOLS
-                    || grants.authorize(token, &scope, &sign_in).as_ref() != Some(&call.grant)
-                {
-                    return secret_error(message, "The secret request ended.");
-                }
-                self.deliver_for(&call.grant, reply)
+                self.deliver_asked(&call.grant, input, reply)
             }
             Ok(reply) if local_secret && reply["result"]["isError"] == false => secret_error(
                 message,
@@ -384,6 +423,63 @@ impl AppRelay {
             Ok(reply) => reply,
             Err(_) => relayed(message, Err("it took too long".into())),
         }
+    }
+
+    /// Writes the secret in `reply` to its file, while the run that asked still may have it.
+    fn deliver_asked(&self, owner: &Grant, input: &Value, reply: Value) -> Value {
+        // Serialize the final consent check and registration with run end.
+        let grants = lock(&self.grants);
+        let (scope, sign_in) = (self.current)();
+        let token = input["token"].as_str().unwrap_or_default();
+        if input["tools"] != SECRET_TOOLS || grants.authorize(token, &scope, &sign_in).as_ref() != Some(owner) {
+            return secret_error(&input["message"], "The secret request ended.");
+        }
+        self.deliver_for(owner, reply)
+    }
+
+    /// Asks the version 2 apps for the secret: the call waits as an open prompt of its session, for an app that offers
+    /// `secret`. None: it goes the way of version 1, because such an app takes it or because no version 2 app is
+    /// connected.
+    fn ask_for_secret(&self, grant: &Grant, input: &Value) -> Option<Value> {
+        let (server, runtime) = self.server.get()?;
+        let server = server.upgrade()?;
+        if !self.takes_secrets() || self.secrets_go_to_version_1() || self.hub.v2.connected() == 0 {
+            return None;
+        }
+        let message = &input["message"];
+        let (name, reason) = match secret_asked(message) {
+            Ok(asked) => asked,
+            Err(error) => return Some(secret_error(message, error)),
+        };
+        let ask = UiAsk {
+            id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
+            feature: "secret".into(),
+            command: SECRET_TOOL_NAME.into(),
+            summary: format!("Give the agent a secret: {name}"),
+            args: json!({"name": name, "reason": reason}),
+        };
+        // This runs on the socket's own thread, never the runtime's.
+        let asked = self.hub.v2.ask(server.api.workbench(), &grant.thread, ask, SECRET_WAIT);
+        let text = match runtime.block_on(asked) {
+            Ok(answer) => match answer["value"].as_str().filter(|value| !value.is_empty()) {
+                Some(value) => {
+                    let mut reply = json!({"jsonrpc": "2.0", "id": message["id"]});
+                    reply[secret_files::VALUE_FIELD] = json!({"name": name, "value": value});
+                    return Some(self.deliver_asked(grant, input, reply));
+                }
+                None => "The Nexus app sent no secret. Ask again if you still need it.".to_owned(),
+            },
+            Err(Unanswered::Denied) => {
+                "The person declined to give this secret. Continue without it, or say what you cannot do.".to_owned()
+            }
+            Err(Unanswered::Unavailable) => {
+                "ui_unavailable: nobody answered in a Nexus app in time. Ask the person to open Nexus, then ask again."
+                    .to_owned()
+            }
+            Err(Unanswered::Ended) => "The secret request ended.".to_owned(),
+            Err(Unanswered::Refused(reason)) => reason,
+        };
+        Some(secret_error(message, &text))
     }
 
     /// Whether an app is connected now to take a window command.

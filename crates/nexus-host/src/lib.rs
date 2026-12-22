@@ -615,6 +615,9 @@ pub async fn serve_locked(
         runners,
         tools_host: Some(host.clone()),
     });
+    if let Some(relay) = host.app_tools().and_then(|tools| tools.relay.clone()) {
+        relay.serves(&server);
+    }
     // A cloud machine's Gateway tools alone (`cloud_tools`), when its app's socket could not open. They also mark the
     // host as a cloud machine for its launches.
     if local.is_none()
