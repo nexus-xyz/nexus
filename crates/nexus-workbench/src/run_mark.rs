@@ -75,7 +75,8 @@ pub fn owner_ended(mark: &str) -> bool {
 
 /// Ends, on a thread of its own, every process of a run whose owner has ended: what an app, a service or a host that
 /// crashed, or was killed, left running. Runs of a living owner are never touched, so a dev build, a release build and
-/// a CLI host can run side by side. Call it once as a host starts.
+/// a CLI host can run side by side. Call it once as a host starts. Desktop does not call it when it runs the sessions
+/// itself, so processes that left their group can outlive a Desktop crash until a host next starts.
 pub fn end_orphaned_runs_in_background() {
     #[cfg(unix)]
     std::thread::spawn(|| {

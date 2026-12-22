@@ -734,6 +734,69 @@ describe("over a live device link", () => {
     session.attachLink(undefined, undefined);
   });
 
+  it.each([["asleep when it is sent", false], ["asleep only after Gateway took it", true]])("says a message waits for a computer that is %s, then follows it", async (_name, startsOnline) => {
+    const { session, posts } = await setup();
+    let online = startsOnline;
+    let state: ((state: string) => void) | undefined;
+    let finish: ((result: { state: "completed" }) => void) | undefined;
+    const fake = fakeLinks(async () => ({ state: "completed" }));
+    const links = Object.assign(Object.create(null) as object, fake.links, {
+      online: () => online,
+      name: () => "MacBook",
+      command: (_computerId: string, _input: object, onState: (state: string) => void) => {
+        state = onState;
+        return { id: "c1", sent: true, done: new Promise((resolve) => { finish = resolve; }) };
+      },
+    }) as unknown as ComputerLinks;
+    session.attachLink(links, "computer-1");
+    fake.control(true);
+    const action = { kind: "send" as const, text: "Ship it" };
+    const submitted = session.submit(action);
+    state!("queued");
+    if (startsOnline) {
+      expect(session.snapshot().delivery).toEqual({ kind: "sending", action });
+      online = false;
+      fake.drop();
+    }
+    expect(session.snapshot().delivery).toEqual({ kind: "queued", id: "c1", action, waitsFor: "MacBook" });
+    online = true;
+    state!("claimed");
+    expect(session.snapshot().delivery).toEqual({ kind: "claimed", id: "c1", action });
+    // Taken: a later drop no longer says that it waits.
+    online = false;
+    fake.drop();
+    expect(session.snapshot().delivery.kind).toBe("claimed");
+    finish!({ state: "completed" });
+    await submitted;
+    expect(session.snapshot().delivery.kind).toBe("completed");
+    expect(posts).toEqual([]);
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
+  it("does not say that Stop waits for a computer that is asleep", async () => {
+    const { session } = await setup();
+    let state: ((state: string) => void) | undefined;
+    let finish: ((result: { state: "rejected"; reason: string }) => void) | undefined;
+    const fake = fakeLinks(async () => ({ state: "completed" }));
+    const links = Object.assign(Object.create(null) as object, fake.links, {
+      online: () => false,
+      command: (_computerId: string, _input: object, onState: (state: string) => void) => {
+        state = onState;
+        return { id: "c1", sent: true, done: new Promise((resolve) => { finish = resolve; }) };
+      },
+    }) as unknown as ComputerLinks;
+    session.attachLink(links, "computer-1");
+    fake.control(true);
+    const submitted = session.submit({ kind: "stop" });
+    state!("queued");
+    expect(session.snapshot().stop.kind).toBe("sending");
+    finish!({ state: "rejected", reason: "expired" });
+    await submitted;
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
   it("leaves a command unconfirmed when the link drops after the computer claimed it", async () => {
     const { session, posts } = await setup();
     const fake = fakeLinks(async () => { throw new LinkError("closed"); });

@@ -29,6 +29,9 @@ impl Workbench {
             }
             self.text_moved(thread_id);
             let visible = self.emits_scope(&producer.scope);
+            if visible {
+                self.show_raw(thread_id, &mut state.raw_streamed, &key, text);
+            }
             if let Some(text) = state.replies.delta(mode, &key, text, now)
                 && (mode != ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now))
                 && visible
@@ -74,6 +77,25 @@ impl Workbench {
             parent,
             offset,
         }));
+    }
+
+    /// Sends `text` before the filter, to the clients that asked for it.
+    fn show_raw(&self, thread_id: &str, streamed: &mut HashMap<Key, Sent>, (id, parent): &Key, text: &str) {
+        if !self.inner.host.wants_raw_deltas() {
+            return;
+        }
+        let (text, offset) = delta_suffix(streamed, id, parent, text.to_owned());
+        // Empty with an offset says nothing; empty without one would withdraw the draft.
+        if text.is_empty() {
+            return;
+        }
+        self.inner.host.emit_raw_delta(Delta {
+            thread_id: thread_id.into(),
+            id: id.clone(),
+            text,
+            parent: parent.clone(),
+            offset,
+        });
     }
 
     /// Starts the task that shows held text when it is due; the caller set `reply_timer`. It ends when nothing waits
@@ -142,6 +164,7 @@ impl Workbench {
             }
         }
         target.remove_from(&mut state.streamed);
+        target.remove_from(&mut state.raw_streamed);
     }
 
     pub(super) fn stop_reply_input(&self, thread_id: &str, live: &Live, state: &mut LiveState, stop: ReplyStop) {
@@ -187,6 +210,7 @@ impl Workbench {
         self.text_moved(thread_id);
         state.replies.discard(target);
         target.remove_from(&mut state.streamed);
+        target.remove_from(&mut state.raw_streamed);
         // A snapshot read can have shown the draft even if the timer has not published it.
         if self.emits_scope(&live.scope) {
             self.inner
@@ -207,6 +231,7 @@ impl Workbench {
             Publication::Discard => {
                 state.replies.discard(boundary.target);
                 boundary.target.remove_from(&mut state.streamed);
+                boundary.target.remove_from(&mut state.raw_streamed);
             }
             Publication::Flush => self.finish_replies_locked(thread_id, live, state, boundary.target),
         }
@@ -222,6 +247,16 @@ impl Workbench {
                 return false;
             }
             state.streamed.clear();
+            state.raw_streamed.clear();
+            let drafts = producer.partial.lock().unwrap_or_else(|p| p.into_inner()).messages();
+            for draft in drafts {
+                self.show_raw(
+                    thread_id,
+                    &mut state.raw_streamed,
+                    &(draft.id, draft.parent),
+                    &draft.text,
+                );
+            }
             state.replies.screen_reloaded(Instant::now());
             let arm = state.replies.next_due().is_some() && !state.reply_timer;
             if arm {

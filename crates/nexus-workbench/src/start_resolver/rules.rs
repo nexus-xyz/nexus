@@ -178,8 +178,8 @@ pub fn usual_payer(agent: SessionAgent, paying: &Paying) -> (Via, StartSource) {
     }
 }
 
-/// The route when the person picked none. Without Gateway's answer (`access`) it is the organization's. Else the one Gateway keeps for them; else the plan when Gateway's own route
-/// cannot run and the plan can; else Gateway's default.
+/// The route when the person picked none. Without Gateway's answer (`access`) it is the organization's. Else the one
+/// Gateway keeps for them; else the plan when Gateway's own route cannot run and the plan can; else Gateway's default.
 pub fn gateways_route(access: Option<&Value>, agent: SessionAgent) -> (Via, StartSource) {
     let (Some(answer), Some(coding)) = (access, agent.coding()) else {
         return (Via::Nexus, StartSource::Default);

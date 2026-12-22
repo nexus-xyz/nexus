@@ -20,6 +20,8 @@ test-support = ["nexus-desktop-services/test-support"]
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The Code session data the sidebar reads (`code_sessions`), at its old path here.
+nexus-session-types = { workspace = true }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
