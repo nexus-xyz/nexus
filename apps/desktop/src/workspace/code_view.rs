@@ -1179,7 +1179,7 @@ impl Workspace {
         // A fan-out's `start_session` rows: the first is its compare card, the others fold into it, in place of each
         // attempt's own subsession card (`compare_card.rs`).
         let mut compare = match view.blocks.get(ix).map(Block::inner) {
-            Some(Block::Tool { call, error: None, .. }) => super::compare_card::compare_slot(self, call),
+            Some(Block::Tool { call, error: None, .. }) => super::compare_card::compare_slot(self, call, cx),
             _ => None,
         };
         let item = match view.blocks.get(ix).map(Block::inner) {

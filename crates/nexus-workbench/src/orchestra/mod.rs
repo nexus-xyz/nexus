@@ -19,6 +19,7 @@ pub mod keep_awake;
 mod list_projects;
 mod read_session_result;
 pub mod tools;
+pub mod verify_sessions;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -124,9 +125,16 @@ fn allowed_bot_tools() -> impl Iterator<Item = String> {
 /// With the bot tools, [`bots::ASKS`] too.
 fn codex_asks(bots: bool) -> String {
     let bot_asks: &[&str] = if bots { &bots::ASKS } else { &[] };
+    // It runs a project command: the person approves each call, while the flag lists it.
+    let verify_asks: &[&str] = if crate::verify_run::enabled_by_env() {
+        &[verify_sessions::NAME]
+    } else {
+        &[]
+    };
     let tools: Vec<_> = tools::ASKS
         .iter()
         .chain(bot_asks)
+        .chain(verify_asks)
         .map(|name| format!("{name}={{approval_mode=\"prompt\"}}"))
         .collect();
     format!("tools={{{}}}", tools.join(","))
@@ -247,6 +255,10 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             };
             if grant.toolsets.report {
                 allowed.push(format!("mcp__{SERVER}__{}", tools::REPORT));
+            }
+            // Pre-allowed: it only reads. `verify_sessions` runs a project command, so Claude Code asks for it.
+            if grant.toolsets.crew && crate::verify_run::enabled_by_env() {
+                allowed.push(format!("mcp__{SERVER}__{}", verify_sessions::STATUS));
             }
             if grant.toolsets.terminal {
                 allowed.extend(

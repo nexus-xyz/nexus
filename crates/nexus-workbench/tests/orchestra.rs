@@ -17,6 +17,8 @@ mod session_choice;
 mod session_place;
 #[path = "orchestra/start_account.rs"]
 mod start_account;
+#[path = "orchestra/verify_sessions.rs"]
+mod verify_sessions;
 use crate::support;
 
 #[cfg(unix)]

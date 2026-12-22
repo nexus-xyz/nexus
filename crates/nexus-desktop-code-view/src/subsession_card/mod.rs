@@ -57,6 +57,8 @@ pub struct Cards {
     pub prompts_open: HashSet<String>,
     /// The subsessions Gateway started in the cloud (`code::cloud_start`).
     pub cloud: HashSet<String>,
+    /// The checks of the compare cards' attempts (`compare_checks.rs`).
+    pub checks: crate::compare_checks::CompareChecks,
 }
 
 /// A block the person opened or folded.

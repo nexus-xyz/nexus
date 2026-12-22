@@ -123,7 +123,17 @@ impl Workbench {
     /// (same parent, `group_id` and task, [`siblings`]) that are not archived yet. After a conflict nothing is
     /// discarded.
     pub async fn keep_subsession(&self, child_id: &str) -> Result<Kept> {
-        let merge = self.merge_subsession(child_id).await?;
+        // The checks of the fan-out follow the merge: its siblings' end with it, and stay after a conflict.
+        self.keep_started(child_id).await;
+        let merge = match self.merge_subsession(child_id).await {
+            Ok(merge) => merge,
+            Err(error) => {
+                self.keep_ended(child_id, false).await;
+                return Err(error);
+            }
+        };
+        self.keep_ended(child_id, !matches!(merge, MergeOutcome::Conflict { .. }))
+            .await;
         if matches!(merge, MergeOutcome::Conflict { .. }) {
             return Ok(Kept {
                 merge,

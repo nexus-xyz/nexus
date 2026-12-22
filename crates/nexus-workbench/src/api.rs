@@ -302,6 +302,9 @@ pub const COMMANDS: &[&str] = &[
     "wb_subsession_merge",
     "wb_subsession_keep",
     "wb_subsession_discard",
+    "wb_verify_state",
+    "wb_verify_check",
+    "wb_verify_stop",
     "wb_thread_delete",
     "wb_thread_fork",
     "wb_send_back",
@@ -565,6 +568,19 @@ struct ScheduleWebhookArgs {
 #[serde(rename_all = "camelCase")]
 struct ThreadArg {
     thread_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadIdsArg {
+    thread_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyCheckArgs {
+    thread_ids: Vec<String>,
+    script_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1367,6 +1383,19 @@ impl Api {
             "wb_subsession_discard" => {
                 let a: ThreadArg = args_of(name, args)?;
                 json(self.wb.discard_subsession(&a.thread_id))
+            }
+            // The checks of a fan-out's attempts (verify_view.rs).
+            "wb_verify_state" => {
+                let a: ThreadIdsArg = args_of(name, args)?;
+                json(Ok(self.wb.verify_state(&a.thread_ids).await))
+            }
+            "wb_verify_check" => {
+                let a: VerifyCheckArgs = args_of(name, args)?;
+                json(self.wb.verify_check(&a.thread_ids, &a.script_id).await)
+            }
+            "wb_verify_stop" => {
+                let a: ThreadIdsArg = args_of(name, args)?;
+                json(self.wb.verify_stop(&a.thread_ids).await)
             }
             "wb_thread_delete" => {
                 let a: DeleteThreadArgs = args_of(name, args)?;

@@ -56,6 +56,7 @@ const UI_PROJECT_MEMORY: &str = "NEXUS_UI_PROJECT_MEMORY";
 const UPDATES_THIN: &str = "NEXUS_UPDATES_THIN";
 const UI_WATCHDOG: &str = "NEXUS_UI_WATCHDOG";
 const URL: &str = "NEXUS_URL";
+const VERIFY_FAN_OUT: &str = "NEXUS_VERIFY_FAN_OUT";
 const WEB_CHROME_FLAGS: &str = "NEXUS_WEB_CHROME_FLAGS";
 const WEB_CONSOLE: &str = "NEXUS_WEB_CONSOLE";
 const WEB_ENGINE: &str = "NEXUS_WEB_ENGINE";
@@ -118,6 +119,7 @@ pub const NAMES: &[&str] = &[
     UI_WATCHDOG,
     UPDATES_THIN,
     URL,
+    VERIFY_FAN_OUT,
     WEB_CHROME_FLAGS,
     WEB_CONSOLE,
     WEB_ENGINE,
@@ -170,6 +172,18 @@ pub fn bots_override() -> Option<bool> {
 /// project cache.
 pub fn project_memory_enabled() -> bool {
     nexus_client::bots::switch(std::env::var(UI_PROJECT_MEMORY).ok().as_deref()).unwrap_or(false)
+}
+
+/// Verified fan-out: off in every build until the person opts in at launch with `NEXUS_VERIFY_FAN_OUT` set to `on`, `1`
+/// or `true`, the values the workbench takes (`nexus_workbench::verify_run::enabled_by_env`). Off, the compare card
+/// keeps the agent's Tests line and shows no Check all.
+pub fn verify_fan_out_enabled() -> bool {
+    verify_fan_out(std::env::var(VERIFY_FAN_OUT).ok().as_deref())
+}
+
+/// [`verify_fan_out_enabled`] for a `NEXUS_VERIFY_FAN_OUT` value.
+fn verify_fan_out(value: Option<&str>) -> bool {
+    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true"))
 }
 
 /// The bottom panel holds the terminals only when the person opts in at launch.
@@ -527,7 +541,18 @@ pub fn phone_app_url() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NAMES, bots_ui};
+    use super::{NAMES, bots_ui, verify_fan_out};
+
+    #[test]
+    fn verified_fan_out_takes_the_values_the_workbench_takes() {
+        for on in ["on", "1", "true", " TRUE "] {
+            assert!(verify_fan_out(Some(on)), "{on}");
+        }
+        for off in ["off", "0", "", "yes"] {
+            assert!(!verify_fan_out(Some(off)), "{off}");
+        }
+        assert!(!verify_fan_out(None));
+    }
 
     #[test]
     fn bots_ui_is_on_in_a_beta_build_and_the_switch_wins() {

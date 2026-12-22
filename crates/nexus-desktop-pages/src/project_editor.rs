@@ -64,6 +64,13 @@ struct ScriptRow {
     name: Entity<InputState>,
     command: Entity<InputState>,
     shortcut: Option<String>,
+    /// "Check all" runs it on a fan-out's attempts. At most one row has it.
+    is_check: bool,
+}
+
+/// Which rows are the check after the person toggles row `id`: that row, unless it was the check, and no other.
+fn toggled_check(rows: &[(String, bool)], id: &str) -> Vec<bool> {
+    rows.iter().map(|(row, is_check)| row == id && !is_check).collect()
 }
 
 /// Which part of the editor a save or an error belongs to.
@@ -101,6 +108,23 @@ pub struct ProjectEditor {
 
 /// The key button's width, so every command's fields line up whatever its key.
 const KEY_WIDTH: f32 = 120.;
+/// The width of the Check button, which shows only while verified fan-out is on.
+const CHECK_WIDTH: f32 = 72.;
+
+/// What the commands' note says. Verified fan-out, off by default, adds what Check does.
+fn commands_note(verify_on: bool) -> &'static str {
+    if verify_on {
+        "Each runs in a new terminal of the session's folder, from the Nexus app's top bar, Ctrl+K or its key. \
+         The one marked Check runs on the attempts of a fan-out, from Check all."
+    } else {
+        "Each runs in a new terminal of the session's folder, from the Nexus app's top bar, Ctrl+K or its key."
+    }
+}
+
+/// The Check button's word: marked, the command that checks the attempts of a fan-out.
+fn check_label(marked: bool) -> &'static str {
+    if marked { "\u{2713} Check" } else { "Check" }
+}
 
 /// The keys the system keeps, though Code has no shortcut on them (the Nexus app's `script-keys.ts`).
 const RESERVED: [&str; 4] = [
@@ -237,6 +261,7 @@ impl ProjectEditor {
             name: field(script.name, "Name", window, cx),
             command: field(script.command, "npm run dev", window, cx),
             shortcut: script.shortcut,
+            is_check: script.is_check,
         }
     }
 
@@ -249,6 +274,7 @@ impl ProjectEditor {
                 name: row.name.read(cx).value().to_string(),
                 command: row.command.read(cx).value().to_string(),
                 shortcut: row.shortcut.clone(),
+                is_check: row.is_check,
             })
             .collect()
     }
@@ -262,6 +288,7 @@ impl ProjectEditor {
                     || typed.name.trim() != saved.name
                     || typed.command.trim() != saved.command
                     || typed.shortcut != saved.shortcut
+                    || typed.is_check != saved.is_check
             })
     }
 
@@ -376,12 +403,22 @@ impl ProjectEditor {
                 name: String::new(),
                 command: String::new(),
                 shortcut: None,
+                is_check: false,
             },
             window,
             cx,
         );
         row.name.update(cx, |state, cx| state.focus(window, cx));
         self.rows.push(row);
+        cx.notify();
+    }
+
+    /// Make command `id` the one "Check all" runs, or take that away from it.
+    fn toggle_check(&mut self, id: &str, cx: &mut Context<Self>) {
+        let rows: Vec<(String, bool)> = self.rows.iter().map(|row| (row.id.clone(), row.is_check)).collect();
+        for (row, is_check) in self.rows.iter_mut().zip(toggled_check(&rows, id)) {
+            row.is_check = is_check;
+        }
         cx.notify();
     }
 
@@ -716,6 +753,7 @@ impl ProjectEditor {
         };
         let element_id = |name: &str| SharedString::from(format!("script-{id}-{name}"));
         let busy = self.busy.is_some();
+        let verify_on = crate::services::config::verify_fan_out_enabled();
         v_flex()
             .gap(px(4.))
             .child(
@@ -739,6 +777,25 @@ impl ProjectEditor {
                             .font_family(ui::MONO)
                             .on_click(cx.listener(move |this, _, _, cx| this.record(key_id.clone(), cx)))
                             .into_any_element()
+                    })
+                    // Verified fan-out is off by default: no one sees a control for it until it is on.
+                    .when(verify_on, |line| {
+                        line.child(if busy {
+                            ui::disabled_button(element_id("check"), check_label(row.is_check), palette)
+                                .w(px(CHECK_WIDTH))
+                                .into_any_element()
+                        } else {
+                            let check_id = id.clone();
+                            let button = if row.is_check {
+                                ui::button(element_id("check"), check_label(true), palette)
+                            } else {
+                                ui::ghost_button(element_id("check"), check_label(false), palette)
+                            };
+                            button
+                                .w(px(CHECK_WIDTH))
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_check(&check_id, cx)))
+                                .into_any_element()
+                        })
                     })
                     .child({
                         let remove_id = id.clone();
@@ -776,7 +833,7 @@ impl ProjectEditor {
             .gap(px(6.))
             .child(ui::label("Commands", palette))
             .child(ui::note(
-                "Each runs in a new terminal of the session's folder, from the Nexus app's top bar, Ctrl+K or its key.",
+                commands_note(crate::services::config::verify_fan_out_enabled()),
                 palette,
             ))
             .children(self.rows.iter().map(|row| self.render_script(row, palette, cx)))
@@ -867,6 +924,17 @@ mod tests {
 
     fn press(text: &'static str) -> Keystroke {
         Keystroke::parse(text).expect("a keystroke")
+    }
+
+    #[test]
+    fn marking_one_command_as_the_check_unmarks_the_rest() {
+        let rows = vec![
+            ("a".to_string(), true),
+            ("b".to_string(), false),
+            ("c".to_string(), false),
+        ];
+        assert_eq!(toggled_check(&rows, "b"), [false, true, false]);
+        assert_eq!(toggled_check(&rows, "a"), [false, false, false]);
     }
 
     #[test]

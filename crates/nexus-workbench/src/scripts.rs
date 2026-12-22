@@ -30,10 +30,19 @@ pub struct ProjectScript {
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
+    /// The command "Check all" runs on the attempts of a fan-out. At most one command of a project has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_check: bool,
+}
+
+/// The command a project's attempts are checked with: the one marked `is_check`.
+pub fn check_command(scripts: &[ProjectScript]) -> Option<&ProjectScript> {
+    scripts.iter().find(|script| script.is_check)
 }
 
 /// The commands as they are kept: names and commands trimmed, a blank key dropped. Refused, with a reason the
-/// Settings row shows, when one has no name or no command, two share an id, a name or a key, or any is too long.
+/// Settings row shows, when one has no name or no command, two share an id, a name or a key, more than one is the
+/// check, or any is too long.
 pub fn normalize(scripts: Vec<ProjectScript>) -> Result<Vec<ProjectScript>> {
     if scripts.len() > MAX_SCRIPTS {
         return Err(format!("A project keeps at most {MAX_SCRIPTS} commands."));
@@ -80,11 +89,20 @@ pub fn normalize(scripts: Vec<ProjectScript>) -> Result<Vec<ProjectScript>> {
         {
             return Err(format!("“{name}” and “{}” have the same key.", other.name));
         }
+        if script.is_check
+            && let Some(other) = kept.iter().find(|other| other.is_check)
+        {
+            return Err(format!(
+                "Only one command checks the attempts of a fan-out: “{}” already does.",
+                other.name
+            ));
+        }
         kept.push(ProjectScript {
             id,
             name,
             command,
             shortcut,
+            is_check: script.is_check,
         });
     }
     Ok(kept)
@@ -152,7 +170,40 @@ mod tests {
             name: name.into(),
             command: command.into(),
             shortcut: shortcut.map(String::from),
+            is_check: false,
         }
+    }
+
+    fn check(id: &str, name: &str) -> ProjectScript {
+        ProjectScript {
+            is_check: true,
+            ..script(id, name, "cargo test", None)
+        }
+    }
+
+    #[test]
+    fn at_most_one_command_checks_the_attempts() {
+        let kept = normalize(vec![script("a", "Lint", "ls", None), check("b", "Test")]).unwrap_or_default();
+        assert_eq!(check_command(&kept).map(|script| script.id.as_str()), Some("b"));
+        assert!(check_command(&[script("a", "Lint", "ls", None)]).is_none());
+        let refused = normalize(vec![check("a", "Test"), check("b", "Lint")])
+            .err()
+            .unwrap_or_default();
+        assert_eq!(
+            refused,
+            "Only one command checks the attempts of a fan-out: “Test” already does."
+        );
+    }
+
+    #[test]
+    fn the_check_marker_is_only_on_the_wire_when_set() {
+        let json = serde_json::to_value(check("a", "Test")).unwrap_or_default();
+        assert_eq!(json["isCheck"], serde_json::json!(true));
+        let back: ProjectScript = serde_json::from_value(serde_json::json!({
+            "id": "a", "name": "Test", "command": "ls"
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!back.is_check);
     }
 
     #[test]

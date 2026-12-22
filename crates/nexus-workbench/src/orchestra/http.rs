@@ -569,7 +569,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             if name == tools::READ_SESSION_RESULT && !result_pages_supported(&workbench, &caller) {
                 return json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}")));
             }
-            if tools::NAMES.contains(&name)
+            if (tools::NAMES.contains(&name) || super::verify_sessions::NAMES.contains(&name))
                 && let Some(error) = workbench.crew_launch_refusal(&caller)
             {
                 return json_response(&rpc_result(&id, tools::result(Err(error))));
@@ -583,7 +583,8 @@ async fn answer(checked: Checked) -> Response<Body> {
             match call {
                 None => json_response(&rpc_error(&id, -32602, &format!("Unknown tool: {name}"))),
                 Some(Call::Now(_))
-                    if matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
+                    if (matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
+                        || super::verify_sessions::NAMES.contains(&name))
                         && (!still_granted(&workbench, &caller, &grant)
                             || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
                 {
