@@ -87,7 +87,8 @@ impl Workbench {
         if before.summary.agent != target.expected_agent {
             return Err("The session's agent changed. Choose the model again.".into());
         }
-        if let Some(reason) = refusal(&target) {
+        let org_refusal = self.org_limits().agent_refusal(target.agent);
+        if let Some(reason) = org_refusal.or_else(|| refusal(&target)) {
             return Err(reason);
         }
         // This also revokes old tool grants and resolves queued messages before collecting context.

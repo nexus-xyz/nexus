@@ -45,6 +45,10 @@ pub(super) async fn launch(
     cwd: &Path,
     setup: impl Future<Output = Result<super::launch_setup::PreparedLaunch>>,
 ) -> Result<LocalProcess> {
+    // Custom sessions have their own start, so the organization's limits are checked here too, on a start and a resume.
+    if let Some(refusal) = wb.org_limits().agent_refusal(SessionAgent::Acp) {
+        return Err(refusal);
+    }
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Local ACP requires the Desktop runtime.")?;
     let epoch = wb.inner.custom_processes.state().epoch;
     let (check_policy, config) = setup.await?;

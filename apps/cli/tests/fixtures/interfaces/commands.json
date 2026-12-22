@@ -1823,6 +1823,34 @@
           "examples": []
         },
         {
+          "name": "policy status",
+          "usage": "nexus policy status",
+          "description": "The limits your organization sets for agents on this computer",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "policy log",
+          "usage": "nexus policy log [--since 7d] [--details]",
+          "description": "What agents did on this computer, and who approved it (--json: one object per line)",
+          "flags": [
+            {
+              "name": "--since",
+              "value": "<7d>",
+              "description": ""
+            },
+            {
+              "name": "--details",
+              "description": ""
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
           "name": "policy set",
           "usage": "nexus policy set <target> --allow a,b --deny c",
           "description": "Replace a list (--allow all, --deny none clear it); owners and admins",

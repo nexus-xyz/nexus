@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::WbEvent;
+use super::{PermissionMode, WbEvent};
 
 pub mod legacy;
 
@@ -37,6 +37,8 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// The organization's limit lowered the session's mode as it started (`linked::clamp_to_ceiling`).
+    OrgLimit { from: PermissionMode, to: PermissionMode },
 }
 
 /// Which stop cut a turn ([`NoticeKind::Cut`]).

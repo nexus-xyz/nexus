@@ -46,6 +46,28 @@ create table if not exists custom_events (
   primary key(thread_id,seq)
 );";
 
+/// How many custom sessions logged something at or after `since` (epoch ms), of every account. Only the count leaves
+/// their tables: `nexus policy log` says that it does not have them.
+pub(super) fn sessions_since(db: &Connection, since: i64) -> Result<u64> {
+    let kept: bool = db
+        .query_row(
+            "select exists(select 1 from main.sqlite_schema where type='table' and name='custom_events')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if !kept {
+        return Ok(0);
+    }
+    db.query_row(
+        "select count(distinct thread_id) from main.custom_events where at >= ?1",
+        [since],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|count| count as u64)
+    .map_err(sql)
+}
+
 fn schema_state(db: &Connection) -> Result<(bool, bool, bool, bool)> {
     db.query_row(
         r#"select

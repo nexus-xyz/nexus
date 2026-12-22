@@ -812,6 +812,12 @@ impl Reader {
         self.with(logged_threads)
     }
 
+    /// How many custom ACP sessions logged something at or after `since`, in epoch ms. Their history stays apart from
+    /// every other read here.
+    pub fn custom_sessions_since(&self, since: i64) -> Result<u64> {
+        self.with(|db| custom::sessions_since(db, since))
+    }
+
     /// A session's events after `after`, at most `limit`, each with its body's text as stored: an upload sends the
     /// stored text, so a retry sends the same bytes.
     pub fn event_texts_after(&self, thread_id: &str, after: i64, limit: usize) -> Result<Vec<EventText>> {

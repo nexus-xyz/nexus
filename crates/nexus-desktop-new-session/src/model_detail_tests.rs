@@ -37,8 +37,10 @@ fn look(in_session: bool) -> DetailLook {
             mode: PermissionMode::Plan,
             hint: "Plan".into(),
             on: false,
+            locked: None,
         }],
         mode_words: ("Ask", "Asks first"),
+        mode_limit: None,
         in_session,
         in_use: true,
         using: None,
@@ -50,6 +52,37 @@ fn pane(_: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
         .w(px(320.))
         .child(render_model_detail(row(), look(true), FakeHost::palette(), cx))
         .into_any_element()
+}
+
+fn locked_pane(_: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {
+    let mut look = look(true);
+    look.modes.push(ModeLook {
+        mode: PermissionMode::BypassPermissions,
+        hint: "Full access".into(),
+        on: false,
+        locked: Some("Your organization allows up to Manual.".into()),
+    });
+    look.mode_limit = Some("Your organization allows up to Manual.".into());
+    div()
+        .w(px(320.))
+        .child(render_model_detail(row(), look, FakeHost::palette(), cx))
+        .into_any_element()
+}
+
+/// A mode the organization locks still shows, with the limit under it, and a click on it picks nothing.
+#[gpui_kit::test]
+fn a_locked_mode_shows_and_picks_nothing(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|_, _| FakeHost::showing(locked_pane));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("launch-mode-limit").is_some());
+    for id in ["launch-mode-bypassPermissions", "launch-mode-plan"] {
+        let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
+        cx.simulate_click(at, Modifiers::none());
+    }
+    let picks: Vec<_> = view.read_with(cx, |host, _| host.detail_picks.clone());
+    let picks: Vec<_> = picks.into_iter().map(|(_, pick)| pick).collect();
+    assert_eq!(picks, [DetailPick::Mode(PermissionMode::Plan)]);
 }
 
 #[gpui_kit::test]

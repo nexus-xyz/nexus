@@ -305,6 +305,10 @@ impl Workbench {
             Ok(new) => new,
             Err(why) => return self.fail_local_run(gateway, &run, &why).await,
         };
+        let new = match self.org_limits().lowered(new.agent, new.permission_mode) {
+            Ok(permission_mode) => NewThread { permission_mode, ..new },
+            Err(why) => return self.fail_local_run(gateway, &run, &why).await,
+        };
         if let Err(why) = self.project(&new.project_id) {
             let why = format!("its project is not on this computer: {why}");
             return self.fail_local_run(gateway, &run, &why).await;

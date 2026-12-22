@@ -472,7 +472,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                         .ok()
                         .is_some_and(|record| workbench.live_steering(caller, record.summary.agent))
                 });
-            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
+            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.subsession_agents());
             if !caller
                 .built_in()
                 .is_some_and(|caller| result_pages_supported(&workbench, caller))

@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 const BOOLEAN_FLAGS: &[&str] = &[
+    "details",
     "new",
     "block",
     "undo",

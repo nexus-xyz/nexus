@@ -1,5 +1,6 @@
 //! Durable receipts and metadata. Raw PTY output and private input never enter this journal.
 use super::*;
+use crate::action_log::{TerminalAnswer, TerminalCommand};
 use crate::terminal::Info;
 
 pub(super) const SCHEMA: &str = "
@@ -23,6 +24,70 @@ create table if not exists terminal_command_events (
   primary key(command_id, seq)
 );
 ";
+
+impl Reader {
+    /// The commands that agents and the person sent to session `thread`'s terminal, and what became of each, in order.
+    /// None in a store from before the terminal kept them.
+    pub fn terminal_commands(&self, thread: &str) -> Result<Vec<TerminalCommand>> {
+        self.with(|db| {
+            let kept: bool = db
+                .query_row(
+                    "select exists(select 1 from main.sqlite_schema where type='table' and name='terminal_commands')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if !kept {
+                return Ok(Vec::new());
+            }
+            // The first event holds the command as the agent sent it. The person may have edited it since.
+            let mut query = db
+                .prepare(
+                    "select commands.request_id, first.body, commands.body from main.terminal_commands commands
+                     join main.terminal_command_events first on first.command_id = commands.id and first.seq = 1
+                     where commands.thread_id = ?1 order by commands.rowid",
+                )
+                .map_err(sql)?;
+            let rows = query
+                .query_map([thread], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(sql)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(sql)?;
+            rows.into_iter()
+                .map(|(request_id, first, last)| {
+                    let first: Info = serde_json::from_str(&first).map_err(sql)?;
+                    let last: Info = serde_json::from_str(&last).map_err(sql)?;
+                    Ok(TerminalCommand {
+                        request_id,
+                        sent: first.command,
+                        answer: answer(&last),
+                        command: last.command,
+                        shell: first.interactive,
+                    })
+                })
+                .collect()
+        })
+    }
+}
+
+/// What became of a command that may have waited for the person. The status goes first: a cancelled command was never
+/// started, whoever tried. `person` is written only by the app window's Run, never by an agent's call.
+fn answer(info: &Info) -> TerminalAnswer {
+    match (info.status.as_str(), info.decision_source.as_deref()) {
+        ("awaitingUser", _) => TerminalAnswer::Waiting,
+        ("declined", _) => TerminalAnswer::Declined,
+        ("cancelled", _) => TerminalAnswer::Cancelled,
+        ("denied", _) => TerminalAnswer::Refused,
+        (_, Some("person")) => TerminalAnswer::Run,
+        _ => TerminalAnswer::NotAsked,
+    }
+}
 
 impl Store {
     pub(crate) fn terminal_insert(

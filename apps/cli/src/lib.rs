@@ -71,6 +71,8 @@ pub mod phone_control;
 pub mod picker;
 #[cfg(feature = "plans")]
 pub mod plans;
+pub mod policy_log;
+pub mod policy_status;
 pub mod promotion_verbs;
 pub mod provider_keys;
 pub mod publish;

@@ -37,6 +37,7 @@ mod plan_tier;
 #[cfg(feature = "plans")]
 mod plans;
 mod policy_controls;
+mod policy_limits;
 mod provider_keys;
 mod provider_names;
 mod proxy_errors;

@@ -130,6 +130,65 @@ async fn normal_modes_stage_and_the_person_can_edit_before_running() {
     cleanup(s).await;
 }
 
+/// What `nexus policy log` reads: the person's Run, their Decline, a command still waiting, and Plan mode's refusal.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_history_says_who_answered_a_staged_command() {
+    use nexus_workbench::action_log::TerminalAnswer::{Declined, NotAsked, Refused, Run, Waiting};
+    let (s, thread) = fixture("terminal-answers", PermissionMode::Default).await;
+    let stage = async |id: &str| {
+        let args = json!({"command":"printf sent","request_id":id});
+        s.workbench.terminal(&thread, "run", args, false).await
+    };
+    let run = stage("run").await.expect("stage");
+    let declined = stage("decline").await.expect("stage");
+    stage("wait").await.expect("stage");
+    let edited = json!({"id":run["id"],"command":"printf edited"});
+    s.workbench
+        .terminal(&thread, "execute", edited, true)
+        .await
+        .expect("the person runs it");
+    finished(&s, &thread, &run["id"]).await;
+    s.workbench
+        .terminal(&thread, "decline", json!({"id":declined["id"]}), true)
+        .await
+        .expect("the person declines it");
+    // The running agent takes the mode first, then the session saves it.
+    let set = async |mode: PermissionMode| {
+        let patch = nexus_workbench::ThreadPatch {
+            permission_mode: Some(mode),
+            ..Default::default()
+        };
+        s.workbench.update(&thread, patch).expect("change the mode");
+        let saved = || support::thread(&s.workbench, &thread).permission_mode == mode;
+        until("the session is in the new mode", saved).await;
+    };
+    set(PermissionMode::Plan).await;
+    stage("plan").await.expect_err("Plan mode refuses it");
+    set(PermissionMode::Auto).await;
+    stage("auto").await.expect("start");
+
+    let db = s.root.join("workbench.sqlite3");
+    let store = nexus_workbench::store::Store::open_reading(&db).expect("open the store");
+    let history = store.reader().terminal_commands(&thread).expect("read the history");
+    let read: Vec<_> = history
+        .iter()
+        .map(|command| (command.request_id.as_str(), command.command.as_str(), command.answer))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("run", "printf edited", Run),
+            ("decline", "printf sent", Declined),
+            ("wait", "printf sent", Waiting),
+            ("plan", "printf sent", Refused),
+            ("auto", "printf sent", NotAsked),
+        ]
+    );
+    assert!(history.iter().all(|command| command.sent == "printf sent"));
+    cleanup(s).await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn private_output_stays_private_when_the_person_shares_a_reviewed_result() {

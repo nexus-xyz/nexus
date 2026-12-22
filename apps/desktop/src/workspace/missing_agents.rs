@@ -36,9 +36,10 @@ impl Workspace {
         if self.cloud_ui.on || self.session_pick().is_some() {
             return Vec::new();
         }
+        let limits = self.org_limits_here();
         SessionAgent::ALL
             .into_iter()
-            .filter(|agent| self.offers_agent(*agent))
+            .filter(|agent| self.offers_agent(*agent) && limits.agent_refusal(*agent).is_none())
             .filter(|agent| self.launch_harness_info(*agent).is_some_and(|info| info.path.is_none()))
             .collect()
     }

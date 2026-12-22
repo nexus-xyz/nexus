@@ -5,6 +5,7 @@
 
 use crate::event::{Effort, PermissionMode, SessionAgent};
 use crate::harness::harness;
+use crate::org_limits::OrgLimits;
 
 /// The value after `current` in `list`, wrapping round; one not in the list steps to the first. None for an empty list.
 pub fn next_of<T: PartialEq + Clone>(list: &[T], current: &T) -> Option<T> {
@@ -41,14 +42,15 @@ pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<
     next_mode_where(current, |mode| offered.contains(&mode))
 }
 
-/// Skip modes that require a restart. Give the restart instruction when no other live pick is available.
+/// Skip modes above the organization's limit, and those that require a restart. Give the restart instruction when no other live pick is available.
 pub fn next_session_mode(
     agent: SessionAgent,
     current: PermissionMode,
     started: Option<PermissionMode>,
+    limits: OrgLimits,
 ) -> Result<Option<PermissionMode>, String> {
     let harness = harness(agent);
-    let offered = harness.offered_modes();
+    let offered = limits.offered(agent);
     let can_pick = |mode| mode != current && offered.contains(&mode);
     let can_switch_live =
         |mode| can_pick(mode) && started.is_none_or(|started| !harness.mode_change_requires_restart(started, mode));
@@ -221,11 +223,38 @@ mod tests {
         }
     }
 
+    /// The key never lands on a mode the organization does not allow, whatever mode the session is in.
+    #[test]
+    fn a_session_cycles_within_the_organizations_limit() {
+        use PermissionMode::{AcceptEdits, Auto, Default as Ask, Plan};
+        let up_to = |mode| OrgLimits {
+            max_mode: Some(mode),
+            ..OrgLimits::default()
+        };
+        let next = |mode, max| next_session_mode(SessionAgent::Claude, mode, None, up_to(max));
+        assert_eq!(next(Ask, Ask), Ok(Some(Plan)));
+        assert_eq!(next(Plan, Ask), Ok(Some(Ask)));
+        assert_eq!(
+            next(Auto, Ask).map(|next| next.is_some_and(|next| next.rank() <= Ask.rank())),
+            Ok(true)
+        );
+        assert_eq!(next(Plan, Plan), Ok(None));
+        for current in [Plan, Ask, AcceptEdits, Auto] {
+            for max in [Plan, Ask, AcceptEdits, Auto] {
+                let picked = next(current, max).unwrap_or_else(|e| panic!("{e}"));
+                assert!(
+                    picked.is_none_or(|mode| mode.rank() <= max.rank()),
+                    "{current:?} under {max:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     #[cfg(feature = "grok")]
     fn grok_cycles_through_auto_only_when_stopped() {
         use PermissionMode::{Auto, Default, Plan};
-        let next = |mode, started| next_session_mode(SessionAgent::Grok, mode, started);
+        let next = |mode, started| next_session_mode(SessionAgent::Grok, mode, started, OrgLimits::default());
         assert_eq!(next(Default, Some(Default)), Ok(Some(Plan)));
         assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));
         assert_eq!(next(Plan, Some(Auto)), Ok(Some(Auto)));
@@ -241,7 +270,7 @@ mod tests {
     #[cfg(feature = "opencode")]
     fn opencode_cycles_through_modes_with_its_launch_rules() {
         use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
-        let next = |mode, started| next_session_mode(SessionAgent::Opencode, mode, started);
+        let next = |mode, started| next_session_mode(SessionAgent::Opencode, mode, started, OrgLimits::default());
         assert_eq!(next(Plan, Some(BypassPermissions)), Ok(None));
         assert_eq!(next(Default, Some(Default)), Ok(Some(Plan)));
         assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));

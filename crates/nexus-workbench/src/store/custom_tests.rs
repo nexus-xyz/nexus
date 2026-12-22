@@ -90,6 +90,28 @@ fn latest_custom_events_are_bounded_ordered_and_scoped() -> Result<()> {
     Ok(())
 }
 
+/// `nexus policy log` leaves custom sessions out, so it must know how many it leaves out.
+#[test]
+fn a_reader_counts_the_custom_sessions_of_every_account_since_a_time() -> Result<()> {
+    let store = Store::in_memory()?;
+    assert_eq!(store.reader().custom_sessions_since(0)?, 0);
+    for (user, title) in [(1, "mine"), (2, "theirs")] {
+        insert(
+            &store,
+            &thread(history("org", 1, user)?, "one", title, ThreadStatus::Idle),
+        )?;
+    }
+    assert_eq!(store.reader().custom_sessions_since(1)?, 2);
+    assert_eq!(store.reader().custom_sessions_since(2)?, 0);
+    store.db.execute_batch("drop table custom_events").map_err(sql)?;
+    assert_eq!(
+        store.reader().custom_sessions_since(0)?,
+        0,
+        "a store from before custom ACP"
+    );
+    Ok(())
+}
+
 #[test]
 fn custom_order_records_the_persons_send_without_using_agent_activity() -> Result<()> {
     let store = Store::in_memory()?;
