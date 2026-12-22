@@ -4,8 +4,8 @@ use nexus_protocol::args::{ChangeQueuedMessageArgs, QueueChange, SessionCommandA
 use nexus_protocol::error::ErrorObject;
 use serde_json::{Value, json};
 
-use crate::FakeServer;
 use crate::calls::{Answer, Effect, parse};
+use crate::{FakeServer, Follows};
 
 /// A message that waits for its turn, by the turn's id.
 #[derive(Debug, Clone)]
@@ -74,6 +74,23 @@ impl FakeServer {
             "kind": "turnEnd", "turnId": turn, "status": "interrupted", "costUsd": null, "durationMs": 0, "error": null,
         });
         let _ = self.store(id, event, Some(turn));
+    }
+
+    /// Sends each watch on a session the messages that wait, when they changed since it last said them.
+    pub(crate) fn send_queues(&mut self) {
+        let mut changed = Vec::new();
+        for (sub, watch) in &mut self.watches {
+            if let Follows::Events(said) = &mut watch.follows
+                && let Some(session) = self.sessions.get(&watch.session)
+                && *said != session.queue()
+            {
+                *said = session.queue();
+                changed.push((*sub, json!({"session": watch.session, "queue": session.queue()})));
+            }
+        }
+        for (sub, payload) in changed {
+            self.send_to(sub, "sessionQueue", payload, None);
+        }
     }
 
     /// Starts the first message that waits and is not held, when no turn runs.

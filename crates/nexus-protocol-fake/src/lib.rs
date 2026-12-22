@@ -78,7 +78,8 @@ struct Waiting {
 /// What a subscription follows: a part of its session, or the list.
 #[derive(Debug, Clone, PartialEq)]
 enum Follows {
-    Events,
+    /// The events, and the messages that waited when it last said them.
+    Events(Value),
     /// The changed files, and the list it sent last.
     Changes(Vec<ChangedFile>),
     Terminal(String),
@@ -223,7 +224,7 @@ impl FakeServer {
 
     /// Sends a push to each watch of a session's events.
     fn fan_out(&mut self, session: &str, event: &str, payload: &Value, seq: Option<u64>) {
-        for sub in self.subs(session, |follows| *follows == Follows::Events) {
+        for sub in self.subs(session, |follows| matches!(follows, Follows::Events(_))) {
             self.send_to(sub, event, payload.clone(), seq);
         }
     }
@@ -244,7 +245,7 @@ impl FakeServer {
         self.outbox.retain(|item| item.sub != Some(sub));
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
-                Follows::Events => json!({"session": watch.session, "after": watch.read}),
+                Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes(_) => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
                 Follows::Sessions { .. } => json!({}),
@@ -385,7 +386,7 @@ impl Target for FakeServer {
         for effect in after {
             self.run(effect);
         }
-        self.send_lists();
+        self.send_news();
     }
 
     fn receive(&mut self) -> Received {
@@ -412,7 +413,7 @@ impl Target for FakeServer {
         }
         let now = self.clock;
         self.answer_waits(|wait| wait.deadline <= now);
-        self.send_lists();
+        self.send_news();
         if !self.helloed && self.clock - self.opened_at >= HELLO_WITHIN_MS {
             self.closing = Some(1008);
         } else if self.helloed && self.token_expires_ms.is_some_and(|expires| self.clock >= expires) {
@@ -423,13 +424,13 @@ impl Target for FakeServer {
     fn emit(&mut self, emit: &Value) {
         if emit.get("event").is_none() {
             self.act(emit);
-            return self.send_lists();
+            return self.send_news();
         }
         let turn = emit.get("turn").and_then(Value::as_str).map(str::to_owned);
         let event = emit.get("event").cloned().unwrap_or(Value::Null);
         // A scenario that names an unknown session is wrong; the next expect step says where.
         let _ = self.store(&text(emit, "session"), event, turn);
-        self.send_lists();
+        self.send_news();
     }
 
     fn emit_delta(&mut self, emit: &Value) {

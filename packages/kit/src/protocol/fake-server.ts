@@ -188,9 +188,9 @@ interface Waiting {
 interface Watch {
   /** The session. Empty for a watch on the list. */
   session: string;
-  /** What it follows: a session's events, its changed files (with the list sent last), a terminal, or the list. */
+  /** What it follows: a session's events (with the waiting messages said last), its changed files (with the list sent last), a terminal, or the list. */
   follows:
-    | { kind: "events" }
+    | { kind: "events"; queue: string }
     | { kind: "changes"; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -207,6 +207,9 @@ function relist(session: Session, change: { pinned?: boolean; settled?: boolean;
   const listing = { ...(session.row.listing as JsonObject), ...change };
   session.row.listing = Object.fromEntries(Object.entries(listing).filter(([, value]) => value !== undefined)) as JsonObject;
 }
+
+/** A message that waits, as `sessionLive` and `sessionQueue` say it. */
+const said = ({ id, text, held }: QueuedMessage) => ({ turn: id, text, held });
 
 /** One app's connection. */
 export interface Connection {
@@ -290,7 +293,7 @@ export class FakeServer implements Target {
     };
     this.sessions.set(String(row.id), session);
     for (const event of events) this.store(session, event);
-    this.sendLists();
+    this.sendChanges();
   }
 
   private emptySession(row: JsonObject): Session {
@@ -366,7 +369,7 @@ export class FakeServer implements Target {
     const answer = this.call(frame.call, args, after);
     this.push({ frame: { id, ...answer } });
     for (const effect of after) effect();
-    this.sendLists();
+    this.sendChanges();
   }
 
   receive(): Received {
@@ -388,7 +391,7 @@ export class FakeServer implements Target {
     this.endUiWaits();
     this.continueAtResets();
     this.answerWaits((wait) => wait.deadline <= this.clock);
-    this.sendLists();
+    this.sendChanges();
     this.each(() => {
       const { app } = this;
       if (app.closing !== undefined) return;
@@ -400,7 +403,7 @@ export class FakeServer implements Target {
   emit(emit: JsonObject): void {
     if (emit.event === undefined) this.act(emit);
     else this.happen(emit);
-    this.sendLists();
+    this.sendChanges();
   }
 
   /** The engine stores an event, and does what follows from it. */
@@ -865,7 +868,23 @@ export class FakeServer implements Target {
     return [...this.sessions.values()].map((session) => this.row(session)).filter((row) => listed(row, filter));
   }
 
-  /** Sends each watch on the list what changed in it since its last push. */
+  /** Sends each watch what changed since its last push: the messages that wait, and the list. */
+  private sendChanges(): void {
+    this.sendQueues();
+    this.sendLists();
+  }
+
+  private sendQueues(): void {
+    this.each(() => {
+      for (const [sub, { session, follows }] of [...this.app.watches]) {
+        const queue = follows.kind === "events" && this.sessions.get(session)?.queue.map(said);
+        if (!queue || follows.queue === JSON.stringify(queue)) continue;
+        follows.queue = JSON.stringify(queue);
+        this.sendTo(sub, "sessionQueue", { session, queue });
+      }
+    });
+  }
+
   private sendLists(): void {
     this.each(() => {
       for (const [sub, { follows }] of [...this.app.watches]) {
@@ -883,7 +902,8 @@ export class FakeServer implements Target {
     const sub = this.newSub();
     const head = session.events.length;
     after.push(() => {
-      this.app.watches.set(sub, { session: sessionId, follows: { kind: "events" }, read: from });
+      const queue = session.queue.map(said);
+      this.app.watches.set(sub, { session: sessionId, follows: { kind: "events", queue: JSON.stringify(queue) }, read: from });
       const events = session.events.slice(from);
       for (let start = 0; start < events.length; start += 100) {
         const page = events.slice(start, start + 100);
@@ -896,6 +916,7 @@ export class FakeServer implements Target {
         partials: [...session.partials].map(([id, text]) => ({ id, text })),
         prompts: [...session.prompts.values()] as unknown as Json[],
         turn: this.current(session),
+        queue,
       };
       this.push({ frame: { event: "sessionLive", sub, payload: live }, sub });
     });

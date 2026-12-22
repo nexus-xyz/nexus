@@ -14,7 +14,7 @@ mod partials;
 mod turns;
 
 use nexus_protocol::error::ErrorObject;
-use nexus_protocol::session::{EventBody, SessionLive, SessionPush, StoredEvent};
+use nexus_protocol::session::{EventBody, QueuedMessage, SessionLive, SessionPush, StoredEvent};
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
@@ -56,6 +56,7 @@ pub struct SessionStore {
     partials: Partials,
     prompts: Vec<OpenPrompt>,
     turns: Turns,
+    queue: Option<Vec<QueuedMessage>>,
     phase: Phase,
 }
 
@@ -68,6 +69,7 @@ impl SessionStore {
             partials: Partials::default(),
             prompts: Vec::new(),
             turns: Turns::default(),
+            queue: None,
             phase: Phase::CatchingUp,
         }
     }
@@ -106,6 +108,11 @@ impl SessionStore {
         self.turns.current()
     }
 
+    /// The messages that wait for their turn, the next one first. None: the server does not say.
+    pub fn queue(&self) -> Option<&[QueuedMessage]> {
+        self.queue.as_deref()
+    }
+
     pub fn phase(&self) -> &Phase {
         &self.phase
     }
@@ -134,6 +141,12 @@ impl SessionStore {
             SessionPush::Delta(push) if push.session == self.session && self.phase == Phase::Live => {
                 changed(self.partials.apply(push.delta))
             }
+            SessionPush::Queue(push) if push.session == self.session && self.phase == Phase::Live => {
+                let queue = Some(push.queue);
+                let differs = self.queue != queue;
+                self.queue = queue;
+                changed(differs)
+            }
             SessionPush::Lagged(lagged) if lagged.session.as_ref().is_none_or(|id| *id == self.session) => {
                 self.phase = Phase::CatchingUp;
                 Applied::WatchAgain
@@ -143,9 +156,11 @@ impl SessionStore {
                 self.phase = Phase::Ended(Box::new(ended.error));
                 Applied::Changed
             }
-            SessionPush::Events(_) | SessionPush::Live(_) | SessionPush::Delta(_) | SessionPush::Lagged(_) => {
-                Applied::Unchanged
-            }
+            SessionPush::Events(_)
+            | SessionPush::Live(_)
+            | SessionPush::Delta(_)
+            | SessionPush::Queue(_)
+            | SessionPush::Lagged(_) => Applied::Unchanged,
         }
     }
 
@@ -185,7 +200,13 @@ impl SessionStore {
             WbEvent::ApprovalResolved { request_id, .. } => {
                 self.prompts.retain(|prompt| prompt.request_id != *request_id);
             }
-            WbEvent::TurnStart { turn_id } => self.turns.start(turn_id, stored),
+            WbEvent::TurnStart { turn_id } => {
+                self.turns.start(turn_id, stored);
+                // Its message is in the events now. `sessionQueue` can say so a moment later.
+                if let Some(queue) = &mut self.queue {
+                    queue.retain(|message| message.turn != *turn_id);
+                }
+            }
             WbEvent::TurnEnd {
                 turn_id,
                 status,
@@ -233,6 +254,7 @@ impl SessionStore {
         self.partials.replace(live.partials);
         self.prompts = live.prompts;
         self.turns.set_current(live.turn);
+        self.queue = live.queue;
         self.phase = Phase::Live;
         Applied::Changed
     }
