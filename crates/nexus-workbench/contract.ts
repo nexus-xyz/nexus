@@ -89,13 +89,13 @@ export interface LimitStop {
   scheduled: boolean;
 }
 
-/** A Gateway project's repository in a local project (project_links.rs): where its sessions show in the sidebar. */
 /** A folder the person took out of a Gateway project, at its revision in the desktop's groups file. */
 export interface LinkDrop {
   localProjectId: string;
   rev: number;
 }
 
+/** A Gateway project's repository in a local project (project_links.rs): where its sessions show in the sidebar. */
 export interface ProjectLink {
   gatewayProjectId: string;
   /** The repository both name, as `host/owner/name` in lower case. */
