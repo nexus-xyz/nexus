@@ -301,7 +301,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | (string & {});
 
 /** One entry of a folder. */
 export type FileEntry = {
@@ -824,6 +824,16 @@ export type SendSessionMessageArgs = {
   attachments?: string[];
   /** The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it. */
   turn?: string | null;
+  /**
+   * A chat: the slug of the team that pays for the answer. Absent: the person's default.
+   * Only for a server with the `chatSettings` feature.
+   */
+  team?: string | null;
+  /**
+   * A chat: whether the model may search the web, from this message's turn on. Absent: as it is.
+   * Only for a server with the `chatSettings` feature.
+   */
+  webSearch?: boolean | null;
   idempotencyKey: string;
 };
 
@@ -1123,13 +1133,22 @@ export type StartText = {
   from: StartSource;
 };
 
-/** One stored event and its place in the session. */
+/**
+ * One stored event and its place in the session.
+ *
+ * It never changes. A `tool` can come again as a new event, with the same `id` and its whole input: the later one counts.
+ */
 export type StoredEvent = {
   seq: Seq;
   /** When the engine stored it. */
   at: Time;
   /** The turn it belongs to, when it is inside one. */
   turn?: string | null;
+  /**
+   * The stored message that the event is part of, on a server that keeps a chat as messages. None: the message is not
+   * stored yet, such as for a tool that only started.
+   */
+  messageId?: string | null;
   event: EventBody;
 };
 

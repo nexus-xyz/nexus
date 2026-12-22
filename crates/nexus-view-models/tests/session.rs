@@ -54,6 +54,7 @@ fn stored(seq: usize, event: &Value) -> StoredEvent {
         seq: Seq(seq as u64),
         at: Time("2026-12-01T00:00:00Z".into()),
         turn: None,
+        message_id: None,
         event: serde_json::from_value(event.clone()).expect("an event"),
     }
 }

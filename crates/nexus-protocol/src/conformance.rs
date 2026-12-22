@@ -575,6 +575,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "30-stop-holds-queue",
     "31-question-answers",
     "32-account",
+    "33-chat-settings",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
