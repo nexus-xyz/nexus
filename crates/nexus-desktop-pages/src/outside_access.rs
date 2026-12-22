@@ -141,6 +141,20 @@ pub fn render<T: 'static>(
             on_problem(this, error);
             cx.notify();
         }));
+        // Repeated denials suspended the client: only the person lets it call again.
+        let resume = grant.suspended.then(|| {
+            let (access, id) = (outside.clone(), grant.id.clone());
+            ui::button(
+                SharedString::from(format!("outside-resume-{}", grant.id)),
+                "Resume",
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let error = access.resume(&id).err().map(SharedString::from);
+                on_problem(this, error);
+                cx.notify();
+            }))
+        });
         rows.push(Some(
             ui::card_row()
                 .child(ui::icon_tile(Lucide::SquareTerminal, palette))
@@ -160,10 +174,11 @@ pub fn render<T: 'static>(
                             h_flex()
                                 .gap(px(8.))
                                 .child(ui::pill(scope_text(grant.scope), palette))
+                                .when(grant.suspended, |row| row.child(ui::pill("Suspended", palette)))
                                 .child(ui::setting_detail(used(grant.last_used_at, now), palette)),
                         ),
                 )
-                .child(div().flex_none().child(revoke))
+                .child(h_flex().flex_none().gap(px(8.)).children(resume).child(revoke))
                 .into_any_element(),
         ));
     }
@@ -229,6 +244,7 @@ mod tests {
             scope: Scope::Read,
             created_at: 0,
             last_used_at: None,
+            suspended: false,
         };
         let mut view = View {
             supported: true,

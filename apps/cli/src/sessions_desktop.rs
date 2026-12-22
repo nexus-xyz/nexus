@@ -206,6 +206,15 @@ impl<'a> Desktop<'a> {
 
     /// Calls tool `name`: its structured answer, or its error as the CLI's.
     pub fn call(&self, name: &str, arguments: Value) -> Result<Value> {
+        // The app asks the person to allow each start, stop, message as them and approval answer.
+        let confirmed = match name {
+            "start_session" | "stop_session" | "answer_approval" => true,
+            "send_message" => !arguments["as_session"].is_object(),
+            _ => false,
+        };
+        if confirmed && !in_session(self.ctx) {
+            self.ctx.io.err("Allow it in Nexus for desktop: it asks you now.");
+        }
         let reply = self.send(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}
         }))?;

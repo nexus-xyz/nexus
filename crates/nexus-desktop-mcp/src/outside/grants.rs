@@ -36,6 +36,10 @@ pub struct Grant {
     pub created_at: i64,
     #[serde(default)]
     pub last_used_at: Option<i64>,
+    /// The person denied the client's calls too often in a row ([`super::confirm`]). Its token reaches nothing until
+    /// the person resumes it in Settings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspended: bool,
 }
 
 /// A grant as Settings shows it: no hash.
@@ -47,6 +51,7 @@ pub struct GrantView {
     pub scope: Scope,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
+    pub suspended: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -94,8 +99,41 @@ impl Grants {
                 scope: grant.scope,
                 created_at: grant.created_at,
                 last_used_at: grant.last_used_at,
+                suspended: grant.suspended,
             })
             .collect()
+    }
+
+    /// Whether `client`'s grant is suspended.
+    pub fn is_suspended(&self, client: &str) -> bool {
+        self.grants
+            .iter()
+            .any(|grant| grant.client == client && grant.suspended)
+    }
+
+    /// Suspends `client`'s grant. False: it has none, or it is suspended already.
+    pub fn suspend(&mut self, client: &str) -> Result<bool, String> {
+        let Some(grant) = self
+            .grants
+            .iter_mut()
+            .find(|grant| grant.client == client && !grant.suspended)
+        else {
+            return Ok(false);
+        };
+        grant.suspended = true;
+        self.save()?;
+        Ok(true)
+    }
+
+    /// The person resumes grant `id` in Settings. The answer is its client's name; None: no such suspended grant.
+    pub fn resume(&mut self, id: &str) -> Result<Option<String>, String> {
+        let Some(grant) = self.grants.iter_mut().find(|grant| grant.id == id && grant.suspended) else {
+            return Ok(None);
+        };
+        grant.suspended = false;
+        let client = grant.client.clone();
+        self.save()?;
+        Ok(Some(client))
     }
 
     /// A new grant for `client` with a new token, which only the caller sees. It replaces the client's earlier grant.
@@ -109,6 +147,7 @@ impl Grants {
             token_hash: hash(&token),
             created_at: now_s(),
             last_used_at: None,
+            suspended: false,
         });
         self.save()?;
         Ok(token)
@@ -190,6 +229,27 @@ mod tests {
         assert!(grants.authorize(&first).is_none());
         assert_eq!(grants.authorize(&second).map(|grant| grant.scope), Some(Scope::Act));
         assert_eq!(grants.views().len(), 1);
+    }
+
+    /// A suspended grant stays suspended in the file until the person resumes it.
+    #[test]
+    fn a_suspension_is_saved_until_the_person_resumes_it() {
+        let dir = std::env::temp_dir().join(format!("nexus-outside-suspend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("outside-access.json");
+        let mut grants = Grants::load(path.clone());
+        grants.add("nexus CLI", Scope::Act).expect("add");
+        assert!(!grants.is_suspended("nexus CLI"));
+        assert_eq!(grants.suspend("nexus CLI"), Ok(true));
+        assert_eq!(grants.suspend("nexus CLI"), Ok(false));
+        assert_eq!(grants.suspend("nobody"), Ok(false));
+        let mut again = Grants::load(path);
+        assert!(again.is_suspended("nexus CLI"));
+        let id = again.views()[0].id.clone();
+        assert_eq!(again.resume(&id), Ok(Some("nexus CLI".into())));
+        assert_eq!(again.resume(&id), Ok(None));
+        assert!(!again.is_suspended("nexus CLI"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

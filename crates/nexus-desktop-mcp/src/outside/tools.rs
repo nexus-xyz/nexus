@@ -161,13 +161,15 @@ pub fn reject_custom_as_session(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a call of `name` with `args` acts as the person: a start, a stop, or a message without `as_session`. A
-/// process that one of the app's sessions started may not make one ([`super::caller`]). A malformed `as_session` is
-/// the tool's own error.
+/// Whether a call of `name` with `args` acts as the person: every tool that changes something ([`call_acts`]), except a
+/// message with `as_session`, which is the session's own. An app action that only reads does not act. A process that
+/// one of the app's sessions started may not make one ([`super::caller`]). A malformed `as_session` is the tool's own
+/// error. A tool not listed here is not refused: it says itself what a session's process may do.
 pub fn person_acts(name: &str, args: &Map<String, Value>) -> bool {
     match name {
-        START | STOP | ANSWER_APPROVAL => true,
         SEND => matches!(as_session(args), Ok(None)),
+        START | STOP | ANSWER_APPROVAL | NAME | ADD_PROJECT | DO => call_acts(name, args),
+        super::confirm::RUN_SCHEDULE => true,
         _ => false,
     }
 }
@@ -696,6 +698,33 @@ mod tests {
                 .iter()
                 .all(|action| { !matches!(action["id"].as_str(), Some("mcp.add" | "mcp.status")) })
         );
+    }
+
+    /// Every tool that changes something acts as the person, an app action that changes the app included. Reading, and
+    /// a message as a session, do not.
+    #[test]
+    fn every_change_but_a_sessions_own_message_acts_as_the_person() {
+        let args = |value: Value| value.as_object().cloned().unwrap_or_default();
+        let none = Map::new();
+        for name in [START, STOP, ANSWER_APPROVAL, NAME, ADD_PROJECT, SEND] {
+            assert!(person_acts(name, &none), "{name}");
+        }
+        for id in [
+            "session.archive",
+            "session.rename",
+            "project.create",
+            "setting.set",
+            "no.such",
+        ] {
+            assert!(person_acts(DO, &args(json!({"id": id}))), "{id}");
+        }
+        assert!(person_acts(DO, &none));
+        assert!(!person_acts(DO, &args(json!({"id": "session.list"}))));
+        for name in [LIST, SHOW, FIND] {
+            assert!(!person_acts(name, &none), "{name}");
+        }
+        let scoped = args(json!({"as_session": {"session_id": "t_1", "token": "k"}}));
+        assert!(!person_acts(SEND, &scoped));
     }
 
     /// The outside start finds a project by the workbench's lookup: its name too, and an archived one is refused.

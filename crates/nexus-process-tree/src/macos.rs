@@ -84,6 +84,20 @@ pub(crate) fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     Some(unsafe { info.assume_init() })
 }
 
+/// The path of the program `pid` runs (`proc_pidpath`).
+pub(crate) fn exe(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let pid = c_int::try_from(pid).ok()?;
+    // PROC_PIDPATHINFO_MAXSIZE: 4 * MAXPATHLEN.
+    let mut buffer = vec![0u8; 4 * 1024];
+    let size = u32::try_from(buffer.len()).ok()?;
+    // SAFETY: the buffer holds `size` bytes, and the call writes at most that many.
+    let written = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), size) };
+    let written = usize::try_from(written).ok().filter(|written| *written > 0)?;
+    buffer.truncate(written.min(buffer.len()));
+    Some(std::ffi::OsStr::from_bytes(&buffer).into())
+}
+
 pub(crate) fn environ(pid: u32) -> Option<Vec<u8>> {
     let pid = c_int::try_from(pid).ok()?;
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
