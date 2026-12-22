@@ -227,6 +227,7 @@ impl Cloud {
         } else if feed.list().loaded() {
             self.rows = feed.list().rows().iter().filter(|row| shows(row)).cloned().collect();
             self.loaded = true;
+            self.health.listed();
             self.refused = None;
             self.refusals = 0;
         }
