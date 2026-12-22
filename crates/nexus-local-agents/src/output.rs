@@ -16,9 +16,19 @@ pub fn stdout_within(command: std::process::Command, limit: Duration) -> Option<
     stdout_before(command, Instant::now() + limit)
 }
 
-pub fn stdout_before(
+pub fn stdout_before(command: std::process::Command, deadline: Instant) -> Option<(std::process::ExitStatus, String)> {
+    stdout(command, deadline, true)
+}
+
+/// Interactive login shells must stay in the caller's foreground process group.
+pub(crate) fn shell_stdout(command: std::process::Command, limit: Duration) -> Option<String> {
+    stdout(command, Instant::now() + limit, false).map(|(_, stdout)| stdout)
+}
+
+fn stdout(
     mut command: std::process::Command,
     deadline: Instant,
+    grouped: bool,
 ) -> Option<(std::process::ExitStatus, String)> {
     use std::io::Read;
     use std::sync::{Arc, Mutex};
@@ -27,7 +37,7 @@ pub fn stdout_before(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let (mut child, mut group) = crate::status_group::spawn(&mut command).ok()?;
+    let (mut child, mut group) = crate::status_group::spawn(&mut command, grouped).ok()?;
     let mut stdout = child.stdout.take()?;
     let printed = Arc::new(Mutex::new(Vec::new()));
     let (ended, end) = std::sync::mpsc::channel::<()>();
@@ -53,9 +63,13 @@ pub fn stdout_before(
     let status = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => {
+                group.reaped();
+                break status;
+            }
+            Err(_) => return None,
             Ok(None) if !left.is_zero() => std::thread::sleep(left.min(Duration::from_millis(20))),
-            _ => {
+            Ok(None) => {
                 group.end();
                 let _ = child.kill();
                 let _ = child.wait();
@@ -64,11 +78,7 @@ pub fn stdout_before(
         }
     };
     let left = deadline.saturating_duration_since(Instant::now());
-    if end.recv_timeout(STDOUT_DRAIN.min(left)).is_err() && left <= STDOUT_DRAIN {
-        group.end();
-        return None;
-    }
-    group.reaped();
+    let _ = end.recv_timeout(STDOUT_DRAIN.min(left));
     let printed = printed.lock().map(|printed| printed.clone()).unwrap_or_default();
     Some((status, String::from_utf8_lossy(&printed).into_owned()))
 }
@@ -116,4 +126,25 @@ pub fn write_fake_script(path: &std::path::Path, body: &str) {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o755, "{} is not mode 755", path.display());
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_successful_leader_returns_its_output_without_killing_a_child_holding_the_pipe() {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", r#"/bin/sleep 10 & printf '%s' "$!""#]);
+        let (status, output) =
+            stdout_before(command, Instant::now() + Duration::from_millis(300)).expect("the shell exited successfully");
+        let pid = nix::unistd::Pid::from_raw(output.parse().expect("descendant PID"));
+        let alive = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("descendant state");
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        assert!(status.success());
+        assert!(alive.status.success() && !String::from_utf8_lossy(&alive.stdout).trim_start().starts_with('Z'));
+    }
 }

@@ -104,12 +104,16 @@ async fn probe_http(agent: SessionAgent, spawn: &Spawn, deadline: Duration) -> R
     let spawn = crate::agent_sandbox::prepare_probe(spawn, agent, deadline.into_std())
         .await
         .map_err(|error| error.to_string())?;
-    let Ok(mut child) = crate::agent_sandbox::spawn_prepared_probe(&spawn, deadline.into_std()) else {
+    let Ok(mut child) = crate::agent_sandbox::spawn_prepared_probe(
+        &spawn,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::Immediate,
+    ) else {
         return Ok(None);
     };
     let probe = async {
         let (Some(mut input), Some(output), Some(mut errors)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+            (child.take_stdin(), child.take_stdout(), child.take_stderr())
         else {
             return None;
         };

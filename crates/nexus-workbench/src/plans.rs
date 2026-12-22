@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::event::SessionAgent;
-use crate::process::{self, Spawn};
+use crate::process::Spawn;
 
 /// How long a probe may take: the agent's start and one request to its vendor.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -536,7 +536,7 @@ fn group_name(name: &str) -> &str {
 }
 
 /// Starts `spawn`, writes `lines` to it, and reads its output until `answer` has found each of `ids` or the output
-/// ends; then closes its stdin and lets it end by itself ([`process::retire`]): it may be saving a renewed sign-in.
+/// ends; then closes its stdin and lets it end by itself ([`crate::agent_sandbox::ProbeChild::retire`]): it may be saving a renewed sign-in.
 /// Fails when it cannot start or takes longer than [`PROBE_TIMEOUT`].
 pub(crate) async fn ask(
     agent: SessionAgent,
@@ -546,11 +546,16 @@ pub(crate) async fn ask(
     answer: fn(&Value) -> Option<(String, Value)>,
 ) -> Result<HashMap<String, Value>, String> {
     let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
-    let mut child = crate::agent_sandbox::spawn_probe(spawn, agent, deadline.into_std())
-        .await
-        .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-    let stderr = child.stderr.take();
+    let mut child = crate::agent_sandbox::spawn_probe(
+        spawn,
+        agent,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::RenewLogin,
+    )
+    .await
+    .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
+    let (stdin, stdout) = (child.take_stdin(), child.take_stdout());
+    let stderr = child.take_stderr();
     let read = async move {
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             return HashMap::new();
@@ -589,9 +594,8 @@ pub(crate) async fn ask(
         }
     })
     .await;
-    if found.is_ok() {
-        process::retire(child);
-    }
+    // Leave room for the CLI to save a renewed token after either answer or timeout.
+    child.retire();
     found.map_err(|_| {
         format!(
             "{} did not answer within {} seconds.",

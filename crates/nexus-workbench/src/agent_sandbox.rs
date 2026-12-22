@@ -102,15 +102,7 @@ impl crate::Workbench {
     }
 }
 
-pub use nexus_local_agents::probe::{Child as ProbeChild, remaining as probe_remaining};
-
-/// Use a Windows Job Object for Desktop probes, including when the sandbox switch is off.
-#[cfg(windows)]
-pub fn install_windows_probe_jobs() {
-    nexus_local_agents::probe::install_windows_job(nexus_process_tree::Job::suspend, |pid| {
-        Ok(Box::new(nexus_process_tree::Job::attach_suspended(pid)?))
-    });
-}
+pub use nexus_local_agents::probe::{Child as ProbeChild, End as ProbeEnd, remaining as probe_remaining};
 
 /// Prepares an account command before the caller decides how to handle process errors.
 pub async fn prepare_probe(spawn: &Spawn, agent: SessionAgent, deadline: Instant) -> io::Result<Cow<'_, Spawn>> {
@@ -125,14 +117,19 @@ pub async fn prepare_probe(spawn: &Spawn, agent: SessionAgent, deadline: Instant
 }
 
 /// Starts an agent check or account command with piped input and output.
-pub async fn spawn_probe(spawn: &Spawn, agent: SessionAgent, deadline: Instant) -> io::Result<ProbeChild> {
+pub async fn spawn_probe(
+    spawn: &Spawn,
+    agent: SessionAgent,
+    deadline: Instant,
+    end: ProbeEnd,
+) -> io::Result<ProbeChild> {
     let prepared = prepare_probe(spawn, agent, deadline).await?;
-    spawn_prepared_probe(&prepared, deadline)
+    spawn_prepared_probe(&prepared, deadline, end)
 }
 
-pub fn spawn_prepared_probe(spawn: &Spawn, deadline: Instant) -> io::Result<ProbeChild> {
+pub fn spawn_prepared_probe(spawn: &Spawn, deadline: Instant, end: ProbeEnd) -> io::Result<ProbeChild> {
     let command = crate::process::prepare(spawn)?;
-    nexus_local_agents::probe::spawn(&mut command.into(), deadline)
+    nexus_local_agents::probe::spawn(&mut command.into(), deadline, end)
 }
 
 /// `Ok(None)` keeps the original command when the host's sandbox policy permits it.

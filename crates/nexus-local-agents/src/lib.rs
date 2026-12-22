@@ -171,7 +171,7 @@ pub fn login_shell_path(env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
     let shell = env("SHELL").filter(|shell| !shell.is_empty())?;
     let mut command = Command::new(shell);
     command.args(["-ilc", &format!("printf '{PATH_MARK}%s{PATH_MARK}' \"$PATH\"")]);
-    let (_, stdout) = stdout_within(command, Duration::from_secs(3))?;
+    let stdout = output::shell_stdout(command, Duration::from_secs(3))?;
     read_marked_path(&stdout)
 }
 
@@ -184,11 +184,16 @@ fn read_marked_path(output: &str) -> Option<String> {
 
 /// Runs a probe with both output pipes collected by its deadline.
 fn run_with_deadline(command: Command, deadline: Instant) -> Option<(Option<i32>, String, String)> {
-    run_until(command, deadline, None)
+    run_until(command, deadline, None, probe::End::Immediate)
 }
 
 /// For a check that waits for sign-in, a known prompt ends the probe and returns its output.
-fn run_until(mut command: Command, deadline: Instant, stop: Option<&str>) -> Option<(Option<i32>, String, String)> {
+fn run_until(
+    mut command: Command,
+    deadline: Instant,
+    stop: Option<&str>,
+    end: probe::End,
+) -> Option<(Option<i32>, String, String)> {
     probe::remaining(deadline).ok()?;
     command
         .stdin(Stdio::null())
@@ -201,7 +206,7 @@ fn run_until(mut command: Command, deadline: Instant, stop: Option<&str>) -> Opt
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let (mut child, mut group) = status_group::spawn(&mut command).ok()?;
+    let (mut child, mut group) = status_group::spawn(&mut command, true).ok()?;
     // Each pipe's reader sends what it reads as it comes, then `None` at its end.
     let (sender, receiver) = mpsc::channel::<(bool, Option<Vec<u8>>)>();
     let pipes: [(bool, Box<dyn Read + Send>); 2] = [
@@ -236,9 +241,7 @@ fn run_until(mut command: Command, deadline: Instant, stop: Option<&str>) -> Opt
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            group.end();
-            let _ = child.kill();
-            let _ = child.wait();
+            status_group::finish(child, group, end);
             return None;
         }
         let poll = left.min(Duration::from_millis(15));
@@ -253,15 +256,16 @@ fn run_until(mut command: Command, deadline: Instant, stop: Option<&str>) -> Opt
         if let Some(stop) = stop.filter(|stop| !stop.is_empty())
             && (holds(&stdout, stop) || holds(&stderr, stop))
         {
-            group.end();
-            let _ = child.kill();
-            let _ = child.wait();
+            status_group::finish(child, group, end);
             return Some((None, text(&stdout), text(&stderr)));
         }
         // Keep the leader's PID reserved until its pipes close or its group is killed.
         if open == 0 {
             match child.try_wait() {
-                Ok(Some(ended)) => status = Some(ended),
+                Ok(Some(ended)) => {
+                    group.reaped();
+                    status = Some(ended);
+                }
                 Ok(None) => {}
                 Err(_) => return None,
             }
@@ -275,7 +279,12 @@ fn run_until(mut command: Command, deadline: Instant, stop: Option<&str>) -> Opt
 }
 
 fn run_status(agent: Agent, command: Command, deadline: Instant) -> Option<StatusOutput> {
-    run_until(command, deadline, agent.entry().sign_in.status_sign_in_prompt)
+    run_until(
+        command,
+        deadline,
+        agent.entry().sign_in.status_sign_in_prompt,
+        probe::End::login_status(agent),
+    )
 }
 
 /// The agent as a command: a script (the tests' stand-in agents) runs with `node`.
@@ -971,6 +980,7 @@ fn try_antigravity_models(
         probe::command(Agent::Antigravity, command, false, deadline)?,
         deadline,
         entry.sign_in.status_sign_in_prompt,
+        probe::End::Immediate,
     ) else {
         return Ok(None);
     };

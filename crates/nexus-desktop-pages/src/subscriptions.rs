@@ -702,9 +702,14 @@ fn sign_out_original(agent: SessionAgent) -> Result<(), String> {
 fn finish_sign_out(agent: SessionAgent, logout: &Spawn) -> Result<(), String> {
     runtime()?.block_on(async {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut child = nexus_workbench::agent_sandbox::spawn_probe(logout, agent, deadline.into_std())
-            .await
-            .map_err(|error| format!("Could not start sign-out: {error}"))?;
+        let mut child = nexus_workbench::agent_sandbox::spawn_probe(
+            logout,
+            agent,
+            deadline.into_std(),
+            nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+        )
+        .await
+        .map_err(|error| format!("Could not start sign-out: {error}"))?;
         let status = tokio::time::timeout_at(deadline, child.wait())
             .await
             .map_err(|_| "Sign-out timed out. Try again.".to_string())?
@@ -741,7 +746,11 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
                     .await
                     .map_err(|error| format!("Could not start sign-out: {error}"))?;
                 // A sign-out process that fails or hangs does not keep the folder.
-                match nexus_workbench::agent_sandbox::spawn_prepared_probe(&logout, deadline.into_std()) {
+                match nexus_workbench::agent_sandbox::spawn_prepared_probe(
+                    &logout,
+                    deadline.into_std(),
+                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+                ) {
                     Ok(mut child) => {
                         if tokio::time::timeout_at(deadline, child.wait()).await.is_err() {
                             log::warn!("signing {id} out did not end; removing it anyway");

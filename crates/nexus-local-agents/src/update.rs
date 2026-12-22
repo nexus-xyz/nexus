@@ -284,7 +284,7 @@ impl UpdateCommand {
         }
         let path = std::env::join_paths(dirs.iter().filter(|dir| dir.is_absolute()))
             .map_err(|error| format!("The update could not read PATH ({error})."))?;
-        let output = match self.commands(&path, deadline, |name| find_tool(dirs, name))? {
+        let output = match self.commands(&path, deadline, |name| find_tool(dirs, name)).await? {
             Commands::Single(mut command) => crate::probe::output(&mut command, true, deadline).await,
             Commands::Installer { download, shell, root } => {
                 run_codex_installer(install, &root, download, *shell, deadline).await
@@ -294,7 +294,7 @@ impl UpdateCommand {
         output_result(output)
     }
 
-    fn commands(
+    async fn commands(
         &self,
         path: &std::ffi::OsStr,
         deadline: std::time::Instant,
@@ -302,7 +302,7 @@ impl UpdateCommand {
     ) -> Result<Commands, String> {
         Ok(match &self.action {
             Action::Native(argument) => {
-                let mut command = updater(self.agent, &self.installation.launcher, path, deadline)?;
+                let mut command = updater(self.agent, &self.installation.launcher, path, deadline).await?;
                 command.arg(argument);
                 Commands::Single(command)
             }
@@ -310,16 +310,16 @@ impl UpdateCommand {
                 let npm = tool(NPM_PROGRAM).ok_or_else(|| {
                     "npm was not found. Update Codex in a terminal where npm is available.".to_owned()
                 })?;
-                let mut command = updater(self.agent, &npm, path, deadline)?;
+                let mut command = updater(self.agent, &npm, path, deadline).await?;
                 command.args(NPM_ARGUMENTS).arg(prefix).arg(CODEX_NPM_PACKAGE);
                 Commands::Single(command)
             }
             Action::CodexInstaller(root) => {
                 let required =
                     |name| tool(name).ok_or_else(|| format!("The update could not run. {name} was not found on PATH."));
-                let mut download = updater(self.agent, &required("curl")?, path, deadline)?;
+                let mut download = updater(self.agent, &required("curl")?, path, deadline).await?;
                 download.args(["-fsSL", CODEX_INSTALLER]);
-                let shell = updater(self.agent, &required("sh")?, path, deadline)?;
+                let shell = updater(self.agent, &required("sh")?, path, deadline).await?;
                 Commands::Installer {
                     download,
                     shell: Box::new(shell),
@@ -354,7 +354,7 @@ fn is_elevator(program: &Path) -> bool {
     })
 }
 
-fn updater(
+async fn updater(
     agent: Agent,
     program: &Path,
     path: &std::ffi::OsStr,
@@ -365,7 +365,9 @@ fn updater(
     }
     let mut raw = crate::command(program);
     raw.env("PATH", path);
-    let protected = crate::probe::command(agent, raw, true, deadline).map_err(|error| error.to_string())?;
+    let protected = crate::probe::command_async(agent, raw, true, deadline)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut command = crate::output::hide_console(protected.into());
     command.stdin(Stdio::null()).kill_on_drop(true);
     Ok(command)

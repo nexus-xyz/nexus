@@ -8,63 +8,109 @@ use std::time::{Duration, Instant};
 
 use crate::Agent;
 
-/// A running probe. Dropping it before collection finishes ends its process group.
+/// Sign-in renewals may need time to save a token after the caller stops waiting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Immediate,
+    RenewLogin,
+}
+
+impl End {
+    pub(crate) fn login_status(agent: Agent) -> Self {
+        if agent == Agent::Opencode {
+            Self::Immediate
+        } else {
+            Self::RenewLogin
+        }
+    }
+}
+
+/// The vendor can invalidate the old token before the CLI saves its replacement.
+pub const RENEWAL_GRACE: Duration = Duration::from_secs(30);
+
+/// A running probe. Owns the leader and keeps its process group valid until it is reaped.
 pub struct Child {
-    group: crate::status_group::Group,
-    process: tokio::process::Child,
-}
-
-/// Install the Desktop host's Windows Job Object support before running probes.
-#[cfg(windows)]
-pub fn install_windows_job(suspend: fn(&mut Command), attach: fn(u32) -> io::Result<Box<dyn Send>>) {
-    let _ = crate::status_group::JOB_HOOKS.set((suspend, attach));
-}
-
-impl std::ops::Deref for Child {
-    type Target = tokio::process::Child;
-
-    fn deref(&self) -> &Self::Target {
-        &self.process
-    }
-}
-
-impl std::ops::DerefMut for Child {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.process
-    }
+    live: Option<(tokio::process::Child, crate::status_group::Group)>,
+    end: End,
 }
 
 impl Child {
-    /// Wait for a probe that finished without a timeout.
-    pub async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
-        let status = self.process.wait().await?;
-        self.group.reaped();
-        Ok(status)
+    fn live(&mut self) -> &mut (tokio::process::Child, crate::status_group::Group) {
+        self.live.as_mut().expect("probe still owned")
     }
 
-    /// End the group before reaping its leader.
-    pub fn start_kill(&mut self) -> io::Result<()> {
-        self.group.end();
-        self.process.start_kill()
+    pub fn id(&self) -> Option<u32> {
+        self.live.as_ref().and_then(|(leader, _)| leader.id())
+    }
+
+    pub fn take_stdin(&mut self) -> Option<tokio::process::ChildStdin> {
+        self.live().0.stdin.take()
+    }
+
+    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.live().0.stdout.take()
+    }
+
+    pub fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
+        self.live().0.stderr.take()
+    }
+
+    pub async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        let (process, group) = self.live();
+        let result = process.wait().await;
+        group.reaped();
+        result
     }
 
     pub async fn kill(&mut self) -> io::Result<()> {
-        self.start_kill()?;
-        self.wait().await.map(|_| ())
+        let (process, group) = self.live();
+        group.end();
+        process.kill().await
+    }
+
+    /// Stop waiting, close stdin and give the probe time to save its login.
+    pub fn retire(self) {
+        self.retire_after(RENEWAL_GRACE);
+    }
+
+    #[doc(hidden)]
+    pub fn retire_after(mut self, grace: Duration) {
+        if let Some((mut process, group)) = self.live.take() {
+            drop(process.stdin.take());
+            crate::status_group::retire_after(process, group, grace);
+        }
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let Some((mut process, mut group)) = self.live.take() else {
+            return;
+        };
+        if !group.active() {
+            return;
+        }
+        drop(process.stdin.take());
+        match self.end {
+            End::Immediate => {
+                group.end();
+                let _ = process.start_kill();
+            }
+            End::RenewLogin => crate::status_group::retire_after(process, group, RENEWAL_GRACE),
+        }
     }
 }
 
 /// Start a prepared probe in a process group of its own.
-pub fn spawn(command: &mut tokio::process::Command, deadline: Instant) -> io::Result<Child> {
+pub fn spawn(command: &mut tokio::process::Command, deadline: Instant, end: End) -> io::Result<Child> {
     remaining(deadline)?;
-    let start = crate::status_group::isolate(command.as_std_mut());
-    let process = command.kill_on_drop(true).spawn()?;
-    let pid = process
-        .id()
-        .ok_or_else(|| io::Error::other("The agent check stopped before it started."))?;
+    crate::status_group::isolate(command.as_std_mut());
+    // A renewing probe can finish even when its caller or its runtime exits.
+    let process = command.kill_on_drop(end == End::Immediate).spawn()?;
+    let group = crate::status_group::Group::new(process.id());
     Ok(Child {
-        group: start.track(pid)?,
-        process,
+        live: Some((process, group)),
+        end,
     })
 }
 
@@ -88,10 +134,10 @@ pub(crate) async fn output(
     if capture_stderr {
         command.stderr(Stdio::piped());
     }
-    let mut child = spawn(command.stdout(Stdio::piped()), deadline)?;
-    drop(child.stdin.take());
+    let mut child = spawn(command.stdout(Stdio::piped()), deadline, End::Immediate)?;
+    drop(child.take_stdin());
     let collect = async {
-        let (stdout, stderr) = tokio::try_join!(read(child.stdout.take()), read(child.stderr.take()))?;
+        let (stdout, stderr) = tokio::try_join!(read(child.take_stdout()), read(child.take_stderr()))?;
         let status = child.wait().await?;
         Ok(std::process::Output { status, stdout, stderr })
     };
@@ -123,14 +169,7 @@ fn timeout_error() -> io::Error {
 /// Time left to prepare or run a probe.
 pub fn remaining(deadline: Instant) -> io::Result<Duration> {
     let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "The agent check timed out. Try again.",
-        ))
-    } else {
-        Ok(left)
-    }
+    if left.is_zero() { Err(timeout_error()) } else { Ok(left) }
 }
 
 /// Returns the protected command or the original command when the host has no wrapper.
@@ -170,11 +209,11 @@ pub async fn prepare_async<T: Send + 'static>(
     prepare: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     remaining(deadline)?;
-    let task = nexus_task::spawn_blocking(move || {
-        remaining(deadline)?;
-        prepare()
-    });
-    let prepared = tokio::time::timeout_at(deadline.into(), task)
+    let (answer, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let _ = answer.send(remaining(deadline).and_then(|_| prepare()));
+    })?;
+    let prepared = tokio::time::timeout_at(deadline.into(), receiver)
         .await
         .map_err(|_| timeout_error())?
         .map_err(io::Error::other)??;
@@ -212,20 +251,32 @@ fn wrap_command(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn the_deadline_stops_waiting_for_sandbox_preparation() {
+    #[test]
+    fn the_deadline_stops_waiting_for_preparation_through_runtime_shutdown() {
         let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let worker_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker = worker_started.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
         let started = Instant::now();
-        let deadline = started + Duration::from_millis(50);
-        let result = prepare_async(deadline, move || {
-            let _ = blocked.recv_timeout(Duration::from_secs(2));
+        let deadline = started + Duration::from_millis(300);
+        let result = runtime.block_on(prepare_async(deadline, move || {
+            worker.store(true, std::sync::atomic::Ordering::Release);
+            let _ = blocked.recv_timeout(Duration::from_secs(3));
             Ok(())
-        })
-        .await;
+        }));
+        drop(runtime);
+        let elapsed = started.elapsed();
         drop(release);
         assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "waited for the blocked worker"
+            worker_started.load(std::sync::atomic::Ordering::Acquire),
+            "the worker started before the deadline"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "runtime waited for the worker: {elapsed:?}"
         );
         assert_eq!(
             result.expect_err("preparation exceeded the deadline").kind(),

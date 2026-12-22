@@ -50,12 +50,12 @@ pub(crate) async fn discover_with_env(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(mut child) = crate::probe::spawn(&mut command, deadline) else {
+    let Ok(mut child) = crate::probe::spawn(&mut command, deadline, crate::probe::End::RenewLogin) else {
         return Ok(None);
     };
     let result = tokio::time::timeout_at(deadline.into(), async {
-        let mut stdin = child.stdin.take()?;
-        let stdout = child.stdout.take()?;
+        let mut stdin = child.take_stdin()?;
+        let stdout = child.take_stdout()?;
         let initialize = json!({"type":"control_request", "request_id":"models", "request":{"subtype":"initialize"}});
         stdin.write_all(format!("{initialize}\n").as_bytes()).await.ok()?;
         stdin.flush().await.ok()?;
@@ -75,7 +75,7 @@ pub(crate) async fn discover_with_env(
     .await
     .ok()
     .flatten();
-    let _ = child.kill().await;
+    child.retire();
     Ok(result)
 }
 

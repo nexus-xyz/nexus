@@ -10,8 +10,8 @@ fn installation(method: InstallMethod) -> Installation {
     }
 }
 
-#[test]
-fn runs_only_writable_matching_installations_and_never_runs_sudo() {
+#[tokio::test]
+async fn runs_only_writable_matching_installations_and_never_runs_sudo() {
     use InstallMethod as Method;
     let methods = [
         (Method::Homebrew(BrewKind::Formula), &[][..]),
@@ -83,6 +83,7 @@ fn runs_only_writable_matching_installations_and_never_runs_sudo() {
                     .commands("".as_ref(), std::time::Instant::now() + UPDATE_TIMEOUT, |name| {
                         Some(Path::new("/tools").join(name))
                     })
+                    .await
                     .expect("the command builds without elevation")
                 {
                     Commands::Single(command) => check(&command),
@@ -311,8 +312,8 @@ fn rejects_a_changed_installation_even_when_the_binary_did_not_move() {
     );
 }
 
-#[test]
-fn rejects_elevation_at_command_construction() {
+#[tokio::test]
+async fn rejects_elevation_at_command_construction() {
     for tool in ["sudo", "doas", "pkexec", "sudo.exe"] {
         assert!(
             updater(
@@ -321,6 +322,7 @@ fn rejects_elevation_at_command_construction() {
                 "".as_ref(),
                 std::time::Instant::now() + UPDATE_TIMEOUT
             )
+            .await
             .is_err()
         );
     }
@@ -348,14 +350,15 @@ fn npm_requires_the_prefix_bin_even_for_a_launcher_elsewhere() {
     ));
 }
 
-#[test]
-fn opencode_installer_runs_upgrade_against_the_launcher() {
+#[tokio::test]
+async fn opencode_installer_runs_upgrade_against_the_launcher() {
     let install = installation(InstallMethod::OpencodeInstaller);
     let UpdatePlan::Run(command) = plan(Agent::Opencode, &install, None, true) else {
         panic!("the writable OpenCode installer should run");
     };
     let Commands::Single(command) = command
         .commands("".as_ref(), std::time::Instant::now() + UPDATE_TIMEOUT, |_| None)
+        .await
         .expect("the native command")
     else {
         panic!("expected one command");

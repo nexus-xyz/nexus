@@ -187,22 +187,10 @@ fn pipe_command(spec: &Spawn, program: &Path, before: &[OsString]) -> std::proce
 
 /// Starts `command`, which [`prepare`] built for `spec`.
 pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Result<Child> {
-    #[cfg(windows)]
-    let (command, requires_job) = {
-        let mut command = command;
-        let requires_job = spec
-            .args
-            .first()
-            .is_some_and(|arg| arg == nexus_process_tree::restricted::LAUNCHER_ARG);
-        if requires_job {
-            nexus_process_tree::Job::suspend(&mut command);
-        }
-        (command, requires_job)
-    };
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     // A missing working folder fails as a missing program does ("No such file or directory"): say which is missing.
-    let child = command.spawn().map_err(|error| {
+    command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {
             std::io::Error::new(
                 error.kind(),
@@ -211,15 +199,7 @@ pub(crate) fn start(spec: &Spawn, command: std::process::Command) -> std::io::Re
         } else {
             error
         }
-    })?;
-    #[cfg(windows)]
-    if requires_job {
-        let pid = child
-            .id()
-            .ok_or_else(|| std::io::Error::other("The sandbox launcher stopped before it started."))?;
-        crate::run_job::hold_suspended(pid)?;
-    }
-    Ok(child)
+    })
 }
 
 /// Asks the agent's process group to end (SIGTERM).
@@ -230,58 +210,6 @@ pub fn terminate(pid: Option<u32>) {
 /// Ends the agent's process group at once (SIGKILL).
 pub fn kill(pid: Option<u32>) {
     signal(pid, true);
-}
-
-/// How long a short-lived agent run (a plan probe) may take to end by itself once its stdin closed, before it is
-/// signalled. Claude Code renews an expired sign-in as it starts, and saves the new token only after the vendor
-/// answers. A run killed between the two leaves its login with a token the vendor already replaced, and the next
-/// renewal finds it refused and blanks the login. A renewal takes seconds; this leaves it room.
-pub const RETIRE_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Lets `child`, its stdin closed, end by itself: after [`RETIRE_GRACE`] its group gets SIGTERM, then SIGKILL. It
-/// runs on a thread of its own that holds the child, so an app that quits meanwhile leaves the run to finish instead
-/// of killing it through `kill_on_drop`.
-pub fn retire(mut child: crate::agent_sandbox::ProbeChild) {
-    std::thread::spawn(move || {
-        if ended(&mut child, RETIRE_GRACE) {
-            return;
-        }
-        #[cfg(unix)]
-        {
-            terminate(child.id());
-            if ended(&mut child, Duration::from_secs(5)) {
-                return;
-            }
-        }
-        let _ = child.start_kill();
-        ended(&mut child, Duration::from_secs(5));
-    });
-}
-
-/// [`retire`] with its two waits for an ordinary child: `grace` before SIGTERM, `term` before SIGKILL.
-pub fn retire_after(mut child: tokio::process::Child, grace: Duration, term: Duration) {
-    let pid = child.id();
-    std::thread::spawn(move || {
-        if !ended(&mut child, grace) {
-            terminate(pid);
-            if !ended(&mut child, term) {
-                kill(pid);
-                ended(&mut child, term);
-            }
-        }
-        end_leftovers(pid);
-    });
-}
-
-fn ended(child: &mut tokio::process::Child, within: Duration) -> bool {
-    let deadline = std::time::Instant::now() + within;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return true,
-            Ok(None) if std::time::Instant::now() >= deadline => return false,
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-        }
-    }
 }
 
 /// The agent exited and was just reaped: ends what it left running in its process group (MCP servers, shells), which
@@ -421,13 +349,18 @@ pub(crate) mod tests {
             env: std::env::vars().collect(),
             cwd: std::env::temp_dir(),
         };
-        let child = runtime.block_on(async { super::spawn(&spawn) }).expect("sleep");
+        let entered = runtime.enter();
+        let mut probe = tokio::process::Command::from(prepare(&spawn).expect("prepare"));
+        let child = nexus_local_agents::probe::spawn(
+            &mut probe,
+            std::time::Instant::now() + Duration::from_secs(5),
+            nexus_local_agents::probe::End::RenewLogin,
+        )
+        .expect("probe");
         let pid = child.id().and_then(|pid| i32::try_from(pid).ok()).expect("pid");
-        retire_after(
-            child,
-            std::time::Duration::from_millis(200),
-            std::time::Duration::from_millis(200),
-        );
+        child.retire_after(Duration::from_millis(200));
+        drop(entered);
+        drop(runtime);
         let alive = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
         assert!(alive(), "not stopped before its grace");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -435,6 +368,37 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(!alive(), "still running after its grace");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_login_shell_reads_its_profile_from_a_foreground_terminal() {
+        const FIXTURE: &str = "NEXUS_LOGIN_PATH_PTY_FIXTURE";
+        if std::env::var_os(FIXTURE).is_some() {
+            let path = nexus_local_agents::login_shell_path(&|name| (name == "SHELL").then(|| "/bin/bash".into()));
+            assert_eq!(path.as_deref(), Some("/fixture/bin"));
+            return;
+        }
+
+        let home = tempfile::tempdir().expect("test home");
+        std::fs::write(home.path().join(".bash_profile"), "export PATH=/fixture/bin\n").expect("login profile");
+        let pty = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize::default())
+            .expect("test PTY");
+        let (_, module) = module_path!().split_once("::").expect("test module");
+        let mut command = portable_pty::CommandBuilder::new(std::env::current_exe().expect("test executable"));
+        command.args([
+            "--exact",
+            &format!("{module}::a_login_shell_reads_its_profile_from_a_foreground_terminal"),
+        ]);
+        command.env(FIXTURE, "1");
+        command.env("HOME", home.path());
+        let mut child = pty.slave.spawn_command(command).expect("start foreground test");
+        drop(pty.slave);
+        assert!(
+            child.wait().expect("foreground test status").success(),
+            "the login shell did not read its profile"
+        );
     }
 
     #[test]

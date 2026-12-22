@@ -433,7 +433,11 @@ async fn probe_live(probe: PlanProbe, binary: &Binary, deadline: Instant) -> Opt
         if cache.open != 0 || cache.known_unsupported(binary) {
             return None;
         }
-        match crate::agent_sandbox::spawn_prepared_probe(&spawn, deadline.into_std()) {
+        match crate::agent_sandbox::spawn_prepared_probe(
+            &spawn,
+            deadline.into_std(),
+            crate::agent_sandbox::ProbeEnd::Immediate,
+        ) {
             Ok(child) => child,
             Err(_) => return Some(ProbeReply::Failed),
         }
@@ -442,9 +446,9 @@ async fn probe_live(probe: PlanProbe, binary: &Binary, deadline: Instant) -> Opt
 }
 
 async fn exchange(mut child: crate::agent_sandbox::ProbeChild, binary: &Binary) -> Option<ProbeReply> {
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-    let mut stderr = child.stderr.take()?;
+    let mut stdin = child.take_stdin()?;
+    let stdout = child.take_stdout()?;
+    let mut stderr = child.take_stderr()?;
     let mut reader = crate::lines::Lines::new(BufReader::new(stdout), crate::lines::MAX_LINE, "Grok billing");
     let rpc = async {
         let mut buffer = Vec::new();
