@@ -431,3 +431,32 @@ async fn a_hold_keeps_a_new_bots_first_sign_in_back_until_it_is_dropped() {
     rig.poll().await;
     assert!(rig.signed_in(Duration::from_secs(10)).await.is_some());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_opened_before_the_sign_ins_named_its_machine_closes() {
+    let rig = Rig::new(true, &[]).await;
+    let body = json!({ "repo": "acme/web", "agent": "claude", "prompt": "Fix the login" });
+    let session = rig.env.client.post("/v1/sessions", body).await.expect("a session");
+    let machine = session["machine"]["id"].as_str().expect("its machine").to_string();
+    rig.gateway.host_online(&machine);
+    let relay = |rig: &Rig| {
+        rig.cloud
+            .inner
+            .live_get(&machine)
+            .and_then(|live| live.remote())
+            .is_some()
+    };
+    // A sync that ran before the poll took the machine for the person's own and connected.
+    let started = Instant::now();
+    while !relay(&rig) && started.elapsed() < Duration::from_secs(10) {
+        let _ = rig.cloud.sync().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(relay(&rig), "the unmarked machine connected first");
+
+    rig.gateway.serve_bot_conversations(&[], false);
+    rig.gateway.list_worker(BOT, &machine);
+    rig.poll().await;
+    rig.settle().await;
+    assert!(!relay(&rig), "the poll that named it a bot's closed its relay");
+}

@@ -50,17 +50,30 @@ pub(super) struct BotSignIns {
 }
 
 impl BotSignIns {
-    /// Remember the machines `entries` name.
-    fn name_machines(&self, entries: &[SignInEntry]) {
-        let Ok(mut named) = self.named.lock() else { return };
+    /// Remember the machines `entries` name. Answers the ones named for the first time.
+    fn name_machines(&self, entries: &[SignInEntry]) -> Vec<String> {
+        let Ok(mut named) = self.named.lock() else {
+            return Vec::new();
+        };
+        let mut new = Vec::new();
         for entry in entries {
             if let Some(machine) = &entry.machine_id {
                 let by = match entry.kind {
                     SignInKind::Worker => "bot_worker",
                     _ => "bot_conversation",
                 };
-                named.insert(machine.clone(), by.to_string());
+                if named.insert(machine.clone(), by.to_string()).is_none() {
+                    new.push(machine.clone());
+                }
             }
+        }
+        new
+    }
+
+    /// Forget every named machine: the sign-in changed.
+    pub(super) fn forget_named(&self) {
+        if let Ok(mut named) = self.named.lock() {
+            named.clear();
         }
     }
 
@@ -172,8 +185,11 @@ impl Inner {
         let read = self.read_bot_sign_ins(owner).await;
         // Every machine the list names is a bot's, even one Gateway's machine list does not mark yet: the sync must
         // not connect to it.
+        // A relay an earlier sync opened to one of them closes now.
         if let Ok(Some(list)) = &read {
-            self.bot_sign_ins.name_machines(&list.sign_ins);
+            for machine in self.bot_sign_ins.name_machines(&list.sign_ins) {
+                self.let_go(&machine);
+            }
         }
         let _ = self.sync().await;
         if !self.owns(owner) {

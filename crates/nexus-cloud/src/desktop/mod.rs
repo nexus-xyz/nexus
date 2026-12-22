@@ -2114,6 +2114,7 @@ impl Inner {
     /// for a sign-in that has them.
     fn end(&self, unavailable: Option<Unavailable>) {
         *self.github.lock().unwrap_or_else(PoisonError::into_inner) = GithubCache::default();
+        self.bot_sign_ins.forget_named();
         let lives: Vec<Arc<Live>> = self
             .live
             .lock()
