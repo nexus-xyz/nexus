@@ -285,19 +285,19 @@ pub fn reading(cron: &Cron, zone: &str, local: &str, now: DateTime<Utc>) -> Read
             here: String::new(),
         };
     };
-    let runs = cron.next_runs_in(tz, now, 3);
-    let there = now.with_timezone(&tz).naive_local();
+    let runs = cron.next_runs_in(&tz, now, 3);
+    let there = tz.at(now).naive_local();
     let next = line(
         "Next".into(),
         runs.iter().map(|run| stamp(run.naive_local(), there)).collect(),
     );
     let here = match crate::bot_cron::zone(local) {
         Ok(local_tz) if local_tz != tz => {
-            let clock = now.with_timezone(&local_tz).naive_local();
+            let clock = local_tz.at(now).naive_local();
             line(
                 format!("Here ({})", local_tz.name()),
                 runs.iter()
-                    .map(|run| stamp(run.with_timezone(&local_tz).naive_local(), clock))
+                    .map(|run| stamp(local_tz.at(run.with_timezone(&Utc)).naive_local(), clock))
                     .collect(),
             )
         }

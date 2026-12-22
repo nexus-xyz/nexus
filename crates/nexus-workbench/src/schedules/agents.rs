@@ -127,16 +127,18 @@ impl Workbench {
         request: AgentSchedule,
         cron: CronAt,
     ) -> Result<serde_json::Value, OrchError> {
-        let cron = cron
-            .checked()
-            .map_err(|message| OrchError::new(OrchCode::BadInput, message))?;
-        let gateway = self.local_bots_gateway().await.ok_or_else(|| {
+        let off = || {
             OrchError::new(
                 OrchCode::BadInput,
                 "A cron schedule runs as a local bot, and local bots are off here or Nexus is signed out. Use \
                  every_minutes, or weekly_days with time.",
             )
-        })?;
+        };
+        let crons = self.inner.host.crons().ok_or_else(off)?;
+        let cron = crons
+            .check(&cron)
+            .map_err(|message| OrchError::new(OrchCode::BadInput, message))?;
+        let gateway = self.local_bots_gateway().await.ok_or_else(off)?;
         let input = self.agent_schedule_input(caller, request).await?;
         if self.store().project(&input.project_id)?.is_none() {
             return Err(OrchError::new(OrchCode::BadInput, "That project is no longer open."));
@@ -175,7 +177,7 @@ impl Workbench {
             }
         };
         let next_runs: Vec<String> = chrono::DateTime::from_timestamp_millis(now)
-            .map(|now| cron.next_runs(now, 3))
+            .map(|now| crons.next_runs(&cron, now, 3))
             .unwrap_or_default()
             .iter()
             .map(|run| run.to_rfc3339())
@@ -232,6 +234,7 @@ impl Workbench {
 
     /// `list_schedules`' answer with the local bots' triggers on the caller's project after the schedules
     /// ([`Self::listed_for`]), each with its id for the schedule tools, its cron line and zone, and its next 3 runs.
+    /// A local bot whose triggers did not read is a row with its `error`, so the agent knows the list is short.
     /// Without local bots here, the schedules alone.
     pub async fn listed_with_triggers_for(&self, caller: &str) -> Result<serde_json::Value, OrchError> {
         let mut listed = self.listed_for(caller)?;
@@ -239,12 +242,14 @@ impl Workbench {
             return Ok(listed);
         };
         let project = self.schedule_caller(caller)?.summary.project_id;
-        let triggers = local_triggers::list_with(local_triggers::client_get(&gateway))
+        let found = local_triggers::list_with(local_triggers::client_get(&gateway))
             .await
             .map_err(|message| OrchError::new(OrchCode::Failed, message))?;
         let now = chrono::DateTime::from_timestamp_millis(self.config().schedule_clock.now()).unwrap_or_default();
+        let crons = self.inner.host.crons();
         if let Some(rows) = listed.as_array_mut() {
-            for trigger in triggers
+            for trigger in found
+                .triggers
                 .iter()
                 .filter(|t| t.project_id.as_deref() == Some(project.as_str()))
             {
@@ -254,8 +259,10 @@ impl Workbench {
                 row["nextRuns"] = trigger
                     .cron
                     .as_ref()
-                    .map(|cron| {
-                        cron.next_runs(now, 3)
+                    .zip(crons.as_ref())
+                    .map(|(cron, crons)| {
+                        crons
+                            .next_runs(cron, now, 3)
                             .iter()
                             .map(|run| run.to_rfc3339())
                             .collect::<Vec<_>>()
@@ -263,6 +270,9 @@ impl Workbench {
                     .unwrap_or_default()
                     .into();
                 rows.push(row);
+            }
+            for failed in &found.failed {
+                rows.push(serde_json::to_value(failed).map_err(|e| OrchError::from(e.to_string()))?);
             }
         }
         Ok(listed)
@@ -293,6 +303,9 @@ impl Workbench {
             .delete(&nexus_client::bot_triggers::trigger(bot_id, trigger_id))
             .await
             .map_err(failed)?;
+        if let Err(error) = self.store().forget_approved_trigger(&trigger.id) {
+            eprintln!("nexus-workbench: {}: {error}", trigger.id);
+        }
         let others = gateway
             .get(&nexus_client::bot_triggers::triggers(bot_id))
             .await

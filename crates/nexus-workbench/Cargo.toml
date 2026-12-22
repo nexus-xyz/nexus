@@ -108,9 +108,6 @@ sha2 = "=0.11.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 # This computer's IANA time zone, for a schedule moved to a bot's `time` trigger (`schedules::to_bots`).
 iana-time-zone = "=0.1.65"
-# A local bot trigger's cron line and its runs in its own IANA zone (`schedules::local_triggers`), as the desktop
-# app's bot editor reads them.
-nexus-cron = { path = "../nexus-cron" }
 
 # Private folders for browser requests and ACP fixtures.
 tempfile = "=3.27.0"
@@ -122,6 +119,9 @@ serde_json = "=1.0.157"
 # RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
 aes-gcm = "=0.11.1"
 tokio = { version = "=1.53.3", features = ["test-util"] }
+# The test host reads cron lines as the desktop app's does (`Host::crons`). A test dependency only: the CLI, which
+# links this crate, carries no time zone database.
+nexus-cron = { path = "../nexus-cron" }
 
 [target.'cfg(unix)'.dependencies]
 # Signals to the agent's whole process group (its MCP servers and shells die with it), and a pseudo-terminal's

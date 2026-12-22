@@ -94,9 +94,9 @@ pub fn when<Tz: TimeZone>(trigger: &BotTrigger, now: &DateTime<Tz>, local_zone: 
         .line()
         .ok()
         .and_then(|line| Cron::parse(&line).ok())
-        .and_then(|cron| cron.next_runs_in(zone, now, 1).into_iter().next());
+        .and_then(|cron| cron.next_runs_in(&zone, now, 1).into_iter().next());
     next.map(|run| {
-        let base = now.with_timezone(&zone).naive_local();
+        let base = zone.at(now).naive_local();
         format!("Next: {}{suffix}", stamp(run.naive_local(), base))
     })
     .unwrap_or_default()

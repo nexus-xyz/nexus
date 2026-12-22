@@ -2,6 +2,9 @@
 //! A personal bot that runs `local` is one whose runs Gateway leaves for its owner's app: on each schedules tick the
 //! app renews the runs it holds, finishes the ones whose session ended, and claims new ones.
 //!
+//! A run of an agent's trigger starts only as the person approved it: else nothing starts, and the trigger is turned
+//! off (`approval::trigger`).
+//!
 //! A claimed run starts the way a Workbench schedule's run does: a new session of the bot's agent and model, in the
 //! project, worktree, permission mode, effort and payment its trigger's `filter.workbench` names (a moved schedule's,
 //! [`super::to_bots`]), with the prompt Gateway built. The app tells Gateway the turn began just before the session
@@ -317,6 +320,14 @@ impl Workbench {
         };
         if let Err(why) = self.project(&new.project_id) {
             let why = format!("its project is not on this computer: {why}");
+            return self.fail_local_run(gateway, &run, &why).await;
+        }
+        // An agent's trigger runs only as the person approved it (`approval::trigger`).
+        let claimed = &run.claim;
+        if claimed["trigger"]["filter"]["workbench"]["createdBy"].is_string()
+            && let (Some(bot_id), Some(trigger_id)) = (claimed["bot"]["id"].as_str(), claimed["trigger"]["id"].as_str())
+            && let Err(why) = self.run_as_approved(gateway, bot_id, trigger_id).await
+        {
             return self.fail_local_run(gateway, &run, &why).await;
         }
         if let Err(error) = gateway

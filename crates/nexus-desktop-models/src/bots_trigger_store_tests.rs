@@ -53,6 +53,35 @@ fn a_switch_puts_the_trigger_back_with_only_enabled_changed(cx: &mut TestAppCont
     assert!(f.take_events().contains(&BotsEvent::Triggers("bot_a".into())));
 }
 
+/// The person's switch turns an agent's trigger on, and it becomes theirs: the local runner no longer asks for an
+/// agent's card approval, and the row still says an agent added it. Turning one off keeps it the agent's.
+#[gpui_kit::test]
+fn turning_an_agents_trigger_on_here_adopts_it(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.enter("acme", cx);
+    f.gateway.answer("/v1/bots", Ok(json!({ "bots": [] })));
+    cx.run_until_parked();
+    f.bots.update(cx, |bots, cx| bots.load_triggers("bot_a", cx));
+    let mut agents = trigger(false);
+    agents["filter"] = json!({ "workbench": { "projectId": "p_1", "createdBy": "t_lead" } });
+    f.gateway.answer(LIST, Ok(json!({ "triggers": [agents] })));
+    cx.run_until_parked();
+    let read = f.bots.read_with(cx, |bots, _| bots.triggers("bot_a").ready().cloned());
+    let read = read.expect("read");
+    f.bots
+        .update(cx, |bots, cx| bots.set_trigger_enabled("bot_a", &read[0], true, cx));
+    let body = f.gateway.sent.borrow().last().cloned().and_then(|(_, _, body)| body);
+    let body = body.expect("a body");
+    assert_eq!(
+        body["filter"]["workbench"],
+        json!({ "projectId": "p_1", "adoptedFrom": "t_lead" })
+    );
+    f.bots
+        .update(cx, |bots, cx| bots.set_trigger_enabled("bot_a", &read[0], false, cx));
+    let body = f.gateway.sent.borrow().last().cloned().and_then(|(_, _, body)| body);
+    assert_eq!(body.expect("a body")["filter"]["workbench"]["createdBy"], "t_lead");
+}
+
 #[gpui_kit::test]
 fn a_new_trigger_joins_the_list_and_a_deleted_one_leaves_it(cx: &mut TestAppContext) {
     let f = fixture(cx);

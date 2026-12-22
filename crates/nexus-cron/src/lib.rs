@@ -12,8 +12,7 @@
 
 mod zoned;
 
-pub use chrono_tz::Tz;
-pub use zoned::zone;
+pub use zoned::{Zone, zone};
 
 use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike};
 

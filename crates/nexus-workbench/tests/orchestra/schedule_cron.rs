@@ -6,15 +6,18 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use nexus_workbench::schedules::Clock;
-use nexus_workbench::schedules::approval::ACTION;
+use nexus_workbench::schedules::approval::{ACTION, ScheduleCard};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The bots and triggers the fake Gateway keeps, and each write it took (`VERB path`).
+/// The bots and triggers the fake Gateway keeps, each write it took (`VERB path` and its body), the local runs it hands
+/// out, and the bots whose triggers fail to read.
 #[derive(Default)]
 struct Bots {
     bots: Vec<Value>,
     triggers: Vec<Value>,
-    writes: Vec<String>,
+    writes: Vec<(String, Value)>,
+    claims: Vec<Value>,
+    failing: Vec<String>,
     next: u32,
 }
 
@@ -26,11 +29,22 @@ impl Bots {
             .filter(|p| !p.is_empty())
             .collect();
         if verb != "GET" {
-            self.writes.push(format!("{verb} {path}"));
+            self.writes.push((format!("{verb} {path}"), body.clone()));
         }
         self.next += 1;
         let made = self.next;
         match (verb, parts.as_slice()) {
+            ("POST", ["local", "claim"]) => match self.claims.pop() {
+                Some(claim) => (200, claim),
+                None => (200, Value::Null),
+            },
+            ("POST", ["local", "runs", _, action]) => {
+                (200, json!({ "ok": action, "leaseUntilMs": 9_000_000_000_000i64 }))
+            }
+            ("GET", [bot, "triggers"]) if self.failing.iter().any(|failing| failing == bot) => (
+                500,
+                json!({ "error": { "code": "internal", "message": "Gateway broke" } }),
+            ),
             ("GET", []) => (200, json!({ "bots": self.bots })),
             ("POST", []) => {
                 let mut bot = body;
@@ -234,7 +248,7 @@ async fn an_agents_cron_schedule_is_an_off_trigger_until_the_persons_click() {
         .find(|card| card.id == request)
         .expect("the card in the calling session");
     assert_eq!(card.action, ACTION);
-    let shown = card.schedule.expect("the trigger on the card");
+    let shown = ScheduleCard::of(&card).expect("the trigger on the card");
     let cron = shown.cron.expect("its cron line and zone");
     assert_eq!(
         (cron.line.as_str(), cron.timezone.as_str()),
@@ -247,15 +261,142 @@ async fn an_agents_cron_schedule_is_an_off_trigger_until_the_persons_click() {
     assert_eq!(bots.lock().expect("bots").triggers[0]["enabled"], false);
 
     // The person's Turn on, on a blocking thread as the app's command runs it.
-    let (answer, thread_id) = (wb.clone(), lead.id.clone());
-    let turned = nexus_task::spawn_blocking(move || answer.answer_app_action(&thread_id, &request, true))
-        .await
-        .expect("joins")
-        .unwrap_or_else(|e| panic!("{e}"));
+    let turned = answer(&lead, &request, true).await.unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(turned["status"], "enabled", "{turned}");
     let saved = bots.lock().expect("bots").triggers[0].clone();
     assert_eq!(saved["enabled"], true);
     assert_eq!(saved["schedule"]["timezone"], "America/New_York");
+    done(lead).await;
+}
+
+/// The agent's schedule, made and asked about: its id and the card's request.
+async fn asked(lead: &Lead, cron: &str, zone: &str) -> (String, String) {
+    let (error, created) = call(
+        lead,
+        "schedule_session",
+        json!({"prompt": "Triage", "cron": cron, "timezone": zone}),
+    )
+    .await;
+    assert!(!error, "{created}");
+    let id = created["id"].as_str().expect("trigger id").to_string();
+    let (_, asked) = call(lead, "request_schedule_enable", json!({"schedule_id": id})).await;
+    (id, asked["request"].as_str().expect("request id").to_string())
+}
+
+async fn answer(lead: &Lead, request: &str, approve: bool) -> Result<Value, String> {
+    let (wb, thread_id, request) = (lead.s.workbench.clone(), lead.id.clone(), request.to_string());
+    nexus_task::spawn_blocking(move || wb.answer_app_action(&thread_id, &request, approve))
+        .await
+        .expect("joins")
+}
+
+/// Gateway hands out a run of the first trigger, as it stands now.
+fn claim_first(bots: &Mutex<Bots>) {
+    let mut bots = bots.lock().expect("bots");
+    let claim = json!({
+        "run": { "id": uuid::Uuid::new_v4().to_string(), "attempt": 1 },
+        "token": "tok",
+        "leaseUntilMs": 9_000_000_000_000i64,
+        "bot": bots.bots[0],
+        "trigger": bots.triggers[0],
+        "prompt": "Triage",
+    });
+    bots.claims.push(claim);
+}
+
+fn wrote(bots: &Mutex<Bots>, ends: &str) -> Option<Value> {
+    let bots = bots.lock().expect("bots");
+    bots.writes
+        .iter()
+        .rev()
+        .find(|(write, _)| write.ends_with(ends))
+        .map(|(_, body)| body.clone())
+}
+
+/// The approval binds to what runs: the trigger's whole write and its bot's config. A run of the trigger as approved
+/// starts; once the bot changes, a claimed run starts nothing, and the trigger is turned off.
+#[tokio::test]
+async fn a_run_starts_only_while_the_trigger_and_its_bot_are_as_approved() {
+    let clock = Clock::fixed(1_797_331_320_000);
+    let (lead, bots) = lead_with_bots("schedule-cron-runner", &clock).await;
+    let (_, request) = asked(&lead, "0 9 * * *", "Europe/Lisbon").await;
+    assert_eq!(
+        answer(&lead, &request, true).await.expect("turned on")["status"],
+        "enabled"
+    );
+    {
+        let bots = bots.lock().expect("bots");
+        let trigger = &bots.triggers[0];
+        assert_eq!(trigger["enabled"], true);
+        // The write sent back every field as Gateway had it: the catch-up and the filter too.
+        assert_eq!(trigger["catchUp"], "latest");
+        assert_eq!(trigger["filter"]["workbench"]["createdBy"], lead.id.as_str());
+    }
+
+    claim_first(&bots);
+    lead.s.workbench.run_schedules(clock.now()).await;
+    assert!(wrote(&bots, "/begin").is_some(), "the approved run began");
+    assert_eq!(wrote(&bots, "/finish"), None);
+
+    // The bot's model changes after the person approved it: the next run starts nothing, and the trigger goes off.
+    bots.lock().expect("bots").bots[0]["model"] = json!("another-model");
+    let begun = bots.lock().expect("bots").writes.len();
+    claim_first(&bots);
+    lead.s.workbench.run_schedules(clock.now()).await;
+    let finish = wrote(&bots, "/finish").expect("the run finished, refused");
+    assert_eq!(finish["done"], false);
+    assert!(
+        finish["outcome"].as_str().unwrap_or_default().contains("changed"),
+        "{finish}"
+    );
+    let (began_again, enabled) = {
+        let bots = bots.lock().expect("bots");
+        let began = bots.writes[begun..].iter().any(|(write, _)| write.ends_with("/begin"));
+        (began, bots.triggers[0]["enabled"].clone())
+    };
+    assert!(!began_again, "the refused run never began");
+    assert_eq!(enabled, false);
+    done(lead).await;
+}
+
+/// An agent's trigger the person never approved runs nothing, even when something else turned it on.
+#[tokio::test]
+async fn an_agents_trigger_turned_on_without_the_card_runs_nothing() {
+    let clock = Clock::fixed(1_797_331_320_000);
+    let (lead, bots) = lead_with_bots("schedule-cron-no-card", &clock).await;
+    asked(&lead, "0 9 * * *", "UTC").await;
+    bots.lock().expect("bots").triggers[0]["enabled"] = json!(true);
+    claim_first(&bots);
+    lead.s.workbench.run_schedules(clock.now()).await;
+    let finish = wrote(&bots, "/finish").expect("refused");
+    assert!(
+        finish["outcome"].as_str().unwrap_or_default().contains("never turned"),
+        "{finish}"
+    );
+    assert!(wrote(&bots, "/begin").is_none());
+    assert_eq!(bots.lock().expect("bots").triggers[0]["enabled"], false);
+    done(lead).await;
+}
+
+/// One bot whose triggers do not read hides nothing else: `list_schedules` lists the others and says which bot failed.
+#[tokio::test]
+async fn a_bot_that_fails_to_read_leaves_the_others_listed() {
+    let clock = Clock::fixed(1_797_331_320_000);
+    let (lead, bots) = lead_with_bots("schedule-cron-list", &clock).await;
+    let (first, _) = asked(&lead, "0 9 * * *", "UTC").await;
+    let (second, _) = asked(&lead, "0 10 * * *", "UTC").await;
+    let failing = first.split('/').next().expect("bot id").to_string();
+    bots.lock().expect("bots").failing.push(failing.clone());
+    let (error, listed) = call(&lead, "list_schedules", json!({})).await;
+    assert!(!error, "{listed}");
+    let rows = listed.as_array().expect("rows");
+    assert!(rows.iter().any(|row| row["id"] == second.as_str()), "{listed}");
+    assert!(!rows.iter().any(|row| row["id"] == first.as_str()));
+    let failed = rows
+        .iter()
+        .find(|row| row["botId"] == failing.as_str() && row.get("error").is_some())
+        .unwrap_or_else(|| panic!("the failed bot in {listed}"));
+    assert!(failed["error"].as_str().unwrap_or_default().contains("Gateway broke"));
     done(lead).await;
 }
 
@@ -264,23 +405,17 @@ async fn an_agents_cron_schedule_is_an_off_trigger_until_the_persons_click() {
 async fn a_trigger_changed_after_its_card_stays_off() {
     let clock = Clock::fixed(1_797_331_320_000);
     let (lead, bots) = lead_with_bots("schedule-cron-changed", &clock).await;
-    let wb = lead.s.workbench.clone();
-    let (_, created) = call(
-        &lead,
-        "schedule_session",
-        json!({"prompt": "Triage", "cron": "0 9 * * *", "timezone": "Europe/Lisbon"}),
-    )
-    .await;
-    let id = created["id"].as_str().expect("trigger id").to_string();
-    let (_, asked) = call(&lead, "request_schedule_enable", json!({"schedule_id": id})).await;
-    let request = asked["request"].as_str().expect("request id").to_string();
     // The zone changes after the person saw the card.
+    let (_, request) = asked(&lead, "0 9 * * *", "Europe/Lisbon").await;
     bots.lock().expect("bots").triggers[0]["schedule"]["timezone"] = json!("Asia/Tokyo");
-    let (answer, thread_id) = (wb.clone(), lead.id.clone());
-    let refused = nexus_task::spawn_blocking(move || answer.answer_app_action(&thread_id, &request, true))
-        .await
-        .expect("joins");
+    let refused = answer(&lead, &request, true).await;
     assert!(refused.is_err_and(|error| error.contains("changed")));
     assert_eq!(bots.lock().expect("bots").triggers[0]["enabled"], false);
+    // A field the card does not show changes: the snapshot holds the whole trigger, so it stays off too.
+    let (_, request) = asked(&lead, "0 10 * * *", "UTC").await;
+    bots.lock().expect("bots").triggers[1]["reportTo"] = json!("slack");
+    let refused = answer(&lead, &request, true).await;
+    assert!(refused.is_err_and(|error| error.contains("changed")));
+    assert_eq!(bots.lock().expect("bots").triggers[1]["enabled"], false);
     done(lead).await;
 }

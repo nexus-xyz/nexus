@@ -6,10 +6,15 @@ use serde_json::json;
 use super::*;
 
 fn trigger(enabled: bool, created_by: Option<&str>) -> LocalTrigger {
+    of_bot(enabled, created_by, false)
+}
+
+fn of_bot(enabled: bool, created_by: Option<&str>, company: bool) -> LocalTrigger {
     let bot = LocalBot {
         id: "bot_1".into(),
         name: "Morning triage".into(),
         paused: false,
+        company,
         raw: json!({ "id": "bot_1", "agent": "claude-code", "runsOn": "local" }),
     };
     let mut workbench = json!({ "projectId": "p_1" });
@@ -39,6 +44,10 @@ fn a_row_says_the_line_its_zone_and_who_added_it() {
     assert_eq!(
         detail(&trigger(false, Some("t_lead"))),
         "Weekdays at 09:00 · 0 9 * * 1-5 · America/New_York · Off · waiting for you · Added by an agent"
+    );
+    assert_eq!(
+        detail(&of_bot(true, None, true)),
+        "Weekdays at 09:00 · 0 9 * * 1-5 · America/New_York · On · Managed by your organization"
     );
 }
 

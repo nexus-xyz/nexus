@@ -94,7 +94,8 @@ fn body_to_move(schedule: &Schedule) -> Result<Value, &'static str> {
 }
 
 /// What a local run needs and the bot does not hold: the trigger's `filter.workbench`. `createdBy` names the session
-/// whose agent added it; the person's own has none.
+/// whose agent added it, while it waits for the person (the runner checks it against the person's approval,
+/// `approval::trigger`); `adoptedFrom` names it once the person turned it on here. The person's own has neither.
 fn workbench_filter(schedule: &Schedule) -> Value {
     let mut workbench = json!({
         "scheduleId": schedule.id,
@@ -105,7 +106,8 @@ fn workbench_filter(schedule: &Schedule) -> Value {
         "via": schedule.via,
     });
     if let Some(created_by) = &schedule.created_by {
-        workbench["createdBy"] = json!(created_by);
+        let key = if schedule.enabled { "adoptedFrom" } else { "createdBy" };
+        workbench[key] = json!(created_by);
     }
     workbench
 }

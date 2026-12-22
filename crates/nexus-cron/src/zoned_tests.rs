@@ -1,5 +1,4 @@
 use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
 
 use super::zone;
 use crate::Cron;
@@ -13,7 +12,7 @@ fn runs(line: &str, zone_name: &str, after: &str, count: usize) -> Vec<String> {
     let tz = zone(zone_name).expect("a zone");
     Cron::parse(line)
         .expect("reads")
-        .next_runs_in(tz, utc(after), count)
+        .next_runs_in(&tz, utc(after), count)
         .into_iter()
         .map(|run| run.with_timezone(&Utc).format("%Y-%m-%d %H:%M").to_string())
         .collect()
@@ -21,8 +20,11 @@ fn runs(line: &str, zone_name: &str, after: &str, count: usize) -> Vec<String> {
 
 #[test]
 fn a_zone_is_an_iana_name() {
-    assert_eq!(zone(" Europe/Lisbon "), Ok(Tz::Europe__Lisbon));
-    assert_eq!(zone("UTC"), Ok(Tz::UTC));
+    assert_eq!(
+        zone(" Europe/Lisbon ").map(|zone| zone.name().to_string()),
+        Ok("Europe/Lisbon".into())
+    );
+    assert_eq!(zone("UTC").map(|zone| zone.name().to_string()), Ok("UTC".into()));
     assert!(zone("").is_err());
     assert!(zone("Mars/Olympus").expect_err("refused").contains("Mars/Olympus"));
     assert!(zone("+03:00").is_err());
@@ -55,6 +57,19 @@ fn a_time_in_the_fall_back_repeat_runs_once() {
         runs("*/30 1 * * *", "America/New_York", "2026-10-31T12:00:00Z", 3),
         ["2026-11-01 05:00", "2026-11-01 05:30", "2026-11-02 06:00"]
     );
+    // A line every 15 minutes runs at each wall-clock slot of the repeated hour once, summer time, then goes on at
+    // 02:00 winter time: no slot is skipped and none runs twice.
+    assert_eq!(
+        runs("*/15 * * * *", "America/New_York", "2026-11-01T04:50:00Z", 6),
+        [
+            "2026-11-01 05:00",
+            "2026-11-01 05:15",
+            "2026-11-01 05:30",
+            "2026-11-01 05:45",
+            "2026-11-01 07:00",
+            "2026-11-01 07:15"
+        ]
+    );
     // From inside the second 01:xx, the repeated times already ran.
     assert_eq!(
         runs("30 1 * * *", "America/New_York", "2026-11-01T06:10:00Z", 1),
@@ -68,14 +83,14 @@ fn a_time_in_the_fall_back_repeat_runs_once() {
 fn the_runs_keep_the_schedule_zone_when_the_computer_zone_changes() {
     let tokyo = zone("Asia/Tokyo").expect("a zone");
     let cron = Cron::parse("0 9 * * 1-5").expect("reads");
-    let runs = cron.next_runs_in(tokyo, utc("2026-03-05T00:00:00Z"), 3);
+    let runs = cron.next_runs_in(&tokyo, utc("2026-03-05T00:00:00Z"), 3);
     for run in &runs {
         assert_eq!(run.format("%a %H:%M").to_string().get(4..), Some("09:00"));
     }
     let read_in = |computer: &str| -> Vec<String> {
         let here = zone(computer).expect("a zone");
         runs.iter()
-            .map(|run| run.with_timezone(&here).format("%a %H:%M").to_string())
+            .map(|run| here.at(run.with_timezone(&Utc)).format("%a %H:%M").to_string())
             .collect()
     };
     assert_eq!(read_in("Europe/Lisbon"), ["Fri 00:00", "Mon 00:00", "Tue 00:00"]);

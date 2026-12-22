@@ -1,8 +1,10 @@
-//! Settings › Schedules' local bots: every trigger of a bot that runs on this computer, whole. A schedule that moved
-//! to a local bot, and an agent's cron schedule, run as these triggers. Each row says its cron line, its IANA zone,
-//! its next three runs (in that zone and on this computer's clock), on or off, and who added it. Turn off and Delete
-//! act on the trigger itself, on Gateway, whichever app runs the sessions: the person can always stop one. Turning a
-//! trigger on stays on its bot's page, or on the card an agent asks for.
+//! Settings › Schedules' local bots: every trigger of a bot that runs on this computer, whole, the organization's bots'
+//! too. A schedule that moved to a local bot, and an agent's cron schedule, run as these triggers. Each row says its
+//! cron line, its IANA zone, its next three runs (in that zone and on this computer's clock), on or off, and who added
+//! it. Turn off and Delete act on the trigger itself, on Gateway, whichever app runs the sessions: the person can
+//! always stop their own. An organization's bot that the person may not change says who to ask. A bot whose schedules
+//! did not read is listed with why, and the rest stay. Turning a trigger on stays on its bot's page, or on the card an
+//! agent asks for.
 //!
 //! The list and the writes go through the window's account, with the paths `nexus_client` names
 //! ([`nexus_workbench::schedules::local_triggers`]). Plain functions here say what a row shows.
@@ -11,7 +13,7 @@ use chrono::{DateTime, Utc};
 use nexus_desktop_models::bot_schedule::reading;
 use nexus_desktop_models::bot_trigger_edit::Known;
 use nexus_desktop_models::bot_trigger_rows::title;
-use nexus_workbench::schedules::local_triggers::LocalTrigger;
+use nexus_workbench::schedules::local_triggers::{BotFailure, LocalTrigger};
 
 /// The row's first line: the bot's name.
 pub(crate) fn heading(trigger: &LocalTrigger) -> String {
@@ -37,14 +39,30 @@ pub(crate) fn state(trigger: &LocalTrigger) -> &'static str {
     }
 }
 
+/// What the group says while no one is signed in: local bots are the account's.
+pub(crate) const SIGNED_OUT: &str = "Sign in to see your bots' schedules.";
+
+/// Who added it: an agent, the person, or the organization (its owners and admins change it).
+fn added(trigger: &LocalTrigger) -> &'static str {
+    match (trigger.company, trigger.created_by.is_some()) {
+        (true, _) => "Managed by your organization",
+        (false, true) => "Added by an agent",
+        (false, false) => "Added by you",
+    }
+}
+
 /// The row's faint line: when, on or off, and who added it.
 pub(crate) fn detail(trigger: &LocalTrigger) -> String {
-    let added = if trigger.created_by.is_some() {
-        "Added by an agent"
+    format!("{} · {} · {}", when(trigger), state(trigger), added(trigger))
+}
+
+/// A bot whose schedules did not read: whose it is.
+pub(crate) fn failed_detail(failed: &BotFailure) -> String {
+    if failed.company {
+        "Managed by your organization. Ask an owner or admin of the organization about its schedules.".into()
     } else {
-        "Added by you"
-    };
-    format!("{} · {} · {added}", when(trigger), state(trigger))
+        "Its schedules did not load. Open its bot to pause it, or try again.".into()
+    }
 }
 
 /// Its next three runs in its zone, and on this computer's clock (`local`) when that is another zone. None for a

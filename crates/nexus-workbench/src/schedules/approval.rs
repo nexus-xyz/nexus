@@ -17,8 +17,15 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::local_triggers::{self, CronAt, LocalTrigger};
+use super::local_triggers::CronAt;
+#[cfg(doc)]
+use super::local_triggers::LocalTrigger;
 use super::{Schedule, ScheduleView, TurnedOn, TurnedOnFrom, When};
+pub use trigger::{of_trigger, trigger_card};
+
+/// An agent's cron schedule: a local bot's trigger, approved and checked ([`trigger`]).
+#[path = "approval_trigger.rs"]
+pub mod trigger;
 use crate::Workbench;
 use crate::event::{Effort, PermissionMode, SessionAgent, Via};
 use crate::linked::{OrchCode, OrchError};
@@ -40,8 +47,11 @@ pub const NOT_NOW: &str = "The person chose Not now. The schedule stays off and 
 const ASKED_ALREADY: &str = "The person chose Not now for this schedule less than an hour ago. Don't ask again: the \
                              person can turn it on in Settings › Schedules.";
 
-/// What the person approves when they turn a schedule on: everything its card shows, except the next run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the person approves when they turn a schedule on: everything its card shows, except the next run. For a
+/// local bot's trigger, also everything that runs: the trigger's whole write ([`LocalTrigger::spec`]) and its bot's
+/// config ([`LocalTrigger::bot_config`]), kept when the person turns it on ([`trigger`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Approved {
     project_id: String,
     title: String,
@@ -57,32 +67,18 @@ pub struct Approved {
     catch_up: bool,
     webhook: bool,
     /// A local bot's trigger: its cron line and IANA zone, which say when it runs (`when` is unused then).
+    #[serde(default)]
     cron: Option<CronAt>,
+    /// A local bot's trigger: its whole write but `enabled` (report target, notify, overlap, senders, the exact
+    /// catch-up and the rest).
+    #[serde(default)]
+    spec: Option<String>,
+    /// A local bot's trigger: its bot's config digest.
+    #[serde(default)]
+    bot_config: Option<String>,
 }
 
 impl Approved {
-    /// A local bot's trigger as its card shows it ([`trigger_card`]); None when its bot or filter does not say what a
-    /// run starts, or it is not a cron schedule.
-    pub fn of_trigger(trigger: &LocalTrigger) -> Option<Approved> {
-        let session = trigger.session()?;
-        Some(Approved {
-            project_id: session.project_id,
-            title: trigger.bot_name.clone(),
-            prompt: trigger.prompt.clone(),
-            agent: session.agent,
-            model: session.model,
-            permission_mode: session.permission_mode,
-            effort: session.effort,
-            via: session.via,
-            worktree: session.worktree.is_some(),
-            when: When::Manual,
-            max_runs_per_day: trigger.max_runs_per_day.unwrap_or(super::DEFAULT_RUNS_PER_DAY),
-            catch_up: trigger.catch_up,
-            webhook: false,
-            cron: Some(trigger.cron.clone()?),
-        })
-    }
-
     pub fn of(schedule: &Schedule) -> Approved {
         Approved {
             project_id: schedule.project_id.clone(),
@@ -99,6 +95,8 @@ impl Approved {
             catch_up: schedule.catch_up,
             webhook: schedule.webhook,
             cron: None,
+            spec: None,
+            bot_config: None,
         }
     }
 }
@@ -137,33 +135,6 @@ pub struct ScheduleCard {
     /// `next_run` is in that zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cron: Option<CronAt>,
-}
-
-/// The card for a local bot's cron trigger at `now`: its next run in the trigger's own zone. None when the trigger
-/// is not one an agent's card can show ([`Approved::of_trigger`]).
-pub fn trigger_card(trigger: &LocalTrigger, now: i64) -> Option<ScheduleCard> {
-    let session = trigger.session()?;
-    let cron = trigger.cron.clone()?;
-    let next = chrono::DateTime::from_timestamp_millis(now).and_then(|now| cron.next_runs(now, 1).into_iter().next());
-    let tz = nexus_cron::zone(&cron.timezone).ok()?;
-    let next_run_at = next.as_ref().map(|at| at.timestamp_millis());
-    Some(ScheduleCard {
-        schedule_id: trigger.id.clone(),
-        title: trigger.bot_name.clone(),
-        prompt: trigger.prompt.clone(),
-        agent: session.agent,
-        via: session.via,
-        model: session.model,
-        permission_mode: session.permission_mode,
-        worktree: session.worktree.is_some(),
-        when: When::Manual,
-        next_run_at,
-        next_run: next_run_at.and_then(|at| local_label(at, &tz, &cron.timezone)),
-        max_runs_per_day: trigger.max_runs_per_day.unwrap_or(super::DEFAULT_RUNS_PER_DAY),
-        catch_up: trigger.catch_up,
-        webhook: false,
-        cron: Some(cron),
-    })
 }
 
 impl ScheduleCard {
@@ -210,12 +181,20 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let time = tz.timestamp_millis_opt(at).single()?;
+    Some(label(&time, zone))
+}
+
+/// `time` as a card says it, with zone `zone`'s name and its offset then.
+fn label<Tz: TimeZone>(time: &chrono::DateTime<Tz>, zone: &str) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let offset = time.format("UTC%:z");
     let zone = match zone.trim() {
         "" => offset.to_string(),
         name => format!("{name}, {offset}"),
     };
-    Some(format!("{} ({zone})", time.format("%a %-d %b %Y, %H:%M")))
+    format!("{} ({zone})", time.format("%a %-d %b %Y, %H:%M"))
 }
 
 /// This computer's time zone, by its IANA name; empty when the system does not say.
@@ -232,7 +211,7 @@ impl Workbench {
         let record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_ENABLE)?;
         self.check_plan_mutation(&record, "turn schedules on")?;
-        if let Some((bot_id, trigger_id)) = local_triggers::parse_reference(id) {
+        if let Some((bot_id, trigger_id)) = super::local_triggers::parse_reference(id) {
             return self
                 .request_trigger_enable(caller, &record.summary.project_id, bot_id, trigger_id)
                 .await;
@@ -265,78 +244,6 @@ impl Workbench {
             "next": "The person answers on a card in this session: Turn on or Not now. End your turn: the answer \
                      arrives as a message. Until then the schedule stays off.",
         }))
-    }
-
-    /// [`Self::request_schedule_enable`] for a local bot's cron trigger on project `project`: its card shows the cron
-    /// line and its zone, and the snapshot the person approves holds them ([`Approved::of_trigger`]).
-    async fn request_trigger_enable(
-        &self,
-        caller: &str,
-        project: &str,
-        bot_id: &str,
-        trigger_id: &str,
-    ) -> Result<Value, OrchError> {
-        let missing = || OrchError::new(OrchCode::BadInput, "No such schedule on this project.");
-        let gateway = self.local_bots_gateway().await.ok_or_else(missing)?;
-        let trigger = local_triggers::find_with(local_triggers::client_get(&gateway), bot_id, trigger_id)
-            .await
-            .ok()
-            .filter(|trigger| trigger.project_id.as_deref() == Some(project))
-            .ok_or_else(missing)?;
-        let id = trigger.id.clone();
-        if trigger.enabled {
-            return Ok(json!({"schedule_id": id, "status": "enabled"}));
-        }
-        let now = self.config().schedule_clock.now();
-        let (Some(approved), Some(card)) = (Approved::of_trigger(&trigger), trigger_card(&trigger, now)) else {
-            return Err(OrchError::new(
-                OrchCode::BadInput,
-                "That trigger is not a cron schedule an agent can ask about. The person can turn it on on its bot's page.",
-            ));
-        };
-        if self.chose_not_now(&id, &approved) {
-            return Err(OrchError::new(OrchCode::Declined, ASKED_ALREADY));
-        }
-        let request = self.ask_schedule_enable(caller, approved, card)?;
-        Ok(json!({
-            "schedule_id": id,
-            "status": "pending",
-            "request": request,
-            "next": "The person answers on a card in this session: Turn on or Not now. End your turn: the answer \
-                     arrives as a message. Until then the schedule stays off.",
-        }))
-    }
-
-    /// The person's Turn on for a local bot's trigger: it turns on, if it is still the one the card showed
-    /// (`approved`). Answers its next run, when it has one.
-    pub(crate) async fn turn_on_trigger_from_card(
-        &self,
-        bot_id: &str,
-        trigger_id: &str,
-        approved: &Approved,
-    ) -> crate::Result<Option<i64>> {
-        let gateway = self
-            .inner
-            .host
-            .bots_gateway()
-            .ok_or("Nexus is signed out, so the schedule stays off.")?;
-        let trigger = local_triggers::find_with(local_triggers::client_get(&gateway), bot_id, trigger_id).await?;
-        if Approved::of_trigger(&trigger).as_ref() != Some(approved) {
-            return Err("The schedule changed after the card showed it, so it stays off. Ask again.".into());
-        }
-        if !trigger.enabled {
-            let body = serde_json::to_value(trigger.on_request()).map_err(|error| error.to_string())?;
-            gateway
-                .put(&nexus_client::bot_triggers::trigger(bot_id, trigger_id), body)
-                .await
-                .map_err(|error| format!("Nexus could not turn it on: {error}"))?;
-        }
-        let now = chrono::DateTime::from_timestamp_millis(self.config().schedule_clock.now());
-        Ok(trigger
-            .cron
-            .as_ref()
-            .zip(now)
-            .and_then(|(cron, now)| cron.next_runs(now, 1).first().map(|at| at.timestamp_millis())))
     }
 
     /// The person's Turn on for the card session `session` showed: schedule `id` turns on, if it is still the one
