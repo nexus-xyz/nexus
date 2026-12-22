@@ -1,6 +1,6 @@
 //! The plain data of Code sessions: what the workbench reports ([`event`]), how linked sessions nest
-//! ([`session_tree`]), the rule for a session's name ([`session_name`]), how a streamed reply shows
-//! ([`reply_reveal`]), and the small types those name.
+//! ([`session_tree`]), the rule for a session's name ([`session_name`]), how a streamed reply shows ([`reply_reveal`]),
+//! and the small types those name.
 //!
 //! It also holds the rules that read a session's log, so every app reads it the same way: its agents
 //! ([`crew_fold`]), where a sub-agent's events go ([`subagent`]), the messages that wait ([`queued_delivery`]), a cut
