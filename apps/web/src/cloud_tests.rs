@@ -165,7 +165,7 @@ fn shown(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
 
 fn listed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
     app.read_with(cx, |app, cx| {
-        app.listed(true, cx).0.into_iter().map(|row| row.title).collect()
+        app.chats(true, cx).listed.iter().map(|row| row.title.clone()).collect()
     })
 }
 
@@ -319,7 +319,11 @@ fn a_chat_is_renamed_archived_restored_and_deleted(cx: &mut TestAppContext) {
     let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
     let archived = |app: &Entity<NexusWeb>, cx: &mut VisualTestContext| {
         app.read_with(cx, |app, cx| {
-            app.archived(cx).into_iter().map(|row| row.title).collect::<Vec<_>>()
+            app.chats(true, cx)
+                .archived
+                .iter()
+                .map(|row| row.title.clone())
+                .collect::<Vec<_>>()
         })
     };
     cx.update(|window, cx| {

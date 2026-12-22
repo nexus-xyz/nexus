@@ -20,6 +20,7 @@ use gpui_kit::{
 #[cfg(target_family = "wasm")]
 use crate::browser;
 use crate::chat::{ASK, hold_focus};
+use crate::chats::{Chats, KeptChats};
 use crate::cloud::{Cloud, Unsent};
 use crate::composer::Drafts;
 use crate::conversation::{Conversation, State, Waiting};
@@ -33,7 +34,6 @@ use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{buttons, kit_theme, tokens};
-use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Input, Row, Sidebar};
 
 /// Where the app stands with the person's sign-in.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +108,7 @@ pub struct NexusWeb {
     /// Hears `chat` change.
     _chat_changes: Subscription,
     open: OpenChat,
+    kept_chats: KeptChats,
     /// The base path of the app's addresses (`route::base`).
     base: String,
     /// nexus.inc's sign-in, sign-out and session route for this page. Native builds sign in nowhere.
@@ -203,6 +204,7 @@ impl NexusWeb {
             cloud,
             chat,
             open: OpenChat::default(),
+            kept_chats: KeptChats::default(),
             base,
             links,
             org: None,
@@ -328,12 +330,12 @@ impl NexusWeb {
             new_chat: self.path(None),
             pages: self.pages(),
             chats: self
-                .listed(true, cx)
-                .0
-                .into_iter()
+                .chats(true, cx)
+                .listed
+                .iter()
                 .map(|chat| Link {
                     href: self.chat_path(&chat.id).unwrap_or_default(),
-                    title: chat.title,
+                    title: chat.title.clone(),
                     current: chat.open,
                 })
                 .collect(),
@@ -623,42 +625,13 @@ impl NexusWeb {
         self.error = notice.or_else(|| self.open.trouble.clone());
     }
 
-    /// The sidebar's chats, by the shared rules: the last used first, five and the open one unless `all`, and how
-    /// many more there are.
-    pub(crate) fn listed(&self, all: bool, cx: &App) -> (Vec<Row>, usize) {
-        let sidebar = self.sidebar(all, cx);
-        let hidden = sidebar.groups.iter().map(|group| group.hidden).sum::<usize>();
-        // The browser has no place of its own yet for the chats put aside on Desktop: they come last.
-        let aside = sidebar.snoozed.into_iter().chain(sidebar.settled);
-        let mut rows: Vec<Row> = sidebar.groups.into_iter().flat_map(|group| group.rows).collect();
-        if all {
-            rows.extend(aside);
-            return (rows, 0);
-        }
-        (rows, hidden + aside.count())
-    }
-
-    /// The archived chats.
-    pub(crate) fn archived(&self, cx: &App) -> Vec<Row> {
-        self.sidebar(true, cx).archived
-    }
-
-    fn sidebar(&self, all: bool, cx: &App) -> Sidebar {
-        let mut arrangement = Arrangement::default();
-        if all {
-            arrangement.show_all.insert(format!("section:{DEFAULT_SECTION}"));
-        }
+    /// The sidebar's chats: five and the open one, or `all`.
+    pub(crate) fn chats(&self, all: bool, cx: &App) -> Rc<Chats> {
         let now = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX));
-        Sidebar::of(Input {
-            sessions: self.cloud.read(cx).rows(),
-            projects: &[],
-            arrangement: &arrangement,
-            open: self.open.id.as_deref(),
-            query: "",
-            now,
-        })
+        self.kept_chats
+            .read(self.cloud.read(cx).rows(), self.open.id.as_deref(), all, now)
     }
 
     /// Opens the chat again when it did not open, or asks the question again whose answer failed.

@@ -11,6 +11,7 @@ mod chat;
 mod chat_list;
 #[cfg(test)]
 mod chat_tests;
+mod chats;
 pub mod cloud;
 #[cfg(test)]
 mod cloud_tests;

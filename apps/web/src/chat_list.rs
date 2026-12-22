@@ -51,7 +51,8 @@ impl NexusWeb {
     /// "Show N more".
     fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let folded = sb.folded_sections.contains(SECTION);
-        let (chats, hidden) = self.listed(sb.section_show_all.contains(SECTION), cx);
+        let kept = self.chats(sb.section_show_all.contains(SECTION), cx);
+        let (chats, hidden) = (&kept.listed, kept.hidden);
         let head = focusable_inside(chat_rows::section_head(SECTION, palette), palette)
             .cursor_pointer()
             .on_click(sb.on(|sb, _, _, cx| {
@@ -96,7 +97,8 @@ impl NexusWeb {
 
     /// The archived chats, folded, at the end: the way to one put away by mistake. Nothing when there are none.
     fn render_archived(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let archived = self.archived(cx);
+        let kept = self.chats(sb.section_show_all.contains(SECTION), cx);
+        let archived = &kept.archived;
         if archived.is_empty() {
             return None;
         }
