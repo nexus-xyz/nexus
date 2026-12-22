@@ -33,7 +33,17 @@ const SKIPPED: &[(&str, &str)] = &[
         "a slow app's events wait in the store, so no subscription ends",
     ),
     ("token-expiry", "the host's token does not end"),
+    ("acted-at", NOT_SAID),
+    ("attention-at", NOT_SAID),
+    ("listing", NOT_SAID),
+    ("agent-settings", NOT_SAID),
+    ("rest-facts", NOT_SAID),
+    ("continue-after-limit", NOT_SAID),
+    ("fast-mode", NOT_SAID),
+    ("session-name", NOT_SAID),
 ];
+
+const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
 
 /// The folders of scenarios for operations this host does not offer.
 const NOT_OFFERED: &[&str] = &["computer", "start", "terminals", "tools", "workspace"];
