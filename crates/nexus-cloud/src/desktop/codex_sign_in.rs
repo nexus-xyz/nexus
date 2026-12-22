@@ -182,15 +182,30 @@ pub(super) async fn follow(
     }
     let ok = child.wait().await.is_ok_and(|status| status.success());
     if !ok {
-        let error = if last.is_empty() {
-            "The ChatGPT sign-in did not finish.".to_string()
-        } else {
-            format!("The ChatGPT sign-in did not finish: {last}")
-        };
-        return Err(fail(emit, machine, &error));
+        return Err(fail(emit, machine, &unfinished(&last)));
     }
     emit(json!({ "machine": machine, "state": "done", "already": signed_in }));
     Ok(())
+}
+
+/// What the screens say when Codex's sign-in ended without signing in, from its `last` line: a denial and an expired
+/// code in Nexus's own words, each with what to do next, and any other failure with Codex's line.
+fn unfinished(last: &str) -> String {
+    let lower = last.to_lowercase();
+    // Not a bare "denied": "permission denied" is a failure of the machine, not the person's answer.
+    if ["access_denied", "access denied", "declined", "denied by the user"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        "ChatGPT wasn't connected: the sign-in was declined in the browser. Start the session again for a new code."
+            .into()
+    } else if lower.contains("expired") {
+        "The ChatGPT code expired before it was entered. Start the session again for a new code.".into()
+    } else if last.is_empty() {
+        "The ChatGPT sign-in did not finish.".into()
+    } else {
+        format!("The ChatGPT sign-in did not finish: {last}")
+    }
 }
 
 /// Says the sign-in failed, and answers why.

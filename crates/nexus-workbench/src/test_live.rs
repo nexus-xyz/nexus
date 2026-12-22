@@ -55,6 +55,7 @@ pub(crate) fn test_live(protocol: impl Protocol + 'static) -> (Arc<Live>, mpsc::
             unwritten: None,
             usage_written: None,
             streamed: HashMap::new(),
+            raw_streamed: HashMap::new(),
             replies: crate::reply_stream::ReplyFilter::default(),
             reply_timer: false,
             stderr: String::new(),

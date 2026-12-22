@@ -71,7 +71,7 @@ flowchart LR
 | `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
-| `packages/kit` | `@nexus/kit`: the typed Gateway client and shared types in TypeScript. |
+| `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and shared types in TypeScript. |
 | `plugins` | A plugin template and an example plugin. A plugin is one MCP server with a manifest. |
 | `docs` | The OpenAPI contract, the plugin docs and the guides. |
 | `vendor` | Patched copies of GPUI crates and `global-hotkey`. [vendor/README.md](vendor/README.md) lists every change. |

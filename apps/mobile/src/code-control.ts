@@ -496,10 +496,20 @@ export class CodeControlSession {
     const key = JSON.stringify(action);
     const kept = this.linkIds[slot]?.key === key ? this.linkIds[slot]!.id : undefined;
     let id = kept ?? "";
+    // Gateway holds a message for a computer that is asleep, up to 24 hours. Only a message: the rest expires in a minute.
+    let held = false;
+    const showHeld = () => {
+      if (!held || signal.aborted || action.kind !== "send" || links.online(computerId)) return;
+      if (this.value[slot].kind !== "queued") this.set(slot, { kind: "queued", id, action, waitsFor: links.name(computerId)?.trim() || SOME_COMPUTER });
+    };
     const sent = links.command(computerId, { ...(kept ? { id: kept } : {}), threadId: this.threadId, action }, (state) => {
+      held = state === "queued";
       if (state === "claimed" && !signal.aborted) this.set(slot, { kind: "claimed", id, action });
+      showHeld();
     });
     id = sent.id;
+    // The computer may go offline only after Gateway took the message.
+    const stopFollowing = links.subscribe(computerId, showHeld);
     if (sent.sent) this.linkIds[slot] = { key, id };
     try {
       const result = await sent.done;
@@ -530,6 +540,8 @@ export class CodeControlSession {
         // It went out and no result came back: it may have run. Sending it again reuses this id.
         this.set(slot, { kind: "unconfirmed", id, action });
       }
+    } finally {
+      stopFollowing();
     }
   }
 

@@ -31,6 +31,7 @@ pub mod files;
 pub mod gateway;
 pub mod git_push;
 pub mod keep_awake;
+pub mod lifetime;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
@@ -471,6 +472,7 @@ pub async fn serve_locked(
     let mut features = workbench.features();
     // Every host reserves its machine for a stop (`host_reserve`): the app asks before it replaces the host.
     features.push(nexus_workbench::lease::RESERVE_FEATURE.into());
+    features.push(nexus_workbench::reply_stream::RAW_FEATURE.into());
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
         features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());
