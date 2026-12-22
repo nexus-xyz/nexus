@@ -8,11 +8,11 @@ use serde_json::json;
 
 use crate::bot_turns::{Setup, of_kind, send, wait_for};
 
-const SERVER: &str = "nexus_app";
-const TOOL: &str = "bot_memory_save";
+pub(crate) const SERVER: &str = "nexus_app";
+pub(crate) const TOOL: &str = "bot_memory_save";
 
 /// Gives the fake agent's `relay` turn one line, once it took the last one.
-async fn relay(s: &Setup, body: &str) {
+pub(crate) async fn relay(s: &Setup, body: &str) {
     let file = s.root.join("memory").join("relay");
     for _ in 0..200 {
         if !file.exists() {
@@ -26,7 +26,7 @@ async fn relay(s: &Setup, body: &str) {
     std::fs::rename(&staged, &file).unwrap_or_else(|e| panic!("{e}"));
 }
 
-async fn token_for(workbench: &Workbench, id: &str, note: i64) -> Option<String> {
+pub(crate) async fn token_for(workbench: &Workbench, id: &str, note: i64) -> Option<String> {
     let args = json!({ "note": note });
     workbench
         .turn_token_for(id, SERVER, TOOL, Some(&args))
