@@ -45,7 +45,7 @@ export type AnswerSessionPromptArgs = {
 };
 
 export type AnswerUiRequestArgs = {
-  /** The `uiRequest`'s `id`. */
+  /** The `uiRequest`'s `id`. Closed since: `prompt_not_open`. */
   request: string;
   answer?: unknown;
 };
@@ -117,6 +117,12 @@ export type ChangedFile = {
   binary?: boolean;
 };
 
+/** A value to pick, and its name for people. */
+export type Choice = {
+  value: string;
+  name: string;
+};
+
 /** A frame from an app to a server. */
 export type ClientFrame = {
   hello: ClientHello;
@@ -164,20 +170,39 @@ export type ConfigureSessionArgs = {
 
 export type CreateSessionAnswer = {
   row: SessionRow;
-  /** The first message's turn, when there was one. */
-  turn?: string | null;
+  /** The start the server used. */
+  start: SessionStart;
+  /** The first message's turn, for `getTurn`. */
+  turn: string;
 };
 
+/**
+ * What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets
+ * `start_refused`, with `param` naming the field.
+ */
 export type CreateSessionArgs = {
-  /** Where to run it. Absent: the server's default (Gateway: a cloud machine; an engine: itself). */
+  project: string;
+  /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
+  text: string;
+  /** Where to run it. */
   where?: Place | null;
-  project?: string | null;
-  /** A repository to work in, such as `github.com/acme/app`. */
-  repository?: string | null;
-  agent: string;
+  agent?: string | null;
   model?: string | null;
-  /** The first message. */
-  text?: string | null;
+  effort?: string | null;
+  /** What the agent may do on its own, such as `plan`. */
+  mode?: string | null;
+  /** The account or service that runs the model. */
+  provider?: string | null;
+  /** Work in a new git worktree, not in the project's folder. */
+  worktree?: boolean | null;
+  /** The branch the worktree starts from. Only with a worktree. */
+  base?: string | null;
+  /** The name of the worktree's new branch. Only with a worktree. */
+  branch?: string | null;
+  /** The pull request to review: its URL. */
+  review?: string | null;
+  /** Attachments from `uploadAttachment`. */
+  attachments?: string[];
   idempotencyKey: string;
 };
 
@@ -302,7 +327,10 @@ export type GetSessionDiffArgs = {
 export type GetTurnArgs = {
   session: string;
   turn: string;
-  /** Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0. */
+  /**
+   * Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0.
+   * Past the text's end, or inside a character: `invalid_request`.
+   */
   offset?: number | null;
   /** Answer when the turn ends or this time passes, up to `limits.turnWaitMs`. Absent: answer now. */
   waitMs?: number | null;
@@ -367,6 +395,8 @@ export type Limits = {
   turnWaitMs?: number | null;
   /** The most UTF-16 units of `result.text` in one `getTurn` answer. */
   turnTextUnits?: number | null;
+  /** The most tools in one `listSessionTools` page. */
+  tools?: number | null;
   /** The most bytes of a file in one `readSessionFile` or `writeSessionFile`. */
   fileBytes?: number | null;
   /** A larger diff gets `diff_too_large`. */
@@ -439,6 +469,20 @@ export type ListSessionFilesArgs = {
   limit?: number | null;
 };
 
+export type ListSessionToolsAnswer = {
+  tools: SessionTool[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type ListSessionToolsArgs = {
+  session: string;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** At most `limits.tools`. */
+  limit?: number | null;
+};
+
 export type ListSessionsAnswer = {
   rows: SessionRow[];
   /** The cursor of the next page. Absent on the last page. */
@@ -472,7 +516,8 @@ export type Model = {
 
 /**
  * A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.
- * A `ui` prompt waits for an app that offers its `feature`.
+ * A `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here
+ * with `deny`, the one option.
  */
 export type OpenPrompt = {
   requestId: string;
@@ -516,6 +561,12 @@ export type Place = {
   kind: PlaceKind;
   /** The machine, for a cloud or server session. */
   machine?: string | null;
+};
+
+/** A place to pick, and its name for people. */
+export type PlaceChoice = {
+  value: Place;
+  name: string;
 };
 
 export type PlaceKind = "cloud" | "local" | "server" | (string & {});
@@ -609,6 +660,11 @@ export type ResizeTerminalArgs = {
   cols: number;
   rows: number;
   idempotencyKey: string;
+};
+
+export type ResolveSessionStartAnswer = {
+  start: SessionStart;
+  choices: StartChoices;
 };
 
 export type RewindSessionArgs = {
@@ -818,7 +874,43 @@ export type SessionRow = {
   updatedAt: Time;
 };
 
+/**
+ * The start the server would use, or used. It leaves out `project`, `text` and `attachments`: they are always the
+ * caller's own. To start exactly what a preview showed, send its values as the intent.
+ */
+export type SessionStart = {
+  where: StartPlace;
+  agent: StartText;
+  /** `null`: the agent's default model. */
+  model: StartText;
+  /** `null`: the model's default. */
+  effort: StartText;
+  mode: StartText;
+  /** `null`: the agent's own sign-in. */
+  provider: StartText;
+  worktree: StartFlag;
+  /** `null`: no worktree. */
+  base: StartText;
+  /** `null`: no worktree, or a name made from the first message. */
+  branch: StartText;
+  /** `null`: not a review. */
+  review: StartText;
+};
+
 export type SessionState = "starting" | "running" | "stopped" | "failed" | (string & {});
+
+/** One tool the session's agent can call. */
+export type SessionTool = {
+  name: string;
+  /** What it does, in the tool's own words. */
+  description?: string | null;
+  /** The MCP server it comes from. Absent: Nexus's own tool, or the agent's. */
+  server?: string | null;
+  /** The app features it needs. Empty: it runs with no app. */
+  requires: Feature[];
+  /** Every feature it needs is there now: a connected app offers it. */
+  available: boolean;
+};
 
 /**
  * `sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.
@@ -829,6 +921,73 @@ export type SessionsChanged = {
   more?: boolean;
   rows?: SessionRow[];
   removed?: string[];
+};
+
+/**
+ * The values this caller may pick for each field, for the start beside it: `model` lists the models of its agent.
+ * An empty list: leave the field out. `branch` and `review` take any text, so they have no list.
+ */
+export type StartChoices = {
+  where: PlaceChoice[];
+  agent: Choice[];
+  model: Choice[];
+  effort: Choice[];
+  mode: Choice[];
+  provider: Choice[];
+  worktree: boolean[];
+  /** The branches a worktree can start from, the usual one first. */
+  base: Choice[];
+  /** The repository has more branches than `base` lists. The caller may name those too. */
+  moreBases?: boolean;
+};
+
+/** A field of the start that is on or off, and where its value came from. */
+export type StartFlag = {
+  value: boolean;
+  from: StartSource;
+};
+
+/**
+ * What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets
+ * `start_refused`, with `param` naming the field.
+ */
+export type StartIntent = {
+  project: string;
+  /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
+  text: string;
+  /** Where to run it. */
+  where?: Place | null;
+  agent?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  /** What the agent may do on its own, such as `plan`. */
+  mode?: string | null;
+  /** The account or service that runs the model. */
+  provider?: string | null;
+  /** Work in a new git worktree, not in the project's folder. */
+  worktree?: boolean | null;
+  /** The branch the worktree starts from. Only with a worktree. */
+  base?: string | null;
+  /** The name of the worktree's new branch. Only with a worktree. */
+  branch?: string | null;
+  /** The pull request to review: its URL. */
+  review?: string | null;
+  /** Attachments from `uploadAttachment`. */
+  attachments?: string[];
+};
+
+/** Where the session runs, and where that value came from. */
+export type StartPlace = {
+  value: Place;
+  from: StartSource;
+};
+
+export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
+
+/** A field of the start that holds text, and where its value came from. */
+export type StartText = {
+  value?: string | null;
+  from: StartSource;
 };
 
 /** One stored event and its place in the session. */
@@ -947,7 +1106,7 @@ export type Turn = {
 export type TurnResult = {
   /** One page of the answer. Long text comes in pages: see `nextOffset`. */
   text?: string | null;
-  /** The whole answer's length, in UTF-16 units. */
+  /** The whole answer's length, in UTF-16 units. A page never cuts a character in two. */
   textLength?: number | null;
   /** Call `getTurn` again with this `offset` for the next page. `null` on the last page. */
   nextOffset?: number | null;
@@ -958,11 +1117,14 @@ export type TurnResult = {
 export type TurnState = "queued" | "running" | "done" | "failed" | "interrupted" | (string & {});
 
 /**
- * `uiRequest`: work that needs a screen and a person. One app that listed the feature gets it, and answers with
- * `answerUiRequest`.
+ * `uiRequest`: work that needs a screen and a person. One of the owner's Nexus apps that listed the feature gets it,
+ * and answers with `answerUiRequest`.
  */
 export type UiRequest = {
+  /** The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`. */
   id: string;
+  /** The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect. */
+  session?: string | null;
   feature: Feature;
   command: string;
   args?: unknown;
@@ -985,12 +1147,13 @@ export type UpdateSessionArgs = {
 };
 
 export type UploadAttachmentAnswer = {
-  /** The attachment's id for `sendSessionMessage`, after the last chunk. */
+  /** The attachment's id for `sendSessionMessage` or `createSession`, after the last chunk. */
   attachment?: string | null;
 };
 
 export type UploadAttachmentArgs = {
-  session: string;
+  /** The session the message goes to. Absent: for a session that does not exist yet (`createSession`). */
+  session?: string | null;
   /** The app's name for this upload: the same on each chunk. */
   upload: string;
   name: string;
@@ -1112,6 +1275,8 @@ export interface Operations {
 
   getTurn: { args: GetTurnArgs; answer: Turn };
 
+  listSessionTools: { args: ListSessionToolsArgs; answer: ListSessionToolsAnswer };
+
   listModels: { args: Empty; answer: ListModelsAnswer };
 
   sendSessionMessage: { args: SendSessionMessageArgs; answer: SendSessionMessageAnswer };
@@ -1127,6 +1292,8 @@ export interface Operations {
   rewindSession: { args: RewindSessionArgs; answer: Empty };
 
   uploadAttachment: { args: UploadAttachmentArgs; answer: UploadAttachmentAnswer };
+
+  resolveSessionStart: { args: StartIntent; answer: ResolveSessionStartAnswer };
 
   createSession: { args: CreateSessionArgs; answer: CreateSessionAnswer };
 
@@ -1349,6 +1516,17 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "listSessionTools",
+    "level": "beta",
+    "scope": "sessions.read",
+    "servers": [
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "listModels",
     "level": "stable",
     "scope": "models.use",
@@ -1445,8 +1623,20 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "resolveSessionStart",
+    "level": "stable",
+    "scope": "sessions.start",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "createSession",
-    "level": "beta",
+    "level": "stable",
     "scope": "sessions.start",
     "servers": [
       "gateway",
@@ -1803,6 +1993,11 @@ export const ERROR_CODES = [
     "code": "ui_unavailable",
     "type": "server_error",
     "meaning": "No app can take the request, and the engine has no fallback."
+  },
+  {
+    "code": "feature_required",
+    "type": "permission_error",
+    "meaning": "Only the owner's Nexus app that offers the prompt's feature may answer it."
   },
   {
     "code": "start_refused",
