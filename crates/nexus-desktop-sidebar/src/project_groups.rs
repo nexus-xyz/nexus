@@ -715,7 +715,8 @@ mod tests {
     use super::*;
 
     /// #2099: a save runs on the UI thread, so it waits for an organization rename's move only briefly. Then it fails,
-    /// writes nothing, and the window keeps the change for its next save.
+    /// writes nothing, and the next save goes through. It holds the process-wide lock as a move, so it needs nextest's
+    /// one process per test, as CI runs it: under `cargo test` another test's save could fail meanwhile.
     #[test]
     fn a_save_behind_a_long_rename_move_fails_soon_and_writes_nothing() {
         use nexus_desktop_services::groups_file;
