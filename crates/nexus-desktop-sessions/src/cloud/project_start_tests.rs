@@ -331,6 +331,27 @@ async fn a_queued_machine_ends_with_gateways_reason_when_gateway_ends_the_start(
     assert_eq!(done, Ok(7));
 }
 
+/// Repository setup for the first message takes long, and Gateway's deadline ends the session meanwhile: the start
+/// fails with Gateway's reason instead of showing Starting. A first message that fails for another reason goes on.
+#[tokio::test]
+async fn a_long_first_message_ends_with_gateways_reason_when_gateway_ends_the_start() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let ended = || async { Ok(timed_out(DEADLINE)) };
+    let setup = std::future::pending::<Result<(), String>>();
+    let failed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        first_thread(&start, &run, QUICK.look, setup, ended),
+    )
+    .await
+    .expect("Gateway's end ends the wait");
+    assert_eq!(failed, Err(DEADLINE.to_string()));
+
+    let live = || async { Ok(session(State::Starting, None, None)) };
+    let refused = async { Err::<(), String>("The machine refused the attachments.".into()) };
+    assert_eq!(first_thread(&start, &run, QUICK.look, refused, live).await, Ok(()));
+}
+
 /// A reopened start reads its session, then the machine list. A session Gateway ended needs no list: a list that
 /// can't be read does not hide Gateway's reason. A live session still needs the list.
 #[tokio::test]

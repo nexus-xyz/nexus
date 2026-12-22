@@ -492,8 +492,8 @@ async fn start_run(
             clock.step("codex", signed_in.await)?;
         }
         // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
-        if let (Some(creation), None) = (creation, &session.thread_id)
-            && let Err(error) = beside(
+        if let (Some(creation), None) = (creation, &session.thread_id) {
+            let made = beside(
                 super::first_message::start_thread(
                     machines,
                     &machine,
@@ -503,11 +503,11 @@ async fn start_run(
                     (&session.id, creation),
                 ),
                 start_steps::watch_host(machines, &machine, run),
-            )
-            .await
-        {
-            // Gateway starts the thread with the prompt alone once its wait ends; the attachments go after it.
-            eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+            );
+            let read = || cloud.gateway_session(&session.id);
+            if let Err(ended) = first_thread(start, run, GATEWAY_LOOK, made, read).await {
+                return clock.step("session", Err(ended));
+            }
         }
     }
     let thread = match by_gateway.or(session.thread_id.clone()) {
@@ -781,6 +781,31 @@ where
     tokio::select! {
         done = work => done,
         why = watch => Err(why),
+    }
+}
+
+/// The app starts the session's thread itself, with its attachments (`first_message::start_thread`). Repository setup can
+/// take minutes, so Gateway's deadline still ends it ([`unless_gateway_ends`]): the start then fails with Gateway's
+/// words. Any other failure is no failed start: Gateway starts the thread with the prompt alone once its wait ends, and
+/// the attachments go after it.
+pub(super) async fn first_thread<F, Fut>(
+    start: &CloudStart,
+    run: &ProjectRun,
+    look: Duration,
+    made: impl Future<Output = Result<(), String>>,
+    read: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CloudSession, Error>>,
+{
+    match unless_gateway_ends(start, run, look, made, read).await {
+        Err(error) if gateway_ended(run, &error) => Err(error),
+        Err(error) => {
+            eprintln!("nexus-desktop-gpui: the cloud session's first message goes without its attachments: {error}");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
     }
 }
 
