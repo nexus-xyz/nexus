@@ -10,8 +10,10 @@ use nexus_protocol::args::{
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::start::CreateSessionAnswer;
 use nexus_workbench::command_answers::Kept;
 use nexus_workbench::session_commands::Refusal;
+use nexus_workbench::start_resolver::{NotStarted, Started};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
@@ -19,6 +21,7 @@ use super::calls::{Answer, Client, args, failed, no_session, ok, read};
 
 /// The operations this host offers that change something.
 const OFFERED: &[&str] = &[
+    ops::CreateSession::INFO.name,
     ops::SendSessionMessage::INFO.name,
     ops::ChangeQueuedMessage::INFO.name,
     ops::AnswerSessionPrompt::INFO.name,
@@ -47,6 +50,9 @@ fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
         format!("{}\n{}", field("session"), field("upload"))
+    } else if call.call == ops::CreateSession::INFO.name {
+        // It has no session yet, and waits for no other.
+        format!("new\n{}", field("idempotencyKey"))
     } else {
         field("session").to_owned()
     }
@@ -153,6 +159,13 @@ fn refused(refusal: Refusal) -> ErrorObject {
     }
 }
 
+pub(super) fn not_started(why: NotStarted) -> ErrorObject {
+    match why {
+        NotStarted::Refused(error) => error,
+        NotStarted::Failed(refusal) => refused(refusal),
+    }
+}
+
 /// The key a retry of a command carries.
 fn key(call: &Call) -> Answer<String> {
     match call.args.get("idempotencyKey") {
@@ -234,6 +247,12 @@ impl Client {
         let api = &self.server.api;
         let done = Empty {};
         match call.call.as_str() {
+            name if name == ops::CreateSession::INFO.name => {
+                let args = args::<ops::CreateSession>(call.args)?;
+                let Started { session, start, turn } = api.create_session(args).await.map_err(not_started)?;
+                let RowAnswer { row } = self.row(session).await?;
+                ok::<ops::CreateSession>(&CreateSessionAnswer { row, start, turn })
+            }
             name if name == ops::SendSessionMessage::INFO.name => {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;

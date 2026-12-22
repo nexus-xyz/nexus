@@ -31,6 +31,23 @@ async fn asks(host: &mut Host, approval: Value) {
 }
 
 #[test]
+fn a_start_says_which_argument_is_at_fault() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        for (args, code, param) in [
+            (json!({"project": "none", "text": "Go"}), "start_refused", "project"),
+            (json!({"project": "none", "text": " "}), "invalid_request", "text"),
+        ] {
+            let answer = command(&mut host, "createSession", args).await;
+            assert_eq!(answer["error"]["code"], code, "{answer}");
+            assert_eq!(answer["error"]["param"], param, "{answer}");
+        }
+        let preview = call(&mut host, "resolveSessionStart", json!({"project": "none", "text": ""})).await;
+        assert_eq!(preview["error"]["param"], "project", "{preview}");
+    });
+}
+
+#[test]
 fn queued_messages_change_by_their_turn() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;

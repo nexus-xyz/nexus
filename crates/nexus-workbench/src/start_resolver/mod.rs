@@ -5,6 +5,7 @@
 //! The rules read nothing: a caller reads [`StartFacts`] first. A value the caller asked for is used or refused, never
 //! replaced.
 
+mod create;
 mod facts;
 mod gather;
 mod model;
@@ -12,6 +13,7 @@ mod payer;
 pub mod rules;
 mod workspace;
 
+pub use create::{NotStarted, Started};
 pub use facts::{AgentFacts, ProjectFacts, SavedProvider, StartFacts};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::rows::{Place, PlaceKind};
@@ -96,7 +98,12 @@ fn text(value: Option<impl Into<String>>, from: StartSource) -> StartText {
 
 fn places(facts: &StartFacts) -> Vec<PlaceChoice> {
     let of = |kind, name: &str| PlaceChoice {
-        value: Place { kind, machine: None },
+        value: Place {
+            kind,
+            machine: None,
+            name: None,
+            online: None,
+        },
         name: name.into(),
     };
     if facts.on_cloud_machine {
@@ -126,7 +133,15 @@ fn place(intent: &StartIntent, facts: &StartFacts, places: &[PlaceChoice]) -> Re
         Some(kept) => (kept.clone(), StartSource::Person),
         None if facts.project.in_gateway && facts.cloud => {
             let kind = PlaceKind::Cloud;
-            (Place { kind, machine: None }, StartSource::Default)
+            (
+                Place {
+                    kind,
+                    machine: None,
+                    name: None,
+                    online: None,
+                },
+                StartSource::Default,
+            )
         }
         None => (here.clone(), StartSource::Default),
     };
