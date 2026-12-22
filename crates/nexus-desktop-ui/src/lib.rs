@@ -78,6 +78,7 @@ pub mod status_marks;
 // It runs `open`/`xdg-open` through the workbench's process helper; the browser opens links with `open_url`.
 #[cfg(not(target_family = "wasm"))]
 pub mod system_opener;
+pub mod terminal_grid;
 pub mod theme_layout;
 pub mod title_bar;
 pub mod title_fade;

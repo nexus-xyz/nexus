@@ -2,9 +2,8 @@
 //! `nexus_desktop_transcript::transcript`), and under it what the agent asks, or the composer (`cards.rs`, `asks.rs`).
 //!
 //! It follows the session's [`Conversation`], which owns the connection, the messages on their way and the text that
-//! streams. Beside it, once the person opens the side pane, are the session's changes and files (`changes.rs`,
-//! `files.rs`). README.md lists
-//! what of Desktop's side pane is not here.
+//! streams. Beside it, once the person opens the side pane, are the session's changes, its files and a shell
+//! (`changes.rs`, `files.rs`, `terminal.rs`). README.md lists what of Desktop's side pane is not here.
 
 mod asks;
 mod cards;
@@ -12,6 +11,7 @@ mod changes;
 mod files;
 mod log;
 mod rows;
+mod terminal;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +25,7 @@ use nexus_desktop_transcript::code_blocks::Block;
 use nexus_desktop_transcript::read::now_ms;
 use nexus_desktop_transcript::transcript::{RowState, TranscriptList};
 use nexus_desktop_ui::short_links::short_links;
+use nexus_protocol::hello::Feature;
 use nexus_protocol::rows::{SessionRow, SessionState};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::SessionAgent;
@@ -38,6 +39,7 @@ use asks::Dock;
 pub use changes::Changes;
 pub use files::Files;
 use log::{Asks, Log};
+pub use terminal::Terminal;
 
 /// What the session asks of the app around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,16 +55,26 @@ pub enum Asked {
 pub enum Tab {
     Changes,
     Files,
+    Terminal,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 2] = [Tab::Changes, Tab::Files];
+    pub const ALL: [Tab; 3] = [Tab::Changes, Tab::Files, Tab::Terminal];
+
+    /// What the server must offer for the tab.
+    pub fn needs(self) -> Feature {
+        match self {
+            Tab::Changes | Tab::Files => Feature::Workspace,
+            Tab::Terminal => Feature::Terminals,
+        }
+    }
 
     /// Desktop's names and icons.
     pub fn label(self) -> &'static str {
         match self {
             Tab::Changes => "Changes",
             Tab::Files => "Files",
+            Tab::Terminal => "Terminal",
         }
     }
 
@@ -70,6 +82,7 @@ impl Tab {
         match self {
             Tab::Changes => Lucide::FileDiff,
             Tab::Files => Lucide::Files,
+            Tab::Terminal => Lucide::SquareTerminal,
         }
     }
 }
@@ -78,6 +91,7 @@ impl Tab {
 pub enum Side {
     Changes(Entity<Changes>),
     Files(Entity<Files>),
+    Terminal(Entity<Terminal>),
 }
 
 impl Side {
@@ -85,6 +99,7 @@ impl Side {
         match self {
             Side::Changes(_) => Tab::Changes,
             Side::Files(_) => Tab::Files,
+            Side::Terminal(_) => Tab::Terminal,
         }
     }
 
@@ -92,6 +107,7 @@ impl Side {
         match self {
             Side::Changes(changes) => changes.clone().into_any_element(),
             Side::Files(files) => files.clone().into_any_element(),
+            Side::Terminal(terminal) => terminal.clone().into_any_element(),
         }
     }
 }
@@ -187,6 +203,7 @@ impl CodeSession {
         self.side = tab.zip(place).map(|(tab, (client, session))| match tab {
             Tab::Changes => Side::Changes(cx.new(|cx| Changes::new(client, session, cx))),
             Tab::Files => Side::Files(cx.new(|cx| Files::new(client, session, cx))),
+            Tab::Terminal => Side::Terminal(cx.new(|cx| Terminal::new(client, session, cx))),
         });
     }
 

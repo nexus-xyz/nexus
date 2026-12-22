@@ -367,7 +367,7 @@ fn changed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
         let code = app.code.as_ref().expect("a Code session").read(cx);
         match code.side().expect("the pane is open") {
             Side::Changes(changes) => changes.read(cx).paths(cx),
-            Side::Files(_) => panic!("Files shows"),
+            _ => panic!("Changes does not show"),
         }
     })
 }
@@ -518,5 +518,144 @@ fn a_long_file_is_read_in_ranges(cx: &mut TestAppContext) {
         files(&app, cx, |files| files.text()),
         None,
         "bytes that are not text do not show as text"
+    );
+}
+
+/// `cs_c` with a shell that has printed `output`, and the Terminal tab open on it.
+fn with_shell(cx: &mut TestAppContext, output: &str) -> (Entity<NexusWeb>, Server, &mut VisualTestContext) {
+    let mut setup = code_setup();
+    if !output.is_empty() {
+        let shell = json!({"id": "tm_1", "kind": "shell", "output": output});
+        let session = setup.sessions.last_mut().expect("cs_c");
+        session.terminals = vec![serde_json::from_value(shell).expect("a shell")];
+    }
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    press("side-tab-Terminal", &mut server, cx);
+    settle(&mut server, cx);
+    (app, server, cx)
+}
+
+/// Draws, so the terminal learns its size, and lets the server answer.
+fn settle(server: &mut Server, cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        draw(cx);
+        server.settle(cx);
+    }
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    draw(cx);
+}
+
+fn shell_text(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> (String, Option<String>) {
+    app.read_with(cx, |app, cx| {
+        match app.code.as_ref().expect("a Code session").read(cx).side() {
+            Some(Side::Terminal(terminal)) => {
+                let terminal = terminal.read(cx);
+                (terminal.text(), terminal.says().map(|note| note.to_string()))
+            }
+            _ => panic!("Terminal does not show"),
+        }
+    })
+}
+
+/// What was written to the shell, in order.
+fn written(server: &Server) -> String {
+    use base64::Engine as _;
+    let bytes = server.calls("writeTerminal").into_iter().flat_map(|call| {
+        let data = call["data"].as_str().expect("base64").to_owned();
+        base64::engine::general_purpose::STANDARD.decode(data).expect("base64")
+    });
+    String::from_utf8(bytes.collect()).expect("text")
+}
+
+#[gpui_kit::test]
+fn a_shell_opens_at_the_panes_size_and_takes_the_keys_in_order(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_shell(cx, "");
+    let opened = server.calls("openTerminal");
+    assert_eq!(opened.len(), 1);
+    assert_ne!(
+        (&opened[0]["cols"], &opened[0]["rows"]),
+        (&json!(80), &json!(24)),
+        "the pane's own size"
+    );
+    // The fake shell prints what it reads. Tab is the shell's, not the page's.
+    cx.simulate_keystrokes("l s space - a tab up ctrl-c");
+    settle(&mut server, cx);
+    assert_eq!(written(&server), "ls -a\t\u{1b}[A\u{3}");
+    assert_eq!(shell_text(&app, cx).0, "ls -a");
+}
+
+#[gpui_kit::test]
+fn the_tab_comes_back_to_the_shell_that_runs(cx: &mut TestAppContext) {
+    // The program asked for the cursor's place before this page came: nobody waits for that answer now.
+    let (app, mut server, cx) = with_shell(cx, "$ make\r\nready\r\n\u{1b}[6n$ ");
+    assert!(server.calls("openTerminal").is_empty());
+    assert_eq!(shell_text(&app, cx).0, "$ make\nready\n$");
+    assert_eq!(server.calls("resizeTerminal").len(), 1, "it takes this pane's size");
+    assert_eq!(written(&server), "");
+
+    // Asked now, the terminal answers.
+    let print = |text: &str| json!({"session": "cs_c", "print": {"terminal": "tm_1", "text": text}});
+    server.fake.emit(&print("\u{1b}[6n"));
+    settle(&mut server, cx);
+    assert_eq!(written(&server), "\u{1b}[3;3R");
+
+    // Another tab and back: the same shell, with what it printed.
+    press("side-tab-Files", &mut server, cx);
+    server.fake.emit(&print("done"));
+    press("side-tab-Terminal", &mut server, cx);
+    settle(&mut server, cx);
+    assert_eq!(shell_text(&app, cx).0, "$ make\nready\n$ done");
+    assert!(server.calls("openTerminal").is_empty() && server.calls("closeTerminal").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_shell_that_ended_starts_again_with_enter(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_shell(cx, "$ exit\r\n");
+    server
+        .fake
+        .emit(&json!({"session": "cs_c", "exit": {"terminal": "tm_1", "exitCode": 0}}));
+    settle(&mut server, cx);
+    let (text, says) = shell_text(&app, cx);
+    assert_eq!(text, "$ exit", "what it printed stays");
+    assert_eq!(
+        says.as_deref(),
+        Some("The shell ended. Press Enter to start a new one.")
+    );
+    cx.simulate_keystrokes("x");
+    settle(&mut server, cx);
+    assert_eq!(written(&server), "", "a shell that ended takes no keys");
+    cx.simulate_keystrokes("enter");
+    settle(&mut server, cx);
+    assert_eq!(server.calls("openTerminal").len(), 1);
+    assert_eq!(shell_text(&app, cx), (String::new(), None));
+}
+
+#[gpui_kit::test]
+fn a_paste_is_marked_for_a_program_that_asks_and_sent_in_parts(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    setup.limits.insert("terminalWriteBytes".into(), 8.into());
+    let shell = json!({"id": "tm_1", "kind": "shell", "output": "\u{1b}[?2004h$ "});
+    setup.sessions.last_mut().expect("cs_c").terminals = vec![serde_json::from_value(shell).expect("a shell")];
+    let (_app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    press("side-tab-Terminal", &mut server, cx);
+    settle(&mut server, cx);
+    // The browser's paste, as its `paste` event brings it.
+    cx.simulate_input("one\ntwo\n");
+    settle(&mut server, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("three\nfour".into()));
+    let at = cx.debug_bounds("terminal-grid").expect("the grid").center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    press("terminal-paste", &mut server, cx);
+    settle(&mut server, cx);
+    assert_eq!(written(&server), "one\rtwo\r\u{1b}[200~three\rfour\u{1b}[201~");
+    assert!(
+        server.calls("writeTerminal").len() > 3,
+        "no write is over the server's limit"
     );
 }

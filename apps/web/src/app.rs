@@ -35,7 +35,6 @@ use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{buttons, kit_theme, tokens};
-use nexus_protocol::hello::Feature;
 use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Sidebar, project_key};
 
 /// Where the app stands with the person's sign-in.
@@ -609,12 +608,14 @@ impl NexusWeb {
             }
         };
         let offered = self.chat.read(cx).client(cx).and_then(|(client, _)| client.hello());
-        self.shell.side_offered |= offered.is_some_and(|hello| hello.features.contains(&Feature::Workspace));
-        let side = self
-            .shell
-            .side
-            .then_some(self.shell.side_tab)
-            .filter(|_| self.shell.side_offered);
+        // What the server has offered once stays through a reconnect.
+        if let Some(hello) = offered {
+            self.shell.side_tabs = Tab::ALL
+                .into_iter()
+                .filter(|tab| hello.features.contains(&tab.needs()))
+                .collect();
+        }
+        let side = self.shell.side.then(|| self.shell.offered_tab()).flatten();
         code.update(cx, |code, cx| {
             code.listed_as(row.as_ref(), listed.into_iter());
             code.show_side(side, cx);

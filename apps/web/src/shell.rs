@@ -122,8 +122,8 @@ pub struct Shell {
     /// The person opened the side pane. It stays open from one Code session to the next.
     pub(crate) side: bool,
     pub(crate) side_tab: Tab,
-    /// The server has shown that it reads a session's folder.
-    pub(crate) side_offered: bool,
+    /// The tabs the server offers. None: the pane is not offered.
+    pub(crate) side_tabs: Vec<Tab>,
     /// The menu or the name field open on a chat's row.
     pub(crate) row: Option<RowOpen>,
     marks: Entity<nexus_desktop_ui::status_marks::Overlay>,
@@ -147,7 +147,7 @@ impl Shell {
             person_menu: false,
             side: false,
             side_tab: Tab::Changes,
-            side_offered: false,
+            side_tabs: Vec::new(),
             row: None,
             marks: overlay,
             edge_cue,
@@ -157,6 +157,12 @@ impl Shell {
 }
 
 impl Shell {
+    /// The person's tab of the side pane, or the first one the server offers in its place.
+    pub(crate) fn offered_tab(&self) -> Option<Tab> {
+        let offered = |tab: &&Tab| **tab == self.side_tab;
+        self.side_tabs.iter().find(offered).or(self.side_tabs.first()).copied()
+    }
+
     /// A menu or a name field is open: Escape is for it.
     pub(crate) fn has_menu(&self) -> bool {
         self.person_menu || self.row.is_some()
@@ -293,7 +299,7 @@ impl NexusWeb {
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
         let titled = !covers && !self.open().is_empty() && !(side && narrow(window));
-        let offers = titled && !side && self.shell.side_offered && self.code.is_some();
+        let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
             window_head::content()
                 .text_color(palette.foreground)
@@ -329,9 +335,14 @@ impl NexusWeb {
         self.code.as_ref()?.read(cx).side()
     }
 
-    fn pick_side(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn pick_side(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.shell.side_tab = tab;
         self.sync(cx);
+        // A shell takes the keys as it opens, as on Desktop.
+        if let Some(Side::Terminal(terminal)) = self.side(cx) {
+            let focus = terminal.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        }
     }
 
     fn toggle_side(&mut self, cx: &mut Context<Self>) {
@@ -348,7 +359,7 @@ impl NexusWeb {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let chosen = self.side(cx).map(Side::tab);
-        let tabs = Tab::ALL.map(|tab| {
+        let tabs = self.shell.side_tabs.iter().map(|&tab| {
             let chosen = chosen == Some(tab);
             let pill = h_flex()
                 .id(("side-tab", tab as usize))
@@ -366,7 +377,7 @@ impl NexusWeb {
                         .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_side(tab, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_side(tab, window, cx)))
                 .child(Icon::new(tab.icon()).size(px(14.)))
                 .child(tab.label());
             focusable(pill, palette)
