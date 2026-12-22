@@ -27,6 +27,7 @@ impl Workbench {
             {
                 return None;
             }
+            self.text_moved(thread_id);
             let visible = self.emits_scope(&producer.scope);
             if let Some(text) = state.replies.delta(mode, &key, text, now)
                 && (mode != ReplyStreaming::Word || delta_due(&mut state.last_delta, &key.1, now))
@@ -146,6 +147,7 @@ impl Workbench {
     pub(super) fn stop_reply_input(&self, thread_id: &str, live: &Live, state: &mut LiveState, stop: ReplyStop) {
         let boundary = DraftBoundary::stop(stop);
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).settle(&boundary);
+        self.text_moved(thread_id);
         self.settle_replies_locked(thread_id, live, state, boundary);
     }
 
@@ -182,6 +184,7 @@ impl Workbench {
             return;
         }
         live.partial.lock().unwrap_or_else(|p| p.into_inner()).withdraw(target);
+        self.text_moved(thread_id);
         state.replies.discard(target);
         target.remove_from(&mut state.streamed);
         // A snapshot read can have shown the draft even if the timer has not published it.

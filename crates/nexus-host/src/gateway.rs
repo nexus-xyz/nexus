@@ -660,6 +660,10 @@ impl Host for HeadlessHost {
         &self.local_providers_opt_in
     }
 
+    fn moved(&self, moved: nexus_workbench::session_feed::Moved) {
+        self.hub.moved(moved);
+    }
+
     fn shows_account_free_sessions(&self) -> bool {
         !self.on_server && self.local_providers_opt_in.enabled()
     }
@@ -766,6 +770,9 @@ impl Host for HeadlessHost {
     /// Gateway with this host's sign-in, for the bot tools: none while signed out.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
+    }
+    fn on_cloud_machine(&self) -> bool {
+        self.is_cloud_machine()
     }
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
     /// machine, the owner key of its session, never the machine's token ([`crate::owner_key`]).

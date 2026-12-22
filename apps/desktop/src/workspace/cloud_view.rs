@@ -889,6 +889,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The cloud session the form describes, with its first message: the machine clones for itself, so it takes none of
+    /// the form's workspace choices.
+    pub(super) fn new_cloud_session(&self, text: String, attachments: crate::attachments::Draft) -> NewSession {
+        let form = &self.code_form;
+        let model = self.opencode_model(form.agent, form.model.clone());
+        let effort = form.effort.filter(|_| model == form.model);
+        NewSession {
+            project_id: String::new(),
+            agent: form.agent,
+            model,
+            permission_mode: form.mode.as_str().to_string(),
+            effort,
+            via: self.cloud_via(),
+            provider: None,
+            worktree: false,
+            review: None,
+            base: None,
+            text,
+            attachments,
+        }
+    }
+
     /// Start a cloud session with `prompt` (`startCloudSession`): the session view opens at once with its composer, the
     /// message waits in the transcript, its machine's line shows above the composer, and the session takes its id
     /// once its agent has the message.
@@ -927,23 +949,7 @@ impl Workspace {
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
-        let form = &self.code_form;
-        let model = self.opencode_model(form.agent, form.model.clone());
-        let effort = form.effort.filter(|_| model == form.model);
-        let new = NewSession {
-            project_id: String::new(),
-            agent: form.agent,
-            model,
-            permission_mode: form.mode.as_str().to_string(),
-            effort,
-            via: self.cloud_via(),
-            provider: None,
-            worktree: false,
-            review: None,
-            base: None,
-            text: prompt,
-            attachments,
-        };
+        let new = self.new_cloud_session(prompt, attachments);
         // In a Cloud ready Gateway project, Gateway starts it with all the project's repositories. Outside one, it
         // starts it from the picked repository alone, or with no repository: an empty workspace.
         let run = match self.project_start(cx) {

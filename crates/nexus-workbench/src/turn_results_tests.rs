@@ -205,8 +205,8 @@ fn a_turns_result_is_its_own() {
         text("so far"),
     ]);
     let first = get(&store, "turn_a").expect("first");
-    assert_eq!(first.started_at, Some(Time("1970-01-01T00:00:01.000Z".into())));
-    assert_eq!(first.ended_at, Some(Time("1970-01-01T00:00:05.000Z".into())));
+    assert_eq!(first.started_at, Some(Time("1970-01-01T00:00:01Z".into())));
+    assert_eq!(first.ended_at, Some(Time("1970-01-01T00:00:05Z".into())));
     let result = first.result.expect("a result");
     assert_eq!(result.cost_usd, Some(0.5));
     assert_eq!(

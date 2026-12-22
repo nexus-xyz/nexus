@@ -1622,7 +1622,7 @@ pub fn local_branches(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The most branches [`worktree_bases`] lists.
-const MAX_BASES: usize = 300;
+pub(crate) const MAX_BASES: usize = 300;
 
 /// What a new worktree can start from, for the New session form's picker (as T3 Code's base branch picker): the
 /// default base first ([`default_base`], `origin/main`), then the checked-out branch, then the local branches and the

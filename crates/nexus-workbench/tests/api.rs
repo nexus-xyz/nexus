@@ -1432,6 +1432,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_pull_requests", json!({ "projectId": p })),
         ("wb_worktree_bases", json!({ "projectId": p })),
+        (
+            "wb_start_resolve",
+            json!({ "intent": { "project": p, "text": "" }, "person": { "picks": { "agent": "claude" } } }),
+        ),
         ("wb_files", json!({ "threadId": t })),
         ("wb_files", json!({ "projectId": p })),
         ("wb_file_preview", json!({ "threadId": t, "path": "src/main.rs" })),
@@ -2079,6 +2083,94 @@ async fn a_cloned_repository_opens_as_a_project() {
     let again = s.api.call("wb_project_clone", args).await.err().unwrap_or_default();
     assert!(again.contains("already exists"), "{again}");
     assert!(dest.join(".git").is_dir());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// `wb_start_resolve` reads the machine, the project's folder and its settings, and starts nothing.
+#[tokio::test]
+async fn a_start_resolves_from_the_project_and_names_what_it_refuses() {
+    let s = setup("start-resolve");
+    let git = |args: &[&str]| {
+        let out = nexus_workbench::process::command("git")
+            .arg("-C")
+            .arg(&s.repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "--quiet", "--initial-branch", "main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let id = &project["id"];
+    let defaults = json!({ "projectId": id, "defaults": { "mode": "plan" } });
+    call(&s.api, "wb_project_defaults_set", defaults).await;
+
+    let args = json!({
+        "intent": { "project": id, "text": "hi", "worktree": true },
+        "person": { "picks": { "mode": "acceptEdits", "models": { "claude": { "model": "opus" } } } },
+    });
+    let start = call(&s.api, "wb_start_resolve", args).await["start"].take();
+    assert_eq!(
+        start["where"],
+        json!({ "value": { "kind": "local" }, "from": "default" })
+    );
+    assert_eq!(start["mode"], json!({ "value": "plan", "from": "project" }));
+    assert_eq!(start["model"], json!({ "value": "opus", "from": "person" }));
+    assert_eq!(start["worktree"], json!({ "value": true, "from": "asked" }));
+    assert_eq!(start["base"]["value"], "main");
+
+    // This machine has no Codex.
+    let args = json!({ "intent": { "project": id, "text": "hi", "agent": "codex" } });
+    let refused = call(&s.api, "wb_start_resolve", args).await["refused"].take();
+    assert_eq!(refused["code"], "start_refused");
+    assert_eq!(refused["param"], "agent");
+    assert!(s.api.workbench().threads().expect("sessions").is_empty());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The protocol's `createSession` starts what `resolveSessionStart` shows, with a file sent before the session existed.
+#[tokio::test]
+async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {
+    use nexus_protocol::args::UploadAttachmentArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+
+    let s = setup("start-create");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let upload: UploadAttachmentArgs = serde_json::from_value(json!({
+        "upload": "u-1", "name": "notes.txt", "mediaType": "text/plain", "data": "bm90ZXM=", "done": true,
+        "idempotencyKey": "u-1-1",
+    }))
+    .expect("an upload");
+    let notes = s.api.upload_attachment(upload).await.expect("sent").expect("its id");
+    let intent = json!({ "project": project["id"], "text": "Read it", "mode": "plan", "attachments": [notes] });
+    let shown: StartIntent = serde_json::from_value(intent.clone()).expect("an intent");
+    let shown = s.api.resolve_session_start(&shown).await.expect("resolved").start;
+
+    let create = async || {
+        let mut args = intent.clone();
+        args["idempotencyKey"] = "k-1".into();
+        let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+        s.api.create_session(args).await.expect("started")
+    };
+    let started = create().await;
+    assert_eq!(started.start, shown);
+    let events = wait_for(&s.api, &started.session, |events| {
+        events.iter().any(|event| event["event"]["kind"] == "user")
+    })
+    .await;
+    let user = events
+        .iter()
+        .find(|event| event["event"]["kind"] == "user")
+        .expect("the message");
+    let text = user["event"]["text"].as_str().expect("a text");
+    assert!(text.starts_with("Read it") && text.contains("notes.txt"), "{text}");
+    let again = create().await;
+    assert_eq!((again.session, again.turn), (started.session, started.turn));
+    assert_eq!(s.api.workbench().threads().expect("sessions").len(), 1);
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

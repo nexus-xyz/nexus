@@ -61,17 +61,22 @@ mod deleted_copies;
 pub mod folder_setup;
 pub use nexus_local_agents::codex_models;
 pub mod code_skills;
+pub mod command_answers;
 mod commands;
 pub mod composer_drafts;
 pub mod computer;
 pub mod connection;
 pub mod connection_view;
 pub mod context_breakdown;
+#[cfg(feature = "core-test-support")]
+pub mod core_test;
 pub mod created_pulls;
 pub mod credential_env;
 pub mod crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+#[cfg(unix)]
+pub mod desktop_service;
 pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
@@ -177,9 +182,12 @@ pub mod send_once;
 pub mod send_step;
 pub mod session_choice;
 pub use nexus_session_types::session_name;
+pub mod session_commands;
+pub mod session_feed;
 pub mod session_notices;
 pub mod session_pulls;
 pub mod session_results;
+pub mod session_rows;
 pub mod session_scope;
 pub mod session_share;
 pub mod session_sync;
@@ -194,6 +202,7 @@ pub mod shown_turns;
 pub mod side_chat;
 pub mod snooze;
 pub mod source_host;
+pub mod start_resolver;
 mod start_timing;
 mod startup_memory;
 mod steered_notices;
@@ -354,6 +363,10 @@ pub trait Host: Send + Sync + 'static {
         &provider::LocalProvidersOptIn::Disabled
     }
 
+    /// Something changed that an app watching a session or the list has to hear ([`session_feed::Moved`]). Called with
+    /// the session's state locked, so it only passes the news on. [`Host::emit`] tells of events and rows.
+    fn moved(&self, _moved: session_feed::Moved) {}
+
     /// Desktop owners can present the account-free ledger alongside the current account.
     fn shows_account_free_sessions(&self) -> bool {
         false
@@ -494,6 +507,10 @@ pub trait Host: Send + Sync + 'static {
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
         None
+    }
+    /// Whether this computer is a cloud machine that Gateway started.
+    fn on_cloud_machine(&self) -> bool {
+        false
     }
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.
@@ -2673,6 +2690,7 @@ impl Workbench {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .scope = scope.to_string();
+            self.inner.host.moved(session_feed::Moved::Every);
         }
         // A new sign-in: whose it is, and whose deletions may go now.
         self.inner.deleted_copies.notify_one();
@@ -4476,6 +4494,9 @@ impl Workbench {
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted);
         self.store().delete_thread(thread_id)?;
+        self.inner
+            .host
+            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.inner.deleted_copies.notify_one();
         self.forget_transcripts(thread_id);
         self.forget_links(thread_id);
@@ -10128,7 +10149,7 @@ mod saved_provider_tests;
 #[cfg(test)]
 mod project_links_while_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "core-test-support"))]
 mod test_live;
 
 #[cfg(test)]

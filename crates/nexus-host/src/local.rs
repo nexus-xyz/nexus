@@ -80,6 +80,27 @@ pub(crate) fn desktop_secrets(data: &std::path::Path) -> Option<PathBuf> {
     DESKTOP_SECRETS.get().map(|read| read(data))
 }
 
+#[cfg(unix)]
+type CredentialsDirectory = fn(&std::path::Path) -> Result<Option<nexus_workbench::desktop_service::Prepared>, String>;
+#[cfg(unix)]
+static DESKTOP_CREDENTIALS: std::sync::OnceLock<CredentialsDirectory> = std::sync::OnceLock::new();
+
+/// The Desktop binary selects its service credentials and listener.
+#[cfg(unix)]
+pub fn set_desktop_credentials(source: CredentialsDirectory) {
+    let _ = DESKTOP_CREDENTIALS.set(source);
+}
+
+#[cfg(unix)]
+pub(crate) fn desktop_credentials(
+    data: &std::path::Path,
+) -> Result<Option<nexus_workbench::desktop_service::Prepared>, String> {
+    match DESKTOP_CREDENTIALS.get() {
+        Some(source) => source(data),
+        None => Ok(None),
+    }
+}
+
 /// How long the service waits with no app and nothing busy before it stops, unless the app says otherwise.
 pub const IDLE_EXIT: Duration = Duration::from_secs(15 * 60);
 
@@ -168,7 +189,7 @@ pub async fn exit_when_idle(server: Arc<Server>, limit: Duration, quit: watch::S
     let mut idle_since = tokio::time::Instant::now();
     loop {
         tokio::time::sleep(tick).await;
-        if server.hub.clients() > 0 || busy(&server) {
+        if server.hub.clients() + server.hub.v2.connected() > 0 || busy(&server) {
             idle_since = tokio::time::Instant::now();
         } else if idle_since.elapsed() >= limit {
             eprintln!(

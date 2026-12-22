@@ -196,6 +196,72 @@ pub fn write_chunk(root: &Path, chunk: &Chunk) -> Result<Progress> {
     }
 }
 
+/// What an upload was sent as, for a message that names it by its id alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct About {
+    pub(crate) name: String,
+    pub(crate) media_type: String,
+}
+
+fn about_path(done: &Path) -> PathBuf {
+    done.with_extension("about")
+}
+
+/// Adds the next piece to an upload whose size nobody knows before its `last` piece.
+pub(crate) fn append(root: &Path, thread_id: &str, id: &str, data: &str, last: bool, about: &About) -> Result<()> {
+    let (part, done) = upload_paths(root, Some(thread_id), id)?;
+    let offset = std::fs::metadata(&part).map_or(0, |held| held.len());
+    let bytes = STANDARD
+        .decode(data)
+        .map_err(|_| "Could not decode a piece of a file.".to_string())?;
+    let received = offset + bytes.len() as u64;
+    // A piece that reaches the size it names ends the upload, so one before the last names the most a file may have.
+    let most = MAX_FILE_BYTES as u64;
+    if received > most || (!last && received == most) {
+        let _ = std::fs::remove_file(&part);
+        return Err("A file may be at most 100 MB.".into());
+    }
+    let chunk = Chunk {
+        upload_id: id.to_owned(),
+        size: if last { received } else { most },
+        offset,
+        data: data.to_owned(),
+        sha256: None,
+        thread_id: Some(thread_id.to_owned()),
+    };
+    write_chunk(root, &chunk)?;
+    if last {
+        let about = serde_json::to_vec(about).map_err(|error| error.to_string())?;
+        std::fs::write(about_path(&done), about).map_err(|error| format!("Could not save attachments: {error}"))?;
+    }
+    Ok(())
+}
+
+/// What a finished upload of [`append`] was sent as, and its file.
+pub(crate) fn about(root: &Path, thread_id: &str, id: &str) -> Result<(About, PathBuf)> {
+    let (_, done) = upload_paths(root, Some(thread_id), id)?;
+    let about = std::fs::read(about_path(&done)).map_err(|error| error.to_string())?;
+    let about = serde_json::from_slice(&about).map_err(|error| error.to_string())?;
+    Ok((about, done))
+}
+
+/// The owner of an upload that a session which does not exist yet will take. No session has this id.
+pub(crate) const NO_SESSION: &str = "new";
+
+/// Gives session `thread_id` the finished upload `id` of [`NO_SESSION`]'s. The upload stays there until it is stale, so
+/// a start that fails can be tried again under another id.
+pub(crate) fn take_unowned(root: &Path, thread_id: &str, id: &str) -> Result<()> {
+    let (_, from) = upload_paths(root, Some(NO_SESSION), id)?;
+    let (_, to) = upload_paths(root, Some(thread_id), id)?;
+    if to.exists() && about_path(&to).exists() {
+        return Ok(());
+    }
+    for (from, to) in [(&from, &to), (&about_path(&from), &about_path(&to))] {
+        std::fs::copy(from, to).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 /// Deletes an upload for session `thread_id` (None: one from an older app), finished or not (nothing there is fine).
 pub fn cancel(root: &Path, thread_id: Option<&str>, upload_id: &str) -> Result<()> {
     let (part, done) = upload_paths(root, thread_id, upload_id)?;

@@ -1,0 +1,322 @@
+//! The host plays the protocol's shared scenarios: its real socket code, workbench and store, with an agent the test
+//! plays ([`nexus_workbench::core_test`]).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use futures::stream::{SplitSink, SplitStream};
+use futures::{FutureExt, SinkExt, StreamExt};
+use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Vars, bundled, play};
+use nexus_protocol::hello::Limits;
+use nexus_workbench::api::Api;
+use nexus_workbench::core_test::{Facts, PlayedSession};
+use nexus_workbench::event::WbEvent;
+use nexus_workbench::process::Shell;
+use nexus_workbench::provider::LocalProvidersOptIn;
+use nexus_workbench::store::Store;
+use nexus_workbench::{Config, Workbench};
+use serde_json::{Map, Value};
+use tokio::io::DuplexStream;
+use tokio::sync::watch;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::Role;
+
+use crate::gateway::{HeadlessHost, HeadlessMachine};
+use crate::provision::Places;
+use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
+
+/// The scenarios this host does not play, by name, and why.
+const SKIPPED: &[(&str, &str)] = &[
+    (
+        "lagged",
+        "a slow app's events wait in the store, so no subscription ends",
+    ),
+    ("token-expiry", "the host's token does not end"),
+];
+
+/// The folders of scenarios this host does not play. It offers no operation of theirs, except of `start`: those
+/// scenarios name agents, models and places of their own, and this host answers what the computer has
+/// (`start_resolver`'s shared cases cover its rules).
+const NOT_PLAYED: &[&str] = &["computer", "start", "terminals", "tools", "workspace"];
+
+const SCOPE: &str = "gw|org_1";
+
+fn ms(row: &Value, field: &str) -> i64 {
+    let text = row[field].as_str().unwrap_or_default();
+    chrono::DateTime::parse_from_rfc3339(text)
+        .expect("a scenario's time")
+        .timestamp_millis()
+}
+
+/// This host's own limits, with a scenario's over them.
+fn limits(changed: &Map<String, Value>) -> Limits {
+    let mut limits = serde_json::to_value(super::limits()).expect("limits");
+    for (name, value) in changed {
+        limits[name] = value.clone();
+    }
+    serde_json::from_value(limits).expect("a scenario's limits")
+}
+
+fn event(value: &Value) -> WbEvent {
+    serde_json::from_value(value.clone()).expect("a scenario's event")
+}
+
+pub(super) struct App {
+    sink: SplitSink<WebSocketStream<DuplexStream>, Message>,
+    source: SplitStream<WebSocketStream<DuplexStream>>,
+}
+
+/// A host on a cloud machine, with sessions a test plays the agents of, and one client.
+pub(super) struct Host {
+    pub(super) server: Arc<Server>,
+    pub(super) sessions: BTreeMap<String, PlayedSession>,
+    /// The text each message streamed so far, by session and message.
+    texts: BTreeMap<(String, String), String>,
+    limits: Limits,
+    app: Option<App>,
+    paused: bool,
+    stop: watch::Sender<bool>,
+    root: tempfile::TempDir,
+}
+
+impl Host {
+    pub(super) fn new(token: &str) -> Host {
+        let root = tempfile::tempdir().expect("a folder");
+        std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
+        let hub = Hub::new();
+        let host = Arc::new(HeadlessHost::new(
+            None,
+            root.path().to_path_buf(),
+            hub.clone(),
+            Shell::sh(),
+            false,
+            LocalProvidersOptIn::Disabled,
+        ));
+        let config = Config {
+            scope: SCOPE.into(),
+            ..Config::default()
+        };
+        let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
+        let home = root.path().to_path_buf();
+        let server = Server {
+            api: Api::new(
+                workbench,
+                Arc::new(HeadlessMachine {
+                    home: home.clone(),
+                    host: host.clone(),
+                }),
+            ),
+            hub,
+            token: token.into(),
+            info: HostInfo {
+                version: "test".into(),
+                protocol: PROTOCOL,
+                machine: "cm_1".into(),
+                org: None,
+                features: Vec::new(),
+            },
+            local: None,
+            provision: Some(Places::new(home.clone(), home)),
+            shells: None,
+            runners: None,
+            tools_host: Some(host),
+        };
+        Host {
+            server: Arc::new(server),
+            sessions: BTreeMap::new(),
+            texts: BTreeMap::new(),
+            limits: super::limits(),
+            app: None,
+            paused: false,
+            stop: watch::channel(false).0,
+            root,
+        }
+    }
+
+    /// Lets everything that can go on now go on. The clock stands still: the runtime has one thread for blocking work,
+    /// so an empty job ends after every job before it, and what those wake runs before the next round.
+    pub(super) async fn settle(&self) {
+        for _ in 0..20 {
+            self.round().await;
+        }
+    }
+
+    async fn round(&self) {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        nexus_task::spawn_blocking(|| ()).await.expect("the blocking thread");
+    }
+
+    async fn next(&mut self) -> Option<Received> {
+        for _ in 0..20 {
+            let app = self.app.as_mut().expect("a connection");
+            while let Some(message) = app.source.next().now_or_never() {
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        return Some(Received::Frame(serde_json::from_str(&text).expect("a JSON frame")));
+                    }
+                    Some(Ok(Message::Close(frame))) => {
+                        return Some(Received::Closed(frame.map_or(1005, |frame| frame.code.into())));
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => return Some(Received::Closed(1006)),
+                }
+            }
+            self.round().await;
+        }
+        None
+    }
+}
+
+impl AsyncTarget for Host {
+    fn vars(&self) -> Vars {
+        Vars::from([("token".to_owned(), self.server.token.clone().into())])
+    }
+
+    async fn setup(&mut self, setup: &Setup) {
+        self.limits = limits(&setup.limits);
+        for session in &setup.sessions {
+            let row = &session.row;
+            let text = |field: &str| row[field].as_str().map(str::to_owned);
+            let facts = Facts {
+                id: text("id").expect("an id"),
+                title: text("title").expect("a title"),
+                scope: SCOPE.into(),
+                parent: text("parent"),
+                created_at: ms(row, "createdAt"),
+                updated_at: ms(row, "updatedAt"),
+                folder: self.root.path().to_path_buf(),
+            };
+            let events: Vec<WbEvent> = session.events.iter().map(event).collect();
+            let workbench = self.server.api.workbench();
+            let played = workbench.play_session(&facts, &events).expect("a session");
+            self.sessions.insert(facts.id, played);
+        }
+    }
+
+    async fn connect(&mut self) {
+        self.app = None;
+        let (ours, theirs) = tokio::io::duplex(1 << 20);
+        let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
+        let (server, stop) = (self.server.clone(), self.stop.subscribe());
+        if self.limits == super::limits() {
+            nexus_task::spawn(serve_socket(theirs, server, stop, Peer::Local));
+        } else {
+            let (sink, source) = theirs.split();
+            nexus_task::spawn(super::serve(sink, source, server, stop, Peer::Local, self.limits));
+        }
+        let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
+        let (sink, source) = ours.split();
+        self.app = Some(App { sink, source });
+        self.paused = false;
+        self.settle().await;
+    }
+
+    async fn send(&mut self, frame: Value) {
+        let app = self.app.as_mut().expect("a connection");
+        // A refused client can still write: what it reads next is the close.
+        let _ = app.sink.send(Message::text(frame.to_string())).await;
+        if frame["call"] == "deleteSession" {
+            // The host looks again whether the agent ended after a moment.
+            self.settle().await;
+            tokio::time::advance(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn receive(&mut self) -> Received {
+        if self.paused {
+            return Received::Quiet;
+        }
+        self.next().await.unwrap_or(Received::Quiet)
+    }
+
+    async fn advance(&mut self, ms: u64) {
+        self.settle().await;
+        tokio::time::advance(std::time::Duration::from_millis(ms)).await;
+    }
+
+    async fn emit(&mut self, emit: &Value) {
+        self.settle().await;
+        let session = &self.sessions[emit["session"].as_str().expect("a session")];
+        session.does(event(&emit["event"])).expect("stored");
+    }
+
+    async fn emit_delta(&mut self, emit: &Value) {
+        self.settle().await;
+        let text = |value: &Value| value.as_str().expect("a text").to_owned();
+        let (session, delta) = (text(&emit["session"]), &emit["delta"]);
+        let whole = self.texts.entry((session.clone(), text(&delta["id"]))).or_default();
+        let kept = delta["offset"].as_u64().unwrap_or(0) as usize;
+        let units: Vec<u16> = whole.encode_utf16().take(kept).collect();
+        *whole = String::from_utf16(&units).expect("whole characters") + &text(&delta["text"]);
+        let streamed = self.sessions[&session].streams(&text(&delta["id"]), delta["parent"].as_str(), whole);
+        streamed.expect("streamed");
+        // Text goes at a pace.
+        self.settle().await;
+        tokio::time::advance(std::time::Duration::from_millis(50)).await;
+    }
+
+    async fn pause(&mut self) {
+        self.paused = true;
+    }
+
+    async fn resume(&mut self) {
+        self.paused = false;
+    }
+}
+
+/// Runs a test on a clock that moves only when the test moves it ([`Host::settle`]).
+pub(super) fn on_a_still_clock(test: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .expect("a runtime")
+        .block_on(test);
+}
+
+/// Every scenario, with the folder it is in: a file at the top has none.
+fn scenarios() -> Vec<(String, Scenario)> {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-protocol/conformance");
+    let in_a_folder: BTreeMap<String, String> = NOT_PLAYED
+        .iter()
+        .flat_map(|name| {
+            let scenarios = nexus_protocol::conformance::load_dir(&folder.join(name)).expect("the scenarios");
+            scenarios
+                .into_iter()
+                .map(|scenario| (scenario.name, (*name).to_owned()))
+        })
+        .collect();
+    let all = bundled().expect("the scenarios").into_iter();
+    all.map(|scenario| (in_a_folder.get(&scenario.name).cloned().unwrap_or_default(), scenario))
+        .collect()
+}
+
+#[test]
+fn the_host_plays_every_scenario_it_offers() {
+    let mut skipped: Vec<&str> = SKIPPED.iter().map(|(name, _)| *name).collect();
+    let mut failures = Vec::new();
+    let mut played = 0;
+    for (folder, scenario) in scenarios() {
+        if NOT_PLAYED.contains(&folder.as_str()) {
+            continue;
+        }
+        if let Some(at) = skipped.iter().position(|name| *name == scenario.name) {
+            skipped.remove(at);
+            continue;
+        }
+        played += 1;
+        on_a_still_clock(async {
+            let mut host = Host::new(scenario.setup.token.as_deref().unwrap_or("the-token"));
+            if let Err(error) = play(&scenario, &mut host).await {
+                failures.push(error);
+            }
+        });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(skipped.is_empty(), "no such scenarios: {skipped:?}");
+    assert!(played > 0);
+}

@@ -50,7 +50,7 @@ use nexus_desktop_new_session::chips::{effort_name, home_note};
 pub(super) use nexus_desktop_new_session::form::RowPay;
 pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, SessionPick, SessionUpdate,
-    default_name, listed_pick_in, plan_only, project_pick, source_at,
+    default_name, listed_pick_in, project_pick, source_at,
 };
 use nexus_desktop_new_session::host::{ModelPanelHost, NewSessionHost};
 use nexus_desktop_new_session::machine_menu::{
@@ -68,6 +68,8 @@ use nexus_desktop_new_session::model_rows::{
 use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place as PanelPlace};
 use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
+pub(super) use nexus_workbench::start_resolver::rules::plan_only;
+use nexus_workbench::start_resolver::rules::worktree_choices;
 
 mod who_pays;
 
@@ -750,8 +752,12 @@ impl Workspace {
             .projects
             .iter()
             .any(|project| project.id == project_id && run_place::on_cloud_machine(self, project));
-        // No commit yet: nothing to start a worktree from, so the session works in the project folder.
-        let worktree = (form.worktree && !form.base.no_commits(&project_id)) || shared;
+        let choices = worktree_choices(git, !form.base.no_commits(&project_id), shared);
+        let worktree = if choices.contains(&form.worktree) {
+            form.worktree
+        } else {
+            choices[0]
+        };
         let base = form
             .base
             .for_project(&project_id)
@@ -4232,3 +4238,7 @@ mod project_picker_tests;
 #[cfg(test)]
 #[path = "runs_on_cloud_tests.rs"]
 mod runs_on_cloud_tests;
+
+#[cfg(test)]
+#[path = "session_start_fixture_tests.rs"]
+mod session_start_fixture_tests;

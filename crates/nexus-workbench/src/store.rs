@@ -80,6 +80,8 @@ mod pushed_branches;
 #[path = "store/reach.rs"]
 mod reach;
 
+#[path = "store/command_answers.rs"]
+mod command_answers;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 
@@ -918,6 +920,7 @@ impl Store {
         local_children::migrate(&db)?;
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
+        db.execute_batch(command_answers::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
@@ -1350,6 +1353,11 @@ impl Store {
     /// Whether the project's folder is a Gateway project's own copy here (`project_links::own_copy`).
     pub fn own_copy(&self, id: &str) -> Result<bool> {
         crate::project_links::own_copy(&self.db, id)
+    }
+
+    /// Whether the project is in a Gateway project of `scope` (`project_links::in_gateway_project`).
+    pub(crate) fn in_gateway_project(&self, id: &str, scope: &str) -> Result<bool> {
+        crate::project_links::in_gateway_project(&self.db, id, scope)
     }
 
     /// How the setup of folder `folder` last ran (`crate::folder_setup`), if it ever ran. A run kept by a newer
