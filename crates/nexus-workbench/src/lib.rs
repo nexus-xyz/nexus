@@ -975,6 +975,7 @@ enum StartKind {
     Person,
     Linked,
     Inbox,
+    ChildResult,
     IdleResult,
 }
 
@@ -988,6 +989,7 @@ impl StartTurn {
     const PERSON: Self = Self::of(StartKind::Person);
     const LINKED: Self = Self::of(StartKind::Linked);
     const INBOX: Self = Self::of(StartKind::Inbox);
+    const CHILD_RESULT: Self = Self::of(StartKind::ChildResult);
     const IDLE_RESULT: Self = Self::of(StartKind::IdleResult);
 
     const fn of(kind: StartKind) -> Self {
@@ -1011,7 +1013,7 @@ impl StartTurn {
     }
 
     fn cause(&self) -> steered_notices::TurnCause<'_> {
-        steered_notices::TurnCause::Message(self.setup_authority.as_ref())
+        steered_notices::TurnCause::Message(self.kind, self.setup_authority.as_ref())
     }
 }
 
@@ -1326,6 +1328,8 @@ struct LiveState {
     interrupt_after_release: Option<DeferredInterrupt>,
     /// The previous turn's result is being saved. The inbox waits for its TurnEnd row.
     settling_turn: bool,
+    /// An inbox turn went last, so a waiting child result gets the next automatic turn.
+    results_next: bool,
     /// Include the cap interrupt in the next model prompt without starting another turn.
     spend_notice_pending: bool,
     /// Messages lined up for the agent, in the order they go out, each with its `User` event's number; the first
@@ -5965,9 +5969,9 @@ impl Workbench {
             .and_then(|seq| self.unused_turn_id(thread_id, seq))
             .unwrap_or_else(|| format!("turn_{}", short_id()));
         let setup_authority = match cause {
-            TurnCause::DriverInput(authority) | TurnCause::DeferredInput(authority) | TurnCause::Message(authority) => {
-                authority.cloned()
-            }
+            TurnCause::DriverInput(authority)
+            | TurnCause::DeferredInput(authority)
+            | TurnCause::Message(_, authority) => authority.cloned(),
             _ => (person && seq.is_some())
                 .then(app_actions::setup_rights::direct_input)
                 .flatten(),
@@ -6150,6 +6154,13 @@ impl Workbench {
                         waited,
                     };
                     if first {
+                        match cause {
+                            TurnCause::Message(StartKind::Inbox, _) => state.results_next = true,
+                            TurnCause::Message(StartKind::ChildResult | StartKind::IdleResult, _) => {
+                                state.results_next = false;
+                            }
+                            _ => {}
+                        }
                         state.paused = false;
                         state.turns.push_front(turn);
                     } else if (notice || matches!(cause, TurnCause::DriverInput(_)))
@@ -6861,6 +6872,7 @@ impl Workbench {
                 release_queued: false,
                 interrupt_after_release: None,
                 settling_turn: false,
+                results_next: false,
                 spend_notice_pending: linked::spend::notice_pending(&events),
                 unsent: VecDeque::new(),
                 unreserved_steers: UnreservedSteers::default(),

@@ -78,6 +78,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
             release_queued: false,
             interrupt_after_release: None,
             settling_turn: false,
+            results_next: false,
             spend_notice_pending: false,
             unsent: VecDeque::new(),
             unreserved_steers: Default::default(),
