@@ -412,7 +412,7 @@ impl Workspace {
         self.chat_queue.queues = queues;
         self.open_chat.taken_up_to(next_entry, cx);
         if let Some(run) = run.filter(|_| matches!(self.view, View::Chat)) {
-            let from_elsewhere = run.from_elsewhere();
+            let began_elsewhere = run.began_elsewhere();
             let old_id = self.open_chat.head(cx).id().map(String::from);
             self.open_chat.edit_head(cx, |head| {
                 head.show(run.id.clone(), run.title);
@@ -457,14 +457,14 @@ impl Workspace {
                 if let Some(id) = self.open_chat.head(cx).id().map(String::from) {
                     self.read_chat(id.clone());
                     if success
-                        && !from_elsewhere
+                        && !began_elsewhere
                         && let Some(account) = self.account_gateway()
                     {
                         account.suggest(id);
                     }
                 }
                 // A page written for someone elsewhere waits in the chat. It opens over nobody's work.
-                if success && !from_elsewhere {
+                if success && !began_elsewhere {
                     if let Some(page) = page {
                         self.open_page_block(&page, true, cx);
                     }

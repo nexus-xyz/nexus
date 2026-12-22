@@ -211,7 +211,7 @@ pub(super) struct Run {
 }
 impl Run {
     /// Another app or window asked.
-    pub fn from_elsewhere(&self) -> bool {
+    pub fn began_elsewhere(&self) -> bool {
         self.log.as_ref().is_some_and(|log| !log.mine)
     }
     pub fn end(&mut self, stopped: bool) {
