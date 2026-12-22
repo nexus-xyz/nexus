@@ -301,6 +301,38 @@ pub(crate) fn antigravity_sandbox() -> bool {
     std::sync::OnceLock::get(&ANTIGRAVITY_SANDBOX).is_some_and(|read| read())
 }
 
+/// One `host_sessions_tool` call: a sessions tool of the app's outside access, run on this service's own workbench for
+/// the `nexus` CLI while no app window answers it ([`set_sessions_tools`]).
+pub struct SessionsCall {
+    /// The service's workbench commands.
+    pub api: nexus_workbench::api::Api,
+    /// The sessions' scope, `<gateway>|<org>`, from the app's last sign-in.
+    pub scope: String,
+    /// Gateway's client under that sign-in.
+    pub client: Option<nexus_client::Client>,
+    pub local_plans: nexus_workbench::provider::LocalProvidersOptIn,
+    /// The tool (`list_sessions`, `start_session`…) and its arguments.
+    pub name: String,
+    pub args: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Runs a [`SessionsCall`]: its tool's structured answer, or the tool's error. Called off the async threads.
+pub type SessionsTools = Arc<dyn Fn(SessionsCall) -> Result<serde_json::Value, String> + Send + Sync>;
+
+/// The tools are the app's (its New session choices live in its settings), so its binary sets them before [`main`].
+/// A server's host sets none, and refuses the call.
+static SESSIONS_TOOLS: std::sync::OnceLock<SessionsTools> = std::sync::OnceLock::new();
+
+/// Sets the service's sessions tools, once, before [`main`].
+pub fn set_sessions_tools(tools: SessionsTools) {
+    let _ = SESSIONS_TOOLS.set(tools);
+}
+
+pub(crate) fn sessions_tools() -> Option<SessionsTools> {
+    // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+    std::sync::OnceLock::get(&SESSIONS_TOOLS).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
