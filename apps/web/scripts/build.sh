@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Builds the web app into apps/web/dist: the WebAssembly, wasm-bindgen's JavaScript glue, index.html and boot.js.
+# Builds the web app into apps/web/dist:
+#   index.html, boot.js, vercel.json   fixed names, revalidated on every load
+#   assets/nexus_web.<hash>.js         wasm-bindgen's JavaScript glue
+#   assets/nexus_web_bg.<hash>.wasm    the app
+#   assets/fonts/<name>.<hash>.ttf     fallback fonts, fetched on first need (fonts/, src/fonts.rs)
+# The hash is the file's content hash, so a file under assets/ never changes and its host caches it for a year
+# (vercel.json). boot.js names the current hashes; it is the only entry point a page loads.
 # Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at the version Cargo.lock pins (README.md).
 # Usage: apps/web/scripts/build.sh [--dev]
 set -euo pipefail
@@ -27,16 +33,39 @@ fi
 
 cargo build --locked --profile "$profile" --target wasm32-unknown-unknown -p nexus-web-gpui --manifest-path "$root/Cargo.toml"
 rm -rf "$here/dist"
-mkdir -p "$here/dist"
-# Release builds drop the function-name table (about 10 MB); dev builds keep it for readable panics.
+mkdir -p "$here/dist/assets"
+work="$here/dist/.work"
+# Release builds drop the function-name table (about 7 MB); dev builds keep it for readable panics.
 strip_names=()
 [[ $profile == web ]] && strip_names=(--remove-name-section --remove-producers-section)
-wasm-bindgen --target web --no-typescript --out-dir "$here/dist" --out-name nexus_web "${strip_names[@]}" \
+wasm-bindgen --target web --no-typescript --out-dir "$work" --out-name nexus_web "${strip_names[@]}" \
   "$target_dir/wasm32-unknown-unknown/$out_dir/nexus_web_gpui.wasm"
-if [[ $profile == web ]] && command -v wasm-opt >/dev/null; then
-  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
-    "$here/dist/nexus_web_bg.wasm" -o "$here/dist/nexus_web_bg.wasm"
-fi
-cp "$here/web/index.html" "$here/web/boot.js" "$here/web/vercel.json" "$here/dist/"
-size=$(du -h "$here/dist/nexus_web_bg.wasm")
+# No wasm-opt: it shrinks the raw file but grows the brotli one that people download (README.md, Loading).
+
+# The first 16 hex digits of the file's SHA-256.
+hash() {
+  local sum
+  if command -v sha256sum >/dev/null; then sum=$(sha256sum "$1"); else sum=$(shasum -a 256 "$1"); fi
+  echo "${sum:0:16}"
+}
+js="assets/nexus_web.$(hash "$work/nexus_web.js").js"
+wasm="assets/nexus_web_bg.$(hash "$work/nexus_web_bg.wasm").wasm"
+mv "$work/nexus_web.js" "$here/dist/$js"
+mv "$work/nexus_web_bg.wasm" "$here/dist/$wasm"
+rm -rf "$work"
+
+# Fill in the hashed names. Plain bash string replacement, no sed.
+fill() {
+  local text
+  text=$(<"$1")
+  text=${text//__NEXUS_JS__/$js}
+  text=${text//__NEXUS_WASM__/$wasm}
+  printf '%s\n' "$text" > "$2"
+}
+fill "$here/web/boot.js" "$here/dist/boot.js"
+fill "$here/web/index.html" "$here/dist/index.html"
+cp "$here/web/vercel.json" "$here/dist/"
+mkdir -p "$here/dist/assets/fonts"
+cp "$here"/fonts/*.ttf "$here/fonts/OFL.txt" "$here/dist/assets/fonts/"
+size=$(du -h "$here/dist/$wasm")
 echo "built $here/dist (${size%%[[:space:]]*} of WebAssembly)"
