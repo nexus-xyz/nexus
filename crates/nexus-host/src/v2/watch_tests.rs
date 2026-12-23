@@ -16,12 +16,18 @@ fn session(id: &str) -> Value {
     })
 }
 
-/// A host with `sessions`, and an app that said hello.
-pub(super) async fn host(sessions: &[&str], limits: Value) -> Host {
+/// A host with `sessions`, and no app yet.
+pub(super) async fn made(sessions: &[&str], limits: Value) -> Host {
     let sessions: Vec<Value> = sessions.iter().map(|id| session(id)).collect();
     let setup: Setup = serde_json::from_value(json!({"sessions": sessions, "limits": limits})).expect("a setup");
     let mut host = Host::new("t");
     host.setup(&setup).await;
+    host
+}
+
+/// A host with `sessions`, and an app that said hello.
+pub(super) async fn host(sessions: &[&str], limits: Value) -> Host {
+    let mut host = made(sessions, limits).await;
     host.connect().await;
     host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
     assert!(frame(&mut host).await["hello"].is_object());

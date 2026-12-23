@@ -229,6 +229,7 @@ impl Control {
                 input,
                 suggestions: Vec::new(),
                 parent: None,
+                feature: None,
             });
         }
         for asked in closed {

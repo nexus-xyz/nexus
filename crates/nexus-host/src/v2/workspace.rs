@@ -25,7 +25,7 @@ const LOOK_GAP: Duration = Duration::from_secs(1);
 const LOOK_REST: u32 = 4;
 
 /// A limit that this host always states.
-fn most(limit: Option<u32>) -> u32 {
+pub(super) fn most(limit: Option<u32>) -> u32 {
     limit.unwrap_or(u32::MAX)
 }
 
@@ -216,7 +216,7 @@ async fn look(client: &Client, mut feed: ChangesFeed) -> Answer<(ChangesFeed, Lo
 }
 
 /// Why a watch of `session` ends, when it does.
-async fn still_there(client: &Client, session: &str) -> Answer<()> {
+pub(super) async fn still_there(client: &Client, session: &str) -> Answer<()> {
     client.reachable()?;
     let id = session.to_owned();
     read(client.workbench(), move |workbench| {

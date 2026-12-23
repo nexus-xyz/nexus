@@ -55,10 +55,10 @@ pub(in super::super) async fn watched(connections: &mut MemoryServer, after: u64
     side.receive().await.expect("the client's hello");
     let hello = json!({"hello": {
         "protocol": 2, "server": {"kind": "gateway", "version": "1", "connection": "co_1"},
-        "features": ["sessions"], "auth": null, "now": "2026-12-22T07:00:00Z",
+        "features": ["sessions", "terminals"], "auth": null, "now": "2026-12-22T07:00:00Z",
         "limits": {
             "frameBytes": 100_000, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1,
-            "reconnectMaxMs": 1,
+            "reconnectMaxMs": 1, "terminalWriteBytes": 4,
         },
     }});
     side.send(Incoming::Text(hello.to_string()));

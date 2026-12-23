@@ -109,6 +109,9 @@ impl Agent {
             (Self::Codex, Some(Platform::Windows)) => {
                 "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""
             }
+            (Self::Muse, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://dev.meta.ai/install.ps1 | iex\""
+            }
             _ => self.install_command_on(platform),
         }
     }
@@ -124,6 +127,10 @@ impl Agent {
             // Claude Code, "Install on native Windows", "Windows PowerShell": https://code.claude.com/docs/en/setup
             (Self::Claude, Some(Platform::Windows)) => {
                 "powershell -NoProfile -ExecutionPolicy Bypass -Command irm https://claude.ai/install.ps1 ^| iex"
+            }
+            // https://dev.meta.ai/docs/muse-code#install
+            (Self::Muse, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command irm https://dev.meta.ai/install.ps1 ^| iex"
             }
             // Codex's own installer: it needs no Node.js, unlike `npm install -g @openai/codex`, which stays the
             // command for a server (`Install::command`). `CODEX_NON_INTERACTIVE` skips its "Start Codex now?" question.
@@ -247,7 +254,7 @@ mod tests {
 
     #[test]
     fn windows_installs_run_in_cmd_not_bash() {
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Muse] {
             let windows = agent.install_command_on(Some(Platform::Windows));
             assert_ne!(windows, agent.install_command_on(Some(Platform::MacOs)), "{agent}");
             assert!(windows.contains("powershell "), "{windows}");
@@ -266,7 +273,7 @@ mod tests {
 
     #[test]
     fn the_command_to_copy_has_no_cmd_escape_and_the_one_the_app_runs_is_unchanged() {
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Muse] {
             let copy = agent.copy_install_command_on(Some(Platform::Windows));
             // Typed into PowerShell or cmd, the pipe is inside the quotes.
             assert!(

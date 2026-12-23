@@ -802,6 +802,7 @@ fn approval(id: &str, seq: i64, request: &str) -> StoredEvent {
             description: None,
             suggestions: vec![],
             parent: None,
+            feature: None,
         },
     }
 }

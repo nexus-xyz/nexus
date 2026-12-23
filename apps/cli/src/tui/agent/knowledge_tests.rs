@@ -90,7 +90,7 @@ fn the_export_is_what_every_customer_s_assistant_may_read() {
 
 /// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
 /// The file is the shipped build's export: `grok`, a default feature, adds its agent to the topics' agent lists.
-#[cfg(feature = "grok")]
+#[cfg(all(feature = "grok", not(feature = "copilot")))]
 #[test]
 fn knowledge_json_is_fresh() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
@@ -275,13 +275,26 @@ fn the_agent_lists_come_from_the_catalog() {
             }
         }
     }
-    // Grok is listed only with nexus-agents' `grok` feature.
     let grok = Agent::ALL.contains(&Agent::Grok);
-    let plan_agents = if grok {
-        "Antigravity, OpenCode and Grok"
-    } else {
-        "Antigravity and OpenCode"
-    };
+    let copilot = cfg!(feature = "copilot");
+    let mut plan_names = vec!["Antigravity".into(), "OpenCode".into()];
+    let mut launcher_names = vec![
+        "`nexus claude`".into(),
+        "`nexus codex`".into(),
+        "`nexus agy`".into(),
+        "`nexus opencode`".into(),
+    ];
+    if grok {
+        plan_names.push("Grok".into());
+        launcher_names.push("`nexus grok`".into());
+    }
+    if copilot {
+        plan_names.push("GitHub Copilot".into());
+        if Agent::Copilot.entry().session.has_cli_launcher() {
+            launcher_names.push("`nexus copilot`".into());
+        }
+    }
+    let plan_agents = prose_list(&plan_names, "and");
     assert_eq!(
         read("plan-agents", &offline).1.matches("## Grok").count(),
         usize::from(grok)
@@ -309,19 +322,33 @@ fn the_agent_lists_come_from_the_catalog() {
             .1
             .contains("for each coding agent (`claude`, `codex`).")
     );
-    let overview = if grok {
-        "| Claude Code, Codex, Antigravity, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex`, `nexus agy`, `nexus opencode` and `nexus grok`. |"
-    } else {
-        "| Claude Code, Codex, Antigravity and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex`, `nexus agy` and `nexus opencode`. |"
-    };
-    assert!(read("overview", &offline).1.contains(overview));
+    let launchers = prose_list(&launcher_names, "and");
+    let overview = format!("| Claude Code, Codex, {plan_agents} | Coding agents. For CLI sessions, use {launchers}. |");
+    assert!(read("overview", &offline).1.contains(&overview));
+    let plan = read("plan-agents", &offline).1;
+    assert_eq!(plan.contains("## GitHub Copilot"), copilot);
+    assert_eq!(
+        plan.contains("`nexus copilot`"),
+        copilot && Agent::Copilot.entry().session.has_cli_launcher()
+    );
     assert!(
         read("skills", &offline)
             .1
             .contains("| `nexus claude`, `nexus codex` | The launcher writes")
     );
+}
+
+#[test]
+fn copilot_guidance_needs_both_the_feature_and_the_launcher() {
+    assert_eq!(copilot_plan(false, false), "");
+    assert_eq!(copilot_plan(false, true), "");
+    let registered = copilot_plan(true, false);
+    assert!(registered.contains("GitHub Copilot CLI"));
+    assert!(!registered.contains("`copilot login`"));
+    assert!(!registered.contains("`nexus copilot`"));
+    let launchable = copilot_plan(true, true);
+    assert!(launchable.contains("`copilot login`"));
+    assert!(launchable.contains("`nexus copilot`"));
 }
 
 #[test]

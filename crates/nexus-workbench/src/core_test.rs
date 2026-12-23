@@ -142,6 +142,7 @@ fn asks(live: &Live, event: &WbEvent) {
             owner: None,
             tool_use_id: tool_use_id.clone(),
             at: now_ms(),
+            ui: None,
         };
         live.state().pending.insert(request_id.clone(), asked);
     }
@@ -173,6 +174,13 @@ impl PlayedSession {
         self.workbench.handle(&self.id, &self.live, delta)
     }
 
+    /// The agent takes back what it asked in `request_id`.
+    pub fn withdraws(&self, request_id: &str) -> Result<()> {
+        let request_id = request_id.to_owned();
+        self.workbench
+            .handle(&self.id, &self.live, Out::Cancelled { request_id })
+    }
+
     /// The agent takes back what it streamed of message `id`.
     pub fn takes_back(&self, id: &str) -> Result<()> {
         let draft = Out::WithdrawDraft {
@@ -198,6 +206,7 @@ impl Turn {
             setup_authority: None,
             notice: false,
             watch_turn: false,
+            started_by_agent: false,
             spontaneous: false,
             parked_for_notice: false,
             waited: false,
