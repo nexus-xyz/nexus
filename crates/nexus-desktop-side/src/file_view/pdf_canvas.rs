@@ -262,8 +262,10 @@ impl Canvas {
     fn preview_band(&self, view: (f32, f32)) -> Option<(usize, [f32; 4], f32)> {
         let (_, link) = self.previewed()?;
         let page = self.preview_page()?;
-        let glyphs = self.texts.get(&page).map_or(&[][..], |text| text.glyphs.as_slice());
-        let band = pdf_preview::band(self.sizes[page], link.lands, glyphs);
+        let text = self.texts.get(&page);
+        let glyphs = text.map_or(&[][..], |text| text.glyphs.as_slice());
+        let ink = text.map_or(&[][..], |text| text.ink.as_slice());
+        let band = pdf_preview::band(self.sizes[page], link.lands, glyphs, ink);
         let anchor = self.preview_anchor();
         let bounds = anchor.map_or([0., 0., view.0, view.1], |(_, bounds)| bounds);
         let room = pdf_preview::room(anchor.map(|(link, _)| link), bounds);

@@ -53,11 +53,12 @@ pub fn capped_bucket(size: (f32, f32), pixels_per_point: f32) -> i32 {
     chosen
 }
 
-/// A page's text, glyph boxes and links, in points from its top left.
+/// A page's text, glyph boxes, the boxes of its drawings (paths and images) and links, in points from its top left.
 #[derive(Debug, Default)]
 pub struct PageText {
     pub text: String,
     pub glyphs: Vec<PageGlyph>,
+    pub ink: Vec<[f32; 4]>,
     pub links: Vec<PageLink>,
 }
 
@@ -316,9 +317,14 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mut
                 .and_then(|sheet| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let start: Affine = sheet.initial_transform(true).to_kurbo();
-                        let (text, glyphs) = super::pdf::text_of(sheet, start);
+                        let (text, glyphs, ink) = super::pdf::content_of(sheet, start);
                         let links = super::pdf::links_of(pages, sheet, start);
-                        PageText { text, glyphs, links }
+                        PageText {
+                            text,
+                            glyphs,
+                            ink,
+                            links,
+                        }
                     }))
                     .ok()
                 })
