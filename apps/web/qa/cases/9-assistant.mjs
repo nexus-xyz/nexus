@@ -145,6 +145,6 @@ function stopButton(app) { const { width, height } = app.page.viewportSize(); re
 
 /** The model's chip, and Fast in its menu. */
 const MODEL = [460, 755];
-const FAST = [500, 520];
+const FAST = [500, 576];
 
 const APPROVE = [840, 385];

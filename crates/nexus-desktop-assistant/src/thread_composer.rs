@@ -474,7 +474,8 @@ pub trait Composes: Sized + 'static {
                 .relative()
                 .child(chip)
                 .when(open, |host| {
-                    host.child(popover("agent-model-pop", picker, palette).left_0())
+                    // Drawn last: the composer draws its border after its children, so its line would cross the menu.
+                    host.child(deferred(popover("agent-model-pop", picker, palette).left_0()))
                 })
                 .into_any_element(),
         )
