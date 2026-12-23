@@ -31,6 +31,24 @@ fn a_setup_publishes_one_skill_at_its_version() {
 }
 
 #[test]
+fn a_published_summary_is_one_short_line() {
+    let summary = |description: &str| {
+        let skill = Imported {
+            description: description.into(),
+            ..skill()
+        };
+        publish_body(&skill)["summary"].as_str().unwrap_or_default().to_string()
+    };
+    assert_eq!(
+        summary("Fill PDFs.\n\n  Use it for\tforms.\n"),
+        "Fill PDFs. Use it for forms."
+    );
+    assert_eq!(summary(&"é".repeat(200)), "é".repeat(200));
+    assert_eq!(summary(&"é".repeat(201)), format!("{}…", "é".repeat(199)));
+    assert_eq!(summary(" \n"), "pdf-tools");
+}
+
+#[test]
 fn the_link_needs_a_handle() {
     let value = json!({ "handle": "maya", "slug": "pdf-tools" });
     assert_eq!(

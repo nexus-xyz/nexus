@@ -50,7 +50,7 @@ class FakeApi:
         return {"jobs": self.jobs[run_id]}
 
 
-def ran(api: Any, entries: list[tuple[str, str | None]] = PROOF) -> tuple[bool, str]:
+def ran(api: Any, entries: list[tuple[str, str | None]] = PROOF) -> queue_proof.Answer:
     return queue_proof.queue_ran(api, REPO, WORKFLOW, SHA, entries)
 
 
@@ -105,10 +105,44 @@ class QueueRanTest(unittest.TestCase):
         self.assertFalse(ran(broken)[0])
         self.assertFalse(ran(lambda path: {"message": "Resource not accessible by integration"})[0])
 
+    # Without its jobs, a green run says nothing about the commit, so the walk stops there.
+    def test_a_green_run_without_jobs_is_not_green(self) -> None:
+        self.assertFalse(ran(FakeApi([run()], {7: []})).green)
+        self.assertTrue(ran(FakeApi([run()], {7: [crates_job(step="skipped")]})).green)
+
     def test_empty_proof_runs_without_asking(self) -> None:
         api = FakeApi([run()], {7: [crates_job()]})
         self.assertFalse(ran(api, [])[0])
         self.assertEqual(api.calls, [])
+
+
+    def test_a_reader_past_its_deadline_asks_no_more(self) -> None:
+        with self.assertRaises(TimeoutError):
+            queue_proof.github_api("secret", "http://127.0.0.1:1", seconds=-1)("repos")
+
+
+class PushRanTest(unittest.TestCase):
+    """The walk over a push's commits, newest first: c is the pushed commit."""
+
+    def skips(self, touched: str = "", **answers: str) -> bool:
+        made = {"ran": queue_proof.Answer(True, "ran", True), "skipped": queue_proof.Answer(False, "skipped", True),
+                "none": queue_proof.Answer(False, "no run")}
+        return queue_proof.push_ran(lambda c: made[answers[c]], ["c", "b", "a"], lambda c: c in touched)[0]
+
+    def test_an_earlier_commit_proves_when_the_later_ones_touch_no_path(self) -> None:
+        self.assertTrue(self.skips(c="skipped", b="ran", a="none"))
+        self.assertTrue(self.skips(c="skipped", b="skipped", a="ran"))
+
+    def test_a_later_commit_that_touches_a_path_runs(self) -> None:
+        self.assertFalse(self.skips(touched="b", c="skipped", b="skipped", a="ran"))
+
+    # A commit that bypassed the queue has no run, so nothing before it proves anything.
+    def test_a_commit_without_a_green_queue_run_runs(self) -> None:
+        self.assertFalse(self.skips(c="none", b="ran", a="ran"))
+        self.assertFalse(self.skips(c="skipped", b="none", a="ran"))
+
+    def test_a_push_the_queue_ran_nowhere_runs(self) -> None:
+        self.assertFalse(self.skips(c="skipped", b="skipped", a="skipped"))
 
 
 class PushDecisionTest(unittest.TestCase):
@@ -150,17 +184,26 @@ class ScriptTest(unittest.TestCase):
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "user.email", "ci@example.com")
         git(self.repo, "config", "user.name", "ci")
+        self.queue: dict[str, str] = {}  # commit -> "skipped" or "none"; any other commit's run is self.jobs
         self.commit("README.md")
         self.before = git(self.repo, "rev-parse", "HEAD")
         self.jobs = [crates_job()]
+        self.shas: list[str] = []  # a run's id is its commit's place here
         test = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
-                head = git(test.repo, "rev-parse", "HEAD")
                 ok = self.headers.get("Authorization") == "Bearer secret"
-                jobs = [{**j, "head_sha": head} for j in test.jobs]
-                body = ({"workflow_runs": [run(sha=head)]} if "/workflows/" in self.path else {"jobs": jobs})
+                if "/workflows/" in self.path:
+                    sha = self.path.split("head_sha=")[1].split("&")[0]
+                    test.shas.append(sha)
+                    found = [] if test.queue.get(sha) == "none" else [run(len(test.shas) - 1, sha=sha)]
+                    body: Any = {"workflow_runs": found}
+                else:
+                    run_id = int(self.path.split("/runs/")[1].split("/")[0])
+                    sha = test.shas[run_id]
+                    jobs = [crates_job(step="skipped")] if test.queue.get(sha) == "skipped" else test.jobs
+                    body = {"jobs": [{**j, "head_sha": sha, "run_id": run_id} for j in jobs]}
                 self.send_response(200 if ok else 401)
                 self.end_headers()
                 self.wfile.write(json.dumps(body if ok else {"message": "Bad credentials"}).encode())
@@ -176,24 +219,30 @@ class ScriptTest(unittest.TestCase):
         self.server.server_close()
         self.tmp.cleanup()
 
-    def commit(self, name: str) -> None:
+    def commit(self, name: str, queue: str = "") -> None:
         (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
         (self.repo / name).write_text(name)
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", name)
+        self.queue[git(self.repo, "rev-parse", "HEAD")] = queue
 
-    def decide(self, token: str = "secret") -> str:
+    def decide(self, token: str = "secret", before: str = "", closure: str = "") -> str:
+        """In a checkout as actions/checkout makes it: the pushed commit and its parent."""
         out = Path(self.tmp.name) / "output"
         out.write_text("")
+        checkout = tempfile.mkdtemp(dir=self.tmp.name)
+        git(self.repo, "config", "uploadpack.allowAnySHA1InWant", "true")  # as GitHub
+        git(self.repo, "clone", "-q", "--depth=2", f"file://{self.repo}", checkout)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CI_", "GITHUB_"))}
         env.update({
             "GITHUB_EVENT_NAME": "push", "GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": REPO,
             "GITHUB_WORKFLOW_REF": f"{REPO}/{WORKFLOW}@refs/heads/main", "GITHUB_SHA": git(self.repo, "rev-parse", "HEAD"),
             "GITHUB_API_URL": f"http://127.0.0.1:{self.server.server_port}", "CI_PATHS": "crates/**",
             "CI_QUEUE_PROOF": "crates :: cargo nextest", "CI_QUEUE_TOKEN": token,
+            "CI_CARGO_CLOSURE": closure,
         })
         script = Path(__file__).resolve().parent / "ci_changed.py"
-        proc = subprocess.run([sys.executable, str(script), self.before], cwd=self.repo, env=env,
+        proc = subprocess.run([sys.executable, str(script), before or self.before], cwd=checkout, env=env,
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         run, _, rest = out.read_text().partition("\n")
@@ -208,6 +257,74 @@ class ScriptTest(unittest.TestCase):
         self.commit("crates/a/src/lib.rs")
         self.jobs = [crates_job(step="skipped")]
         self.assertEqual(self.decide(), "run=true\n")
+
+    # One push, two commits: the queue ran the first, and skipped the second by its paths.
+    def test_a_push_whose_last_commit_the_queue_skipped_by_paths_skips(self) -> None:
+        self.commit("crates/a/src/lib.rs")
+        self.commit("docs/guide.md", queue="skipped")
+        self.assertEqual(self.decide(), "run=false\n")
+
+    # The most the queue lands in one push. The checkout is shallow, so the script fetches the rest.
+    def test_the_largest_queue_push_skips_and_a_larger_one_runs(self) -> None:
+        self.commit("crates/a/src/lib.rs")
+        for i in range(15):
+            self.commit(f"docs/{i}.md", queue="skipped")
+        self.assertEqual(self.decide(), "run=false\n")
+        self.commit("docs/15.md", queue="skipped")
+        self.assertEqual(self.decide(), "run=true\n")
+
+    # The queue ran `before`, but that is not a commit of this push.
+    def test_only_the_pushs_own_commits_count(self) -> None:
+        self.commit("docs/guide.md", queue="skipped")
+        self.assertEqual(self.decide(), "run=true\n")
+
+    def test_a_push_with_a_commit_the_queue_never_ran_runs(self) -> None:
+        self.commit("crates/a/src/lib.rs")
+        self.commit("docs/guide.md", queue="none")
+        self.assertEqual(self.decide(), "run=true\n")
+        self.commit("docs/more.md", queue="skipped")
+        self.assertEqual(self.decide(), "run=true\n")
+
+    # The queue's run on the last commit is green and skipped, but that commit does touch a path.
+    def test_a_later_commit_that_touches_a_path_runs(self) -> None:
+        self.commit("crates/a/src/lib.rs")
+        self.commit("crates/b/src/lib.rs", queue="skipped")
+        self.assertEqual(self.decide(), "run=true\n")
+
+    def test_a_push_that_changes_the_cache_key_or_the_workflow_before_its_last_commit_runs(self) -> None:
+        for name in ("crates/a/Cargo.toml", WORKFLOW):
+            with self.subTest(name=name):
+                self.before = git(self.repo, "rev-parse", "HEAD")
+                self.commit(name)
+                self.commit(f"docs/{len(name)}.md", queue="skipped")
+                self.assertEqual(self.decide(), "run=true\n")
+
+    # A new branch has no `before`, and a force push names a commit that is no ancestor.
+    def test_a_push_without_a_before_in_its_history_runs(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "old")
+        self.commit("old.md")
+        old = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "main")
+        self.commit("crates/a/src/lib.rs")
+        self.commit("docs/guide.md", queue="skipped")
+        self.assertEqual(self.decide(before="0" * 40), "run=true\n")
+        self.assertEqual(self.decide(before=old), "run=true\n")
+        self.queue[git(self.repo, "rev-parse", "HEAD")] = ""  # the queue ran the head itself
+        self.assertEqual(self.decide(), "run=false\n")
+        self.assertEqual(self.decide(before=old), "run=true\n")
+
+    # A Cargo closure is read from one tree, so an earlier commit's run does not count.
+    def test_a_workflow_with_a_closure_counts_only_the_pushed_commit(self) -> None:
+        (self.repo / "Cargo.toml").write_text('[workspace]\nmembers = ["cli"]\n')
+        (self.repo / "cli").mkdir()
+        (self.repo / "cli/Cargo.toml").write_text('[package]\nname = "cli"\n')
+        self.commit("start.md")
+        self.before = git(self.repo, "rev-parse", "HEAD")
+        self.commit("crates/a/src/lib.rs")
+        self.assertEqual(self.decide(closure="cli"), "run=false\n")
+        self.commit("docs/guide.md", queue="skipped")
+        self.assertEqual(self.decide(closure="cli"), "run=true\n")
+        self.assertEqual(self.decide(), "run=false\n")
 
     def test_a_push_that_changes_cargo_lock_runs(self) -> None:
         self.commit("Cargo.lock")

@@ -149,6 +149,17 @@ async fn a_denied_or_expired_chatgpt_code_says_so_in_plain_words() {
     let expired = sign_in(&target).await.0.expect_err("an expired code does not sign in");
     assert!(expired.contains("expired") && !expired.contains("Error:"), "{expired}");
     assert_ne!(denied, expired);
+
+    // A start that failed on it keeps these words. Any other end of the sign-in shows without Codex's line.
+    assert_eq!(told(&denied), Some(denied.as_str()));
+    assert_eq!(told(&expired), Some(expired.as_str()));
+    let (_dir, target) = machine("Error: secret detail\n", 1);
+    let other = sign_in(&target).await.0.expect_err("it does not sign in");
+    assert!(
+        told(&other).is_some_and(|line| !line.contains("secret detail")),
+        "{other}"
+    );
+    assert_eq!(told("The cloud machine failed: no disk"), None);
 }
 
 /// The person ended the session: the sign-in stops at once.

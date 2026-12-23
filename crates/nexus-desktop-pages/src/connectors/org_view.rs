@@ -1,5 +1,5 @@
-//! Settings › Integrations: the organization's rules, for owners and admins. A row opens on who can use it, then the
-//! organization's own account, then what agents can do. No person's own account shows here.
+//! Settings › Integrations: the organization's rules, for owners and admins. A tile opens a drawer: who can use it, then
+//! the organization's own account, then what agents can do. No person's own account shows here.
 
 use super::*;
 
@@ -47,28 +47,17 @@ impl ConnectorsPage {
             );
         }
         page = page.child(self.render_writes(palette, cx));
-        let waiting = matches!(self.connections, Load::Loading) || matches!(self.availability, Some(Load::Loading));
-        let connectors = match &self.catalog {
-            Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(24.))),
+        match &self.catalog {
             Load::Failed(error) => {
                 return page.child(ui::failed(
                     format!("The connectors could not be loaded: {error}"),
                     palette,
                 ));
             }
-            Load::Ready(_) if waiting => return page.child(ui::skeleton(5, palette).mt(px(24.))),
-            Load::Ready(connectors) => connectors,
-        };
-        // The organization's accounts only: a person's own never shows on this page.
-        let connections: Vec<Connection> = match &self.connections {
-            Load::Ready(list) => list.iter().filter(|item| item.scope == "org").cloned().collect(),
-            _ => Vec::new(),
-        };
-        let availability = match &self.availability {
-            Some(Load::Ready(list)) => Some(list.as_slice()),
-            _ => None,
-        };
-        let groups = group_cards(connectors, &connections, availability, rights);
+            _ if self.org_waiting() => return page.child(ui::skeleton(5, palette).mt(px(24.))),
+            _ => {}
+        }
+        let groups = self.org_groups();
         if groups.is_empty() {
             return page.child(ui::empty(
                 "No connectors are offered on this Gateway",
@@ -79,7 +68,10 @@ impl ConnectorsPage {
         let query = self.filter.read(cx).value().to_string();
         let mut shown = 0;
         for (group, cards) in &groups {
-            let cards: Vec<&Card> = cards.iter().filter(|card| matches_filter(card, &query)).collect();
+            let cards: Vec<&Card> = cards
+                .iter()
+                .filter(|card| self.gallery.matches_group(*group, card, &query))
+                .collect();
             if cards.is_empty() {
                 continue;
             }
@@ -92,11 +84,7 @@ impl ConnectorsPage {
             page = self.render_group(page, title, footnote, group.folds(), &cards, rights, palette, cx);
         }
         if shown == 0 {
-            page = page.child(ui::empty(
-                "No connector matches",
-                format!("Nothing here is called \"{}\". Try another name.", query.trim()),
-                palette,
-            ));
+            page = page.child(self.no_matches(palette, cx));
         }
         page
     }

@@ -12,6 +12,7 @@ mod cleanup;
 mod client;
 pub mod engine;
 pub mod events;
+mod folder_lock;
 mod gate;
 pub mod linked;
 mod pass;

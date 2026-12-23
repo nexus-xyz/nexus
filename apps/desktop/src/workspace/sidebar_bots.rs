@@ -147,7 +147,7 @@ fn head(hidden_state: Option<Status>, sb: &Sidebar, palette: Palette) -> Statefu
             div()
                 .id("sidebar-new-bot")
                 .debug_selector(|| "sidebar-new-bot".into())
-                .size(px(20.))
+                .size(px(22.))
                 .flex_none()
                 .flex()
                 .items_center()
