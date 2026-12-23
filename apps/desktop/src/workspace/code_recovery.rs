@@ -486,7 +486,10 @@ impl Workspace {
         let mut preview = None;
         match result {
             Some(Ok((Some(read), commands)))
-                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
+                if !view.loaded
+                    || (read.last, read.start) != (view.last_seq, view.start)
+                    // What waits on Gateway changes with no event (`machines/core_queue.rs`).
+                    || !crate::code::queued(&read.blocks).eq(crate::code::queued(&view.blocks)) =>
             {
                 if local_preview {
                     preview = view
