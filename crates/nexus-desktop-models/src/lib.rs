@@ -35,7 +35,7 @@ pub mod inbox;
 pub use nexus_desktop_transcript::inbox_message;
 pub mod local_clone;
 pub mod mention_text;
-pub mod page_id;
+pub use nexus_desktop_values::page_id;
 pub mod permission_rules;
 pub use nexus_session_types::plain_project;
 pub mod plan_book;

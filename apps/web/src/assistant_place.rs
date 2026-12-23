@@ -119,8 +119,14 @@ impl NexusWeb {
         self.want(Want::Conversation(conversation), cx);
     }
 
+    /// Shows the Assistant as it was left, with no change to the address.
+    pub(crate) fn want_assistant_again(&mut self, cx: &mut Context<Self>) {
+        self.want(Want::Last, cx);
+    }
+
     fn want(&mut self, want: Want, cx: &mut Context<Self>) {
         self.leave_channels();
+        self.leave_settings();
         self.list_open = false;
         self.assistant.shown = true;
         self.assistant.wanted = Some(want);
@@ -133,14 +139,9 @@ impl NexusWeb {
         std::mem::take(&mut self.assistant.shown)
     }
 
-    /// Channels or the Assistant have the main column.
-    pub(crate) fn chat_covered(&self) -> bool {
-        self.channels.active() || self.assistant.active()
-    }
-
     /// Puts the chat back, whatever covered it. False: nothing did.
     pub(crate) fn uncover_chat(&mut self) -> bool {
-        self.leave_channels() | self.leave_assistant()
+        self.leave_channels() | self.leave_assistant() | self.leave_settings()
     }
 
     /// Opens what was asked for since the last frame.
