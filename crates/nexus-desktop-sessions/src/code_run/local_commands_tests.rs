@@ -75,7 +75,8 @@ async fn messages_wait_and_change_over_the_protocol() {
         "{events:?}"
     );
     // The engine refuses a message that does not wait: the older way says why.
-    assert_eq!(logs.change_queue(id, 5, QueueChange::Cancel, None).await, None);
+    let late = QueueChange::Edit { text: "Late".into() };
+    assert_eq!(logs.change_queue(id, 5, late, None).await, None);
     assert_eq!(logs.move_queued(id, 4, Some(5)).await, None);
 }
 
@@ -104,7 +105,7 @@ async fn a_message_sent_now_joins_the_turn_and_takes_its_files() {
     assert_eq!(events[0]["images"][0]["name"], "shot.png", "{events:?}");
     let text = events[0]["text"].as_str().expect("text");
     assert!(text.starts_with("Look") && text.contains("notes.txt"), "{text}");
-    assert_eq!(app.logs().waiting(id).map(|waiting| waiting.len()), Some(0));
+    until("an empty queue", || app.logs().waiting(id) == Some(Vec::new())).await;
     let agent = async {
         while !app.session.told().iter().any(|line| line.contains("Look")) {
             tokio::time::sleep(Duration::from_millis(5)).await;
