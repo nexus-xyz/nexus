@@ -384,6 +384,10 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     if let Some(cause) = start.run.local_host_error() {
         return cause.message().into();
     }
+    // Gateway ended the start at its deadline: its reason is written for the person and says where the start stood.
+    if let Some(reason) = start.run.timed_out() {
+        return reason;
+    }
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
     }
