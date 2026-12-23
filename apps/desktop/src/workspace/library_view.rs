@@ -1164,7 +1164,7 @@ fn kind_icon(row: &Row) -> Lucide {
     kind_glyph(kind(row))
 }
 
-/// The Type column: "Chat", "Doc", "Site".
+/// The Type column: "Session", "Doc", "Site".
 fn kind_name(row: &Row) -> &'static str {
     match kind(row) {
         Kind::Chat => row.kind,

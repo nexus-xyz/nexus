@@ -211,7 +211,7 @@ fn guest_chat_shows_as_off_without_a_token_or_a_guest_route() {
     let mut chat = Chat::new(true);
     chat.status_read(Ok(None));
     assert_eq!(chat.end(), Some(Refusal::Off));
-    assert_eq!(card(Refusal::Off).unwrap().0, "Sign in to chat with Nexus");
+    assert_eq!(card(Refusal::Off).unwrap().0, "Sign in to talk to Nexus");
 
     let mut chat = Chat::new(true);
     chat.status_read(Err(Refusal::AddressLimit));
