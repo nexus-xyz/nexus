@@ -36,6 +36,9 @@ pub struct Grant {
     pub created_at: i64,
     #[serde(default)]
     pub last_used_at: Option<i64>,
+    /// A process of one of the app's sessions asked for it. A grant saved before this field reads as the person's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_session: bool,
 }
 
 /// A grant as Settings shows it: no hash.
@@ -98,10 +101,19 @@ impl Grants {
             .collect()
     }
 
-    /// A new grant for `client` with a new token, which only the caller sees. It replaces the client's earlier grant.
+    /// A new grant for `client`, asked for by one of the person's own processes ([`Grants::add_as`]).
     pub fn add(&mut self, client: &str, scope: Scope) -> Result<String, String> {
+        self.add_as(client, scope, false)
+    }
+
+    /// A new grant for `client` with a new token, which only the caller sees. It replaces the earlier grant of the same
+    /// name and the same kind of caller (`from_session`: a process of one of the app's sessions, or not), so a new
+    /// approval, such as read to act, leaves no old token. A session's request never replaces the person's grant, nor
+    /// the person's a session's.
+    pub fn add_as(&mut self, client: &str, scope: Scope, from_session: bool) -> Result<String, String> {
         let token = nexus_workbench::orchestra::grant::new_token();
-        self.grants.retain(|grant| grant.client != client);
+        self.grants
+            .retain(|grant| grant.client != client || grant.from_session != from_session);
         self.grants.push(Grant {
             id: uuid::Uuid::new_v4().simple().to_string(),
             client: client.into(),
@@ -109,6 +121,7 @@ impl Grants {
             token_hash: hash(&token),
             created_at: now_s(),
             last_used_at: None,
+            from_session,
         });
         self.save()?;
         Ok(token)
@@ -183,13 +196,51 @@ mod tests {
     }
 
     #[test]
-    fn a_new_grant_replaces_the_clients_earlier_one() {
+    fn a_read_to_act_upgrade_replaces_the_earlier_grant() {
         let mut grants = Grants::default();
         let first = grants.add("nexus CLI", Scope::Read).expect("add");
         let second = grants.add("nexus CLI", Scope::Act).expect("add");
         assert!(grants.authorize(&first).is_none());
         assert_eq!(grants.authorize(&second).map(|grant| grant.scope), Some(Scope::Act));
         assert_eq!(grants.views().len(), 1);
+    }
+
+    /// The same name from the other kind of caller never replaces a grant, either way.
+    #[test]
+    fn a_session_and_the_person_never_replace_each_others_grant() {
+        let mut grants = Grants::default();
+        let persons = grants.add_as("script", Scope::Act, false).expect("add");
+        let sessions = grants.add_as("script", Scope::Read, true).expect("add");
+        assert!(grants.authorize(&persons).is_some());
+        let again = grants.add_as("script", Scope::Read, false).expect("add");
+        assert!(grants.authorize(&persons).is_none());
+        assert!(grants.authorize(&sessions).is_some_and(|grant| grant.from_session));
+        assert!(grants.authorize(&again).is_some_and(|grant| !grant.from_session));
+        assert_eq!(grants.views().len(), 2);
+    }
+
+    /// A file saved before grants knew their caller still loads, and its grants are the person's.
+    #[test]
+    fn a_grant_saved_without_its_caller_loads_as_the_persons() {
+        let dir = std::env::temp_dir().join(format!("nexus-outside-grants-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("outside-access.json");
+        let token = "old-token";
+        let old = format!(
+            r#"{{"grants":[{{"id":"g1","client":"nexus CLI","scope":"act","tokenHash":"{}","createdAt":1}}]}}"#,
+            hash(token)
+        );
+        std::fs::write(&path, old).expect("write");
+        let mut grants = Grants::load(path);
+        let grant = grants.authorize(token).expect("loaded");
+        assert!(!grant.from_session);
+        grants.add_as("nexus CLI", Scope::Act, true).expect("add");
+        assert!(
+            grants.authorize(token).is_some(),
+            "a session's grant leaves the person's"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

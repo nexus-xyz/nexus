@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::{CreateArgs, WorktreeArgs};
 use crate::device_link::consent_snapshot::{Desktop, Snapshot};
-use crate::event::{SessionAgent, ThreadStatus};
+use crate::event::{PermissionMode, SessionAgent, ThreadStatus};
 use crate::session_sync::Backend;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -15,6 +15,19 @@ const PRESENCE_EVERY: Duration = Duration::from_secs(15);
 /// The wait before the next presence, after `refused` presences in a row: 15 s, then 30 s, then a minute.
 fn presence_wait(refused: u32) -> Duration {
     PRESENCE_EVERY * (1 << refused.min(2))
+}
+
+/// The generation of `computer`'s presence in a listing of the person's computers (`ClientTransport::computers`): 0 when
+/// it is not listed.
+fn listed_generation(list: &serde_json::Value, computer: &str) -> i64 {
+    list["computers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["computerId"].as_str() == Some(computer))
+        .filter_map(|c| c["generation"].as_i64())
+        .max()
+        .unwrap_or(0)
 }
 
 pub(super) async fn bounded<T>(f: BoxFuture<'_, Result<T>>) -> Result<T> {
@@ -160,7 +173,7 @@ impl Api {
                         && let Ok(mut info) = self.computer_info().await
                     {
                         info.generation = generation;
-                        let record = (
+                        let mut record = (
                             identity.scope.clone(),
                             identity.user.clone(),
                             enabled,
@@ -183,7 +196,29 @@ impl Api {
                                      publishes under a new id"
                                 );
                                 info.computer_id = id;
-                                sent = bounded(transport.presence(info, enabled)).await;
+                                sent = bounded(transport.presence(info.clone(), enabled)).await;
+                            }
+                            // Gateway holds a later generation of this computer than this store: the same presence
+                            // would be refused for good, so it goes again past Gateway's generation.
+                            if sent.as_ref().is_err_and(|e| e == PRESENCE_STALE) {
+                                let listed = bounded(transport.computers())
+                                    .await
+                                    .map_or(0, |list| listed_generation(&list, &info.computer_id));
+                                // Its own statement: the store's guard is let go before the presence is awaited.
+                                let past = self.workbench().store().computer_generation_past(
+                                    &identity.scope,
+                                    &identity.user,
+                                    listed,
+                                );
+                                if let Ok(generation) = past {
+                                    eprintln!(
+                                        "nexus-workbench: Gateway holds a newer presence of this computer; it now \
+                                         publishes generation {generation}"
+                                    );
+                                    info.generation = generation;
+                                    record.4 = generation;
+                                    sent = bounded(transport.presence(info, enabled)).await;
+                                }
                             }
                             if sent.is_ok() {
                                 listed = serving;
@@ -200,7 +235,11 @@ impl Api {
                 } else {
                     marker = None;
                 }
-                tokio::time::sleep(presence_wait(refused)).await;
+                // A change of the switch here goes out at once: the phone must not show a computer it cannot use.
+                tokio::select! {
+                    () = tokio::time::sleep(presence_wait(refused)) => {}
+                    () = self.workbench().inner.presence_wake.notified() => {}
+                }
             }
         };
         let pairings = async {
@@ -218,29 +257,32 @@ impl Api {
     /// Whether Remote control is on here. The policy check is the one Phone control and the device link use: a brief
     /// read failure keeps the last policy read, so a network blip neither turns Remote control off nor moves its
     /// generation (each change of `enabled` does), which would refuse every request a phone has on its way.
+    ///
+    /// The presence says on exactly when a request would not be refused for the switch or the policy
+    /// ([`Self::control_refusal`]): one source for both.
     pub(super) async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
-        let wb = self.workbench();
-        wb.sync_current(backend)
-            && wb.inner.host.serves_computer()
-            && wb
-                .store()
-                .control_enabled_in(backend.identity(), backend.device_trust())
-                .unwrap_or(false)
-            && wb.control_policy_allows(backend).await
+        self.control_refusal(backend, None).await.is_none()
     }
-    /// [`Self::computer_enabled`] for the computer a request is for: the desktop app's (`desktop`) takes its switch from
-    /// the consent it wrote, and the policy check is this computer's.
-    pub(super) async fn computer_enabled_for(&self, backend: &dyn Backend, desktop: Option<&Desktop>) -> bool {
-        let Some(desktop) = desktop else {
-            return self.computer_enabled(backend).await;
-        };
+    /// Why the computer a request is for takes no request now, in the words the phone shows; None while it takes them.
+    /// The desktop app's computer (`desktop`) takes its switch from the consent it wrote; the policy check is this
+    /// computer's.
+    pub(super) async fn control_refusal(&self, backend: &dyn Backend, desktop: Option<&Desktop>) -> Option<Outcome> {
         let wb = self.workbench();
-        wb.sync_current(backend)
-            && wb.inner.host.serves_computer()
-            && desktop
-                .consent(backend.identity())
-                .is_some_and(|consent| consent.enabled)
-            && wb.control_policy_allows(backend).await
+        let serving = wb.sync_current(backend) && wb.inner.host.serves_computer();
+        if !serving {
+            return control_refused(false, None, false);
+        }
+        let switch = match desktop {
+            Some(desktop) => desktop.consent(backend.identity()).map(|consent| consent.enabled),
+            None => Some(
+                wb.store()
+                    .control_enabled_in(backend.identity(), backend.device_trust())
+                    .unwrap_or(false),
+            ),
+        };
+        // The policy is read only while the switch is on: its read may wait on Gateway.
+        let policy = switch == Some(true) && wb.control_policy_allows(backend).await;
+        control_refused(serving, switch, policy)
     }
     /// Sends the decisions on phones' pairing that wait. A local read when none waits.
     pub(crate) async fn publish_pairings(&self) {
@@ -273,11 +315,13 @@ impl Api {
         let identity = backend.identity().clone();
         let target = request.target.clone();
         let desktop = target.desktop.as_ref();
-        if target.expires_at <= crate::now_ms() || !self.computer_enabled_for(backend.as_ref(), desktop).await {
+        if target.expires_at <= crate::now_ms() {
             Outcome::Refused {
                 code: "unavailable".into(),
                 message: "This computer is no longer accepting new sessions.".into(),
             }
+        } else if let Some(refusal) = self.control_refusal(backend.as_ref(), desktop).await {
+            refusal
         } else if !wb
             .request_sender_allowed(&identity, backend.device_trust(), &target.sender, desktop)
             .unwrap_or(false)
@@ -419,7 +463,10 @@ impl Api {
                 if text.trim().is_empty() || text.len() > 48 * 1024 {
                     return refused();
                 }
-                let Ok((projects, agents)) = self.phone_projects(backend.as_ref(), consent).await else {
+                let Ok((projects, agents, saved_mode)) = self
+                    .phone_start_choices(backend.as_ref(), consent, Some(&project_id))
+                    .await
+                else {
                     return refused();
                 };
                 let Some(choice) = projects.iter().find(|p| p.id == project_id) else {
@@ -469,14 +516,15 @@ impl Api {
                         agents: Some(agents),
                     };
                 }
-                if request.target.expires_at <= crate::now_ms()
-                    || !self
-                        .computer_enabled_for(backend.as_ref(), request.target.desktop.as_ref())
-                        .await
-                {
+                if request.target.expires_at <= crate::now_ms() {
                     return refused();
                 }
-                let s = &choice.settings;
+                if let Some(refusal) = self
+                    .control_refusal(backend.as_ref(), request.target.desktop.as_ref())
+                    .await
+                {
+                    return refusal;
+                }
                 let worktree = if handoff.is_some() {
                     match self.phone_branch_bases(&project_id, consent).await {
                         Ok(branches) if !branches.is_empty() => Some(WorktreeArgs::default()),
@@ -498,45 +546,35 @@ impl Api {
                         Err(outcome) => return *outcome,
                     }
                 } else {
-                    (s.workspace == "worktree").then(WorktreeArgs::default)
+                    (choice.settings.workspace == "worktree").then(WorktreeArgs::default)
+                };
+                let mut args = match phone_start_args(
+                    choice,
+                    agent,
+                    saved_mode,
+                    selection.as_ref(),
+                    text,
+                    worktree,
+                    &request.target.id,
+                ) {
+                    Ok(args) => args,
+                    Err(message) => {
+                        return Outcome::Refused {
+                            code: "permission_mode".into(),
+                            message,
+                        };
+                    }
                 };
                 // The desktop's project runs in this computer's project in the same folder.
-                let project_id = match consent.map(|consent| consent.project(&project_id)) {
-                    None => project_id,
-                    Some(Some(project)) => match self.desktop_project(project) {
+                if let Some(consent) = consent {
+                    let Some(project) = consent.project(&project_id) else {
+                        return refused();
+                    };
+                    args.project_id = match self.desktop_project(project) {
                         Ok(local) => local,
                         Err(_) => return refused(),
-                    },
-                    Some(None) => return refused(),
-                };
-                let args = CreateArgs {
-                    provider: None,
-                    request_id: Some(request.target.id.clone()),
-                    project_id,
-                    agent: agent.as_str().into(),
-                    model: selection
-                        .as_ref()
-                        .map(|v| v.model.clone())
-                        .unwrap_or_else(|| s.model.clone()),
-                    permission_mode: s.permission_mode.clone(),
-                    effort: selection
-                        .as_ref()
-                        .map(|v| v.effort.map(|e| e.as_str().to_string()))
-                        .unwrap_or_else(|| s.effort.clone()),
-                    via: selection
-                        .as_ref()
-                        .map(|v| v.via.as_str().to_string())
-                        .unwrap_or_else(|| s.via.clone()),
-                    text,
-                    images: vec![],
-                    files: vec![],
-                    worktree,
-                    orchestration: None,
-                    name: None,
-                    fast: None,
-                    owner: None,
-                    message_id: None,
-                };
+                    };
+                }
                 let local = match crate::creation_thread_id(&request.target.id) {
                     Ok(id) => id,
                     Err(_) => return refused(),
@@ -726,6 +764,31 @@ impl Api {
             })
     }
 }
+/// The refusal code of a request for a computer whose Remote control switch is off. The phone then shows the computer
+/// as off, and says where to turn it on.
+pub(crate) const REMOTE_CONTROL_OFF: &str = "remote_control_off";
+/// The refusal code of a request for a computer whose organization does not allow remote control.
+pub(crate) const POLICY_REFUSED: &str = "policy";
+const REMOTE_CONTROL_OFF_TEXT: &str = "Remote control is off on this computer.";
+const POLICY_TEXT: &str =
+    "Your organization doesn't allow controlling this computer from a phone. An org admin can change it.";
+
+/// Why a computer takes no request: `serving`, this host answers for it; `switch`, its Remote control switch (None:
+/// the desktop app's consent cannot be read); `policy`, the organization allows remote control. None: it takes them.
+fn control_refused(serving: bool, switch: Option<bool>, policy: bool) -> Option<Outcome> {
+    let (code, message) = match (serving, switch, policy) {
+        (false, _, _) => ("unavailable", "This computer is no longer accepting new sessions."),
+        (true, None, _) => ("unavailable", crate::device_link::consent_snapshot::UNREAD),
+        (true, Some(false), _) => (REMOTE_CONTROL_OFF, REMOTE_CONTROL_OFF_TEXT),
+        (true, Some(true), false) => (POLICY_REFUSED, POLICY_TEXT),
+        (true, Some(true), true) => return None,
+    };
+    Some(Outcome::Refused {
+        code: code.into(),
+        message: message.into(),
+    })
+}
+
 fn refused() -> Outcome {
     Outcome::Refused {
         code: "unavailable".into(),
@@ -752,6 +815,45 @@ fn branch_worktree(branches: &[String], base: String) -> Option<WorktreeArgs> {
     Some(WorktreeArgs {
         base: Some(base),
         ..WorktreeArgs::default()
+    })
+}
+
+fn phone_start_args(
+    choice: &ProjectChoice,
+    agent: SessionAgent,
+    saved_mode: Option<PermissionMode>,
+    selection: Option<&Selection>,
+    text: String,
+    worktree: Option<WorktreeArgs>,
+    request_id: &str,
+) -> Result<CreateArgs> {
+    let mode = super::project_choices::start_mode(agent, saved_mode)?;
+    crate::driver::check_mode(agent, mode, None)?;
+    let settings = &choice.settings;
+    Ok(CreateArgs {
+        provider: None,
+        request_id: Some(request_id.into()),
+        project_id: choice.id.clone(),
+        agent: agent.as_str().into(),
+        model: selection
+            .map(|v| v.model.clone())
+            .unwrap_or_else(|| settings.model.clone()),
+        permission_mode: mode.as_str().into(),
+        effort: selection
+            .map(|v| v.effort.map(|e| e.as_str().to_string()))
+            .unwrap_or_else(|| settings.effort.clone()),
+        via: selection
+            .map(|v| v.via.as_str().to_string())
+            .unwrap_or_else(|| settings.via.clone()),
+        text,
+        images: vec![],
+        files: vec![],
+        worktree,
+        orchestration: None,
+        name: None,
+        fast: None,
+        owner: None,
+        message_id: None,
     })
 }
 
@@ -800,10 +902,111 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    #[cfg(any(feature = "grok", feature = "muse"))]
+    fn project_choice(agent: &str, mode: &str) -> ProjectChoice {
+        ProjectChoice {
+            id: "project".into(),
+            name: "Project".into(),
+            location_hint: "project".into(),
+            revision: "revision".into(),
+            settings: StartSettings {
+                agent: agent.into(),
+                model: None,
+                via: "subscription".into(),
+                permission_mode: mode.into(),
+                effort: None,
+                workspace: "folder".into(),
+            },
+            payer: None,
+        }
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn phone_start_refuses_accept_edits_for_grok() {
+        let refusal = phone_start_args(
+            &project_choice("grok", "acceptEdits"),
+            SessionAgent::Grok,
+            Some(PermissionMode::AcceptEdits),
+            None,
+            "Start.".into(),
+            None,
+            "request",
+        )
+        .expect_err("Grok does not offer Accept edits");
+        assert_eq!(refusal, "Grok does not offer this permission mode.");
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn phone_handoff_uses_the_target_agents_mode_and_refuses_an_unsupported_saved_mode() {
+        let mut project = project_choice("muse", "plan");
+        let start = |project: &ProjectChoice, agent, saved| {
+            phone_start_args(project, agent, saved, None, "Continue.".into(), None, "request")
+        };
+        let claude = start(&project, SessionAgent::Claude, None).expect("handoff to Claude");
+        assert_eq!(claude.permission_mode, "default");
+
+        project.settings.agent = "claude".into();
+        project.settings.permission_mode = "default".into();
+        let muse = start(&project, SessionAgent::Muse, None).expect("handoff to Muse");
+        assert_eq!(muse.permission_mode, "plan");
+        assert_eq!(
+            start(&project, SessionAgent::Muse, Some(PermissionMode::Default))
+                .err()
+                .as_deref(),
+            Some("Muse Code does not offer Manual. Choose Plan, Accept edits, Auto, Bypass permissions.")
+        );
+    }
+
+    fn code(outcome: Option<Outcome>) -> Option<String> {
+        outcome.map(|outcome| match outcome {
+            Outcome::Refused { code, .. } => code,
+            _ => panic!("a refusal"),
+        })
+    }
+
+    /// The phone shows a computer off when its requests would be refused for the switch, and shows the policy when the
+    /// organization forbids it: a request names which, so the phone never says "Couldn't reach" for either.
+    #[test]
+    fn a_request_names_why_the_computer_takes_none() {
+        assert_eq!(code(control_refused(true, Some(true), true)), None);
+        assert_eq!(
+            code(control_refused(true, Some(false), true)).as_deref(),
+            Some(REMOTE_CONTROL_OFF)
+        );
+        assert_eq!(
+            code(control_refused(true, Some(true), false)).as_deref(),
+            Some(POLICY_REFUSED)
+        );
+        // The switch first: the person can fix it here, and the policy is not read while it is off.
+        assert_eq!(
+            code(control_refused(true, Some(false), false)).as_deref(),
+            Some(REMOTE_CONTROL_OFF)
+        );
+        assert_eq!(code(control_refused(true, None, true)).as_deref(), Some("unavailable"));
+        assert_eq!(
+            code(control_refused(false, Some(true), true)).as_deref(),
+            Some("unavailable")
+        );
+    }
+
     #[test]
     fn a_refused_presence_waits_longer_up_to_a_minute() {
         let waits: Vec<u64> = (0..6).map(|refused| presence_wait(refused).as_secs()).collect();
         assert_eq!(waits, [15, 30, 60, 60, 60, 60]);
+    }
+
+    #[test]
+    fn a_stale_presence_reads_gateways_generation_of_this_computer_only() {
+        let list = serde_json::json!({"computers": [
+            {"computerId": "other", "generation": 40},
+            {"computerId": "mine", "generation": 12},
+        ]});
+        assert_eq!(listed_generation(&list, "mine"), 12);
+        // Not listed, or no listing: Gateway's generation is unknown.
+        assert_eq!(listed_generation(&list, "gone"), 0);
+        assert_eq!(listed_generation(&serde_json::json!({}), "mine"), 0);
     }
 
     fn git(repo: &Path, args: &[&str]) {

@@ -13,11 +13,18 @@ use crate::{Config, Host, Launch, LaunchRequest, ProcessEnd};
 
 const SCOPE: &str = "gw|acme";
 
-struct SignedIn(Mutex<Option<Client>>);
+struct SignedIn {
+    client: Mutex<Option<Client>>,
+    /// Session sync, once a test turns it on.
+    sync: Mutex<Option<Arc<dyn crate::session_sync::Backend>>>,
+}
 
 impl Host for SignedIn {
+    fn session_sync(&self) -> Option<Arc<dyn crate::session_sync::Backend>> {
+        self.sync.lock().expect("sync").clone()
+    }
     fn session_choice_identity(&self) -> Option<String> {
-        let client = self.0.lock().expect("client").clone()?;
+        let client = self.client.lock().expect("client").clone()?;
         client
             .options()
             .api_key
@@ -25,7 +32,7 @@ impl Host for SignedIn {
             .map(crate::session_choice::sign_in_identity)
     }
     fn bots_gateway(&self) -> Option<Client> {
-        self.0.lock().expect("client").clone()
+        self.client.lock().expect("client").clone()
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
         Box::pin(async { Err("no process".into()) })
@@ -47,6 +54,20 @@ fn client(url: &str, token: &str) -> Client {
         api_key: Some(token.into()),
         ..ClientOptions::new(url)
     })
+}
+
+/// The app, on the store in `root`.
+fn open(root: &std::path::Path, host: &Arc<SignedIn>) -> Workbench {
+    Workbench::new(
+        Store::open(&root.join("test.sqlite3")).expect("store"),
+        host.clone(),
+        Config {
+            scope: SCOPE.into(),
+            shell: crate::process::Shell::sh(),
+            ..Config::default()
+        },
+    )
+    .expect("workbench")
 }
 
 struct Fixture {
@@ -86,18 +107,12 @@ impl Fixture {
             })
         })
         .await;
-        let host = Arc::new(SignedIn(Mutex::new(Some(client(&url, "nxs_token")))));
+        let host = Arc::new(SignedIn {
+            client: Mutex::new(Some(client(&url, "nxs_token"))),
+            sync: Mutex::new(None),
+        });
         let root = std::env::temp_dir().join(format!("nexus-deleted-copies-{}", uuid::Uuid::new_v4()));
-        let wb = Workbench::new(
-            Store::open(&root.join("test.sqlite3")).expect("store"),
-            host.clone(),
-            Config {
-                scope: SCOPE.into(),
-                shell: crate::process::Shell::sh(),
-                ..Config::default()
-            },
-        )
-        .expect("workbench");
+        let wb = open(&root, &host);
         Fixture {
             root,
             wb,
@@ -113,7 +128,7 @@ impl Fixture {
     /// Signs in anew: `person`, with a new token.
     fn sign_in(&self, person: &'static str, token: &str) {
         *self.person.lock().expect("person") = person;
-        *self.host.0.lock().expect("client") = Some(client(&self.url, token));
+        *self.host.client.lock().expect("client") = Some(client(&self.url, token));
     }
 
     /// Whether another session of the signed-in person may reach the stopped session `id`.
@@ -330,6 +345,41 @@ async fn a_stopped_session_stays_reachable_after_the_same_person_signs_in_again(
     runs.await.expect("ends with the workbench");
 }
 
+/// The update path: Ada ran sessions in the version that synced them, updated, and signed in again before she first
+/// opened this one. Her old token is gone, so Gateway never names the sign-in those runs were under.
+#[tokio::test]
+async fn a_synced_session_stays_reachable_after_an_update_and_a_new_sign_in() {
+    let mut f = Fixture::new("ada", deleted).await;
+    for id in ["synced", "local"] {
+        f.thread(id);
+        f.wb.store().set_owner_identity(id, "ada-before").expect("ran");
+    }
+    f.old_build(
+        "insert into session_sync_threads(thread_id,scope,owner,sync_id) values('synced','gw|acme','ada','sync-s');
+         drop table if exists sign_in_people;
+         drop table if exists sign_ins_earlier;",
+    );
+    f.sign_in("ada", "nxs_second");
+    f.wb = open(&f.root, &f.host);
+    assert!(!f.reaches("synced"), "not before Gateway said whose the new sign-in is");
+    f.wb.delete_copies_once().await;
+    assert!(f.reaches("synced"));
+    assert!(!f.reaches("local"), "the earlier version knew no person for it either");
+
+    f.sign_in("bob", "nxs_bob");
+    f.wb.delete_copies_once().await;
+    assert!(!f.reaches("synced"), "another person");
+    // Bob ran it in this version, and Gateway did not say who he is: his run counts, not the old copy.
+    f.wb.store().set_owner_identity("synced", "bob-unnamed").expect("ran");
+    f.sign_in("ada", "nxs_third");
+    f.wb = open(&f.root, &f.host);
+    f.wb.delete_copies_once().await;
+    assert!(
+        !f.reaches("synced"),
+        "only the first start takes sign-ins as an earlier version's"
+    );
+}
+
 #[tokio::test]
 async fn a_stopped_session_is_never_reachable_by_another_person() {
     let f = adas_computer().await;
@@ -363,4 +413,32 @@ async fn a_credential_that_is_no_persons_matches_no_one_and_is_asked_once() {
     }
     assert_eq!(f.asked.lock().expect("asked").len(), 1);
     assert!(!f.reaches("synced") && !f.reaches("ran"), "two unknowns are no match");
+}
+
+#[tokio::test]
+async fn session_sync_sends_the_deletions_itself_while_it_runs() {
+    let f = Fixture::new("ada", deleted).await;
+    f.old_build(MARKER);
+    let ada = crate::session_sync::Identity {
+        scope: SCOPE.into(),
+        user: "ada".into(),
+    };
+    *f.host.sync.lock().expect("sync") = Some(Arc::new(crate::session_sync::test_backend::SignedIn(ada)));
+    assert_eq!(f.wb.delete_copies_once().await, Left::Nothing);
+    assert_eq!((f.deletions().len(), f.waiting()), (0, 1));
+    let first = crate::session_choice::sign_in_identity("nxs_token");
+    let known = f.wb.reader().sign_in_person(&first).expect("reads").flatten();
+    assert_eq!(known.as_deref(), Some("ada"), "it still learns whose the sign-in is");
+}
+
+#[tokio::test]
+async fn with_sync_off_a_session_synced_for_another_person_is_not_the_persons() {
+    use crate::app_actions::{Owned, Targets};
+    let f = adas_computer().await;
+    let owns = |id: &str| Owned::new(&f.wb).session(id).is_ok();
+    assert!(owns("synced") && owns("unknown"));
+    f.sign_in("bob", "nxs_bob");
+    f.wb.delete_copies_once().await;
+    assert!(!owns("synced"), "Ada's");
+    assert!(owns("unknown"), "it lives only here, for whoever is signed in");
 }

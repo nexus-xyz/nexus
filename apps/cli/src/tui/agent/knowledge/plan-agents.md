@@ -65,6 +65,7 @@ nexus opencode -- --session ses_abc    # continue a session by its id
 ```
 
 Its TUI connects to a server that `nexus opencode` starts for the run, never to OpenCode's background service.
+The phone reads the run, and with Phone control on, it sends messages, stops turns and answers requests.
 Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
 Nexus tools include shared memory locally.
 In Desktop, turn on **Let agents start subsessions** in Settings under Subsessions.
@@ -87,3 +88,5 @@ Restart the session to switch from Accept edits or Full access to Plan only.
 OpenCode sessions on cloud machines have no Nexus tools.
 
 OpenCode has no Auto mode. Pass `permission_mode default`, `acceptEdits` or `plan`, or `bypassPermissions` for Full access.
+{{copilot_plan}}
+{{muse_plan}}

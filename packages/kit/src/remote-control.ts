@@ -135,13 +135,20 @@ export async function sealCodeCommand({ threadId, action, reader, devices, runne
   }
 }
 
-/** Only unresolved requests from the current turn can be answered. Older pages never revive ended approvals. */
+/**
+ * A lead approval ends at a turn boundary. A subagent approval stays open until its matching resolution.
+ * Forks and side chats record expirations for requests that were open in the copied history.
+ */
 export function pendingCodeApprovals(events: readonly SessionEvent[]): Extract<SessionEvent, { kind: "approval" }>[] {
   const pending = new Map<string, Extract<SessionEvent, { kind: "approval" }>>();
   for (const event of events) {
     if (event.kind === "approval") pending.set(event.requestId, event);
     else if (event.kind === "approvalResolved") pending.delete(event.requestId);
-    else if (event.kind === "turnEnd" || event.kind === "turnStart") pending.clear();
+    else if (event.kind === "turnEnd" || event.kind === "turnStart") {
+      for (const [requestId, approval] of pending) {
+        if (approval.parent == null) pending.delete(requestId);
+      }
+    }
   }
   return [...pending.values()];
 }

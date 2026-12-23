@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::event::{
-    Effort, LimitStop, PermissionMode, Project, SessionAgent, SetupStatus, StoredEvent, ThreadStatus, ThreadSummary,
-    Via, WbEvent,
+    Decision, Effort, LimitStop, PermissionMode, Project, SessionAgent, SetupStatus, StoredEvent, ThreadStatus,
+    ThreadSummary, Via, WbEvent,
 };
 use crate::orchestra::grant::hash_token;
 use crate::schedules::Schedule;
@@ -34,6 +34,9 @@ mod device_link;
 
 #[path = "device_link/consent_storage.rs"]
 mod remote_consent;
+
+#[path = "device_link/turn_on_storage.rs"]
+pub(crate) mod turn_on;
 
 #[path = "device_link/serve_storage.rs"]
 mod session_server;
@@ -73,6 +76,8 @@ pub use identity::UnknownThread;
 
 #[path = "store/deleted_copies.rs"]
 pub(crate) mod deleted_copies;
+#[path = "store/layout.rs"]
+pub(crate) mod layout;
 #[path = "store/mcp_commands.rs"]
 mod mcp_commands;
 #[path = "store/pushed_branches.rs"]
@@ -80,6 +85,8 @@ mod pushed_branches;
 #[path = "store/reach.rs"]
 mod reach;
 
+#[path = "store/command_answers.rs"]
+mod command_answers;
 #[path = "store/sent_messages.rs"]
 mod sent_messages;
 
@@ -89,6 +96,8 @@ pub(crate) use bot_turns::{Receipt, ReceiptState};
 
 #[path = "store/queued_turns.rs"]
 mod queued_turns;
+#[path = "store/turns.rs"]
+mod turns;
 
 #[path = "store/inbox.rs"]
 mod inbox;
@@ -845,6 +854,11 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Store> {
+        Ok(Store::open_to(path, layout::STEPS)?)
+    }
+
+    /// [`Store::open`] for an app that knows `steps` (`store/layout.rs`), with why it did not open.
+    pub(crate) fn open_to(path: &Path, steps: &[layout::Step]) -> std::result::Result<Store, layout::OpenError> {
         // Only the person may read it: it holds whole conversations, project paths and webhook tokens.
         if let Some(dir) = path.parent() {
             crate::private_fs::create_dir_all(dir).map_err(sql)?;
@@ -853,15 +867,17 @@ impl Store {
         let db = Connection::open(path).map_err(sql)?;
         db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
         db.pragma_update(None, "synchronous", "normal").map_err(sql)?;
-        Store::init(db, None, true, Target::File(path.to_path_buf()))
+        Store::init_to(db, None, true, Target::File(path.to_path_buf()), steps)
     }
 
     /// The store's file for reads only: no schema work and no write, so it never waits for the write lock that a
     /// running session holds. The file must have been made by [`Store::open`].
     pub fn open_reading(path: &Path) -> Result<Store> {
         let target = Target::File(path.to_path_buf());
+        let db = target.open_reader()?;
+        layout::admit(&db, layout::STEPS)?;
         Ok(Store {
-            db: target.open_reader()?,
+            db,
             target: Arc::new(target),
             ledger: None,
             persistent: true,
@@ -893,8 +909,25 @@ impl Store {
     }
 
     fn init(db: Connection, ledger: Option<Connection>, persistent: bool, target: Target) -> Result<Store> {
+        Ok(Store::init_to(db, ledger, persistent, target, layout::STEPS)?)
+    }
+
+    fn init_to(
+        db: Connection,
+        ledger: Option<Connection>,
+        persistent: bool,
+        target: Target,
+        steps: &[layout::Step],
+    ) -> std::result::Result<Store, layout::OpenError> {
         // Wait a moment for a lock instead of failing at once.
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        let file = match &target {
+            Target::File(path) => Some(path.as_path()),
+            Target::Memory(_) => None,
+        };
+        let updating = layout::prepare(&db, file, steps)?;
+        // This set-up is layout 1, and it runs at every open. A change to the layout is a new step in
+        // `store/layout.rs`, not a line here.
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.execute_batch(session_sync::SCHEMA).map_err(sql)?;
         custom::initialize(&db)?;
@@ -905,6 +938,7 @@ impl Store {
         db.execute_batch(control_asks::SCHEMA).map_err(sql)?;
         control_asks::migrate(&db, crate::now_ms())?;
         db.execute_batch(remote_consent::SCHEMA).map_err(sql)?;
+        db.execute_batch(turn_on::SCHEMA).map_err(sql)?;
         db.execute_batch(session_server::SCHEMA).map_err(sql)?;
         db.execute_batch(desktop_sessions::SCHEMA).map_err(sql)?;
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
@@ -921,6 +955,7 @@ impl Store {
         db.execute_batch(inbox::SCHEMA).map_err(sql)?;
         db.execute_batch(sent_messages::SCHEMA).map_err(sql)?;
         db.execute_batch(bot_turns::SCHEMA).map_err(sql)?;
+        db.execute_batch(command_answers::SCHEMA).map_err(sql)?;
         db.execute_batch(queued_turns::SCHEMA).map_err(sql)?;
         db.execute_batch(reach::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
@@ -992,6 +1027,7 @@ impl Store {
                     .map_err(sql)?;
             }
         }
+        reach::keep_earlier_sign_ins(&db)?;
         // Keep the existing order on upgrade, then preserve it through ordinary session updates.
         db.execute("update threads set listed_at = updated_at where listed_at is null", [])
             .map_err(sql)?;
@@ -1060,6 +1096,8 @@ impl Store {
         db.execute_batch(crate::page::LASTING_INDEX).map_err(sql)?;
         db.execute_batch(SETUP_INDEX).map_err(sql)?;
         db.execute_batch(LEDGER).map_err(sql)?;
+        layout::finish(&db, steps)?;
+        drop(updating);
         Ok(Store {
             db,
             target: Arc::new(target),
@@ -1129,8 +1167,13 @@ impl Store {
     }
 
     /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
-    pub fn set_project_links(&self, gateway: &str, links: &[crate::project_links::ProjectLink]) -> Result<()> {
-        crate::project_links::replace_automatic(&self.db, gateway, links)
+    pub fn set_project_links(
+        &self,
+        gateway: &str,
+        links: &[crate::project_links::ProjectLink],
+        drops: &[crate::project_links::LinkDrop],
+    ) -> Result<()> {
+        crate::project_links::replace_automatic(&self.db, gateway, links, drops)
     }
 
     /// Drop the person's pick of `gateway`'s project for local project `local`, at revision `rev` and time `at`, unless
@@ -1354,6 +1397,11 @@ impl Store {
         crate::project_links::own_copy(&self.db, id)
     }
 
+    /// Whether the project is in a Gateway project of `scope` (`project_links::in_gateway_project`).
+    pub(crate) fn in_gateway_project(&self, id: &str, scope: &str) -> Result<bool> {
+        crate::project_links::in_gateway_project(&self.db, id, scope)
+    }
+
     /// How the setup of folder `folder` last ran (`crate::folder_setup`), if it ever ran. A run kept by a newer
     /// version that this one can't read counts as none.
     pub fn folder_setup_run(&self, folder: &str) -> Result<Option<crate::folder_setup::FolderRun>> {
@@ -1458,36 +1506,70 @@ impl Store {
         Ok(())
     }
 
-    /// The scope's schedules ([`crate::schedules`]), oldest first. A row that no longer reads (written by a later
-    /// app) is left out, not a broken list.
-    pub fn schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
+    /// Every schedule of the scope ([`crate::schedules`]), oldest first. A row a newer Nexus wrote, which this build
+    /// cannot read, is listed too ([`crate::schedules::newer`]): the person always sees each schedule.
+    pub fn listed_schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
         let mut statement = self
             .db
-            .prepare_cached("select body from schedules where scope = ?1")
+            .prepare_cached("select id, project_id, body from schedules where scope = ?1")
             .map_err(sql)?;
         let rows = statement
-            .query_map([scope], |row| row.get::<_, String>(0))
+            .query_map([scope], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .map_err(sql)?;
         let mut schedules: Vec<Schedule> = rows
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(sql)?
             .iter()
-            .filter_map(|body| serde_json::from_str(body).ok())
+            .map(|(id, project, body)| crate::schedules::newer::read(id, project, body))
             .collect();
         schedules.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         Ok(schedules)
     }
 
-    /// Schedule `id` and its scope.
-    pub fn schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
-        let row: Option<(String, String)> = self
+    /// The scope's schedules this build reads whole, the ones it may run, oldest first. A row a newer Nexus wrote is
+    /// only in [`Store::listed_schedules`].
+    pub fn schedules(&self, scope: &str) -> Result<Vec<Schedule>> {
+        let mut schedules = self.listed_schedules(scope)?;
+        schedules.retain(|schedule| !schedule.newer);
+        Ok(schedules)
+    }
+
+    /// Schedule `id` and its scope, also when a newer Nexus wrote it ([`Schedule::newer`]).
+    pub fn listed_schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
+        let row: Option<(String, String, String)> = self
             .db
-            .query_row("select scope, body from schedules where id = ?1", [id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_row(
+                "select scope, project_id, body from schedules where id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
             .optional()
             .map_err(sql)?;
-        Ok(row.and_then(|(scope, body)| Some((scope, serde_json::from_str(&body).ok()?))))
+        Ok(row.map(|(scope, project, body)| (scope, crate::schedules::newer::read(id, &project, &body))))
+    }
+
+    /// Schedule `id` and its scope, when this build reads it whole.
+    pub fn schedule(&self, id: &str) -> Result<Option<(String, Schedule)>> {
+        Ok(self.listed_schedule(id)?.filter(|(_, schedule)| !schedule.newer))
+    }
+
+    /// Turns schedule `id` off in its stored JSON: only `enabled` and `nextRunAt` change. Fields this build does not
+    /// know stay as they are, so the same patch works on a row a newer Nexus wrote.
+    pub fn pause_schedule(&self, id: &str) -> Result<()> {
+        self.db
+            .execute(
+                "update schedules set body = json_set(body, '$.enabled', json('false'), '$.nextRunAt', null)
+                 where id = ?1",
+                [id],
+            )
+            .map_err(sql)?;
+        Ok(())
     }
 
     /// The local bot runs this app holds in `scope` ([`crate::schedules::local_bots`]), oldest claim first.
@@ -1530,8 +1612,12 @@ impl Store {
         Ok(())
     }
 
-    /// Saves the schedule; its webhook token stays as it was.
+    /// Saves the schedule; its webhook token stays as it was. One a newer Nexus wrote is refused: this build holds only
+    /// part of it, and a whole save would drop the rest.
     pub fn save_schedule(&self, scope: &str, schedule: &Schedule) -> Result<()> {
+        if schedule.newer {
+            return Err(crate::schedules::NEWER.into());
+        }
         let body = serde_json::to_string(schedule).map_err(sql)?;
         self.db
             .execute(
@@ -1698,7 +1784,34 @@ impl Store {
         self.insert_thread_with_identity(record, events, None)
     }
 
-    pub(crate) fn insert_thread_with_identity<'a>(
+    /// Saves a copied conversation and expires its open requests. The source still holds those requests.
+    pub(crate) fn insert_thread_copy<'a>(
+        &self,
+        record: &ThreadRecord,
+        events: impl IntoIterator<Item = (i64, &'a WbEvent)>,
+        notice: (i64, &'a WbEvent),
+        identity: Option<&crate::session_sync::Identity>,
+    ) -> Result<()> {
+        let events: Vec<_> = events.into_iter().collect();
+        let expired: Vec<_> = open_approval_ids(events.iter().map(|(_, event)| *event))
+            .into_iter()
+            .map(|request_id| WbEvent::ApprovalResolved {
+                request_id: request_id.to_owned(),
+                decision: Decision::Expired,
+                message: None,
+            })
+            .collect();
+        self.insert_thread_with_identity(
+            record,
+            events
+                .into_iter()
+                .chain(expired.iter().map(|event| (notice.0, event)))
+                .chain([notice]),
+            identity,
+        )
+    }
+
+    fn insert_thread_with_identity<'a>(
         &self,
         record: &ThreadRecord,
         events: impl IntoIterator<Item = (i64, &'a WbEvent)>,
@@ -2214,6 +2327,18 @@ impl Store {
             .map_err(sql)
     }
 
+    pub(crate) fn has_claude_sandbox_notice(&self, thread_id: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "select exists(select 1 from events where thread_id = ?1
+                 and body like '{\"kind\":\"notice\",%'
+                 and json_extract(body, '$.noticeKind.type') = 'claudeSandboxDisabled')",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
     pub fn events_after(&self, thread_id: &str, after: i64) -> Result<Vec<StoredEvent>> {
         events_after(&self.db, thread_id, after)
     }
@@ -2484,15 +2609,23 @@ fn hash_plain_schedule_tokens(db: &Connection) -> Result<()> {
 }
 
 fn open_approvals(db: &Connection, thread_id: &str) -> Result<Vec<String>> {
-    let mut open: Vec<String> = Vec::new();
-    for stored in events_after(db, thread_id, 0)? {
-        match stored.event {
-            WbEvent::Approval { request_id, .. } => open.push(request_id),
-            WbEvent::ApprovalResolved { request_id, .. } => open.retain(|id| *id != request_id),
+    let events = events_after(db, thread_id, 0)?;
+    Ok(open_approval_ids(events.iter().map(|stored| &stored.event))
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
+}
+
+fn open_approval_ids<'a>(events: impl IntoIterator<Item = &'a WbEvent>) -> Vec<&'a str> {
+    let mut open = Vec::new();
+    for event in events {
+        match event {
+            WbEvent::Approval { request_id, .. } => open.push(request_id.as_str()),
+            WbEvent::ApprovalResolved { request_id, .. } => open.retain(|id| *id != request_id.as_str()),
             _ => {}
         }
     }
-    Ok(open)
+    open
 }
 
 #[cfg(test)]
@@ -3081,6 +3214,7 @@ mod tests {
                 description: None,
                 suggestions: vec![],
                 parent: None,
+                feature: None,
             },
         )?;
         assert_eq!((first.seq, second.seq), (1, 2));

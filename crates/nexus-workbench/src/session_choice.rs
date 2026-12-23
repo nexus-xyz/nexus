@@ -21,6 +21,10 @@ pub const FEATURE: &str = "session-start-choice";
 /// A host whose start card carries a place (`location`, `cloud`) and takes one back says so in its features.
 pub const PLACE_FEATURE: &str = "session-start-place";
 
+/// Why an answer is refused: the request closed, or it has an answer.
+pub(crate) const NOT_WAITING: &str = "That session-start request is no longer waiting.";
+pub(crate) const ANSWERED: &str = "That request already has an answer.";
+
 /// An opaque credential identity, never the credential itself. A new sign-in conservatively asks again.
 pub fn sign_in_identity(token: &str) -> String {
     uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, token.as_bytes()).to_string()
@@ -266,10 +270,10 @@ impl Workbench {
                     && self.holds_grant(parent, &p.grant)
             });
             if !waiting {
-                return Err("That session-start request is no longer waiting.".into());
+                return Err(NOT_WAITING.into());
             }
             if choices.pending[request].answer.borrow().is_some() {
-                return Err("That request already has an answer.".into());
+                return Err(ANSWERED.into());
             }
             // Dropping its sender wakes the waiting call.
             choices.pending.remove(request)
@@ -355,9 +359,9 @@ impl Workbench {
                     && p.identity == self.inner.host.session_choice_identity()
                     && self.holds_grant(parent, &p.grant)
             })
-            .ok_or("That session-start request is no longer waiting.")?;
+            .ok_or(NOT_WAITING)?;
         if pending.answer.borrow().is_some() {
-            return Err("That request already has an answer.".into());
+            return Err(ANSWERED.into());
         }
         if (location.is_some() || place.is_some()) && pending.choice.location.is_none() {
             return Err("This session starts here: it has no other place to pick.".into());
@@ -474,6 +478,7 @@ impl Workbench {
     ) -> std::result::Result<Value, OrchError> {
         let grant = &caller_grant.agent_id;
         let identity = caller_grant.choice_identity.clone();
+        self.allow_nexus(&self.record(parent)?, child.agent)?;
         let requested = self.place_child(parent, &placement).map_err(|error| {
             if account.is_some() && error.gateway_code.as_deref() == Some("device_unavailable") {
                 start_account::route_refusal("Placement on another computer")

@@ -21,6 +21,8 @@ pub(crate) struct RunningWork {
     pub listed: Vec<BackgroundWork>,
     /// How many in all, past the cap too.
     pub total: usize,
+    /// How many of those the agent waits on.
+    pub waiting: usize,
     /// Its agent still holds the session: a background sub-agent runs, or it owes a turn (`in_background`).
     pub agent_holds: bool,
 }
@@ -89,11 +91,13 @@ fn list(terminals: Vec<BackgroundWork>, agent: Vec<BackgroundWork>, agent_holds:
     let total = terminals.len() + agent.len();
     let mut listed: Vec<BackgroundWork> = terminals.into_iter().chain(agent).collect();
     // What the agent waits on first, so the cap never drops it behind servers that only run.
+    let waiting = listed.iter().filter(|work| work.waits).count();
     listed.sort_by_key(|work| !work.waits);
     listed.truncate(BACKGROUND_LISTED);
     RunningWork {
         listed,
         total,
+        waiting,
         agent_holds,
     }
 }
@@ -192,7 +196,7 @@ mod tests {
         let running = list(vec![shell("sleep 60", 1)], agent, true);
         assert_eq!(running.listed.len(), BACKGROUND_LISTED);
         assert_eq!(running.listed[0].title, "sleep 60");
-        assert_eq!(running.total, 31);
+        assert_eq!((running.total, running.waiting), (31, 31));
         assert!(running.agent_holds);
     }
 

@@ -13,7 +13,8 @@
 //! - the plan account each agent uses there (`org_accounts` in the shared settings) and the last organization;
 //! - unsent review comments (`diffCommentDrafts` in this build's settings).
 //!
-//! Data that is already under the new handle wins: a move never replaces it.
+//! Data that is already under the new handle wins: a move never replaces it. The old handle's folder picks still join
+//! the new handle's sidebar groups, for the folders it has none for ([`org_rename_picks`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,9 +22,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use sha2::Digest;
 
+#[path = "org_rename_picks.rs"]
+mod org_rename_picks;
+
 /// The file that maps `<gateway>|<organization id>` to the handle last read for it.
 const HANDLES_FILE: &str = "org-handles.json";
-const GROUPS_FILE: &str = "project-groups.json";
+const GROUPS_FILE: &str = crate::groups_file::NAME;
 const MODES_FILE: &str = "projects-mode.json";
 const ACCOUNTS_FILE: &str = "projects-accounts.json";
 /// Gateway asked for at most this many old handles per sign-in.
@@ -238,20 +242,36 @@ pub fn carry_settings(rename: &Rename) {
     crate::paths::rename_diff_comment_scope(&format!("{gateway}|{from}"), &format!("{gateway}|{to}"));
 }
 
-/// Move the sidebar's groups of `from` to `to`. Groups of `to` that hold anything are kept, and `from` stays as it is.
+/// Move the sidebar's groups of `from` to `to`. When `to` holds anything, its groups stay: only `from`'s folder picks
+/// join them ([`org_rename_picks::merge`]), and the rest of `from` stays as it is. It holds the groups file's lock from
+/// its read to its write, so a window's save never falls between them.
 fn move_groups(file: &Path, from: &str, to: &str) -> Result<bool, String> {
+    let _one = crate::groups_file::lock_for_move();
     let Some(mut all) = read_object(file)? else {
         return Ok(false);
     };
-    let Some(old) = all.get(from).cloned() else {
+    let Some(mut old) = all.get(from).cloned() else {
         return Ok(false);
     };
-    if all.get(to).is_some_and(|groups| !empty_groups(groups)) {
-        log::warn!("org rename {from} -> {to}: both handles have sidebar groups; the new handle's stay");
-        return Ok(false);
+    match all.get_mut(to) {
+        Some(new) if !empty_groups(new) => {
+            if !org_rename_picks::merge(&mut old, new) {
+                log::warn!("org rename {from} -> {to}: both handles have sidebar groups; the new handle's stay");
+                return Ok(false);
+            }
+            log::info!("org rename {from} -> {to}: the old handle's folder picks joined the new handle's groups");
+            match empty_groups(&old) {
+                true => all.remove(from),
+                false => all.insert(from.to_owned(), old),
+            };
+        }
+        _ => {
+            all.insert(to.to_owned(), old);
+            all.remove(from);
+        }
     }
-    all.insert(to.to_owned(), old);
-    all.remove(from);
+    #[cfg(test)]
+    tests::before_groups_write(file);
     write_json(file, &all)?;
     Ok(true)
 }

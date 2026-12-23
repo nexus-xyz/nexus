@@ -178,10 +178,7 @@ pub(crate) enum ResultPageAccess {
 /// Auto). The policy gate in
 /// `do_app_action` holds for all. A sandboxed Antigravity run gets none ([`AppToolAccess::ReportOnly`]).
 fn grants_app_actions(tools: &AppTools) -> bool {
-    matches!(
-        tools,
-        AppTools::ClaudeOptions { .. } | AppTools::CodexOverride | AppTools::AcpHttp(_)
-    )
+    tools.offered()
 }
 
 /// The tools available under this run's grant, as listed by the server.
@@ -312,6 +309,12 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
         AppTools::AcpHttp(_) => Some(acp_http_server(grant, port)),
+        #[cfg(feature = "muse")]
+        AppTools::SessionHttp => {
+            let mut server = acp_http_server(grant, port);
+            server["toolTimeoutSec"] = json!(timeout.min(86_400));
+            Some(server)
+        }
         AppTools::NotOffered => return None,
     };
     if entry.is_none() {
@@ -461,6 +464,7 @@ impl Workbench {
             crate::session_choice::PLACE_FEATURE.to_string(),
             crate::clone::FEATURE.to_string(),
             crate::dirs::FEATURE.to_string(),
+            crate::folder_setup::FEATURE.to_string(),
             crate::diff_source::FEATURE.to_string(),
             crate::project_files::FEATURE.to_string(),
             crate::output_files::FEATURE.to_string(),
@@ -510,6 +514,7 @@ impl Workbench {
         live: &Live,
         spawn: &mut Spawn,
         mcp: &mut crate::mcp_servers::SessionMcp,
+        startup_directory: Option<&std::path::Path>,
     ) {
         let summary = &record.summary;
         let tools = harness(summary.agent).app_tools();
@@ -524,7 +529,11 @@ impl Workbench {
         let toolsets = access.restrict(Toolsets {
             crew: self.crew_enabled(summary),
             report: summary.parent_thread_id.is_some(),
-            terminal: self.config().terminal,
+            terminal: self.config().terminal
+                && crate::agent_sandbox::shared_terminal_available(
+                    std::env::consts::OS,
+                    self.sandbox_policy(&summary.id, summary.agent),
+                ),
             app: if !summary.orchestration || !grants_app_actions(&tools) {
                 AppActions::None
             } else if summary.parent_thread_id.is_none() {
@@ -575,7 +584,12 @@ impl Workbench {
         }
         if let AppTools::AcpHttp(profile) = tools {
             let Some(prepare) = profile.prepare else { return };
-            let probe = match prepare(self.inner.host.as_ref(), spawn).await {
+            let probe = match prepare(
+                self.inner.host.as_ref(),
+                &spawn.with_working_directory(startup_directory),
+            )
+            .await
+            {
                 Ok(probe) => probe,
                 Err(text) => {
                     notice(text);
@@ -711,6 +725,8 @@ mod tests {
             | tools::INBOX_EDIT
             | tools::INBOX_READ
             | tools::SCHEDULES
+            // It only asks: the person's click on its card turns the schedule on.
+            | tools::REQUEST_ENABLE
             | tools::CHECK_USAGE => false,
             _ => panic!("{name}: say whether it writes what outlasts the crew"),
         }
@@ -861,7 +877,7 @@ mod tests {
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__read_session_result,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
                  mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
-                 mcp__nexus_app__list_schedules,mcp__nexus_app__check_usage"
+                 mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage"
                     .to_string(),
             ]
         );
@@ -1108,11 +1124,33 @@ mod terminal_routing_tests {
     use super::*;
     use std::{collections::HashMap, path::PathBuf};
     #[test]
+    fn a_windows_sandbox_launch_omits_shared_terminal_instructions() {
+        let terminal =
+            crate::agent_sandbox::shared_terminal_available("windows", crate::agent_sandbox::Policy::Desktop);
+        let channel = crate::harness::Instructions::All { file: true };
+        let prompt = crate::startup_memory::inline_prompt(channel, None, None, terminal)
+            .expect("explicit instructions even without extra project text");
+        assert!(!prompt.contains(crate::driver::TERMINAL_GUIDANCE));
+        assert!(prompt.contains(crate::driver::SESSIONS_GUIDANCE));
+    }
+
+    #[test]
     fn native_command_tools_are_removed_only_when_the_shared_tools_are_attached() {
-        for terminal in [false, true] {
+        use crate::agent_sandbox::{Policy, shared_terminal_available};
+        for (platform, policy, terminal) in [
+            ("windows", Policy::Desktop, false),
+            ("windows", Policy::Exempt, true),
+            ("linux", Policy::Desktop, true),
+            ("macos", Policy::Desktop, true),
+        ] {
+            assert_eq!(shared_terminal_available(platform, policy), terminal);
             let mut grant = Grant::new();
             grant.toolsets.crew = true;
-            grant.toolsets.terminal = terminal;
+            grant.toolsets.terminal = shared_terminal_available(platform, policy);
+            let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+            assert_eq!(listed.iter().any(|tool| tool["name"] == "terminal_run"), terminal);
+            let prompt = crate::driver::instructions_with_terminal(terminal);
+            assert_eq!(prompt.contains(crate::driver::TERMINAL_GUIDANCE), terminal);
             let mut claude = Spawn {
                 program: "claude".into(),
                 args: vec!["-p".into()],
