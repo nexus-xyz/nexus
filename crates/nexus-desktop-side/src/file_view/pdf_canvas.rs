@@ -19,6 +19,7 @@ use super::super::pdf_engine::{Done, Engine, Key, PageText, capped_bucket};
 use super::super::pdf_layout::{self as layout, Layout, Spot, Zoom};
 use super::super::pdf_preview;
 use super::super::reader::{self, Mark};
+use super::pdf_toolbar::TOOLBAR;
 use super::*;
 
 /// Drawn pages kept, in bytes: about fifty pages at 100% on a Retina screen.
@@ -117,9 +118,9 @@ impl Canvas {
     }
 
     /// Bring the box `[left, top, right, bottom]` (points) of page `page` (from 0) into view, a third of the way down
-    /// it and across in it, unless it shows already (find). `covered` is what lies over the view there (the find bar,
-    /// in the view's pixels): a box under it does not show, and lands below it instead. Before the layout exists, its
-    /// page's top. Answers whether the view moves.
+    /// the view below the toolbar and across in it, unless it shows already there (find). `covered` is what else lies
+    /// over the view (the find bar, in the view's pixels): a box under it does not show, and lands below it instead.
+    /// Before the layout exists, its page's top. Answers whether the view moves.
     pub(super) fn reveal(
         &mut self,
         page: usize,
@@ -139,7 +140,9 @@ impl Canvas {
             left - x < covered[2] && right - x > covered[0] && top - y < covered[3] && bottom - y > covered[1]
         };
         let (x, y) = self.scrolled();
-        let down = top >= y + MARGIN && bottom <= y + view.1 - MARGIN;
+        // The view shows the pages below the toolbar.
+        let inset = placed.inset;
+        let down = top >= y + inset + MARGIN && bottom <= y + view.1 - MARGIN;
         let across = left >= x && right <= x + view.0;
         if down && across && !under(x, y) {
             return false;
@@ -149,7 +152,7 @@ impl Canvas {
         } else {
             ((left + right - view.0) / 2.).clamp(0., (placed.width - view.0).max(0.))
         };
-        let mut lands = view.1 / 3.;
+        let mut lands = inset + (view.1 - inset) / 3.;
         if under(to_x, top - lands) {
             lands = covered[3] + MARGIN;
         }
@@ -203,7 +206,8 @@ impl Canvas {
         }
     }
 
-    /// The shown preview's link and the view, `[left, top, right, bottom]` in window pixels, once the view is painted.
+    /// The shown preview's link and the view below the toolbar, `[left, top, right, bottom]` in window pixels, once the
+    /// view is painted.
     fn preview_anchor(&self) -> Option<([f32; 4], [f32; 4])> {
         let (page, link) = self.previewed()?;
         let placed = self.layout.as_ref()?;
@@ -222,7 +226,7 @@ impl Canvas {
         let (wide, high) = (f32::from(view.size.width), f32::from(view.size.height));
         Some((
             [link_left, link_top, link_right, link_bottom],
-            [left, top, left + wide, top + high],
+            [left, top + placed.inset.min(high), left + wide, top + high],
         ))
     }
 
@@ -331,6 +335,16 @@ impl Canvas {
         })
     }
 
+    /// The scale `zoom` shows the pages at in a view of `view` size: a fit fits them in the room below the toolbar.
+    fn scale_for(&self, zoom: Zoom, view: (f32, f32)) -> f32 {
+        zoom.scale(&self.sizes, self.book, (view.0, (view.1 - TOOLBAR).max(1.)))
+    }
+
+    /// The document laid out at `scale` for a view `width` wide, under the toolbar.
+    fn lay_out(&self, scale: f32, width: f32) -> Layout {
+        Layout::new(&self.sizes, scale, self.book, width).below(TOOLBAR)
+    }
+
     /// The scroll position, positive.
     pub(super) fn scrolled(&self) -> (f32, f32) {
         let offset = self.scroll.offset();
@@ -353,11 +367,12 @@ impl Canvas {
         ))
     }
 
-    /// How far a drag at `position` scrolls the view each tick (`layout::edge_scroll`).
+    /// How far a drag at `position` scrolls the view each tick (`layout::edge_scroll`): its top edge is the toolbar's
+    /// bottom.
     fn edge_speed(&self, position: Point<Pixels>) -> f32 {
         self.view.get().map_or(0., |view| {
             let top = f32::from(view.origin.y);
-            layout::edge_scroll(f32::from(position.y), top, top + f32::from(view.size.height))
+            layout::edge_scroll(f32::from(position.y), top + TOOLBAR, top + f32::from(view.size.height))
         })
     }
 }
@@ -537,18 +552,19 @@ impl FileView {
             return;
         };
         let view = canvas.view_size(fallback);
-        let scale = zoom.scale(&canvas.sizes, canvas.book, view);
+        let scale = canvas.scale_for(zoom, view);
         let stale =
             canvas.layout.as_ref().is_none_or(|old| old.scale != scale) || (canvas.laid_for - view.0).abs() > 0.5;
         if stale {
             canvas.laid_for = view.0;
-            let next = Layout::new(&canvas.sizes, scale, canvas.book, view.0);
-            // Keep the spot held on the reading line, else what is at the top left of the view there (a resize, a fit).
+            let next = canvas.lay_out(scale, view.0);
+            // Keep the spot held on the reading line, else what is at the top left of the view below the toolbar there
+            // (a resize, a fit).
             let held = canvas.still_at();
             if let Some(old) = &canvas.layout
                 && held.is_none()
             {
-                canvas.scroll_to(layout::anchored(old, &next, canvas.scrolled(), (0., 0.), view));
+                canvas.scroll_to(layout::anchored(old, &next, canvas.scrolled(), (0., TOOLBAR), view));
             }
             canvas.layout = Some(next);
             if let Some(spot) = held {
@@ -566,7 +582,8 @@ impl FileView {
         let (_, top) = canvas.scrolled();
         let bottom = top + view.1;
         let near = placed.visible(top - view.1 * 0.5, bottom + view.1);
-        canvas.current = placed.most_visible(top, bottom, pdf.page - 1);
+        // The page read is the one shown most below the toolbar; the pages under it draw too, seen through it.
+        canvas.current = placed.most_visible(top + placed.inset, bottom, pdf.page - 1);
         pdf.page = canvas.current + 1;
         // Most wanted first: the pages in view, nearest the middle, then the ones around.
         let middle = (top + bottom) / 2.;
@@ -684,13 +701,14 @@ impl FileView {
         canvas.hover = None;
         let view = canvas.view_size(fallback);
         let zoom = zoom.valid();
-        let target = zoom.scale(&canvas.sizes, canvas.book, view);
-        let next = Layout::new(&canvas.sizes, target, canvas.book, view.0);
+        let target = canvas.scale_for(zoom, view);
+        let next = canvas.lay_out(target, view.0);
         if let Zoom::Scale(_) = zoom {
             let origin = canvas.view.get().map(|bounds| bounds.origin);
+            // Without a pointer, the middle of the view below the toolbar stays.
             let at = match (anchor, origin) {
                 (Some(anchor), Some(origin)) => (f32::from(anchor.x - origin.x), f32::from(anchor.y - origin.y)),
-                _ => (view.0 / 2., view.1 / 2.),
+                _ => (view.0 / 2., (view.1 + TOOLBAR) / 2.),
             };
             canvas.scroll_to(layout::anchored(&old, &next, canvas.scrolled(), at, view));
             canvas.layout = Some(next);
@@ -702,7 +720,7 @@ impl FileView {
         cx.notify();
     }
 
-    fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
+    pub(super) fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
         let scale = self.canvas().map(|canvas| layout::step(canvas.scale(), up));
         if let Some(scale) = scale {
             self.zoom_canvas(Zoom::Scale(scale), None, cx);
@@ -991,29 +1009,39 @@ fn preview_after(delay: std::time::Duration, turn: u64, cx: &mut Context<FileVie
     })
 }
 
-/// Zoom out, the zoom (pressing it fits the width), zoom in: only on the canvas.
-pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Option<Div> {
+/// Zoom out, the zoom (pressing it fits the width), zoom in: only on the canvas. `compact`: the zoom alone, zooming in
+/// and out from the View menu.
+pub(super) fn zoom_tools(pdf: &PdfPages, compact: bool, palette: Palette, cx: &mut Context<FileView>) -> Option<Div> {
     let canvas = pdf.canvas.as_ref().filter(|_| pdf.mode != ReadMode::OnePage)?;
     let fitted = pdf.zoom == Zoom::FitWidth;
     let percent = format!("{:.0}%", canvas.scale() * 100.);
+    let step = |id: &'static str, icon: Lucide, label: &'static str, keys: &'static str, up: bool| {
+        icon_button(id, icon, palette)
+            .debug_selector(move || id.into())
+            .tip_icon_keys(label, keys)
+            .on_click(cx.listener(move |this, _, _, cx| this.zoom_step(up, cx)))
+    };
     Some(
         h_flex()
             .gap(px(2.))
-            .child(
-                icon_button("pdf-zoom-out", Lucide::ZoomOut, palette)
-                    .tip_icon("Zoom out")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_step(false, cx))),
-            )
+            .when(!compact, |tools| {
+                tools.child(step("pdf-zoom-out", Lucide::ZoomOut, "Zoom out", ZOOM_OUT_KEYS, false))
+            })
             .child(
                 div()
                     .id("pdf-zoom")
-                    .px(px(4.))
+                    .debug_selector(|| "pdf-zoom".into())
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .min_w(px(44.))
+                    .px(px(4.))
                     .text_size(px(12.))
                     .text_color(palette.foreground)
-                    .rounded(px(4.))
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(|style| style.bg(palette.menu_hover))
+                    .hover(|style| style.bg(palette.hover))
                     .child(percent)
                     // A text label shows no tooltip; its accessible name says what pressing it does.
                     .aria_label(if fitted {
@@ -1023,46 +1051,16 @@ pub(super) fn zoom_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<File
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_canvas(Zoom::FitWidth, None, cx))),
             )
-            .child(
-                icon_button("pdf-zoom-in", Lucide::ZoomIn, palette)
-                    .tip_icon("Zoom in")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_step(true, cx))),
-            ),
+            .when(!compact, |tools| {
+                tools.child(step("pdf-zoom-in", Lucide::ZoomIn, "Zoom in", ZOOM_IN_KEYS, true))
+            }),
     )
 }
 
-/// The layout choices: all pages in a column, a book's spreads, or one page at a time.
-pub(super) fn mode_tools(mode: ReadMode, palette: Palette, cx: &mut Context<FileView>) -> Div {
-    let choice = |id: &'static str, icon: Lucide, label: &'static str, this_mode: ReadMode| {
-        icon_button(id, icon, palette)
-            .when(mode == this_mode, |button| button.bg(palette.menu_hover))
-            .tip_icon(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_mode(this_mode, cx)))
-    };
-    h_flex()
-        .gap(px(2.))
-        .child(choice(
-            "pdf-continuous",
-            Lucide::Rows3,
-            "Continuous scroll",
-            ReadMode::Continuous,
-        ))
-        .child(choice("pdf-book", Lucide::Columns2, "Book pages", ReadMode::Book))
-        .child(choice("pdf-one-page", Lucide::File, "One page", ReadMode::OnePage))
-}
-
-/// The page theme: one button that shows the theme the pages are in and turns to the next (Light, Sepia, Dark), in
-/// every layout. It calls `FileView::set_page_theme`, which a menu can call as well.
-pub(super) fn theme_button(theme: Theme, palette: Palette, cx: &mut Context<FileView>) -> Stateful<Div> {
-    let icon = match theme {
-        Theme::Light => Lucide::Sun,
-        Theme::Sepia => Lucide::SunDim,
-        Theme::Dark => Lucide::Moon,
-    };
-    icon_button("pdf-theme", icon, palette)
-        .tip_icon(format!("Page theme: {}", theme.name()))
-        .on_click(cx.listener(move |this, _, _, cx| this.set_page_theme(theme.next(), cx)))
-}
+/// The keys that zoom in and out and show the actual size (`main.rs`), as macOS apps and browsers use them.
+pub(super) const ZOOM_IN_KEYS: &str = if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" };
+pub(super) const ZOOM_OUT_KEYS: &str = if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" };
+pub(super) const ACTUAL_SIZE_KEYS: &str = if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" };
 
 /// The canvas: a scroller over the laid-out document, painting the pages near the view.
 pub(super) fn element(

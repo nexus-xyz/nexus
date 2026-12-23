@@ -363,11 +363,13 @@ impl FileView {
     }
 }
 
-/// The pages, with the contents beside them, or over them in a narrow pane. `measure` takes the pane's width.
+/// The pages, with the contents beside them, or over them in a narrow pane, and the toolbar across the top of both,
+/// over everything (`pdf_toolbar.rs`). `measure` takes the pane's width.
 pub(super) fn beside_pages(
     pdf: &PdfPages,
     measure: impl IntoElement,
     pages: AnyElement,
+    toolbar: AnyElement,
     pane: f32,
     palette: Palette,
     cx: &mut Context<FileView>,
@@ -390,6 +392,7 @@ pub(super) fn beside_pages(
         .children(beside)
         .child(pages)
         .children(over)
+        .child(toolbar)
         .into_any_element()
 }
 
@@ -538,6 +541,8 @@ pub(super) fn sidebar(pdf: &PdfPages, pane: f32, palette: Palette, cx: &mut Cont
             .w(px(contents.width(pane)))
             .h_full()
             .min_h(px(0.))
+            // The toolbar lies across its top.
+            .pt(px(super::pdf_toolbar::TOOLBAR))
             .border_r_1()
             .border_color(palette.border)
             // Beside the pages it covers the pane as a strip does; over them it floats, as a menu does, so the page

@@ -43,6 +43,7 @@ mod merge;
 mod pdf_canvas;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
 
@@ -223,6 +224,8 @@ struct PdfPages {
     contents: pdf_contents::Contents,
     /// Find: the bar, the text index and the matches (`pdf_find.rs`).
     find: pdf_find::PdfFind,
+    /// Whether the toolbar's View menu is open (`pdf_toolbar.rs`).
+    view_menu: bool,
 }
 
 impl PdfPages {
@@ -251,6 +254,7 @@ impl PdfPages {
             history: Default::default(),
             contents: Default::default(),
             find: Default::default(),
+            view_menu: false,
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             theme: Theme::Light,
@@ -2715,76 +2719,26 @@ impl Render for FileView {
             }
             Body::Code { editor, .. } => code_view(editor, !saveable, palette),
             Body::Pdf(pdf) => {
-                let (page, pages) = (pdf.page, pdf.pages);
-                let (shown_first, shown_count) = super::reader::shown_with(page, pdf.mode == ReadMode::Book);
-                let first = pages.is_none() || shown_first == 1;
-                let last = pages.is_none_or(|pages| shown_first + shown_count > pages);
-                // PDF reader: "Page N" is a field to type the page to go to.
-                let label = match &pdf.goto {
-                    Some((input, _)) => h_flex()
-                        .px(px(4.))
-                        .gap(px(4.))
-                        .text_size(px(12.))
-                        .text_color(palette.foreground)
-                        .child("Page")
-                        .child(div().w(px(48.)).child(Input::new(input).xsmall()))
-                        .child(
-                            pages
-                                .map(|pages| format!("of {pages}"))
-                                .unwrap_or_else(|| "of …".into()),
-                        )
-                        .into_any_element(),
-                    None => div()
-                        .id("pdf-page-number")
-                        .min_w(px(0.))
-                        .px(px(4.))
-                        .text_size(px(12.))
-                        .text_color(palette.foreground)
-                        .truncate()
-                        .child(pdf.indicator())
-                        .when(pages.is_some(), |label| {
-                            label
-                                .cursor_pointer()
-                                .rounded(px(crate::tokens::radius::INLINE))
-                                .hover(|style| style.bg(palette.menu_hover))
-                                // A text label shows no tooltip; its accessible name says what pressing it does.
-                                .aria_label(format!("{}, go to page", pdf.indicator()))
-                                .on_click(cx.listener(|this, _, window, cx| this.start_goto(window, cx)))
-                        })
-                        .into_any_element(),
-                };
-                // PDF reader: zoom and the layout. The Workbench's own Expand button gives the page the window.
-                let reader_tools = h_flex()
-                    .gap(px(2.))
-                    .children(pdf_canvas::zoom_tools(pdf, palette, cx))
-                    .child(pdf_canvas::mode_tools(pdf.mode, palette, cx))
-                    .child(pdf_canvas::theme_button(pdf.theme, palette, cx))
-                    .child(pdf_find::find_button(pdf, palette, cx));
-                let contents_button = pdf_contents::contents_button(pdf, palette, cx);
-                let turn = |id: &'static str, label: &'static str, off: bool, step: isize| {
-                    link_button(id, label, false, palette)
-                        .when(off, |button| button.opacity(0.4).cursor_default())
-                        .when(!off, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| this.turn(step, cx)))
-                        })
-                };
-                // In a narrow pane move the tools together before truncating the page label.
-                let navigation = h_flex()
-                    .min_w(px(0.))
-                    .gap_1()
-                    .children(contents_button)
-                    .child(turn("pdf-previous", "Previous", first, -1))
-                    .child(label)
-                    .child(turn("pdf-next", "Next", last, 1));
-                column = column.child(actions(h_flex()).flex_wrap().child(navigation).child(reader_tools));
+                let page = pdf.page;
                 if let Some(error) = &pdf.error {
                     column = column.child(message(format!("This PDF could not be displayed. {error}"), palette));
                 }
                 let pane = self.width;
+                // PDF reader: the toolbar over the top of the pages, fitted to the pane's room by its longest page
+                // field. The Workbench's own Expand button gives the page the window.
+                let field = {
+                    let words = pdf.widest_indicator();
+                    let run = window.text_style().to_run(words.len());
+                    let line = window.text_system().shape_line(words.into(), px(12.), &[run], None);
+                    f32::from(line.width)
+                };
+                let toolbar = pdf_toolbar::toolbar(pdf, pane, field, palette, cx);
                 if pdf.mode != ReadMode::OnePage {
                     let pages = pdf_canvas::element(pdf, Empty, palette, cx);
                     return column
-                        .child(pdf_contents::beside_pages(pdf, measure, pages, pane, palette, cx))
+                        .child(pdf_contents::beside_pages(
+                            pdf, measure, pages, toolbar, pane, palette, cx,
+                        ))
                         .into_any_element();
                 }
                 // While the next pages draw, the ones left behind stay on screen.
@@ -2821,6 +2775,8 @@ impl Render for FileView {
                             }
                         })
                         .p(px(INSET))
+                        // The page starts below the toolbar, which lies over the scroller's top.
+                        .pt(px(pdf_toolbar::TOOLBAR + INSET))
                         .flex()
                         .justify_center()
                         .min_w_full()
@@ -2830,7 +2786,7 @@ impl Render for FileView {
                 let room = (pane - pdf.contents.pushes(pane), 600.);
                 let bar = pdf_find::find_bar(pdf, room, palette, cx);
                 let area = with_travel(area.child(pages).children(chip).children(bar), cx).into_any_element();
-                pdf_contents::beside_pages(pdf, measure, area, pane, palette, cx)
+                pdf_contents::beside_pages(pdf, measure, area, toolbar, pane, palette, cx)
             }
         };
         column

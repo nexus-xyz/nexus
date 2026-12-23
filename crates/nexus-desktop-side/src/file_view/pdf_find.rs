@@ -1,8 +1,9 @@
-//! The PDF reader's find bar: ⌘F opens a field over the top right of the pages, and what is typed is searched for a
-//! moment after typing pauses, over the index the render thread makes once the bar first opens (`pdf_find.rs`). The bar
-//! counts the matches ("12 of 41", "…" while pages are still to be indexed), every match on the pages in view is tinted
-//! and the one shown more strongly; ⌘G and Enter go to the next one, ⇧⌘G and ⇧Enter to the one before, round at the
-//! ends, a third of the way down the view unless it shows already. The first jump of a find is a jump Back returns
+//! The PDF reader's find bar: ⌘F opens a field over the pages, docked under the right of the toolbar, and what is
+//! typed is searched for a moment after typing pauses, over the index the render thread makes once the bar first opens
+//! (`pdf_find.rs`). The bar counts the matches ("12 of 41", "…" while pages are still to be indexed), every match on
+//! the pages in view is tinted and the one shown more strongly; ⌘G and Enter go to the next one, ⇧⌘G and ⇧Enter to the
+//! one before, round at the ends, a third of the way down the view below the toolbar unless it shows already there.
+//! The first jump of a find is a jump Back returns
 //! from; the selection stays as it was. The list button opens the matches under the field, each with its printed page
 //! and the words around it: a click or Enter goes there, ↑ and ↓ move through them. Escape, or the close button,
 //! closes the bar and clears its tints; the index stays while the PDF is open.
@@ -32,8 +33,11 @@ fn bar_width(room: f32) -> f32 {
 /// The list's height for `count` matches in a view `high` tall: its rows up to `ROWS`, leaving the view below the bar.
 fn list_height(count: usize, high: f32) -> f32 {
     let rows = count.min(ROWS) as f32 * ROW + 8.;
-    rows.min((high - BAR - 3. * EDGE).max(ROW * 3. + 8.))
+    rows.min((high - TOP - BAR - 2. * EDGE).max(ROW * 3. + 8.))
 }
+
+/// The bar's top: docked under the right of the toolbar.
+const TOP: f32 = super::pdf_toolbar::TOOLBAR + EDGE;
 
 /// The keys that open find and go to the next and previous match, as macOS apps and browsers use them.
 const FIND_KEYS: &str = if cfg!(target_os = "macos") { "cmd-f" } else { "ctrl-f" };
@@ -105,7 +109,7 @@ impl PdfFind {
         if self.list && count > 0 {
             tall += list_height(count, high) + 1.;
         }
-        [wide - EDGE - bar_width(wide), EDGE, wide - EDGE, EDGE + tall]
+        [wide - EDGE - bar_width(wide), TOP, wide - EDGE, TOP + tall]
     }
 
     /// The tints of the matches on page `page` (from 0), whose glyphs are `glyphs`, for pages in `theme`: a box per
@@ -427,7 +431,7 @@ pub(super) fn find_button(pdf: &PdfPages, palette: Palette, cx: &mut Context<Fil
         }))
 }
 
-/// The bar over the top right of a view `room` wide and `high` tall, while it is open: the field, the count, previous,
+/// The bar under the toolbar's right of a view `room` wide and `high` tall, while it is open: the field, the count, previous,
 /// next, the list button and close; under them a line for a PDF without text, and the list when it shows.
 pub(super) fn find_bar(
     pdf: &PdfPages,
@@ -525,7 +529,7 @@ pub(super) fn find_bar(
             .debug_selector(|| "pdf-find".into())
             .key_context("PdfFind")
             .absolute()
-            .top(px(EDGE))
+            .top(px(TOP))
             .right(px(EDGE))
             .w(px(wide))
             .occlude()
