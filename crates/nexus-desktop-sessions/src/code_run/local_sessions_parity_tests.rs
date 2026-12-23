@@ -10,7 +10,8 @@ use nexus_workbench::{
     event::{Decision, SessionAgent, StoredEvent, TurnStatus, WbEvent},
     harness::harness,
     local_acp::SessionIdentity,
-    run_mark::RUN_VAR,
+    process,
+    run_mark::{LEFTOVER_GRACE, RUN_VAR},
 };
 use serde_json::json;
 
@@ -22,7 +23,8 @@ use crate::{
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
-const STOP_LIMIT: Duration = Duration::from_secs(5);
+// The detached child in the ACP peer fixture exits on its own after this long.
+const DETACHED_CHILD_LIFETIME: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -605,8 +607,14 @@ impl Session {
             .find(|entry| entry.starts_with(prefix.as_bytes()) && entry.len() > prefix.len())
             .ok_or("live fixture peer did not carry a run mark")?;
 
-        // Start the clock before the fixture creates its child, which exits on its own after 15 seconds.
-        let deadline = tokio::time::Instant::now() + STOP_LIMIT;
+        let stop_limit = process::GRACE + process::TERM_GRACE + LEFTOVER_GRACE + Duration::from_secs(2);
+        assert!(
+            stop_limit < DETACHED_CHILD_LIFETIME,
+            "stop limit {stop_limit:?} must be shorter than the fixture child's lifetime {DETACHED_CHILD_LIFETIME:?}"
+        );
+        // Start the clock before creating the child so it cannot exit on its own before this deadline.
+        let started = tokio::time::Instant::now();
+        let deadline = started + stop_limit;
         self.after = events.last().unwrap().seq;
         tokio::time::timeout_at(deadline, async {
             local
@@ -626,13 +634,20 @@ impl Session {
 
         tokio::time::timeout_at(deadline, local.stop(self.id.clone()))
             .await
-            .map_err(|_| format!("stop timed out for peer {pid} and detached PIDs {detached:?}"))??;
+            .map_err(|_| {
+                format!(
+                    "stop timed out after {:?} for peer {pid} and detached PIDs {detached:?}",
+                    started.elapsed()
+                )
+            })??;
         loop {
             let remaining = marked_processes(mark).map_err(|error| error.to_string())?;
-            check(
-                tokio::time::Instant::now() < deadline,
-                format!("processes still carrying the run mark: {remaining:?}"),
-            )?;
+            let elapsed = started.elapsed();
+            if elapsed >= stop_limit {
+                return Err(format!(
+                    "stop timed out after {elapsed:?} for peer {pid} and detached PIDs {detached:?}. Still marked {remaining:?}"
+                ));
+            }
             if remaining.is_empty() {
                 return Ok(());
             }

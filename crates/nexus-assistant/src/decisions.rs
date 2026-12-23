@@ -1,14 +1,14 @@
 //! The person's decisions on waiting writes in the thread (brand v5 A9), without GPUI: which card is being
-//! approved or declined, how each ended, and "Always allow this kind". The card is `thread_cards.rs`; the words and
-//! the strict reads are `nexus_desktop_core::agent_cards`'s, as the kit's `agent-writes.ts`.
+//! approved or declined, how each ended, and "Always allow this kind". The card is `nexus-desktop-assistant`'s `thread_cards.rs`; the words and
+//! the strict reads are `crate::agent_cards`'s, as the kit's `agent-writes.ts`.
 
 use std::collections::{HashMap, HashSet};
 
-use nexus_desktop_core::agent::Message;
-use nexus_desktop_core::agent_cards::{self as cards, Decision, EditField, WriteDecided};
+use crate::agent::Message;
+use crate::agent_cards::{self as cards, Decision, EditField, WriteDecided};
 use serde_json::Value;
 
-use nexus_desktop_models::agent::{Call, Chunk};
+use crate::pane::{Call, Chunk};
 
 /// Where a card's decision stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(decisions.phase(&card), None);
     }
 
-    fn email(card: &str) -> nexus_desktop_core::agent::Message {
+    fn email(card: &str) -> crate::agent::Message {
         serde_json::from_value(serde_json::json!({
             "kind": "pending_action", "card": card, "inChat": "approve-or-decline", "approveUrl": "https://n.test/a", "detail": "d",
             "write": { "connector": "outlook", "operation": "send", "summary": "Send", "effect": "mutate", "arguments": { "to": ["a@x.io"], "body": "Hi." } },
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn an_edit_sends_the_changed_fields_and_the_edited_card_replaces_the_card() {
-        use nexus_desktop_core::agent_cards as cards;
+        use crate::agent_cards as cards;
         let card = card();
         let message = email(&card);
         let mut decisions = Decisions::default();
@@ -360,9 +360,7 @@ mod tests {
         );
         assert!(decisions.editing(&card).is_none());
         let shown = decisions.resolve(&message);
-        assert!(
-            matches!(shown, nexus_desktop_core::agent::Message::PendingAction { card, edited: true, .. } if *card == new)
-        );
+        assert!(matches!(shown, crate::agent::Message::PendingAction { card, edited: true, .. } if *card == new));
         assert_eq!(decisions.resolve(&email(&new)), &email(&new), "an unedited card stays");
     }
 

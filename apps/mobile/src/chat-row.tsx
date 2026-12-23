@@ -52,14 +52,13 @@ export function ChatRow({
   else if (archive.action && onLongPress) actions.push({ key: "more", label: "More", icon: "more", color: theme.swipeMore, onPress: onLongPress });
   if (archive.action && (pin || onLongPress)) actions.push({ key: "archive", label: archive.label, icon: "archive", color: theme.swipeArchive, onPress: archive.action });
   const model = nameOf(models, chat.lastModel ?? chat.model);
-  const detail = `Chat · ${model}`;
   // At the accessibility text sizes the time goes under the model, so the title keeps the row's width.
   const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
   const time = <Text style={[styles.when, { color: theme.tertiary }]}>{when(chat.updatedAt)}</Text>;
   const row = (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${chat.title || "Untitled"}, ${detail}, ${when(chat.updatedAt)}`}
+      accessibilityLabel={`${chat.title || "Untitled"}, ${model}, ${when(chat.updatedAt)}`}
       android_ripple={ripple(theme)}
       style={({ pressed }) => [styles.row, { backgroundColor: theme.card }, pressed && pressedFill(theme)]}
       onPress={onPress}
@@ -81,7 +80,7 @@ export function ChatRow({
           {chat.title || "Untitled"}
         </Text>
         <Text style={[styles.meta, { color: theme.muted }]} numberOfLines={1}>
-          {detail}
+          {model}
         </Text>
         {stacked ? time : null}
       </View>
