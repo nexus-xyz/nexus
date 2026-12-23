@@ -17,6 +17,12 @@ pub struct Launching {
     pub steps: Option<Box<dyn LaunchSteps>>,
 }
 
+impl Launching {
+    pub(super) fn without_steps(protocol: Box<dyn Protocol>) -> Self {
+        Self { protocol, steps: None }
+    }
+}
+
 pub struct SpawnFacts<'a> {
     pub session_mcp: &'a SessionMcp,
     /// None when the agent's launch did not ask about project settings.

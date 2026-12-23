@@ -22,7 +22,7 @@ A path is relative to the crate named next to it: `src/lib.rs` in `nexus-agents`
   It reaches the implementation with `of!` or an exhaustive dispatch over `SessionAgent`.
 - **Not offered.** A domain cannot skip an agent.
   When an agent lacks a capability, its implementation returns a named value for that, such as `None`.
-  Trait methods require an implementation, except optional hooks such as the Workbench launch hooks.
+  Only the Workbench launch hooks and restart policy have defaults. Every other method needs an implementation.
 - **Nexus's own agent.** The desktop's Nexus agent is a kind of session, not a coding agent.
   It is not in this crate.
 

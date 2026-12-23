@@ -301,8 +301,8 @@ pub struct LinkedPolicy {
     pub children_ready_to_count: bool,
 }
 
-/// The trait every session agent implements, in `src/harness/<agent>.rs`. A capability the agent lacks is a stated
-/// value. The launch hooks default to the shared launch behavior.
+/// The trait every session agent implements, in `src/harness/<agent>.rs`. Only the optional launch hooks and the
+/// restart policy have defaults. Agents must implement every other method and state which capabilities they lack.
 pub trait Harness: Sync {
     /// The agent's own arguments for one run.
     fn args(&self, start: &Start, run: &RunFacts) -> Vec<String>;
@@ -320,10 +320,7 @@ pub trait Harness: Sync {
         None
     }
     fn launch(&self, start: &Start) -> Launching {
-        Launching {
-            protocol: self.protocol(start),
-            steps: None,
-        }
+        Launching::without_steps(self.protocol(start))
     }
     /// What a running agent of this version accepts. None: no task control, for an older or unknown version or an
     /// agent with none.
@@ -489,6 +486,32 @@ mod tests {
             assert_eq!(caps.commands, expected);
             assert_eq!(caps.version.as_deref(), Some("1.0.0"));
         }
+    }
+
+    /// Require explicit behavior except at the optional launch hooks and restart policy.
+    #[test]
+    fn harness_defaults_are_limited_to_optional_hooks() {
+        let source = include_str!("mod.rs");
+        let start = source
+            .find("pub trait Harness: Sync {")
+            .unwrap_or_else(|| panic!("no Harness trait"));
+        let body = &source[start..];
+        let end = body.find("\n}\n").unwrap_or_else(|| panic!("the trait does not close"));
+        let body = &body[body.find('{').map_or(0, |at| at + 1)..end];
+        let may_default = [
+            "fn mode_change_requires_restart(",
+            "fn refuse_request(",
+            "fn payer_check(",
+            "fn mode_refusal(",
+            "fn launch(",
+        ];
+        for line in body.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
+            assert!(
+                !line.contains('{') || may_default.iter().any(|&method| line.starts_with(method)),
+                "a Harness method has a default body: {line}"
+            );
+        }
+        assert!(body.matches("fn ").count() >= 10, "the trait's methods were not read");
     }
 
     /// Each agent reaches its own harness: the names the app and the CLI log show, and the model id it takes.
