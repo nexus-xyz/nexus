@@ -89,7 +89,7 @@ export function hiddenKindLabel(entry: Pick<HiddenAuthor, "key">): string {
   if (entry.key.startsWith("org:")) return "Organization";
   if (entry.key.startsWith("page:")) return "Page";
   if (entry.key.startsWith("comment:")) return "Comment";
-  return "Shared chat or page";
+  return "Shared session or page";
 }
 
 /** Every key a comment matches on. */
