@@ -8,7 +8,8 @@
 //! only paths), its words stay level, and its shadow is a few faint layers (paths take no blur). It is sized in page
 //! points, so it scales with the page as an annotation does. Note colours stay the same on every page theme: a card is
 //! paper laid on the page. `card` draws any card, so a passage's card (`Kind::Passage`, at its offset) looks and
-//! behaves the same; `spot_cards` draws the cards stuck on a page.
+//! behaves the same; `spot_cards` draws the cards stuck on a page. Every card drawn here peeks when pointed at
+//! (`pdf_peek.rs`), and lifts off its page to the desk (`pdf_lift.rs`).
 //!
 //! Esc, most local first: a drag in progress is cancelled, then typing ends (`escape_note_edit`); after the page's
 //! popovers, the card's menu closes, then the markup tool in hand goes back to the pointer, then the note selected is let
@@ -44,11 +45,11 @@ const SHADOW_DROP: f32 = 1.3;
 /// The ring round a card selected or typed in, in logical pixels.
 const RING: f32 = 1.5;
 /// A card's words: their size, line height and padding, in points, so they scale with the card. PROVISIONAL.
-const WORDS_SIZE: f32 = 11.;
-const WORDS_LINE: f32 = 15.;
-const WORDS_PAD: f32 = 10.;
+pub(super) const WORDS_SIZE: f32 = 11.;
+pub(super) const WORDS_LINE: f32 = 15.;
+pub(super) const WORDS_PAD: f32 = 10.;
 /// The smallest words drawn, in logical pixels, however far out the page is zoomed.
-const WORDS_LEAST: f32 = 6.;
+pub(super) const WORDS_LEAST: f32 = 6.;
 /// The smallest card a resize leaves, in points.
 const LEAST_CARD: [f32; 2] = [48., 32.];
 /// The strip over a card being typed in: its height and width, the gap under it, and the size of a colour's swatch.
@@ -108,13 +109,17 @@ struct Drag {
 }
 
 impl Drag {
-    /// The card's place and size where the drag has got to.
-    fn changed(&self) -> ([f32; 2], [f32; 2]) {
-        let by = [
+    /// How far the drag has got, in points.
+    fn by(&self) -> [f32; 2] {
+        [
             f32::from(self.to.x - self.from.x) / self.scale,
             f32::from(self.to.y - self.from.y) / self.scale,
-        ];
-        dragged(self.grip, self.at, self.size, self.page, by)
+        ]
+    }
+
+    /// The card's place and size where the drag has got to.
+    fn changed(&self) -> ([f32; 2], [f32; 2]) {
+        dragged(self.grip, self.at, self.size, self.page, self.by())
     }
 }
 
@@ -179,6 +184,7 @@ impl PdfNotes {
         self.cards.drag.is_some()
             || self.cards.editing.is_some()
             || self.cards.menu.is_some()
+            || self.lift.takes_escape()
             || self.tool != MarkupTool::None
             || self.selected.is_some()
     }
@@ -186,6 +192,20 @@ impl PdfNotes {
     /// The note being typed in.
     pub(super) fn editing(&self) -> Option<&NoteId> {
         self.cards.editing.as_ref().map(|editing| &editing.id)
+    }
+
+    /// The note being dragged.
+    pub(super) fn dragging(&self) -> Option<&NoteId> {
+        self.cards.drag.as_ref().map(|drag| &drag.id)
+    }
+
+    /// Where the menu of the note `id` is open (window pixels).
+    pub(super) fn menu_at(&self, id: &NoteId) -> Option<Point<Pixels>> {
+        self.cards
+            .menu
+            .as_ref()
+            .filter(|(menu, _)| menu == id)
+            .map(|(_, at)| *at)
     }
 
     /// How the card of `id` shows.
@@ -490,6 +510,17 @@ impl FileView {
             cx.notify();
             return;
         }
+        // Dropped beside the pages, off its own: it lifts to the desk there (`pdf_lift.rs`).
+        if drag.grip == Grip::Move
+            && let Some(page) = drag.page
+            && super::pdf_lift::off_page(drag.at, drag.size, page, drag.by())
+            && self.lift_dropped(&drag.id, drag.to, window, cx)
+        {
+            return;
+        }
+        let Some(pdf_notes) = self.notes_mut() else {
+            return;
+        };
         let (at, size) = drag.changed();
         let Some(notes) = pdf_notes.notes.as_mut() else {
             return;
@@ -521,7 +552,13 @@ impl FileView {
         cx.notify();
     }
 
-    fn open_card_menu(&mut self, id: NoteId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_card_menu(
+        &mut self,
+        id: NoteId,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.notes_mut().is_some_and(|notes| notes.editing() != Some(&id)) {
             self.stop_editing(false, window, cx);
             self.focus_pdf(window, cx);
@@ -534,7 +571,7 @@ impl FileView {
         cx.notify();
     }
 
-    fn close_card_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_card_menu(&mut self, cx: &mut Context<Self>) {
         if self.notes_mut().is_some_and(|notes| notes.cards.menu.take().is_some()) {
             cx.notify();
         }
@@ -550,13 +587,13 @@ impl FileView {
         self.stop_editing(true, window, cx)
     }
 
-    /// Esc, after the page's popovers: close a card's menu, else put down the markup tool in hand, else let go of the
-    /// note selected. Answers whether there was one.
+    /// Esc, after the page's popovers: close a card's menu or the desk's pile, else put down the markup tool in hand, else
+    /// let go of the note selected. Answers whether there was one.
     pub(super) fn escape_note_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pdf_notes) = self.notes_mut() else {
             return false;
         };
-        let done = if pdf_notes.cards.menu.take().is_some() {
+        let done = if pdf_notes.cards.menu.take().is_some() || std::mem::take(&mut pdf_notes.lift.pile_open) {
             true
         } else if pdf_notes.tool != MarkupTool::None {
             pdf_notes.tool = MarkupTool::None;
@@ -575,6 +612,8 @@ impl FileView {
 /// The note keys on a PDF page: N takes the Note tool, Enter types in the note selected, ⌫ deletes it. Enter and ⌫ go on
 /// when no note is selected.
 pub(super) fn with_note_keys<E: InteractiveElement>(element: E, cx: &mut Context<FileView>) -> E {
+    // L lifts and puts back (`pdf_lift.rs`); ⌥ held peeks (`pdf_peek.rs`).
+    let element = super::pdf_peek::with_peek(super::pdf_lift::with_lift_keys(element, cx), cx);
     element
         .on_action(
             cx.listener(|this, _: &PdfNoteTool, window, cx| this.toggle_markup_tool(MarkupTool::Note, window, cx)),
@@ -622,7 +661,7 @@ fn page_points(pdf: &PdfPages, place: PagePlace) -> Option<[f32; 2]> {
 }
 
 /// The cards stuck on the page `place` paints, in page order; with the Note tool in hand, under them the page takes the
-/// click that places a new one. A lifted card is not drawn on its page.
+/// click that places a new one. A lifted card leaves only its outline on its page (`card`).
 pub(super) fn spot_cards(
     pdf: &PdfPages,
     notes: &Notes,
@@ -637,9 +676,7 @@ pub(super) fn spot_cards(
         cards.push(catcher(place, page, cx));
     }
     for note in notes.on_page(place.file_page()) {
-        if let Kind::Spot { at } = note.kind
-            && note.lifted.is_none()
-        {
+        if let Kind::Spot { at } = note.kind {
             cards.extend(card(pdf, note, place, [at.x, at.y], cx));
         }
     }
@@ -687,8 +724,9 @@ fn catcher(place: PagePlace, page: [f32; 2], cx: &mut Context<FileView>) -> AnyE
 }
 
 /// The card of `note` with its top left at `at` (points on the page `place` paints): resting, selected or typed in, as
-/// the notes say, and pressed, dragged, resized, recoloured and deleted from here. Any card on a page draws through this,
-/// a passage's too. None for a note without a card.
+/// the notes say, and pressed, dragged, resized, recoloured and deleted from here; it peeks (`pdf_peek.rs`), and while it
+/// is lifted only its home's outline shows (`pdf_lift.rs`). Any card on a page draws through this, a passage's too. None
+/// for a note without a card.
 pub(super) fn card(
     pdf: &PdfPages,
     note: &Note,
@@ -697,9 +735,13 @@ pub(super) fn card(
     cx: &mut Context<FileView>,
 ) -> Option<AnyElement> {
     let card = note.card.as_ref()?;
+    if note.lifted.is_some() {
+        return Some(super::pdf_lift::home(note, place, at, card.size));
+    }
     let palette = cx.global::<crate::pages::Theme>().0;
     let id = note.id.clone();
     let state = pdf.notes.card_state(&id);
+    let peeked = pdf.notes.peeks(&id);
     let page = page_points(pdf, place);
     let scale = place.scale;
     let drag = pdf.notes.cards.drag.as_ref().filter(|drag| drag.id == id);
@@ -728,6 +770,7 @@ pub(super) fn card(
         .role(accesskit::Role::Note)
         .aria_label(spoken(&pdf.page_name(place.file_page()), &card.text))
         .cursor(CursorStyle::Arrow)
+        .on_hover(super::pdf_peek::hover(&id, cx))
         .on_mouse_down(MouseButton::Left, press(&id, Grip::Move, pressed, cx))
         .on_mouse_down(MouseButton::Right, {
             let id = id.clone();
@@ -837,12 +880,23 @@ pub(super) fn card(
     if state == CardState::Editing {
         wrapper = wrapper.child(strip(note, pdf.notes.tool, palette, cx));
     }
-    wrapper = wrapper.child(body);
+    // Faded while it peeks, with its edge kept (`pdf_peek.rs`).
+    wrapper = wrapper
+        .child(super::pdf_peek::faded(body, &id, peeked))
+        .child(super::pdf_peek::edge(
+            &id,
+            fill,
+            peeked,
+            strip_room,
+            [wide, high],
+            state,
+        ));
     if drag.is_some() {
         wrapper = wrapper.child(drag_listener(cx));
     }
-    if let Some((_, position)) = pdf.notes.cards.menu.as_ref().filter(|(menu, _)| menu == &id) {
-        wrapper = wrapper.child(card_menu(&id, *position, palette, cx));
+    if let Some(position) = pdf.notes.menu_at(&id) {
+        let lift = super::pdf_lift::liftable(note).then_some(false);
+        wrapper = wrapper.child(card_menu(&id, lift, position, palette, cx));
     }
     Some(wrapper.into_any_element())
 }
@@ -856,6 +910,10 @@ fn press(
 ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
     let id = id.clone();
     cx.listener(move |this: &mut FileView, event: &MouseDownEvent, window, cx| {
+        // With ⌥ held the cards peek, and a press goes through to the page under them (`pdf_peek.rs`).
+        if event.modifiers.alt && this.notes_mut().is_some_and(|notes| notes.editing() != Some(&id)) {
+            return;
+        }
         cx.stop_propagation();
         this.press_card(id.clone(), grip, event.position, pressed, window, cx);
     })
@@ -895,7 +953,7 @@ fn drag_listener(cx: &mut Context<FileView>) -> impl IntoElement {
 }
 
 /// A card's fill in `bounds`, turned `tilt` degrees about its middle, over its soft shadow, and with `ring` round it.
-fn paint_turned(bounds: Bounds<Pixels>, tilt: f32, fill: Hsla, ring: Option<Hsla>, window: &mut Window) {
+pub(super) fn paint_turned(bounds: Bounds<Pixels>, tilt: f32, fill: Hsla, ring: Option<Hsla>, window: &mut Window) {
     let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
     let middle = [
         f32::from(bounds.origin.x) + size[0] / 2.,
@@ -938,7 +996,7 @@ fn paint_grip(bounds: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
 }
 
 /// A card's ink, each stroke a line through its points (card points, at `scale`).
-fn card_ink(card: &Card, scale: f32, ink: Hsla) -> Option<AnyElement> {
+pub(super) fn card_ink(card: &Card, scale: f32, ink: Hsla) -> Option<AnyElement> {
     if card.ink.strokes.is_empty() {
         return None;
     }
@@ -1055,10 +1113,18 @@ fn strip(note: &Note, tool: MarkupTool, palette: Palette, cx: &mut Context<FileV
         ))
 }
 
-/// The right-click menu of the card `id`, at `at` (window pixels).
-fn card_menu(id: &NoteId, at: Point<Pixels>, palette: Palette, cx: &mut Context<FileView>) -> AnyElement {
+/// The right-click menu of the card `id`, at `at` (window pixels); with `lift`, Lift off (or Put back when it is lifted,
+/// `pdf_lift.rs`) before Delete.
+pub(super) fn card_menu(
+    id: &NoteId,
+    lift: Option<bool>,
+    at: Point<Pixels>,
+    palette: Palette,
+    cx: &mut Context<FileView>,
+) -> AnyElement {
     use crate::shortcut_label::label;
     use crate::ui::menu::menu_item_hover;
+    let lift = lift.map(|lifted| super::pdf_lift::menu_item(id, lifted, palette, cx));
     let id = id.clone();
     deferred(
         anchored().position(at).snap_to_window_with_margin(px(8.)).child(
@@ -1072,6 +1138,7 @@ fn card_menu(id: &NoteId, at: Point<Pixels>, palette: Palette, cx: &mut Context<
                 .shadow(palette.pop_shadow(palette.pop_ring()))
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_card_menu(cx)))
+                .children(lift)
                 .child(
                     h_flex()
                         .id("pdf-note-delete")

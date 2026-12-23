@@ -50,6 +50,10 @@ pub(super) struct PdfNotes {
     pub(super) selected: Option<pdf_notes::NoteId>,
     /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
     pub(super) cards: super::pdf_cards::Cards,
+    /// The card the pointer rests on and ⌥ held, which peek (`pdf_peek.rs`).
+    pub(super) peek: super::pdf_peek::Peek,
+    /// The desk lifted notes park on (`pdf_lift.rs`).
+    pub(super) lift: super::pdf_lift::Lift,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
     _load: Option<Task<()>>,
@@ -225,15 +229,16 @@ pub(super) fn paint_sheets(pdf: &PdfPages, cx: &mut Context<FileView>) -> PageMa
 /// The view's own marks, over the pages, in a view `view` big (logical pixels, the toolbar included): flags at its
 /// edges for the notes behind and ahead, and the notes on the desk.
 pub(super) fn paint_view(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<FileView>) -> Vec<AnyElement> {
-    let marks = Vec::new();
+    let mut marks = Vec::new();
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };
-    let _ = (notes, view, cx);
+    let _ = notes;
 
     // Flags: notes behind on the left edge, ahead on the right, at their height on their page.
 
-    // Notes on the desk: loose ones, and lifted ones with Put back.
+    // Notes on the desk: loose ones, and lifted ones with Put back (`pdf_lift.rs`).
+    marks.push(super::pdf_lift::desk(pdf, view, cx));
 
     marks
 }
