@@ -568,9 +568,13 @@ impl Workbench {
     /// Starts a held run's session (module docs), saving how far it got at each step, so a restart picks it up.
     async fn start_local_run(&self, gateway: &nexus_client::Client, mut run: HeldRun) {
         // Another of the owner's apps may run this agent: let go without failing the run, so its lease lapses and
-        // Gateway hands it on.
+        // Gateway hands it on. No app of this version runs a Muse Code bot, so that run ends here, with its refusal.
         let agent = run.claim["bot"]["agent"].as_str().unwrap_or_default();
-        if agent_of(agent).is_none() {
+        #[cfg(feature = "muse")]
+        let refused_everywhere = agent == SessionAgent::Muse.as_str();
+        #[cfg(not(feature = "muse"))]
+        let refused_everywhere = false;
+        if !refused_everywhere && agent_of(agent).is_none() {
             eprintln!(
                 "nexus-workbench: local bot run {}: this app does not run the agent {agent:?}; letting it go",
                 run.run_id
