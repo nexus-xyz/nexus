@@ -479,6 +479,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
     };
     let start = CreateSessionArgs {
         intent,
+        account: None,
         idempotency_key: Core::new_key(),
     };
     let Some(started) = changed(link.call::<CreateSession>(&start, START))? else {
