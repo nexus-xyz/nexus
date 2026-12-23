@@ -449,6 +449,84 @@ fn ten_notes_on_one_page_each_keep_their_own_flag_while_they_are_spread_and_stac
     );
 }
 
+#[test]
+fn bunched_notes_of_one_page_join_one_stack_and_far_ones_of_it_or_other_pages_do_not() {
+    // Page 5 at 100, 120 and 130 (one flag height + 8 is 32), 400; page 6 at 110 stays its own.
+    let groups = bunch(&[(5, 130.), (5, 100.), (6, 110.), (5, 400.), (5, 120.)]);
+    assert_eq!(groups, vec![vec![1, 4, 0], vec![2], vec![3]]);
+    assert_eq!(bunch(&[(5, 100.), (5, 100. + JOIN_DISTANCE + 1.)]).len(), 2);
+    assert_eq!(bunch(&[(5, 100.), (5, 100. + JOIN_DISTANCE)]).len(), 1);
+}
+
+fn labels(placed: &[Placed], side: Side) -> usize {
+    placed.iter().filter(|flag| flag.side == side && flag.labelled).count()
+}
+
+#[gpui_kit::test]
+fn ten_notes_spread_down_one_far_page_show_one_label(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    for n in 0..10 {
+        stick(&view, 30, 40. + n as f32 * 72., Hue::ALL[n % 5], "Spread", cx);
+    }
+    let placed = flags_now(&view, cx);
+    assert_eq!(placed.len(), 10, "each stays its own flag");
+    assert_eq!(labels(&placed, Side::Ahead), 1, "the page's label shows once");
+    assert!(placed[0].labelled, "on the highest flag");
+}
+
+#[gpui_kit::test]
+fn bunched_notes_join_one_stack(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    // 15 points apart is about 14 px on the rail: the three span 29 px, within the join distance, past a flag's height.
+    for n in 0..3 {
+        stick(&view, 30, 300. + n as f32 * 15., Hue::Mint, "Near", cx);
+    }
+    let placed = flags_now(&view, cx);
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].notes.len(), 3);
+    assert!(placed[0].labelled);
+}
+
+#[gpui_kit::test]
+fn a_separate_same_page_flag_is_an_unlabelled_tab(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    stick(&view, 30, 100., Hue::Ice, "High", cx);
+    stick(&view, 30, 600., Hue::Mint, "Low", cx);
+    let placed = flags_now(&view, cx);
+    assert_eq!(placed.len(), 2);
+    assert!(placed[0].y < placed[1].y);
+    assert!(placed[0].labelled && !placed[1].labelled);
+    assert_eq!(placed[0].reach, placed[1].reach, "the same size");
+}
+
+#[gpui_kit::test]
+fn different_pages_still_get_their_own_labels(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    stick(&view, 30, 100., Hue::Ice, "A", cx);
+    stick(&view, 31, 300., Hue::Mint, "B", cx);
+    stick(&view, 32, 500., Hue::Mint, "C", cx);
+    stick(&view, 32, 700., Hue::Mint, "D", cx);
+    let placed = flags_now(&view, cx);
+    assert_eq!(placed.len(), 4);
+    assert_eq!(labels(&placed, Side::Ahead), 3, "one label for each of three pages");
+}
+
 /// Every one of `count` notes is in exactly one flag, flags are in the view below the toolbar and do not overlap.
 fn assert_stacked_cleanly(placed: &[Placed], count: usize, view_height: f32) {
     let mut seen: Vec<&NoteId> = placed.iter().flat_map(|flag| &flag.notes).collect();
