@@ -1533,12 +1533,6 @@ impl Live {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Serialize a process start with a stop, which records its decision under the same lock.
-    fn unless_stopped<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
-        let state = self.state();
-        state.stop.is_none().then(action)
-    }
-
     fn turn_order(&self) -> MutexGuard<'_, ()> {
         self.turn_order.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -7620,24 +7614,21 @@ impl Workbench {
         live.state().sandbox = Some(sandbox);
         let process_spawn = launch.spawn.with_working_directory(startup_path);
         let prepared = agent_sandbox::prepare_launch(&process_spawn, agent, &thread_id, sandbox).await;
-        let (cancellable, checked) = {
+        let checked = {
             let check = steps.as_mut().and_then(|step| {
                 let (start, _) = prepared.as_ref().ok()?;
                 step.before_spawn(&launch.spawn, start)
             });
             match check {
-                Some(mut check) => {
+                Some(check) => {
                     let checked = tokio::select! {
                         biased;
                         () = live.launch_stop.notified() => None,
-                        checked = futures::future::poll_fn(|cx| {
-                            live.unless_stopped(|| check.as_mut().poll(cx))
-                                .map_or(std::task::Poll::Ready(None), |result| result.map(Some))
-                        }) => checked,
+                        checked = check => Some(checked),
                     };
-                    (true, checked.filter(|_| !stopped(&live)))
+                    checked.filter(|_| !stopped(&live))
                 }
-                None => (false, Some(Ok(()))),
+                None => Some(Ok(())),
             }
         };
         match checked {
@@ -7657,26 +7648,12 @@ impl Workbench {
         let mut sandbox_notice = None;
         let spawned = prepared.and_then(|(start, notice)| {
             sandbox_notice = notice;
-            let spawn = || {
-                if cancellable {
-                    live.unless_stopped(|| tied_spawn::spawn_tied(&start))
-                } else {
-                    Some(tied_spawn::spawn_tied(&start))
-                }
-            };
             if live.saved_provider {
-                local_provider::while_allowed(self.inner.host.as_ref(), spawn)?
+                local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
             } else {
-                spawn()
+                tied_spawn::spawn_tied(&start)
             }
-            .transpose()
         });
-        let Some(spawned) = spawned.transpose() else {
-            drop(local_run.take());
-            return self
-                .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx, steps.take())
-                .await;
-        };
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
