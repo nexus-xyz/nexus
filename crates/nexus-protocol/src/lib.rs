@@ -11,6 +11,7 @@
 //! - [`ops`]: the operation table, and [`args`] for each operation's arguments and answer.
 //! - [`prompt_events`]: what a prompt shows and which answers it takes, by its event.
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
+//! - [`details`]: what a list on the person's own computer shows beyond a row.
 //! - [`start`]: a new session's intent, the start it resolves to, and the values the caller may pick.
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
@@ -23,6 +24,7 @@
 pub mod args;
 pub mod compat;
 pub mod conformance;
+pub mod details;
 pub mod envelope;
 pub mod error;
 pub mod extras;

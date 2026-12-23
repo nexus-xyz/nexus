@@ -2572,7 +2572,8 @@
         "sessionLifecycle",
         "relatedSessions",
         "sessionCards",
-        "workspaceExtras"
+        "workspaceExtras",
+        "sessionDetails"
       ],
       "x-nexus-open": true
     },
@@ -3705,6 +3706,10 @@
           ],
           "description": "`true`: only archived rows. `false`: only rows not archived. Absent: both."
         },
+        "details": {
+          "type": "boolean",
+          "description": "Each row has its `details`. Only for a server with the `sessionDetails` feature."
+        },
         "cursor": {
           "type": [
             "string",
@@ -4787,6 +4792,25 @@
         "choices"
       ]
     },
+    "ReviewedPull": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "url"
+      ],
+      "description": "A pull request that a session reviews."
+    },
     "RewindSessionArgs": {
       "type": "object",
       "properties": {
@@ -5256,6 +5280,179 @@
       ],
       "description": "`sessionDelta`: streamed text of one item, before its final event. Deltas are never stored."
     },
+    "SessionDetails": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/SessionStatus"
+        },
+        "provider": {
+          "type": "string",
+          "description": "Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider."
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own."
+        },
+        "costUsd": {
+          "type": "number",
+          "format": "double",
+          "description": "What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices."
+        },
+        "contextTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "How full the agent's context is, and its size.",
+          "maximum": 9007199254740991
+        },
+        "contextWindow": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionWorktree"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its own git worktree. Absent: it works in its project's folder."
+        },
+        "pullRequests": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The addresses of the pull requests it opened, oldest first."
+        },
+        "pullRequest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The one of `pullRequests` to show: the latest that it opened or that the person linked."
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewedPull"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The pull request that it reviews."
+        },
+        "startedBy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who started it, when it has a `parent`: `agent`, `person` or `crew`."
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session that it is a fork of. It may be deleted since."
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The same for the sessions that were started together."
+        },
+        "crossProject": {
+          "type": "boolean",
+          "description": "It is in another project than its `parent`."
+        },
+        "orchestration": {
+          "type": "boolean",
+          "description": "Its agent may start sessions of its own."
+        },
+        "atDepthLimit": {
+          "type": "boolean",
+          "description": "It is too deep below other sessions for `orchestration`."
+        },
+        "startedMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The mode that its running agent started in. `mode` is the one in force."
+        },
+        "openRequests": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Its agent's requests that wait on the person: to start a session, or to change the app."
+        },
+        "waitsOn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sessions that its agent waits on, also while its turn runs."
+        },
+        "unreadResults": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The results of the sessions it started that its agent has not read."
+        },
+        "halted": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it runs no turn by itself: `person`, `parent` or `fault`. Absent: it may."
+        },
+        "paused": {
+          "type": "boolean",
+          "description": "The sessions of its tree reached a limit, and run no turn by themselves until a person writes to the first one."
+        },
+        "spendLimit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpendLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The limit was what the tree may spend."
+        },
+        "sideChats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SideChat"
+          },
+          "description": "The chats beside it. They have no row of their own."
+        }
+      },
+      "required": [
+        "status",
+        "provider",
+        "costUsd"
+      ],
+      "description": "More facts about a session. A field that is absent, false or 0 does not apply."
+    },
     "SessionEvents": {
       "type": "object",
       "properties": {
@@ -5715,6 +5912,17 @@
             }
           ],
           "description": "The session that handed its work to this one, as it was then."
+        },
+        "details": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionDetails"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it."
         }
       },
       "required": [
@@ -5796,6 +6004,18 @@
       ],
       "x-nexus-open": true
     },
+    "SessionStatus": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "starting",
+        "running",
+        "waiting",
+        "interrupted",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
     "SessionTool": {
       "type": "object",
       "properties": {
@@ -5834,6 +6054,27 @@
         "available"
       ],
       "description": "One tool the session's agent can call."
+    },
+    "SessionWorktree": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string",
+          "description": "What the branch started from, such as `origin/main`."
+        },
+        "removed": {
+          "type": "boolean",
+          "description": "It is off the disk. The session can be read, and runs no more."
+        }
+      },
+      "required": [
+        "branch",
+        "base"
+      ],
+      "description": "A session's own git worktree."
     },
     "SessionsChanged": {
       "type": "object",
@@ -5895,6 +6136,47 @@
         "idempotencyKey"
       ]
     },
+    "SideChat": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionStatus"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "attentionAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As on a row."
+        },
+        "limited": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Limited"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "updatedAt"
+      ],
+      "description": "A chat beside a session."
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -5917,6 +6199,24 @@
         "org"
       ],
       "description": "Whose account the engine works for from now on."
+    },
+    "SpendLimit": {
+      "type": "object",
+      "properties": {
+        "capUsd": {
+          "type": "number",
+          "format": "double"
+        },
+        "spentUsd": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "capUsd",
+        "spentUsd"
+      ],
+      "description": "What a tree of sessions may spend, and what it spent when that stopped it."
     },
     "StartChoices": {
       "type": "object",
@@ -7151,6 +7451,10 @@
             "null"
           ],
           "description": "`true`: only archived rows. `false`: only rows not archived. Absent: both."
+        },
+        "details": {
+          "type": "boolean",
+          "description": "Each row has its `details`. Only for a server with the `sessionDetails` feature."
         }
       },
       "description": "Which rows a list or a watch covers. Every filter is optional."

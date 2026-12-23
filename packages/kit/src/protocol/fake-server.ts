@@ -545,7 +545,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionDetails"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1154,7 +1154,11 @@ export class FakeServer implements Target {
   /** The rows a list's filter takes, as the server sends them. */
   private rows(filter: JsonObject): JsonObject[] {
     const shown = [...this.sessions.values()].filter((session) => this.shows(session));
-    return shown.map((session) => this.row(session)).filter((row) => listed(row, filter));
+    const row = (session: Session) => {
+      const details = filter.details === true ? session.row.details : undefined;
+      return details === undefined ? this.row(session) : { ...this.row(session), details };
+    };
+    return shown.map(row).filter((row) => listed(row, filter));
   }
 
   /** Sends each watch what changed since its last push: the messages that wait, and the list. */
@@ -1531,7 +1535,9 @@ export class FakeServer implements Target {
   }
 
   private row(session: Session): JsonObject {
-    return { ...session.row, busy: session.running !== undefined, openPrompts: session.prompts.size, queued: session.queue.length };
+    // Only a list that asks for them has them.
+    const { details: _, ...row } = session.row;
+    return { ...row, busy: session.running !== undefined, openPrompts: session.prompts.size, queued: session.queue.length };
   }
 
   private current(session: Session): JsonObject | null {

@@ -122,6 +122,7 @@ The server answers:
   - `changeQueuedMessage` takes `attachments` with an `edit`.
 - A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
 - A server lists `sessionCards` when it offers `addSessionCard`.
+- A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
@@ -344,6 +345,31 @@ A row also says why a session at rest is not done. Each field is absent when it 
   - `work` lists the first 20, with what the agent waits on first. `sessions` names the sessions it waits on.
 - `wake`: the agent set a wake-up for itself, at `at`, with its `reason`.
 - `handoffFrom`: the session that handed its work to this one, with its title and agent at that time.
+
+### Session details
+
+A list on the person's own computer shows more than a row holds. `listSessions` and `watchSessions` take
+`details: true`, and each row then has `details`. An app asks only a server that lists `sessionDetails`.
+No other answer has them. They change often while an agent works, so ask only when the list shows them.
+
+```json
+{"status": "idle", "provider": "subscription:claude:own", "costUsd": 1.25,
+ "contextTokens": 40000, "contextWindow": 200000,
+ "worktree": {"branch": "ada/login", "base": "origin/main"},
+ "pullRequests": ["https://github.com/acme/web/pull/9"], "pullRequest": "https://github.com/acme/web/pull/9"}
+```
+
+- `status` says what the session does now, or how its last turn ended: `idle`, `starting`, `running`, `waiting`,
+  `interrupted` or `failed`. Read an unknown one as `idle`.
+- `provider` is who pays, by the id that a start takes. On a plan, `costUsd` is an estimate at API prices.
+- `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
+  A session that reviews a pull request has it in `review`.
+- `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
+- `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
+  agent waits on, and results that it has not read.
+- `halted`, `paused` and `spendLimit` say why a tree of sessions runs no turn by itself.
+- `sideChats` holds the state of the chats beside the session. They have no row. A change of one is a change of the row.
+- A field that is absent, false or 0 does not apply. No path of the computer is in them.
 
 ### Continue after a usage limit
 

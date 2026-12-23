@@ -205,6 +205,7 @@ impl FakeServer {
                 Feature::RelatedSessions,
                 Feature::SessionCards,
                 Feature::WorkspaceExtras,
+                Feature::SessionDetails,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
