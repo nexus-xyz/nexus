@@ -18,23 +18,24 @@ use crate::store::Store;
 /// How long the page waits before it checks that a change held.
 pub const SETTLE: Duration = Duration::from_millis(1500);
 
+/// Schedule `id` of `scope`, also one a newer Nexus wrote ([`super::newer`]).
 fn find(store: &Store, scope: &str, id: &str) -> Result<Option<Schedule>> {
     Ok(store
-        .schedule(id)?
+        .listed_schedule(id)?
         .filter(|(at, _)| at == scope)
         .map(|(_, schedule)| schedule))
 }
 
-/// Turns it off when it is on: Ok(false) when it was off already, an error when it is gone.
+/// Turns it off when it is on: Ok(false) when it was off already, an error when it is gone. Only `enabled` and the
+/// next run change in the stored JSON, so the fields this build does not know stay.
 fn pause_once(store: &Store, scope: &str, id: &str) -> Result<bool> {
-    let Some(mut schedule) = find(store, scope, id)? else {
+    let Some(schedule) = find(store, scope, id)? else {
         return Err("That schedule no longer exists.".into());
     };
     if !schedule.enabled {
         return Ok(false);
     }
-    schedule.pause();
-    store.save_schedule(scope, &schedule)?;
+    store.pause_schedule(id)?;
     Ok(true)
 }
 

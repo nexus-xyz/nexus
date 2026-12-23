@@ -608,6 +608,7 @@ mod tests {
                 input: serde_json::Value::Null,
                 suggestions: Vec::new(),
                 answer: None,
+                review: Default::default(),
                 moved: false,
                 message: None,
             },

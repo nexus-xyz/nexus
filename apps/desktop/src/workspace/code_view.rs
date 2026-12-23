@@ -7,7 +7,6 @@ use super::held_send::{self, Blocker};
 use super::pending_sends;
 pub(super) use crate::models::code_turns::{EditCall, edit_calls, restored_draft, turn_answer, turn_of};
 pub(super) use crate::ui::fold_rows::tool_icon;
-use crate::ui::format;
 pub(super) use crate::ui::glass::jump_circle;
 use crate::ui::short_links::short_links;
 use crate::ui::tooltip::Tip as _;
@@ -22,7 +21,7 @@ use nexus_desktop_code_view::rows;
 pub(super) use nexus_desktop_composer::message_actions::{MessageAction, action_now, can_act_on};
 #[cfg(test)]
 pub(super) use nexus_desktop_composer::tool_rows::ask_line;
-pub(super) use nexus_desktop_composer::tool_rows::{ask_verb, fix_request, step_row, tool_mark, tool_row};
+pub(super) use nexus_desktop_composer::tool_rows::{fix_request, step_row};
 pub(super) use nexus_desktop_composer::transcript_lines::{error_row, with_copy, working_line};
 pub(super) use nexus_desktop_composer::transcript_lines::{notice_row, now_on};
 #[cfg(test)]
@@ -31,11 +30,13 @@ pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
+use nexus_desktop_transcript::prompts::words::special_tool;
+use nexus_desktop_transcript::turn_footer::{self, TurnFooter};
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
+use nexus_workbench::event::Decision;
 #[cfg(test)]
 use nexus_workbench::event::PermissionMode;
-use nexus_workbench::event::{Decision, TurnStatus};
 use nexus_workbench::queued_delivery::Delivery;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -860,6 +861,29 @@ impl Workspace {
         self.render_code_framed(view, None, None, palette, cx)
     }
 
+    /// Whether the lists that are read have no session of `view`, and nothing on its way can bring it.
+    pub(super) fn code_missing(&self, view: &CodeView) -> bool {
+        let connecting = self.servers.iter().any(|server| {
+            matches!(
+                server.status,
+                nexus_remote::machine::Status::Connecting { .. } | nexus_remote::machine::Status::Updating
+            )
+        });
+        missing_session(
+            self.code_list.loaded && self.code_list.error.is_none(),
+            self.session_by_id(&view.id).is_some(),
+            view.is_draft() || self.code_state.just_started.as_ref() == Some(&view.id),
+            // A cloud session is known by its machine even before its log is read (its machine may sleep).
+            connecting || self.machine_coming(view) || self.cloud_machine_of_session(&view.id).is_some(),
+        )
+    }
+
+    /// The list was read: once it has the session just started, that session can be missing like any other.
+    pub(super) fn just_started_listed(&mut self) {
+        let started = self.code_state.just_started.take();
+        self.code_state.just_started = started.filter(|id| self.session_by_id(id).is_none());
+    }
+
     /// A Code session's view, with `header` over its transcript and `dock` in place of its own: a sub-agent's view
     /// (`agent_view.rs`) is the session's, with its breadcrumbs and its dock.
     pub(super) fn render_code_framed(
@@ -877,19 +901,7 @@ impl Workspace {
         {
             return self.render_code_store_error(palette, cx).into_any_element();
         }
-        let connecting = self.servers.iter().any(|server| {
-            matches!(
-                server.status,
-                nexus_remote::machine::Status::Connecting { .. } | nexus_remote::machine::Status::Updating
-            )
-        });
-        if missing_session(
-            self.code_list.loaded && self.code_list.error.is_none(),
-            self.session_by_id(&view.id).is_some(),
-            view.is_draft(),
-            // A cloud session is known by its machine even before its log is read (its machine may sleep).
-            connecting || self.machine_coming(view) || self.cloud_machine_of_session(&view.id).is_some(),
-        ) {
+        if self.code_missing(view) {
             let offline = self
                 .servers
                 .iter()
@@ -1764,10 +1776,7 @@ impl Workspace {
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &prompt.1),
                         );
-                        this.attach(
-                            files.iter().map(super::attached_files::SentFile::incoming).collect(),
-                            cx,
-                        );
+                        this.attach(files.iter().map(super::attached_files::incoming).collect(), cx);
                         this.refresh_code(cx);
                     }
                     Err(error) => {
@@ -1834,7 +1843,7 @@ impl Workspace {
         // A dictation that writes into an earlier editor goes with it.
         self.cancel_edit_dictation();
         self.quiet_composer_dictation(cx);
-        let files = files.iter().map(super::attached_files::SentFile::incoming).collect();
+        let files = files.iter().map(super::attached_files::incoming).collect();
         message_editor::attach(self, files, edit_attachments, cx);
         cx.notify();
     }
@@ -2155,10 +2164,10 @@ impl Workspace {
             open,
             super::crew_line::mark_view(row.mark(), palette),
             palette,
-            cx.listener(move |this, _, window, cx| {
+            Some(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.inspect_subagent(inspect.clone(), window, cx);
-            }),
+            })),
             cx.listener(move |this, _, _, cx| {
                 if let View::Code(view) = &mut this.view {
                     view.toggle_agent(&call);
@@ -2239,23 +2248,10 @@ impl Workspace {
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
     /// with the exact time in its tooltip.
     fn render_turn(&self, turn: TurnFooter, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        /// The gap between a turn footer's parts.
-        const TURN_GAP: f32 = 8.;
         let View::Code(view) = &self.view else {
             return div().into_any_element();
         };
-        let TurnFooter {
-            seq,
-            at,
-            status,
-            duration_ms,
-            cost_usd,
-            tokens,
-            model,
-            agent,
-            reverted,
-            answer,
-        } = turn;
+        let (seq, reverted) = (turn.seq, turn.reverted);
         let asking = view.restoring.as_ref().filter(|restoring| restoring.turn == seq);
         // Its own key in the copied slot, apart from the messages' seqs.
         let copy_key = -seq - 1;
@@ -2298,85 +2294,33 @@ impl Workspace {
                 this.fork_session(id.clone(), Some(seq), None, window, cx);
             }))
         });
-        let copy = answer.filter(|text| !text.trim().is_empty()).map(|text| {
-            super::answer_footer::hover_button(
-                ("turn-copy", seq as u64),
-                if copied { Lucide::Check } else { Lucide::Copy },
-                if copied { "Copied" } else { "Copy" },
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.copy_message(copy_key, text.clone(), cx)))
-        });
-        let ended = match status {
-            TurnStatus::Interrupted => Some("Stopped"),
-            TurnStatus::Error => Some("Failed"),
-            TurnStatus::Completed => None,
-        };
-        let name = model.as_deref().map(code::model_label);
-        let about = [
-            // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
-            Some(super::answer_footer::words(
-                name.as_deref(),
-                cost_usd.filter(|_| !self.code_session().is_some_and(|session| session.plan_billed())),
-                None,
-            ))
-            .filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
-        // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
-        let time = (at > 0).then(|| {
-            let time = div()
-                .id(("turn-time", seq as u64))
-                .flex_none()
-                .pr(px(TURN_GAP))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(palette.faint)
-                .whitespace_nowrap()
-                .child(code::message_time(at, code::now_ms()));
-            div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
-                ("turn-time-slot", seq as u64),
-                keep || hovered,
-                Some(super::message_actions::fade("turn-time-fade", time, frame)),
-            ))
-        });
+        let footer = turn_footer::turn_footer(
+            &turn,
+            turn_footer::Look {
+                shown: keep || hovered,
+                copied,
+                frame,
+                // On the person's plan the turn's dollar figure is only an API-price estimate: left out.
+                cost: !self.code_session().is_some_and(|session| session.plan_billed()),
+                agent: turn.agent.or_else(|| self.code_session().map(|session| session.agent)),
+            },
+            [
+                restore.map(IntoElement::into_any_element),
+                fork.map(IntoElement::into_any_element),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            palette,
+            cx.listener({
+                let text = turn.answer.clone().unwrap_or_default();
+                move |this, _, _, cx| this.copy_message(copy_key, text.clone(), cx)
+            }),
+        );
         v_flex()
             .w_full()
             .gap(px(4.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(px(28.))
-                    .gap(px(TURN_GAP))
-                    .when(reverted, |row| row.opacity(0.5))
-                    .children(time)
-                    .child(super::answer_footer::line(
-                        ("turn-line", seq as u64),
-                        ended.map(str::to_string).unwrap_or_default(),
-                        (!about.is_empty()).then(|| about.into()),
-                        agent.or_else(|| self.code_session().map(|session| session.agent)),
-                        status == TurnStatus::Error,
-                        frame,
-                        palette,
-                    ))
-                    .child(div().flex_1())
-                    .child(super::message_actions::fade(
-                        "turn-actions-fade",
-                        h_flex()
-                            .flex_none()
-                            .gap(px(2.))
-                            .children(restore)
-                            .children(fork)
-                            .children(copy),
-                        frame,
-                    )),
-            )
+            .child(footer)
             .when_some(asking, |column, restoring| {
                 column.child(h_flex().w_full().justify_end().child(render_restore_confirm(
                     &restoring.step,
@@ -2398,16 +2342,15 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return;
         };
-        let Some(Block::Approval {
-            request_id,
-            tool,
-            input,
-            ..
-        }) = view.dock.permissions.waiting(&view.blocks)
+        let Some(Block::Approval { request_id, input, .. }) = view
+            .dock
+            .permissions
+            .waiting(&view.blocks)
+            .filter(|block| special_tool(block) == Some(PLAN_TOOL))
         else {
             return;
         };
-        if tool != PLAN_TOOL || plan_of(input).trim().is_empty() {
+        if plan_of(input).trim().is_empty() {
             return;
         }
         let Some(session) = self.code_session() else {
@@ -2764,7 +2707,7 @@ impl Workspace {
     }
 
     /// Under the session: its cloud machine's line while it comes up, then the dock.
-    fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
         let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
             .or_else(|| self.render_start_line(view, palette, cx));
@@ -2789,7 +2732,12 @@ impl Workspace {
                 .into_any_element()
         });
         let priority = self.open_secret_request().is_some()
-            || matches!(view.dock.permissions.waiting(&view.blocks), Some(Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL);
+            || view
+                .dock
+                .permissions
+                .waiting(&view.blocks)
+                .and_then(special_tool)
+                .is_some();
         let activity = self.side.command_activity(cx);
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
@@ -2808,10 +2756,14 @@ impl Workspace {
             .id("code-primary-dock")
             .debug_selector(|| "code-primary-dock".into())
             .min_h(px(0.));
-        let dock = if view.dock.tray_layout.primary_scrolls(&self.code_pane, groups) {
+        let primary = if priority && self.open_secret_request().is_none() {
+            view.dock.tray_layout.card_limit(&self.code_pane, groups)
+        } else {
+            view.dock.tray_layout.primary_limit(&self.code_pane, groups)
+        };
+        let dock = if view.dock.tray_layout.scrolls_over(primary) {
             let room = 2. * super::composer::HALO_WIDTH;
-            let limit = view.dock.tray_layout.primary_limit(&self.code_pane, groups);
-            super::composer::halo_room(dock.max_h(px(limit + room)).overflow_y_scroll())
+            super::composer::halo_room(dock.max_h(px(primary + room)).overflow_y_scroll())
         } else {
             dock
         };
@@ -2897,10 +2849,10 @@ impl Workspace {
             return self.render_secret_card(view, &request, palette, cx);
         }
         match view.dock.permissions.waiting(&view.blocks) {
-            Some(Block::Approval { tool, input, .. }) if tool == QUESTION_TOOL => {
+            Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(QUESTION_TOOL) => {
                 self.render_question(view, input, palette, cx)
             }
-            Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
+            Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(PLAN_TOOL) => {
                 self.render_plan(view, input, palette, cx)
             }
             approval => {
@@ -2923,21 +2875,6 @@ fn code_minimap(this: &mut Workspace) -> Option<&mut super::minimap::MinimapStat
         View::Code(view) => Some(&mut view.minimap),
         _ => None,
     }
-}
-
-/// What a turn's footer shows: how and when the turn ended, and its answer's text for Copy.
-struct TurnFooter {
-    seq: i64,
-    /// When the turn ended (ms since 1970); 0 when the log has no time, and then no time shows.
-    at: i64,
-    status: TurnStatus,
-    duration_ms: u64,
-    cost_usd: Option<f64>,
-    tokens: u64,
-    model: Option<String>,
-    agent: Option<nexus_workbench::event::SessionAgent>,
-    reverted: bool,
-    answer: Option<String>,
 }
 
 /// The arrow that brings the transcript back to its end, while it is scrolled up (`transcript.rs`'s, for the list), as

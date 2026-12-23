@@ -92,11 +92,13 @@ fn a_turn_waiting_for_an_approval_holds_the_machine() {
     live.state().pending.insert(
         "r1".into(),
         Asked {
+            deny_only: false,
             tool: "Bash".into(),
             input: json!({ "command": "make deploy" }),
             owner: None,
             tool_use_id: None,
             at: now_ms(),
+            ui: None,
         },
     );
     let lease = wb.lease();
@@ -139,11 +141,13 @@ fn a_question_holds_a_cloud_machine_for_its_answer_wait_and_a_hold_until_its_end
     live.state().pending.insert(
         "r1".into(),
         Asked {
+            deny_only: false,
             tool: "Bash".into(),
             input: json!({ "command": "make deploy" }),
             owner: None,
             tool_use_id: None,
             at: asked,
+            ui: None,
         },
     );
     let lease = wb.lease();
@@ -265,4 +269,37 @@ fn the_machines_setup_holds_it_and_is_reported_on_its_own() {
     assert!(wb.reserve(Reserve::Update).is_err());
     running.store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(wb.reserve(Reserve::Update).is_ok());
+}
+
+#[test]
+fn an_incomplete_approval_stays_pending_until_denied() {
+    use crate::event::{DENY_ONLY_APPROVAL_FEATURE, Decision, WbEvent};
+
+    let (wb, live) = fixture();
+    wb.handle(
+        "t",
+        &live,
+        Out::Event(WbEvent::Approval {
+            request_id: "incomplete".into(),
+            tool_use_id: None,
+            tool: "Tool request".into(),
+            input: serde_json::Value::Null,
+            description: Some("The agent did not send what will run.".into()),
+            suggestions: Vec::new(),
+            parent: None,
+            feature: Some(DENY_ONLY_APPROVAL_FEATURE.into()),
+        }),
+    )
+    .expect("the incomplete request is pending");
+    assert!(live.state().pending.contains_key("incomplete"));
+    for decision in [Decision::Allow, Decision::AllowSession] {
+        let error = wb
+            .approve("t", "incomplete", decision, None, None, None)
+            .expect_err("an incomplete request cannot be allowed");
+        assert!(error.contains("You can deny it."), "{error}");
+        assert!(live.state().pending.contains_key("incomplete"));
+    }
+    wb.approve("t", "incomplete", Decision::Deny, None, None, None)
+        .expect("Deny closes the incomplete request");
+    assert!(!live.state().pending.contains_key("incomplete"));
 }

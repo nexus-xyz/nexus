@@ -902,6 +902,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The cloud session the form describes, with its first message: the machine clones for itself, so it takes none of
+    /// the form's workspace choices.
+    pub(super) fn new_cloud_session(&self, text: String, attachments: crate::attachments::Draft) -> NewSession {
+        let form = &self.code_form;
+        let model = self.opencode_model(form.agent, form.model.clone());
+        let effort = form.effort.filter(|_| model == form.model);
+        NewSession {
+            project_id: String::new(),
+            agent: form.agent,
+            model,
+            permission_mode: form.mode.as_str().to_string(),
+            effort,
+            via: self.cloud_via(),
+            provider: None,
+            worktree: false,
+            review: None,
+            base: None,
+            text,
+            attachments,
+        }
+    }
+
     /// Start a cloud session with `prompt` (`startCloudSession`): the session view opens at once with its composer, the
     /// message waits in the transcript, its machine's line shows above the composer, and the session takes its id
     /// once its agent has the message.
@@ -940,23 +962,7 @@ impl Workspace {
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
-        let form = &self.code_form;
-        let model = self.opencode_model(form.agent, form.model.clone());
-        let effort = form.effort.filter(|_| model == form.model);
-        let new = NewSession {
-            project_id: String::new(),
-            agent: form.agent,
-            model,
-            permission_mode: form.mode.as_str().to_string(),
-            effort,
-            via: self.cloud_via(),
-            provider: None,
-            worktree: false,
-            review: None,
-            base: None,
-            text: prompt,
-            attachments,
-        };
+        let new = self.new_cloud_session(prompt, attachments);
         // In a Cloud ready Gateway project, Gateway starts it with all the project's repositories. Outside one, it
         // starts it from the picked repository alone, or with no repository: an empty workspace.
         let run = match self.project_start(cx) {
@@ -1615,7 +1621,8 @@ impl Workspace {
             return AsleepNote::Unread;
         };
         match self.machine_source.history(&machine.id, &view.id) {
-            Some(HistoryRead::Reading) => AsleepNote::Opening,
+            // Read (`Kept`) but not drawn yet, too: it has messages.
+            Some(HistoryRead::Reading | HistoryRead::Kept) => AsleepNote::Opening,
             // Not asked yet: the first read asks, once the cloud machines run here.
             None if self.machine_source.cloud_machines().is_some() => AsleepNote::Opening,
             Some(HistoryRead::Failed(error)) => AsleepNote::Failed(error.into()),
@@ -1784,10 +1791,20 @@ impl Workspace {
                     .children(clock.map(|took| div().flex_none().text_color(palette.faint).child(elapsed_clock(took))))
                     .child(div().flex_1())
                     .children(end);
+                // Gateway's note on the start (`startNote`), such as a host other than the wanted one.
+                let note = start.and_then(|start| start.run.note()).map(|note| {
+                    div()
+                        .debug_selector(|| "cloud-start-note".into())
+                        .px(px(4.))
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(note)
+                });
                 v_flex()
                     .w_full()
                     .gap(px(2.))
                     .child(row)
+                    .children(note)
                     .children(done_steps(&steps, agent, palette))
                     .into_any_element()
             }
@@ -1806,7 +1823,8 @@ impl Workspace {
                     error
                 };
                 let retries = words::retries_note(machine.as_ref().and_then(|machine| machine.progress.as_ref()));
-                let stopped = is_stopped(pending);
+                // Gateway's deadline ended the session: as for a start whose machine is gone, only a new one starts it.
+                let stopped = is_stopped(pending) || start.is_some_and(|start| start.run.timed_out().is_some());
                 if stopped && self.cloud_ui.start_again.as_deref() == Some(view.id.as_str()) {
                     return Some(start_again_question(palette, cx));
                 }

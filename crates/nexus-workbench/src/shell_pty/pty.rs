@@ -14,6 +14,9 @@ use crate::process::Shell;
 
 /// How long a reaped shell's last bytes may take to reach its output.
 const LAST_BYTES: Duration = Duration::from_millis(300);
+/// How long keys that wait for an ended shell are read away ([`Pty::free_keys`]).
+#[cfg(unix)]
+const FREES: Duration = Duration::from_secs(2);
 /// How long after a resize the size is kept against a program in the shell that writes the old one back. Bash's line
 /// editor (readline) reads the size and writes the same value back each time it starts to read a line. A resize that
 /// lands between the two is lost until the next one.
@@ -23,6 +26,14 @@ pub(super) struct State {
     pub output: Output,
     pub exited: bool,
     pub exit_code: Option<u32>,
+    /// A signal ended it.
+    pub signal: bool,
+    pub ended_at: Option<i64>,
+    /// The person closed it.
+    pub closed: bool,
+    /// Its size now.
+    pub size: (u16, u16),
+    pub title: String,
     /// The last read, write or resize: a shell nobody used for long is an orphan ([`super::Shells::reap`]).
     pub used: Instant,
     /// The size of the last resize, and when it was asked: kept for [`HOLD_SIZE`].
@@ -35,7 +46,11 @@ pub(super) struct Pty {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
     /// It runs a command (`wb_shell_open`'s `command`), not a prompt: the shell is the work while it runs.
-    command: bool,
+    pub command: Option<String>,
+    pub folder: std::path::PathBuf,
+    /// The session it was opened in. None: it is a project's.
+    pub session: Option<String>,
+    pub created_at: i64,
     state: Mutex<State>,
     /// Moves on with each output and at the exit, for a read that waits.
     pub changed: watch::Sender<u64>,
@@ -51,6 +66,7 @@ pub(super) struct Start<'a> {
     /// The agents' `PATH` on this machine; empty: the host's own.
     pub path: String,
     pub buffer: usize,
+    pub session: Option<String>,
 }
 
 pub(super) fn size(cols: u16, rows: u16) -> PtySize {
@@ -134,7 +150,56 @@ fn command(_shell: &Shell, command: Option<&str>) -> CommandBuilder {
     }
 }
 
+/// What a new shell is called: its program, or the command in it.
+fn title(shell: &Shell, command: Option<&str>) -> String {
+    if let Some(command) = command {
+        return command.to_owned();
+    }
+    let program = match shell {
+        Shell::Plain(program) => program.clone(),
+        Shell::Login if cfg!(unix) => std::env::var_os("SHELL").unwrap_or_default().into(),
+        Shell::Login => std::env::var_os("COMSPEC").unwrap_or_default().into(),
+    };
+    let name = program.file_stem().and_then(|name| name.to_str());
+    name.unwrap_or("shell").to_owned()
+}
+
+/// The parts of a shell that [`Pty::start`] gets from the system.
+pub(super) struct Parts {
+    pub master: Box<dyn MasterPty + Send>,
+    pub writer: Box<dyn std::io::Write + Send>,
+    pub killer: Box<dyn ChildKiller + Send + Sync>,
+    pub pid: Option<u32>,
+}
+
 impl Pty {
+    pub(super) fn new(parts: Parts, start: &Start<'_>) -> Pty {
+        let size = size(start.cols, start.rows);
+        Pty {
+            master: Mutex::new(parts.master),
+            writer: Mutex::new(parts.writer),
+            killer: Mutex::new(parts.killer),
+            pid: parts.pid,
+            command: start.command.map(str::to_owned),
+            folder: start.folder.to_path_buf(),
+            session: start.session.clone(),
+            created_at: crate::now_ms(),
+            state: Mutex::new(State {
+                output: Output::new(start.buffer),
+                exited: false,
+                exit_code: None,
+                signal: false,
+                ended_at: None,
+                closed: false,
+                size: (size.cols, size.rows),
+                title: title(start.shell, start.command),
+                used: Instant::now(),
+                resized: None,
+            }),
+            changed: watch::Sender::new(0),
+        }
+    }
+
     /// Starts the shell in `start.folder`, with the agents' environment, `TERM=xterm-256color` and true color.
     pub(super) fn start(start: Start<'_>) -> Result<Arc<Pty>, String> {
         if !start.folder.is_dir() {
@@ -161,21 +226,13 @@ impl Pty {
         // The shell holds its own end now; ours would keep the output open after it ends.
         drop(pair.slave);
         let pid = child.process_id();
-        let pty = Arc::new(Pty {
-            master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
-            killer: Mutex::new(child.clone_killer()),
+        let parts = Parts {
+            master: pair.master,
+            writer,
+            killer: child.clone_killer(),
             pid,
-            command: start.command.is_some(),
-            state: Mutex::new(State {
-                output: Output::new(start.buffer),
-                exited: false,
-                exit_code: None,
-                used: Instant::now(),
-                resized: None,
-            }),
-            changed: watch::Sender::new(0),
-        });
+        };
+        let pty = Arc::new(Pty::new(parts, &start));
         let (drained, output_done) = mpsc::channel::<()>();
         let output = pty.clone();
         std::thread::spawn(move || {
@@ -196,22 +253,53 @@ impl Pty {
         });
         let reaped = pty.clone();
         std::thread::spawn(move || {
-            let code = child.wait().ok().map(|status| status.exit_code());
+            let status = child.wait().ok();
             // What it left running in its process group goes too.
             crate::process::end_leftovers(pid);
             let _ = output_done.recv_timeout(LAST_BYTES);
             {
                 let mut state = reaped.state();
                 state.exited = true;
-                state.exit_code = code;
+                state.ended_at = Some(crate::now_ms());
+                state.signal = status.as_ref().is_some_and(|status| status.signal().is_some());
+                state.exit_code = status.map(|status| status.exit_code());
             }
             reaped.changed.send_modify(|n| *n += 1);
+            #[cfg(unix)]
+            reaped.free_keys();
         });
         Ok(pty)
     }
 
     pub(super) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Ends a [`Pty::write`] that waits for a program that is gone. Linux does not wake it when the terminal's last
+    /// program ends, so it would keep its thread for good. Reading the keys away, as the program would, does.
+    #[cfg(unix)]
+    fn free_keys(&self) {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let waits = || matches!(self.writer.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        if !waits() {
+            return;
+        }
+        let Some(path) = self.master.lock().ok().and_then(|master| master.tty_name()) else {
+            return;
+        };
+        let flags = nix::fcntl::OFlag::O_NONBLOCK | nix::fcntl::OFlag::O_NOCTTY;
+        let terminal = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits())
+            .open(path);
+        let Ok(mut terminal) = terminal else { return };
+        let (since, mut keys) = (Instant::now(), [0u8; 16 * 1024]);
+        while waits() && since.elapsed() < FREES {
+            if !matches!(terminal.read(&mut keys), Ok(1..)) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     /// Types `bytes`. It may wait while the shell reads nothing: call it off the async threads.
@@ -232,6 +320,7 @@ impl Pty {
             let mut state = self.state();
             state.used = Instant::now();
             state.resized = Some((size, Instant::now()));
+            state.size = (size.cols, size.rows);
         }
         master.resize(size).map_err(|e| e.to_string())
     }
@@ -268,7 +357,7 @@ impl Pty {
         if self.state().exited {
             return false;
         }
-        if self.command {
+        if self.command.is_some() {
             return true;
         }
         let Some(pid) = self.pid else {
@@ -282,6 +371,13 @@ impl Pty {
             }
         }
         !session_members(pid).is_empty()
+    }
+
+    /// Closes the shell for the person: whoever follows it hears of it at once.
+    pub(super) fn close(&self) {
+        self.state().closed = true;
+        self.changed.send_modify(|n| *n += 1);
+        self.stop();
     }
 
     /// Hangs the shell up and ends its process group, then everything else in its session: an interactive shell puts

@@ -133,3 +133,51 @@ fn always_allow_names_the_rule_the_agent_saves() {
         "nothing to show"
     );
 }
+
+#[test]
+fn a_prompt_for_an_app_offers_only_a_no() {
+    let event = json!({"kind": "approval", "requestId": "r", "toolUseId": null, "tool": "request_secret",
+        "input": {"name": "API key"}, "description": "Give the agent the API key", "feature": "secret",
+        "suggestions": [{"type": "acceptForSession", "label": "Allow", "raw": "acceptForSession"}]});
+    let prompt = OpenPrompt::from_event(&serde_json::from_value(event).expect("a stored event")).expect("a prompt");
+    assert_eq!(prompt.kind, PromptKind::Ui);
+    assert_eq!(prompt.feature, Some(crate::hello::Feature::Secret));
+    assert_eq!(prompt.summary, "Give the agent the API key");
+    assert_eq!(decisions(&prompt), [Decision::Deny]);
+}
+
+#[test]
+fn answers_must_fit_the_questions() {
+    let input = json!({"questions": [{"question": "Which one?"}, {"id": "colours", "question": "Which colours?"}]});
+    let unfit = |answers: Value| {
+        let answers = serde_json::from_value(answers).expect("answers");
+        unfit_answers(&input, &answers)
+    };
+    assert_eq!(
+        unfit(json!({"Which one?": ["This"], "colours": ["red", "my own words"]})),
+        None
+    );
+    let missing = Some("The question \"colours\" has no answer.".to_owned());
+    assert_eq!(unfit(json!({"Which one?": ["This"]})), missing);
+    assert_eq!(unfit(json!({"Which one?": ["This"], "colours": []})), missing);
+    assert_eq!(unfit(json!({"Which one?": ["This"], "colours": ["", " "]})), missing);
+    // A question with an id goes by it alone.
+    let unknown = Some("The prompt has no question \"Which colours?\".".to_owned());
+    assert_eq!(
+        unfit(json!({"Which one?": ["This"], "colours": ["red"], "Which colours?": ["red"]})),
+        unknown
+    );
+    let none = unfit_answers(&json!({"command": "npm test"}), &Default::default());
+    assert_eq!(none.as_deref(), Some("The prompt asks no question."));
+}
+
+#[test]
+fn a_full_review_prompt_keeps_its_marker_and_approval_kind() {
+    let feature = nexus_session_types::event::REVIEW_FULL_APPROVAL_FEATURE;
+    let event = json!({"kind":"approval","requestId":"r","tool":"Bash",
+        "input":{"command":"make","cwd":"/work"},"suggestions":[],"feature":feature});
+    let prompt = OpenPrompt::from_event(&serde_json::from_value(event).expect("a stored event")).expect("a prompt");
+    assert_eq!(prompt.kind, PromptKind::Approval);
+    assert_eq!(prompt.feature, Some(feature.into()));
+    assert_eq!(decisions(&prompt), [Decision::Allow, Decision::Deny]);
+}

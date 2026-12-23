@@ -8,58 +8,18 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use nexus_session_types::attachments::{
+    CHUNK_BYTES, Chunk, FileInput, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, Progress,
+};
+
 use crate::Result;
 
-// The composer checks the same limits first (FILE_LIMITS, src/workbench/draft-files.ts); change both together.
-pub const MAX_FILES: usize = 10;
-pub const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
-pub const MAX_TOTAL_BYTES: usize = 200 * 1024 * 1024;
-/// The size of a piece the composer sends (CHUNK_BYTES in draft-files.ts). A file this small or smaller travels whole.
-pub const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// The most one call takes: twice a piece, so no single message on a host connection is large.
 const MAX_CHUNK_BYTES: usize = 2 * CHUNK_BYTES;
 /// How long an unfinished or unused upload stays before the next upload deletes it.
 pub const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// Uploads wait here until a message takes them. The leading dot keeps it from being a session's folder name.
 const UPLOADS: &str = ".uploads";
-
-/// A file of a message: its bytes in `data` (base64, a piece-sized file) or already uploaded in pieces (`upload`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FileInput {
-    pub name: String,
-    #[serde(default)]
-    pub data: Option<String>,
-    #[serde(default)]
-    pub upload: Option<String>,
-}
-
-/// One piece of an upload, as `wb_attachment_chunk` takes it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Chunk {
-    pub upload_id: String,
-    /// The whole file's size in bytes.
-    pub size: u64,
-    /// Where this piece starts. 0 starts the upload afresh.
-    pub offset: u64,
-    /// The piece, base64.
-    pub data: String,
-    /// The whole file's SHA-256 (hex), checked when the last piece arrives.
-    #[serde(default)]
-    pub sha256: Option<String>,
-    /// The session the file is for: only a message to that session takes it. A new session's is
-    /// [`crate::creation_thread_id`] of its creation request. An older app names none: its upload is stored (until the one-day sweep) but `prepare` refuses to attach it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
-}
-
-/// How far an upload is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress {
-    pub received: u64,
-    pub done: bool,
-}
 
 fn plain(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -243,6 +203,23 @@ pub(crate) fn about(root: &Path, thread_id: &str, id: &str) -> Result<(About, Pa
     let about = std::fs::read(about_path(&done)).map_err(|error| error.to_string())?;
     let about = serde_json::from_slice(&about).map_err(|error| error.to_string())?;
     Ok((about, done))
+}
+
+/// The owner of an upload that a session which does not exist yet will take. No session has this id.
+pub(crate) const NO_SESSION: &str = "new";
+
+/// Gives session `thread_id` the finished upload `id` of [`NO_SESSION`]'s. The upload stays there until it is stale, so
+/// a start that fails can be tried again under another id.
+pub(crate) fn take_unowned(root: &Path, thread_id: &str, id: &str) -> Result<()> {
+    let (_, from) = upload_paths(root, Some(NO_SESSION), id)?;
+    let (_, to) = upload_paths(root, Some(thread_id), id)?;
+    if to.exists() && about_path(&to).exists() {
+        return Ok(());
+    }
+    for (from, to) in [(&from, &to), (&about_path(&from), &about_path(&to))] {
+        std::fs::copy(from, to).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// Deletes an upload for session `thread_id` (None: one from an older app), finished or not (nothing there is fine).

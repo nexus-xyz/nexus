@@ -250,6 +250,7 @@ impl Pending {
             action: desktop::ADD.into(),
             question: "Save this MCP server disabled?".into(),
             detail: review(&binding, &definition)?,
+            schedule: None,
         };
         Ok(Self {
             binding,

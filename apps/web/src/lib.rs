@@ -4,24 +4,52 @@
 //! the page's one canvas with WebGPU, else WebGL2.
 
 pub mod a11y;
+mod accounts;
+#[cfg(test)]
+mod accounts_tests;
 pub mod app;
+mod assistant;
+mod assistant_place;
 #[cfg(target_family = "wasm")]
 mod browser;
+mod channels;
 mod chat;
+mod chat_list;
 #[cfg(test)]
 mod chat_tests;
+mod chats;
+pub mod cloud;
+#[cfg(test)]
+mod cloud_tests;
+pub mod code;
 mod composer;
+pub mod conversation;
 mod direction;
 pub mod fonts;
 pub mod gateway;
-mod notice;
+pub mod health;
+pub mod images;
+pub mod lines;
+mod mac_keys;
+pub mod model_menu;
+pub mod notice;
+pub mod outbox;
 mod paste;
 #[cfg(target_family = "wasm")]
 mod platform;
-mod preview;
+mod queue;
+#[cfg(test)]
+mod reading_order_tests;
 pub mod route;
+mod samples;
 pub mod saved;
+mod search;
+mod session_rows;
+mod settings;
+mod settings_pages;
 mod shell;
+mod skills;
+mod start;
 mod transcript;
 
 /// The fonts the app draws with, Desktop's weights of them. The browser exposes no system fonts to GPUI; [`fonts`]
@@ -37,6 +65,7 @@ pub const FONTS: [&[u8]; 5] = [
 /// Sets up the app's globals and opens its window.
 pub fn run(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
+    mac_keys::bind_for_host(cx);
     let fonts = FONTS.iter().map(|font| std::borrow::Cow::Borrowed(*font)).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::error!("fonts: {error}");
@@ -44,6 +73,8 @@ pub fn run(cx: &mut gpui_kit::App) {
     #[cfg(target_family = "wasm")]
     fonts::watch(cx);
     composer::bind_keys(cx);
+    code::bind_keys(cx);
+    search::bind_keys(cx);
     app::open(cx);
 }
 

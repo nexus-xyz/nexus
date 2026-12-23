@@ -4,20 +4,29 @@
 //! note: a session here never ends for good, because its next message starts its agent again. So a row's `state` is
 //! `starting` or `running`, also after the person stopped the agent. `busy` says whether a turn runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use nexus_protocol::args::{GetSessionAnswer, ListSessionEventsAnswer, ListSessionsArgs, WatchSessionsArgs};
-use nexus_protocol::rows::{AgentModels, Model, Place, SessionKind, SessionRow, SessionState};
+use nexus_protocol::rows::{
+    AgentModels, Background, BackgroundWork, HandoffFrom, Limited, Listing, Model, Place, SessionKind, SessionRow,
+    SessionState, Wake,
+};
 use nexus_protocol::session::{EventBody, StoredEvent};
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
 
 use crate::api::AgentInfo;
 use crate::event::{self, ThreadStatus, WbEvent};
+use crate::running_work::RunningWork;
 use crate::session_scope::SessionScope;
 use crate::store::{Reader, ThreadRecord};
 use crate::turn_results::wire_time;
-use crate::{Result, Workbench, open_prompts};
+use crate::{Result, Workbench, driver, open_prompts};
+
+mod details;
+mod facts;
+
+pub use facts::SessionFacts;
 
 /// The most rows in one page of `listSessions`, and the page when the app names none.
 const ROWS: (usize, usize) = (200, 100);
@@ -61,8 +70,59 @@ fn org(scope: &str) -> Option<String> {
     (!org.is_empty()).then(|| org.to_owned())
 }
 
-fn row(record: ThreadRecord, open_prompts: usize, queued: usize, place: &Place) -> SessionRow {
+/// What a row says that the store's record does not hold.
+#[derive(Debug, Default)]
+struct Around {
+    open_prompts: usize,
+    queued: usize,
+    work: RunningWork,
+    /// The sessions its agent waits on.
+    sessions: Vec<String>,
+    wake: Option<event::Wake>,
+}
+
+fn count(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn limited(stop: event::LimitStop) -> Limited {
+    Limited {
+        resets_at: stop.resets_at.map(wire_time),
+        scheduled: stop.scheduled,
+    }
+}
+
+/// What the agent left running past its turn. None while a turn runs, and when nothing does.
+fn background(busy: bool, work: RunningWork, sessions: Vec<String>) -> Option<Background> {
+    let waiting = work.waiting + sessions.len();
+    let waits = work.agent_holds || waiting > 0;
+    if busy || (!waits && work.total == 0) {
+        return None;
+    }
+    Some(Background {
+        waits,
+        waiting: count(waiting),
+        running: count(work.total - work.waiting),
+        work: work
+            .listed
+            .into_iter()
+            .map(|work| BackgroundWork {
+                kind: match work.kind {
+                    event::BackgroundKind::Agent => "agent".into(),
+                    event::BackgroundKind::Shell => "shell".into(),
+                },
+                title: work.title,
+                started_at: work.started_at.map(wire_time),
+                waits: work.waits,
+            })
+            .collect(),
+        sessions,
+    })
+}
+
+fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
     let summary = record.summary;
+    let busy = summary.status.busy();
     SessionRow {
         id: summary.id,
         kind: SessionKind::Code,
@@ -71,30 +131,42 @@ fn row(record: ThreadRecord, open_prompts: usize, queued: usize, place: &Place) 
             ThreadStatus::Starting => SessionState::Starting,
             _ => SessionState::Running,
         },
-        busy: summary.status.busy(),
-        open_prompts: u32::try_from(open_prompts).unwrap_or(u32::MAX),
-        queued: u32::try_from(queued).unwrap_or(u32::MAX),
+        busy,
+        open_prompts: count(around.open_prompts),
+        queued: count(around.queued),
         place: place.clone(),
         org: org(&record.scope),
         project: (!summary.project_id.is_empty()).then_some(summary.project_id),
+        fast: driver::fast_allowed(summary.agent, summary.via).then_some(summary.fast),
         agent: Some(summary.agent.as_str().to_owned()),
         model: summary.model,
         parent: summary.parent_thread_id,
         archived: summary.archived,
         created_at: wire_time(summary.created_at),
         updated_at: wire_time(summary.updated_at),
-        // note: this host does not say these yet. An app then offers none of them, or uses the older fields.
-        acted_at: None,
-        attention_at: None,
-        listing: None,
-        effort: None,
-        mode: None,
-        fast: None,
-        name: None,
-        limited: None,
-        background: None,
-        wake: None,
-        handoff_from: None,
+        acted_at: summary.acted_at.map(wire_time),
+        attention_at: summary.listed_at.map(wire_time),
+        listing: Some(Listing {
+            pinned: summary.pinned,
+            settled: summary.aside.settled_at.is_some(),
+            snoozed_until: summary.aside.snoozed_until.map(wire_time),
+        }),
+        effort: summary.effort.map(|effort| effort.as_str().to_owned()),
+        mode: Some(summary.permission_mode.as_str().to_owned()),
+        name: Some(summary.name.unwrap_or_default()),
+        limited: summary.limited.map(limited),
+        background: background(busy, around.work, around.sessions),
+        wake: around.wake.map(|wake| Wake {
+            at: wire_time(wake.at),
+            set_at: wire_time(wake.set_at),
+            reason: wake.reason,
+        }),
+        handoff_from: summary.handoff_from.map(|from| HandoffFrom {
+            session: from.thread_id,
+            title: from.title,
+            agent: from.agent.as_str().to_owned(),
+        }),
+        details: None,
     }
 }
 
@@ -151,6 +223,7 @@ fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: 
             seq: Seq(stored.seq.unsigned_abs()),
             at: wire_time(stored.at),
             turn,
+            message_id: None,
             event: if length > size.event_bytes {
                 EventBody::Omitted {
                     bytes: u32::try_from(length).unwrap_or(u32::MAX),
@@ -233,6 +306,16 @@ impl Workbench {
         open_prompts::read(self.reader(), id)
     }
 
+    fn around(&self, thread_id: &str, open_prompts: usize, queued: usize) -> Around {
+        Around {
+            open_prompts,
+            queued,
+            work: self.running_work(thread_id),
+            sessions: self.waits_on(thread_id),
+            wake: self.wake_of(thread_id),
+        }
+    }
+
     /// The rows of every session this host shows, with when each last changed. A side chat is part of the session it
     /// is shown beside, so it has no row in a list.
     fn rows_by_time(&self, filter: &WatchSessionsArgs, place: &Place) -> Result<Vec<(i64, SessionRow)>> {
@@ -252,14 +335,26 @@ impl Workbench {
     ) -> Result<Vec<(i64, SessionRow)>> {
         let queued: HashMap<String, usize> = self.reader().owed_counts()?;
         let mut rows = Vec::new();
-        for record in records.into_iter().filter(|record| !record.summary.side_chat) {
+        for record in records {
+            // It is part of the session it is beside.
+            if record.summary.side_chat {
+                continue;
+            }
+            let summary = filter.details.then(|| record.summary.clone());
             let prompts = self.answerable_prompts(&record)?.len();
             let waiting = queued.get(&record.summary.id).copied().unwrap_or_default();
             let at = record.summary.updated_at;
-            let row = row(record, prompts, waiting, place);
-            if shows(filter, &row) {
-                rows.push((at, row));
+            let around = self.around(&record.summary.id, prompts, waiting);
+            let mut row = row(record, around, place);
+            if !shows(filter, &row) {
+                continue;
             }
+            if let Some(summary) = summary {
+                let sides = self.reader().side_chats(&row.id)?;
+                let sides = sides.into_iter().map(|side| side.summary).filter(|side| !side.archived);
+                row.details = Some(Box::new(self.details_of(summary, sides.collect())));
+            }
+            rows.push((at, row));
         }
         Ok(rows)
     }
@@ -278,11 +373,22 @@ impl Workbench {
         filter: &WatchSessionsArgs,
         place: &Place,
     ) -> Result<Vec<SessionRow>> {
-        let mut records = Vec::new();
+        let mut records: BTreeMap<String, ThreadRecord> = BTreeMap::new();
         for id in ids {
-            records.extend(self.held_session(id)?);
+            let mut record = self.held_session(id)?;
+            // A change of a side chat is a change of the session it is beside.
+            if let Some(side) = record
+                .as_ref()
+                .filter(|record| filter.details && record.summary.side_chat)
+            {
+                record = match &side.summary.source_thread_id {
+                    Some(source) => self.held_session(source)?,
+                    None => None,
+                };
+            }
+            records.extend(record.map(|record| (record.summary.id.clone(), record)));
         }
-        let rows = self.rows_of(records, filter, place)?;
+        let rows = self.rows_of(records.into_values().collect(), filter, place)?;
         Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
 
@@ -305,7 +411,7 @@ impl Workbench {
         let prompts = self.answerable_prompts(&record)?;
         let queued = self.reader().owed_counts()?.get(thread_id).copied().unwrap_or_default();
         Ok(Some(GetSessionAnswer {
-            row: row(record, prompts.len(), queued, place),
+            row: row(record, self.around(thread_id, prompts.len(), queued), place),
             prompts,
             turn: current_turn(self.reader(), thread_id)?,
         }))

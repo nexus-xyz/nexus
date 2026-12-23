@@ -103,7 +103,7 @@ impl Ops {
                     .ok_or_else(|| crate::setup::agent::not_installed(SessionAgent::Claude))?;
                 let mut env = super::plan_env(SessionAgent::Claude);
                 if let Some(dir) = account_dir(account.as_deref())? {
-                    env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+                    accounts::set_account_dir_env(&mut env, SessionAgent::Claude, &dir);
                 }
                 let (approval, events) = cloud_approval::start(cloud_approval::Request {
                     program,

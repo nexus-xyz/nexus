@@ -7,10 +7,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_session_types::event::PermissionMode;
 
+use crate::card_buttons::mode_icon;
 use crate::menu::menu_item_hover;
 use crate::palette::Palette;
-use crate::tooltip;
+use crate::tooltip::{self, Tip as _};
 
 /// How dim a row that can't be picked is, beside the rows that can.
 pub const DIM: f32 = 0.6;
@@ -151,6 +153,48 @@ pub fn segment(id: SharedString, content: AnyElement, on: bool, palette: Palette
 /// The track a section's segments sit on.
 pub fn track(palette: Palette) -> Div {
     h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover)
+}
+
+/// The Reasoning section, of the model's levels. Each keeps its word whole: on a narrow pane the track wraps.
+pub fn reasoning_section(levels: Vec<Stateful<Div>>, palette: Palette) -> Div {
+    v_flex().gap(px(6.)).child(section("Reasoning", palette)).child(
+        track(palette)
+            .flex_wrap()
+            .children(levels.into_iter().map(|level| level.flex_none())),
+    )
+}
+
+/// One permission mode of the Permissions section: its icon, and `hint` on hover.
+pub fn mode_segment(
+    id: SharedString,
+    mode: PermissionMode,
+    hint: SharedString,
+    on: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    let icon = Icon::new(mode_icon(mode))
+        .size(px(15.))
+        .text_color(if on { palette.foreground } else { palette.muted });
+    segment(id, icon.into_any_element(), on, palette).tip_icon(hint)
+}
+
+/// The Permissions section: the agent's modes, and the picked one's name and meaning under them.
+pub fn permissions_section(
+    modes: Vec<Stateful<Div>>,
+    (name, meaning): (&'static str, &'static str),
+    palette: Palette,
+) -> Div {
+    v_flex()
+        .gap(px(6.))
+        .child(section("Permissions", palette))
+        .child(track(palette).children(modes))
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .child(div().flex_none().child(name))
+                .child(div().min_w(px(0.)).text_color(palette.faint).child(meaning)),
+        )
 }
 
 /// The reasoning levels a section lists: Default first, then the model's own, each with its segment's id.

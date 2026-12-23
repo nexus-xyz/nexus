@@ -8,7 +8,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Limits;
 use nexus_protocol::ops::{self, Operation};
-use nexus_protocol::workspace::{SessionChanges, WatchSessionChangesArgs};
+use nexus_protocol::workspace::SessionChanges;
 use nexus_workbench::session_feed::Moved;
 use nexus_workbench::workspace::{ChangesFeed, Problem, total};
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -25,7 +25,7 @@ const LOOK_GAP: Duration = Duration::from_secs(1);
 const LOOK_REST: u32 = 4;
 
 /// A limit that this host always states.
-fn most(limit: Option<u32>) -> u32 {
+pub(super) fn most(limit: Option<u32>) -> u32 {
     limit.unwrap_or(u32::MAX)
 }
 
@@ -44,6 +44,8 @@ pub(super) fn is_read(name: &str) -> bool {
         ops::ListSessionFiles::INFO.name,
         ops::SearchSessionFiles::INFO.name,
         ops::ReadSessionFile::INFO.name,
+        ops::ReadSessionOutput::INFO.name,
+        ops::ListSessionDiffs::INFO.name,
         ops::GetSessionChanges::INFO.name,
         ops::GetSessionDiff::INFO.name,
         ops::GetSessionGit::INFO.name,
@@ -81,6 +83,18 @@ impl Client {
                 let answer = workbench.read_session_file(args, most(file_bytes)).await;
                 ok::<ops::ReadSessionFile>(&answer.map_err(refused)?)
             }
+            name if name == ops::ReadSessionOutput::INFO.name => {
+                let args = args::<ops::ReadSessionOutput>(call.args)?;
+                self.held(&args.session).await?;
+                let answer = workbench.read_session_output(args, most(file_bytes)).await;
+                ok::<ops::ReadSessionOutput>(&answer.map_err(refused)?)
+            }
+            name if name == ops::ListSessionDiffs::INFO.name => {
+                let args = args::<ops::ListSessionDiffs>(call.args)?;
+                self.held(&args.session).await?;
+                let answer = workbench.session_diffs(args, most(changed_files), most(diff_bytes));
+                ok::<ops::ListSessionDiffs>(&answer.await.map_err(refused)?)
+            }
             name if name == ops::GetSessionChanges::INFO.name => {
                 let args = args::<ops::GetSessionChanges>(call.args)?;
                 self.held(&args.session).await?;
@@ -96,7 +110,7 @@ impl Client {
             _ => {
                 let args = args::<ops::GetSessionGit>(call.args)?;
                 self.held(&args.session).await?;
-                let answer = workbench.session_git(&args.session).await;
+                let answer = workbench.session_git(&args.session, args.repo.as_deref()).await;
                 ok::<ops::GetSessionGit>(&answer.map_err(refused)?)
             }
         }
@@ -118,9 +132,19 @@ impl Client {
     pub(super) async fn run_git(&self, call: Call) -> Answer {
         let args = args::<ops::RunSessionGit>(call.args)?;
         self.held(&args.session).await?;
-        let done = self.workbench().run_session_git(&args.session, args.action).await;
+        let repo = args.repo.as_deref();
+        let done = self.workbench().run_session_git(&args.session, repo, args.action).await;
         self.server.hub.moved(Moved::Session(args.session));
         ok::<ops::RunSessionGit>(&done.map_err(refused)?)
+    }
+
+    pub(super) async fn open_pull_request(&self, call: Call) -> Answer {
+        let args = args::<ops::OpenSessionPullRequest>(call.args)?;
+        self.held(&args.session).await?;
+        let session = args.session.clone();
+        let opened = self.server.api.open_session_pull_request(args).await;
+        self.server.hub.moved(Moved::Session(session));
+        ok::<ops::OpenSessionPullRequest>(&opened.map_err(refused)?)
     }
 }
 
@@ -135,9 +159,10 @@ pub(super) async fn watch(
     let mut commands = client.running.folder_commands();
     let opened = async {
         client.reachable()?;
-        let WatchSessionChangesArgs { session, against } = args::<ops::WatchSessionChanges>(given)?;
+        let args = args::<ops::WatchSessionChanges>(given)?;
+        let session = args.session.clone();
         client.held(&session).await?;
-        let feed = ChangesFeed::new(session.clone(), against);
+        let feed = ChangesFeed::new(args);
         let (feed, files) = look(client, feed).await?;
         Ok::<_, ErrorObject>((session, feed, files?))
     };
@@ -216,7 +241,7 @@ async fn look(client: &Client, mut feed: ChangesFeed) -> Answer<(ChangesFeed, Lo
 }
 
 /// Why a watch of `session` ends, when it does.
-async fn still_there(client: &Client, session: &str) -> Answer<()> {
+pub(super) async fn still_there(client: &Client, session: &str) -> Answer<()> {
     client.reachable()?;
     let id = session.to_owned();
     read(client.workbench(), move |workbench| {

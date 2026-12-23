@@ -11,6 +11,10 @@ publish = false
 license = "MIT"
 
 [dependencies]
+# The Assistant's rules, which the browser app shares.
+nexus-assistant.workspace = true
+# Whether an organization's chats may search the web (src/chat.rs): the browser app reads the same rule.
+nexus-client-core.workspace = true
 nexus-task = { path = "../nexus-task" }
 # Persisted query answers.
 rusqlite = { version = "=0.41.1", features = ["bundled"] }

@@ -212,7 +212,7 @@ impl SideChat {
         };
         self.set_input(body, window, cx);
         if !files.is_empty() {
-            self.attach_files(files.iter().map(|file| file.incoming()).collect(), cx);
+            self.attach_files(files.iter().map(crate::models::attached_files::incoming).collect(), cx);
         }
         self.rewrite = Some(Rewrite::new(self, seq, before, mine));
         self.note = None;

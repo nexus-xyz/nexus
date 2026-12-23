@@ -5,20 +5,51 @@
 //! `nexus-protocol`'s, and its scenarios run against this module (`conformance_tests.rs`).
 //!
 //! The host trusts the computer's own user, as in version 1: a client that has the host's token gets full access. A
-//! hello never signs the host in, and changes none of its settings.
+//! hello never signs the host in, and changes none of its settings: the call `signInEngine` does the first.
 #![expect(
     clippy::result_large_err,
     reason = "an error is what the client is told, built once for its call and sent at once"
 )]
 
+mod actions;
+#[cfg(test)]
+mod actions_tests;
+mod agent_work;
+#[cfg(test)]
+mod agent_work_tests;
 mod calls;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+mod extras;
+#[cfg(test)]
+mod extras_tests;
+#[cfg(test)]
+mod full_workspace_tests;
+#[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
+mod independence_tests;
 #[cfg(test)]
 mod played_folder;
+mod project_settings;
+#[cfg(test)]
+mod row_facts_tests;
+#[cfg(test)]
+mod security_tests;
+#[cfg(test)]
+mod session_facts_tests;
+#[cfg(test)]
+mod sign_in_tests;
+mod terminals;
+#[cfg(test)]
+mod terminals_tests;
+mod tools;
+pub(crate) mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod watch;
 #[cfg(test)]
 mod watch_tests;
@@ -28,7 +59,7 @@ mod workspace_tests;
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::stream::Peekable;
@@ -39,6 +70,7 @@ use nexus_protocol::hello::{Feature, Limits, PROTOCOL_VERSION, ServerHello, Serv
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rows::{Place, PlaceKind};
 use nexus_protocol::wire::Time;
+use nexus_workbench::terminal::OUTPUT_LIMIT;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -58,41 +90,27 @@ const OUTBOX: usize = 16;
 const CALLS_PER_MINUTE: u32 = 3_000;
 
 /// What this host applies to a connection.
-pub(crate) fn limits() -> Limits {
-    Limits {
+pub(crate) fn limits(server: &Server) -> Limits {
+    let limits = Limits {
         calls_per_minute: Some(CALLS_PER_MINUTE),
-        // Of operations it does not offer yet.
-        tools: None,
-        terminals: None,
-        terminal_output_bytes: None,
-        terminal_write_bytes: None,
-        terminal_kept_bytes: None,
         ..Limits::default()
-    }
-}
-
-/// How many version 2 clients are connected. They keep the app's service up as version 1's do, and are not in the
-/// [`Hub`](crate::server::Hub)'s own count: that one says whether an app is there to answer an agent's tool call.
-#[derive(Clone, Default)]
-pub(crate) struct Clients(Arc<AtomicUsize>);
-
-impl Clients {
-    pub(crate) fn connected(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    fn joins(&self) -> Joined {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        Joined(self.0.clone())
-    }
-}
-
-/// A client that is connected until this is dropped.
-struct Joined(Arc<AtomicUsize>);
-
-impl Drop for Joined {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+    };
+    let shared = server.api.workbench().shares_commands().then_some(OUTPUT_LIMIT);
+    let shells = server.shells.as_ref().map(|shells| shells.limits().buffer);
+    match shells.into_iter().chain(shared).min() {
+        Some(kept) => Limits {
+            // The app's own service opens no shells: the app runs its own.
+            terminals: limits.terminals.filter(|_| shells.is_some()),
+            terminal_kept_bytes: u32::try_from(kept).ok(),
+            ..limits
+        },
+        None => Limits {
+            terminals: None,
+            terminal_output_bytes: None,
+            terminal_write_bytes: None,
+            terminal_kept_bytes: None,
+            ..limits
+        },
     }
 }
 
@@ -140,6 +158,27 @@ fn now() -> Time {
 fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
     let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+    let mut features = vec![
+        Feature::Sessions,
+        Feature::Workspace,
+        Feature::FullWorkspace,
+        Feature::SessionLifecycle,
+        Feature::RelatedSessions,
+        Feature::SessionCards,
+        Feature::SessionRequests,
+        Feature::WorkspaceExtras,
+        Feature::AgentWork,
+        Feature::SessionDetails,
+        Feature::ProjectSettings,
+        Feature::Folders,
+    ];
+    let shares = server.api.workbench().shares_commands();
+    if server.shells.is_some() || shares {
+        features.push(Feature::Terminals);
+    }
+    if shares {
+        features.extend([Feature::SharedCommands, Feature::CommandHistory]);
+    }
     ServerHello {
         protocol: PROTOCOL_VERSION,
         server: ServerInfo {
@@ -148,15 +187,23 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
             connection: format!("co_{}_{number}", std::process::id()),
             machine: Some(server.info.machine.clone()),
         },
-        features: vec![Feature::Sessions, Feature::Workspace],
+        features,
         limits,
         auth: None,
         now: now(),
     }
 }
 
-/// Reads the client's hello, and answers this host's. `Err`: what the client is told before it is let go.
-fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> Result<ServerHello, ErrorObject> {
+/// A hello that this host takes: its answer, the features the app offers, and the app's name.
+struct Welcome {
+    ours: ServerHello,
+    offers: Vec<Feature>,
+    name: String,
+}
+
+/// Reads the client's hello. `Err`: what the client is told before
+/// it is let go.
+fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> Result<Welcome, ErrorObject> {
     let not_a_hello = || ErrorObject::new("invalid_request", "The first message is a hello.").with_param("hello");
     let Some(Ok(Message::Text(text))) = first else {
         return Err(not_a_hello());
@@ -181,7 +228,22 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if !trusted {
         return Err(ErrorObject::new("invalid_token", "The token is not this Nexus host's.").with_param("token"));
     }
-    Ok(ours)
+    // As in version 1: an app that Gateway relays to a person's own computer answers none of its agents' requests.
+    let offers = match peer == Peer::Relayed && !server.on_cloud() {
+        true => Vec::new(),
+        false => frame
+            .pointer("/hello/features")
+            .and_then(|features| serde_json::from_value(features.clone()).ok())
+            .unwrap_or_default(),
+    };
+    if actions::offered(server, peer) {
+        ours.features.push(Feature::Actions);
+    }
+    Ok(Welcome {
+        ours,
+        offers,
+        name: actions::named(&frame),
+    })
 }
 
 fn text(frame: &ServerFrame) -> Message {
@@ -251,7 +313,7 @@ pub(crate) async fn serve<Si, St>(
     Si: Sink<Message> + Unpin,
     St: Stream<Item = Frame> + Unpin,
 {
-    let hello = match hello(source.next().await, &server, peer, limits) {
+    let Welcome { ours, offers, name } = match hello(source.next().await, &server, peer, limits) {
         Ok(hello) => hello,
         Err(error) => {
             let _ = sink.send(text(&ServerFrame::Error { id: None, error })).await;
@@ -259,10 +321,11 @@ pub(crate) async fn serve<Si, St>(
             return;
         }
     };
-    let _joined = server.hub.v2.joins();
-    if sink.send(text(&ServerFrame::Hello { hello })).await.is_err() {
+    if sink.send(text(&ServerFrame::Hello { hello: ours })).await.is_err() {
         return;
     }
+    let (joined, mut requests) = server.hub.v2.joins(offers.clone());
+    let _joined = joined;
     let (outbox, mut waiting) = mpsc::channel::<Out>(OUTBOX);
     let mut watches = watch::Watches::new(limits.subscriptions);
     let mut lanes = commands::Lanes::default();
@@ -271,7 +334,9 @@ pub(crate) async fn serve<Si, St>(
         server,
         peer,
         limits,
+        name,
         running: commands::Running::new(),
+        offers,
     });
     let mut pace = Pace {
         limit: limits.calls_per_minute.unwrap_or(u32::MAX),
@@ -295,6 +360,7 @@ pub(crate) async fn serve<Si, St>(
                 Some(frame) => text(&frame),
                 None => continue,
             },
+            Some(request) = requests.recv() => text(&ui::push(&request)),
             message = source.next() => {
                 silence.as_mut().reset(Instant::now() + quiet);
                 let body = match message {
@@ -340,9 +406,11 @@ pub(crate) async fn serve<Si, St>(
                             } else {
                                 // Each call runs on its own, so one that waits holds back no other.
                                 nexus_task::spawn(async move {
+                                    let runs = client.holds_for_ui(&call);
                                     let id = call.id;
                                     let frame = answered(id, client.answer(call).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
+                                    drop(runs);
                                 });
                                 continue;
                             }

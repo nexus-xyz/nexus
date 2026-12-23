@@ -9,6 +9,68 @@ use super::{CatalogFuture, LocalAgentT, ModelFuture};
 use crate::Login;
 use crate::launch::{CredentialEnv, LaunchOptions};
 
+#[cfg(feature = "vibe")]
+#[path = "vibe_models.rs"]
+mod models;
+#[cfg(feature = "vibe")]
+pub use models::vibe_effort;
+
+/// Resolve the ACP companion of the installed Vibe executable.
+#[cfg(feature = "vibe")]
+pub fn vibe_acp_program(vibe: &Path, env: &HashMap<String, String>, cwd: &Path) -> Result<PathBuf, String> {
+    let vibe = vibe
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|_| cwd.join(vibe));
+    let path = env.get("PATH").or_else(|| {
+        cfg!(windows)
+            .then(|| env.iter().find(|(key, _)| key.eq_ignore_ascii_case("PATH")))
+            .flatten()
+            .map(|(_, value)| value)
+    });
+    let name = if cfg!(windows) { "vibe-acp.exe" } else { "vibe-acp" };
+    vibe.as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(
+            std::iter::once_with(|| {
+                vibe.as_ref()?
+                    .canonicalize()
+                    .ok()
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+            })
+            .flatten(),
+        )
+        .chain(
+            path.into_iter()
+                .flat_map(std::env::split_paths)
+                .filter(|entry| !entry.as_os_str().is_empty()),
+        )
+        .map(|dir| cwd.join(dir).join(name))
+        .find(|candidate| executable(candidate))
+        .ok_or_else(|| "Mistral Vibe's vibe-acp is missing. Update or reinstall Mistral Vibe, then try again.".into())
+}
+
+#[cfg(feature = "vibe")]
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
+fn subscription_env(env: &mut HashMap<String, String>) {
+    crate::remove_env_var(env, "MISTRAL_API_KEY");
+    // Vibe ignores case in VIBE_* names on every platform.
+    env.retain(|name, _| !name.eq_ignore_ascii_case("VIBE_AUTH_MECHANISM"));
+}
+
 impl LocalAgentT for Vibe {
     fn model_catalog<'a>(
         &self,
@@ -21,12 +83,20 @@ impl LocalAgentT for Vibe {
 
     fn models<'a>(
         &self,
-        _program: &'a Path,
-        _path: &'a str,
+        program: &'a Path,
+        path: &'a str,
         _version: Option<&'a str>,
-        _env: Option<&'a HashMap<String, String>>,
+        env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a> {
-        Box::pin(async { Ok(None) })
+        #[cfg(feature = "vibe")]
+        {
+            Box::pin(models::discover(program, path, env))
+        }
+        #[cfg(not(feature = "vibe"))]
+        {
+            let _ = (program, path, env);
+            Box::pin(async { Ok(None) })
+        }
     }
 
     fn models_are_complete(&self, _version: Option<&str>) -> bool {
@@ -46,9 +116,7 @@ impl LocalAgentT for Vibe {
     }
 
     fn launch(&self, mut options: LaunchOptions) -> (Vec<String>, HashMap<String, String>) {
-        for name in Agent::Vibe.entry().billing.plan_overrides {
-            options.env.remove(*name);
-        }
+        subscription_env(&mut options.env);
         (options.args, options.env)
     }
 

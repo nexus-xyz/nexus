@@ -4,15 +4,23 @@
 //! where there is no tokio. The [`Client`](nexus_protocol_client::Client) it gives is a handle that any view can
 //! clone.
 //!
-//! [`SessionFeed`] and [`SessionsFeed`] are entities that hold what a subscription tells. A view observes the entity
-//! and reads it when it draws.
+//! [`SessionFeed`], [`SessionsFeed`] and [`AccountFeed`] are entities that hold what a subscription tells. A view
+//! observes the entity and reads it when it draws.
+//!
+//! What every app that sends does alike is here too: [`change`] makes a change once, and [`words`] says a refusal in
+//! plain words.
 
+mod account;
+mod change;
 mod connect;
 mod runtime;
 mod session;
 mod sessions;
+pub mod words;
 
-pub use connect::connect;
+pub use account::AccountFeed;
+pub use change::change;
+pub use connect::{connect, is_unsupported};
 pub use runtime::GpuiRuntime;
 pub use session::SessionFeed;
 pub use sessions::SessionsFeed;

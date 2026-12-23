@@ -12,7 +12,7 @@ use gpui_kit::*;
 use super::settings_shell::{RowStatus, Shell};
 use super::{ThemeChoice, View, Workspace, glyph};
 use crate::i18n::tr;
-use crate::pages::{PageId, ui};
+use crate::pages::ui;
 use crate::palette::Palette;
 use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
@@ -39,40 +39,7 @@ const CHANNELS: [(&str, &str, Lucide); 2] = [("email", "Email", Lucide::Mail), (
 /// The "This computer" column's head, after the channels'.
 const COMPUTER: (&str, Lucide) = ("This computer", Lucide::Laptop);
 
-/// A section of Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SettingsSection {
-    Appearance,
-    Notifications,
-    ApiKeys,
-    Shortcuts,
-    Account,
-    LocalProviders,
-    GatewayLink(super::settings_registry::Dest),
-    /// A page drawn by `pages/`.
-    Page(PageId),
-    /// Account › Assistant's page: what the Assistant knows and does, and the pause (`settings_assistant.rs`).
-    Assistant,
-    /// One of the Assistant's views, inside Settings under "Nexus › <view>".
-    AssistantView(crate::pages::assistant_views::Part),
-}
-
-impl SettingsSection {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            SettingsSection::Appearance => "Appearance",
-            SettingsSection::Notifications => "Notifications",
-            SettingsSection::ApiKeys => "API keys",
-            SettingsSection::Shortcuts => "Keyboard shortcuts",
-            SettingsSection::Account => "Account",
-            SettingsSection::LocalProviders => "Local providers",
-            SettingsSection::GatewayLink(dest) => dest.title(),
-            SettingsSection::Page(id) => id.label(),
-            SettingsSection::Assistant => "Nexus",
-            SettingsSection::AssistantView(part) => part.title(),
-        }
-    }
-}
+pub(super) use nexus_desktop_settings::map::SettingsSection;
 
 /// What Settings shows.
 pub(super) struct SettingsState {
@@ -770,38 +737,17 @@ impl Workspace {
     /// Reduce motion: every animation shows its end, and a repeating one holds still (`ui/zoom.rs`). The switch is the
     /// app's own; the system's setting applies too, as the Nexus app says.
     fn render_reduce_motion(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let on = crate::paths::reduce_motion();
-        let detail = if crate::zoom::system_reduces_motion() {
-            tr("Shows things in place, with no slides or breathing dots. Your system asks for it too.")
-        } else {
-            tr("Shows things in place, with no slides or breathing dots. Off, your system's setting still applies.")
-        };
-        let row = h_flex()
-            .pt(px(14.))
-            .gap(px(16.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.)).child(tr("Reduce motion")))
-                    .child(note(detail, palette)),
-            )
-            .children(self.row_status_tag("reduce-motion", palette))
-            .child(
-                ui::switch("settings-reduce-motion", on, false, palette).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let status = match crate::zoom::set_reduce_motion(!on, cx) {
-                            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
-                            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
-                        };
-                        this.set_row_status("reduce-motion", status, cx);
-                    },
-                )),
-            );
-        v_flex().child(row).children(
-            self.row_failure("reduce-motion")
-                .map(|why| error_line(why, palette).mt(px(6.))),
+        nexus_desktop_settings::motion::render(
+            crate::paths::reduce_motion(),
+            self.settings.shell.status.get("reduce-motion"),
+            palette,
+            cx.listener(|this, on: &bool, _, cx| {
+                let status = match crate::zoom::set_reduce_motion(*on, cx) {
+                    Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                    Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                };
+                this.set_row_status("reduce-motion", status, cx);
+            }),
         )
     }
 

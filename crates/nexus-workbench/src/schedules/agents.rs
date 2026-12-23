@@ -2,7 +2,8 @@
 //! [`crate::orchestra::tools`]). An agent schedules on its own session's project, with its own route (the person's own
 //! sign-in for agents without a Gateway route; Gateway for the built-in agent), and never above its own permission
 //! mode or effort. It lists the project's schedules, and cancels only those an agent added: the
-//! person's own stay theirs. The person sees and edits all of them in Settings.
+//! person's own stay theirs. The person sees and edits all of them in Settings. An agent asks the person to turn one
+//! on with `request_schedule_enable` ([`super::approval`]).
 
 use super::{ScheduleInput, ScheduleView, When};
 use crate::Workbench;
@@ -26,7 +27,7 @@ const REVIEW_SCHEDULE: &str = "A review session can't add schedules.";
 
 impl Workbench {
     /// The calling session, in the signed-in organization.
-    fn schedule_caller(&self, caller: &str) -> Result<crate::store::ThreadRecord, OrchError> {
+    pub(super) fn schedule_caller(&self, caller: &str) -> Result<crate::store::ThreadRecord, OrchError> {
         self.reader()
             .thread(caller)?
             .filter(|record| self.in_scope(&record.scope))
@@ -43,7 +44,8 @@ impl Workbench {
     /// when Gateway has no route for it ([`child_via`]). With "Enable cross-agent subsessions" off, another agent is
     /// refused. An unknown or ambiguous explicit model returns `unknown_model`.
     /// [`Self::caller_trusted`] can refuse the caller with `project_not_open` or `project_untrusted`.
-    /// The schedule starts off. It runs once the person turns it on in Settings.
+    /// The schedule starts off. It runs once the person turns it on: in Settings, or with Turn on on the card
+    /// [`Self::request_schedule_enable`] shows.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
         let record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_SCHEDULE)?;

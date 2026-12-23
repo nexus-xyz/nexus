@@ -14,17 +14,18 @@
 use crate::pages::PageExt as _;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::base::FocusTrapElement as _;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::overlay::OverlaySlot;
 use super::settings_registry::{Dest, NavItem, Part, Visibility, layout, nav_items};
-use super::settings_results::{NARROW_WIDTH, SETTINGS_TOP, page_title, settings_gutter};
+use super::settings_results::{NARROW_WIDTH, page_title, settings_gutter};
 use super::settings_search::{Hit, search};
 use super::settings_view::SettingsSection;
 use super::{Place, View, Workspace, glyph, settings_registry};
@@ -32,18 +33,10 @@ use crate::motion::{self, TweenExt as _};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
-
-/// How long "Saved" stays beside a control.
-const SAVED_FOR: Duration = Duration::from_secs(2);
-
-/// What happened to a change, beside its control.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum RowStatus {
-    Saving,
-    Saved(Instant),
-    /// It was not kept. The control shows the saved value again; the text says why.
-    Failed(SharedString),
-}
+pub(super) use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
+use nexus_desktop_settings::frame::{
+    self, dest_icon, disc, icon16, nav_row, nav_sub_row, nav_sub_rows, nav_sub_rows_height,
+};
 
 /// The shell's state, kept in `SettingsState` while the window lives.
 type AccountScope = (String, String, String);
@@ -78,6 +71,10 @@ pub(super) struct Shell {
     pub last_section: Option<SettingsSection>,
     pub nav_scroll: ScrollHandle,
     pub nav_jump: Cell<bool>,
+    /// Narrow windows overlay the Settings navigation without changing the saved sidebar.
+    pub nav_overlay: bool,
+    nav_container: FocusHandle,
+    nav_restore: Option<FocusHandle>,
     /// Set by a click on a nav row, read by the next open: only a pointer's change of row folds and unfolds with
     /// motion. Keys, search, history and a fresh Settings show the result in place.
     pub row_clicked: bool,
@@ -133,6 +130,9 @@ impl Shell {
             last_section: None,
             nav_scroll: ScrollHandle::new(),
             nav_jump: Cell::new(false),
+            nav_overlay: false,
+            nav_container: cx.focus_handle(),
+            nav_restore: None,
             row_clicked: false,
             fold_motion: false,
             folded: false,
@@ -148,17 +148,6 @@ impl Shell {
     }
 }
 
-impl SettingsSection {
-    pub(super) fn needs_account(self) -> bool {
-        match self {
-            Self::Page(id) => !id.is_native() || id.builder().needs_account(),
-            Self::Account | Self::ApiKeys | Self::GatewayLink(_) | Self::AssistantView(_) => true,
-            // Without an account, the Assistant's page says why it is not here (`settings_assistant.rs`).
-            Self::Appearance | Self::Notifications | Self::Shortcuts | Self::LocalProviders | Self::Assistant => false,
-        }
-    }
-}
-
 impl Workspace {
     /// Which rows this account sees (`settingsNav`'s options).
     pub(super) fn settings_visibility(&self, cx: &App) -> Visibility {
@@ -167,7 +156,7 @@ impl Workspace {
             return Visibility::signed_out(managed);
         }
         let mut visibility =
-            Visibility::from_account(self.org_scope.account(cx), managed).with_assistant(self.assistant_available());
+            settings_registry::sees(self.org_scope.account(cx), managed).with_assistant(self.assistant_available());
         visibility.local_providers = self.byo_entry();
         visibility
     }
@@ -202,6 +191,8 @@ impl Workspace {
         {
             return;
         }
+        self.settings.shell.nav_overlay = false;
+        self.settings.shell.nav_restore = None;
         // An Assistant view needs the Assistant here; without it, its page says why.
         let section = match section {
             SettingsSection::AssistantView(_) if self.assistant_away().is_some() => SettingsSection::Assistant,
@@ -358,7 +349,9 @@ impl Workspace {
         // Settings opens with the keys in its search field. A move inside Settings keeps them in the nav,
         // so ↑ ↓ Enter still walk it. API keys keeps them in its name field.
         if self.is_local() || section != SettingsSection::ApiKeys {
-            if entering {
+            if self.compact_settings(window) {
+                window.focus(&self.focus, cx);
+            } else if entering {
                 self.settings
                     .shell
                     .query
@@ -458,13 +451,18 @@ impl Workspace {
         let entering = !matches!(self.view, View::Settings(_));
         let section = self.settings.shell.last_section.unwrap_or(SettingsSection::Account);
         self.open_settings(section, window, cx);
-        if !entering {
+        if self.compact_settings(window) {
+            self.focus_settings_search(window, cx);
+        } else if !entering {
             window.focus(&self.settings.shell.nav_focus, cx);
         }
     }
 
     /// Cmd+F (Ctrl+F) in Settings: the keys go to the "Search settings" field.
     pub(super) fn focus_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_settings(window) && !self.settings.shell.nav_overlay {
+            self.toggle_settings_nav(window, cx);
+        }
         self.settings
             .shell
             .query
@@ -503,8 +501,15 @@ impl Workspace {
                 Some(anchor) => self.open_settings_field(section, anchor, window, cx),
                 None => self.open_settings(section, window, cx),
             },
-            None => self.open_in_browser(&dest.web_path(), cx),
+            None => self.browse_from_settings(&dest.web_path(), window, cx),
         }
+    }
+
+    fn browse_from_settings(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.shell.nav_overlay {
+            self.toggle_settings_nav(window, cx);
+        }
+        self.open_in_browser(path, cx);
     }
 
     pub(super) fn open_hit(&mut self, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,7 +536,7 @@ impl Workspace {
             },
             None => {
                 let anchor = hit.anchor.map(|anchor| format!("#{anchor}")).unwrap_or_default();
-                self.open_in_browser(&format!("{}{anchor}", hit.dest.web_path()), cx);
+                self.browse_from_settings(&format!("{}{anchor}", hit.dest.web_path()), window, cx);
             }
         }
         self.settings.shell.searching = false;
@@ -571,6 +576,11 @@ impl Workspace {
             )
         {
             self.settings_nav_key(key, window, cx);
+            return true;
+        }
+        if key.key == "escape" && self.settings.shell.nav_overlay {
+            self.toggle_settings_nav(window, cx);
+            cx.stop_propagation();
             return true;
         }
         if key.key == "escape" && self.assistant_settings_escape(window, cx) {
@@ -695,28 +705,12 @@ impl Workspace {
 
     /// "Saving…" or "Saved" beside a control, while either holds.
     pub(super) fn row_status_tag(&self, anchor: &str, palette: Palette) -> Option<Div> {
-        let text = match self.settings.shell.status.get(anchor)? {
-            RowStatus::Saving => "Saving…",
-            RowStatus::Saved(_) => "Saved",
-            RowStatus::Failed(_) => return None,
-        };
-        Some(
-            h_flex()
-                .flex_none()
-                .gap(px(4.))
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .when(text == "Saved", |tag| tag.child(glyph(Lucide::Check, palette.faint)))
-                .child(text),
-        )
+        self.settings.shell.status.get(anchor)?.tag(palette)
     }
 
     /// Why a change was not kept, under its control.
     pub(super) fn row_failure(&self, anchor: &str) -> Option<SharedString> {
-        match self.settings.shell.status.get(anchor)? {
-            RowStatus::Failed(why) => Some(why.clone()),
-            _ => None,
-        }
+        self.settings.shell.status.get(anchor)?.failure()
     }
 
     /// Leave Settings for the last place before it, or a new session when Settings came first.
@@ -789,15 +783,27 @@ impl Workspace {
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
+        let gallery = !locked && !account_loading && section == SettingsSection::Page(crate::pages::PageId::Connectors);
         let mut header = v_flex()
             .w_full()
             // Settings that a setup fix opened: the way back to the session (`setup_fix.rs`).
             .children(self.fix_back(palette, cx))
             .child(
                 h_flex()
-                    .h(px(28.))
+                    .h(px(if gallery { 42. } else { 28. }))
                     .gap(px(12.))
-                    .child(page_title(title, palette))
+                    .child(
+                        page_title(title, palette).when(gallery, |title| title.text_size(px(26.)).line_height(px(34.))),
+                    )
+                    .when(gallery, |row| {
+                        row.child(
+                            ui::button("connectors-mcp", "+ Custom MCP", palette)
+                                .h(px(40.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx);
+                                })),
+                        )
+                    })
                     .when(locked, |row| row.child(ui::requires_sign_in(palette))),
             );
         if !locked && section == SettingsSection::Page(crate::pages::PageId::Policy) {
@@ -929,13 +935,7 @@ impl Workspace {
             .size_full()
             .items_start()
             .child(
-                div()
-                    .id("settings")
-                    .debug_selector(|| "settings".into())
-                    .h_full()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_y_scroll()
+                frame::page(narrow)
                     .track_scroll(&self.settings.scroll)
                     .on_scroll(cx.listener(|this, _, _, _| this.cancel_navigation_restore()))
                     .on_mouse_down(
@@ -954,9 +954,6 @@ impl Workspace {
                         this.settings.shell.jump.set(None);
                         cx.notify();
                     }))
-                    .px(settings_gutter(narrow))
-                    .pt(px(SETTINGS_TOP))
-                    .pb(px(64.))
                     .child(
                         v_flex()
                             .w_full()
@@ -1057,6 +1054,66 @@ impl Workspace {
             )
     }
 
+    /// Leave at least one column for Settings plus its gutters.
+    pub(super) fn compact_settings(&self, window: &Window) -> bool {
+        matches!(self.view, View::Settings(_)) && window.viewport_size().width < px(self.sidebar_room() + 440.)
+    }
+
+    pub(super) fn toggle_settings_nav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = &mut self.settings.shell;
+        shell.nav_overlay = !shell.nav_overlay;
+        if shell.nav_overlay {
+            shell.nav_restore = window.focused(cx);
+            window.focus(&shell.nav_focus, cx);
+        } else {
+            let previous = shell.nav_restore.take().filter(|focus| focus.is_rendered(window));
+            window.focus(previous.as_ref().unwrap_or(&self.focus), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn settings_nav_overlay(
+        &self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let View::Settings(section) = self.view else {
+            return None;
+        };
+        if !self.settings.shell.nav_overlay {
+            return None;
+        }
+        Some(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(palette.scrim)
+                .child(
+                    div()
+                        .h_full()
+                        .bg(palette.pop)
+                        .border_r_1()
+                        .border_color(palette.border)
+                        .child(self.render_settings_nav(section, palette, window, cx)),
+                )
+                .child(
+                    div()
+                        .id("settings-nav-backdrop")
+                        .debug_selector(|| "settings-nav-backdrop".into())
+                        .h_full()
+                        .flex_1()
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_settings_nav(window, cx))),
+                )
+                .id("settings-nav-overlay")
+                .aria_label("Settings navigation")
+                .track_focus(&self.settings.shell.nav_container)
+                .focus_trap("settings-nav-overlay", &self.settings.shell.nav_container)
+                .into_any_element(),
+        )
+    }
+
     /// Settings' nav in the sidebar's place.
     pub(super) fn render_settings_nav(
         &self,
@@ -1066,7 +1123,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // The foot's fade, in the sidebar card's fill (`frost.rs`).
-        let fade = crate::frost::Look::now(&palette).panel;
+        let fade = if self.settings.shell.nav_overlay {
+            palette.pop
+        } else {
+            crate::frost::Look::now(&palette).panel
+        };
         let visibility = self.settings_visibility(cx);
         let shell = &self.settings.shell;
         let query = shell.query.read(cx).value().to_string();
@@ -1219,25 +1280,7 @@ impl Workspace {
                     shell.nav_scroll.scroll_to_item(list.len());
                 }
                 list.push(
-                    h_flex()
-                        .id(SharedString::from(format!("settings-hit-{ix}")))
-                        .min_h(px(40.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .gap(px(8.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .when(ix == picked, |row| row.bg(palette.selected))
-                        .hover(|style| style.bg(palette.hover))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(div().text_size(px(13.)).text_color(palette.strong).child(hit.label))
-                                .child(div().text_size(px(11.)).text_color(palette.faint).child(crumbs)),
-                        )
-                        .when(locked, |row| row.child(ui::requires_sign_in(palette)))
-                        .when(web, |row| row.child(glyph(Lucide::ArrowUpRight, palette.faint)))
+                    frame::hit_row(ix, hit.label, crumbs, ix == picked, locked, web, palette)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.settings.shell.selected = ix;
                             this.open_hit(&chosen, window, cx);
@@ -1247,93 +1290,21 @@ impl Workspace {
             }
         }
         // The head row: Back to app, and its key.
-        let back = h_flex()
-            .id("settings-back")
-            .tab_index(0)
-            .border_2()
-            .border_color(transparent_black())
-            .focus_visible(|style| style.border_color(palette.foreground.opacity(0.35)))
-            .h(px(28.))
-            .pl(px(6.))
-            .pr(px(8.))
-            .gap(px(6.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(palette.strong)
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .child(icon16(Lucide::ArrowLeft, palette.icon))
-            .child("Back to app")
-            .on_click(cx.listener(|this, _, window, cx| this.back_to_app(window, cx)));
-        let head = h_flex()
-            .h(px(44.))
-            .px(px(2.))
-            .gap(px(2.))
-            .child(back)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .pr(px(6.))
-                    .text_size(px(12.))
-                    .text_color(palette.faint)
-                    .child("Esc"),
-            );
-        // On the sidebar's fill the hover fill would vanish, so search keeps a raised fill and a ring inside its edge.
-        let search_box = h_flex()
-            .id("settings-search")
-            .mt(px(4.))
-            .h(px(32.))
-            .px(px(8.))
-            .gap(px(8.))
-            .rounded(px(6.))
-            .bg(palette.raised)
-            .border_1()
-            .border_color(palette.border.opacity(0.7))
-            .text_size(px(13.))
-            .child(icon16(Lucide::Search, palette.icon))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(Input::new(&shell.query).appearance(false)),
-            )
-            .child(div().text_size(px(12.)).text_color(palette.faint).child("/"));
-        v_flex()
-            .w(px(self.sidebar_width()))
-            .h_full()
-            .child(div().px(px(8.)).child(head).child(search_box).pb(px(12.)))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        div()
-                            .id("settings-nav")
-                            .track_scroll(&shell.nav_scroll)
-                            .track_focus(&shell.nav_focus)
-                            .size_full()
-                            .overflow_y_scroll()
-                            .px(px(8.))
-                            .pb(px(24.))
-                            .children(list),
-                    )
-                    // A 16px fade at the foot, so a nav taller than the window reads as one that scrolls.
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(16.))
-                            .bg(linear_gradient(
-                                0.,
-                                linear_color_stop(fade, 0.),
-                                linear_color_stop(fade.opacity(0.), 1.),
-                            )),
-                    ),
-            )
-            .into_any_element()
+        let back = frame::back(palette).on_click(cx.listener(|this, _, window, cx| this.back_to_app(window, cx)));
+        let rows = div()
+            .id("settings-nav")
+            .track_scroll(&shell.nav_scroll)
+            .track_focus(&shell.nav_focus)
+            .children(list);
+        frame::nav(
+            back,
+            Some(frame::search_box(&shell.query, palette)),
+            rows,
+            fade,
+            palette,
+        )
+        .w(px(self.sidebar_width()).min(window.viewport_size().width - px(34.)))
+        .into_any_element()
     }
 
     /// A part's label: a 16 lead (your initials; the organization's logo; the person icon for
@@ -1393,184 +1364,12 @@ impl Workspace {
                         .into_any_element(),
                     None => disc(initials, palette).into_any_element(),
                 };
-                let role = account.map(|account| role_label(&account.role)).unwrap_or("");
+                let role = account.map(|account| frame::role_label(&account.role)).unwrap_or("");
                 (lead, name, role.into())
             }
         };
-        h_flex()
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(8.))
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .text_color(palette.faint)
-            .child(h_flex().flex_none().size(px(16.)).justify_center().child(lead))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(name),
-            )
-            .child(right)
+        frame::part_label(lead, name, right, palette)
     }
-}
-
-/// A 16 disc with initials, for you and for an organization without a logo.
-fn disc(initials: SharedString, palette: Palette) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .size(px(16.))
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(palette.raised)
-        .border_1()
-        .border_color(palette.foreground.opacity(0.1))
-        .text_size(px(8.))
-        .line_height(px(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.strong)
-        .child(initials)
-}
-
-fn role_label(role: &str) -> &'static str {
-    match role {
-        "owner" => "Owner",
-        "admin" => "Admin",
-        "member" => "Member",
-        _ => "",
-    }
-}
-
-fn dest_icon(dest: Dest) -> Lucide {
-    match dest {
-        Dest::Account => Lucide::CircleUser,
-        Dest::Assistant => Lucide::BotMessageSquare,
-        Dest::Preferences => Lucide::SlidersHorizontal,
-        Dest::Computer => Lucide::Laptop,
-        Dest::CloudMachines | Dest::CloudPolicy => Lucide::Cloud,
-        Dest::Installed => Lucide::Blocks,
-        Dest::KeepAwake => Lucide::Clock,
-        Dest::Schedules => Lucide::AlarmClock,
-        Dest::Privacy => Lucide::Lock,
-        Dest::Subscriptions => Lucide::Bot,
-        Dest::ApiKeys => Lucide::KeyRound,
-        Dest::Developer => Lucide::Blocks,
-        Dest::LocalProviders => Lucide::KeyRound,
-        Dest::Devices => Lucide::Smartphone,
-        // Connections: the person's own accounts. Integrations: the organization's rules for them.
-        Dest::Integrations => Lucide::Plug,
-        Dest::ConnectorRules => Lucide::Blocks,
-        Dest::Referrals => Lucide::Gift,
-        Dest::General => Lucide::Building2,
-        Dest::Members | Dest::Teams => Lucide::Users,
-        Dest::Policy | Dest::Providers => Lucide::ShieldCheck,
-        Dest::Usage | Dest::Budgets => Lucide::ChartColumn,
-        Dest::Billing => Lucide::Wallet,
-        Dest::Repositories => Lucide::FolderGit2,
-        Dest::Audit => Lucide::ScrollText,
-        Dest::Skills => Lucide::Sparkles,
-        Dest::Slack => Lucide::MessageSquare,
-        Dest::Design => Lucide::Eye,
-        Dest::Data => Lucide::Archive,
-    }
-}
-
-/// A 16 icon, the size of the nav's rows and controls.
-fn icon16(name: Lucide, color: Hsla) -> Icon {
-    Icon::new(name).size(px(16.)).text_color(color)
-}
-
-/// The sub-rows of an open row, on a 1px guide that hangs from the row's icon. Their labels line up with the row's.
-fn nav_sub_rows(rows: Vec<AnyElement>, palette: Palette) -> Div {
-    v_flex()
-        .relative()
-        .pt(px(SUB_ROWS_TOP))
-        .pb(px(SUB_ROWS_BOTTOM))
-        // The row's icon is centred 16 from its left edge (6 padding, 2 ring, half of 16).
-        .ml(px(15.))
-        .pl(px(9.))
-        .gap(px(SUB_ROW_GAP))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(SUB_ROWS_TOP + 4.))
-                .bottom(px(SUB_ROWS_BOTTOM + 4.))
-                .w(px(1.))
-                .bg(palette.border),
-        )
-        .children(rows)
-}
-
-const SUB_ROW_HEIGHT: f32 = 28.;
-const SUB_ROW_GAP: f32 = 1.;
-const SUB_ROWS_TOP: f32 = 2.;
-const SUB_ROWS_BOTTOM: f32 = 4.;
-
-/// The unfolded height of `count` sub-rows, which their fold eases to and from.
-fn nav_sub_rows_height(count: usize) -> f32 {
-    let count = count as f32;
-    SUB_ROWS_TOP + count * SUB_ROW_HEIGHT + (count - 1.).max(0.) * SUB_ROW_GAP + SUB_ROWS_BOTTOM
-}
-
-/// A sub-row of the nav: 28 high, no icon. The open one takes the selected fill and the strong colour; the others
-/// are muted until hovered. `cursor` draws the keyboard's ring, as on a row.
-fn nav_sub_row(id: SharedString, label: &'static str, picked: bool, cursor: bool, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(SUB_ROW_HEIGHT))
-        .px(px(6.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .cursor_pointer()
-        .border_2()
-        .border_color(if cursor {
-            palette.foreground.opacity(0.35)
-        } else {
-            transparent_black()
-        })
-        .when(picked, |row| row.bg(palette.selected).text_color(palette.strong))
-        .when(!picked, |row| {
-            row.text_color(palette.secondary)
-                .hover(|style| style.bg(palette.hover).text_color(palette.strong))
-        })
-        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
-}
-
-/// A row of the nav: 30 high, a 16 icon, the label in the text colour; picked takes the selected
-/// fill. `cursor` draws the keyboard's 2px ring, inside the row so nothing moves.
-fn nav_row(
-    id: SharedString,
-    icon: Lucide,
-    label: &'static str,
-    picked: bool,
-    cursor: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .h(px(crate::tokens::ROW_HEIGHT))
-        .px(px(6.))
-        .gap(px(8.))
-        .rounded(px(crate::tokens::ROW_RADIUS))
-        .text_size(px(13.))
-        .text_color(palette.strong)
-        .cursor_pointer()
-        .border_2()
-        .border_color(if cursor {
-            palette.foreground.opacity(0.35)
-        } else {
-            transparent_black()
-        })
-        .when(picked, |row| row.bg(palette.selected))
-        .when(!picked, |row| row.hover(|style| style.bg(palette.hover)))
-        .child(icon16(icon, if picked { palette.strong } else { palette.icon }))
-        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
 }
 
 impl Workspace {

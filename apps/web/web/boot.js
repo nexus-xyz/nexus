@@ -12,7 +12,13 @@ globalThis.__nexusFonts = new URL("assets/fonts/", import.meta.url).href;
 // starts it even before this file arrives.
 const wasm = globalThis.__nexusWasm ?? fetch(WASM, { credentials: "same-origin" });
 
-const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+// The theme picked in Settings, on nexus.inc's React pages too (src/platform.rs, THEME). None: the system's.
+function theme() {
+  try { return localStorage.getItem("nexus.theme"); } catch { return null; }
+}
+const systemDark = matchMedia("(prefers-color-scheme: dark)").matches;
+const picked = theme();
+const dark = picked === "dark" || (picked !== "light" && systemDark);
 const colors = dark
   ? { background: "#1c1c1e", sidebar: "#2c2c2e", edge: "0 0 0 1px #ffffff0f, 0 1px 3px #00000026", foreground: "#f2f2f4", muted: "#a1a1a6", button: "#f2f2f4", buttonText: "#111113" }
   : { background: "#f4f4f6", sidebar: "#ffffff", edge: "0 0 0 1px #0000000d, 0 1px 3px #0000000d", foreground: "#1c1c1e", muted: "#5c5c60", button: "#111113", buttonText: "#ffffff" };
@@ -51,6 +57,13 @@ function shell() {
     document.body.append(element);
   }
   const side = element.firstElementChild;
+  // The page's own style follows the system; a theme that differs from it is painted over.
+  if (dark !== systemDark) {
+    style(document.documentElement, { background: colors.background });
+    style(document.body, { background: colors.background });
+    style(element, { background: colors.background });
+    if (side) style(side, { background: colors.sidebar, "border-color": "transparent" });
+  }
   if (narrow && side) {
     if (home()) {
       // Inline styles win over a page's own `display: none` for narrow windows, so nexus.inc's shell follows too.
@@ -112,6 +125,14 @@ addEventListener("gpui-graphics-unavailable", (event) => {
   console.error(event.detail);
   fatal("This browser can't draw Nexus", "Nexus needs WebGPU or WebGL2. Turn on hardware acceleration in your browser's settings, or try a current Chrome, Edge, Firefox or Safari.");
 });
+
+// The browser took the graphics device away: a driver reset, a computer that slept, too many tabs. GPUI cannot draw
+// into its canvas again. The first event is WebGPU's (vendor/gpui_renderer_wgpu, wgpu_context.rs), the second WebGL2's.
+function graphicsLost() {
+  fatal("Nexus lost its connection to the graphics card", "This can happen after your computer sleeps. Reload to keep going; your chats are saved.");
+}
+addEventListener("gpui-graphics-lost", graphicsLost);
+document.addEventListener("webglcontextlost", graphicsLost, true);
 
 const loading = shell();
 // The shell goes once GPUI has drawn its first frame into its canvas.

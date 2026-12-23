@@ -1,76 +1,27 @@
 //! Pending tool requests above the composer. Every decision targets its original request.
 
-use gpui_kit::component::{h_flex, v_flex};
+use std::rc::Rc;
+
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_transcript::prompts::permission::{
+    self, Choices, OnRequest, OnTray, OpenRequest, Request, RequestAct, Tray, TrayAct,
+};
 use nexus_workbench::event::Decision;
 use nexus_workbench::harness::harness;
 
-use super::code_dock::{Menu, answer_button, describe_all, reason_field, text_button};
+use super::code_dock::{Menu, answer_button, describe_all};
 use super::code_view::{CodeView, CodeViewEvent};
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 pub(super) use crate::models::permission_rules::{
-    ALLOW, ALLOW_ALWAYS, ALLOW_SESSION, DENY, DENY_WITH_REASON, RunsOn, directory, needs_label, payload, place_line,
-    session_suggestion, tool_request,
+    RunsOn, SuggestionView, ask_title, input_summary, needs_label, place_line, session_suggestion, tool_request,
 };
-use crate::pages::ui::{ghost_button, permission_button};
 use crate::palette::Palette;
 pub(super) use crate::ui::permission_cards::*;
 #[cfg(test)]
 pub(super) use nexus_desktop_code_view::permission_queue::PermissionQueue;
-
-/// The card's title: "Claude Code wants to run a command".
-pub(super) fn ask_title(agent: &str, tool: &str) -> String {
-    format!("{agent} wants to {}", super::code_view::ask_verb(tool))
-}
-
-/// Allow and Deny on a collapsed request's row, so it is answered without opening it. The row shows what it runs.
-fn quick_actions(request_id: &str, busy: bool, palette: Palette, cx: &mut Context<Workspace>) -> Div {
-    let deny = request_id.to_string();
-    let allow = request_id.to_string();
-    let (deny_selector, allow_selector) = (
-        format!("permission-quick-deny-{request_id}"),
-        format!("permission-quick-allow-{request_id}"),
-    );
-    h_flex()
-        .flex_none()
-        .gap(px(6.))
-        .child(
-            permission_button(
-                SharedString::from(format!("permission-quick-allow-{request_id}")),
-                ALLOW,
-                true,
-                !busy,
-                palette,
-            )
-            .h(px(26.))
-            .debug_selector(move || allow_selector)
-            .when(!busy, |button| {
-                button.on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.emit_code_view(CodeViewEvent::Approve { request: allow.clone() }, cx)
-                }))
-            }),
-        )
-        .child(
-            permission_button(
-                SharedString::from(format!("permission-quick-deny-{request_id}")),
-                DENY,
-                false,
-                !busy,
-                palette,
-            )
-            .h(px(26.))
-            .debug_selector(move || deny_selector)
-            .when(!busy, |button| {
-                button.on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.emit_code_view(CodeViewEvent::Deny { request: deny.clone() }, cx)
-                }))
-            }),
-        )
-}
 
 impl Workspace {
     pub(super) fn toggle_permission_group(
@@ -233,6 +184,54 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What a click on a request does.
+    fn request_act(&mut self, id: &str, act: RequestAct, window: &mut Window, cx: &mut Context<Self>) {
+        let id = id.to_owned();
+        match act {
+            RequestAct::Toggle => self.toggle_permission(id, window, cx),
+            RequestAct::Allow => self.answer_tool_request(id, Decision::Allow, None, cx),
+            RequestAct::AllowSession => {
+                let View::Code(view) = &self.view else { return };
+                let rule = view.blocks.iter().find_map(|block| match block {
+                    Block::Approval {
+                        request_id,
+                        suggestions,
+                        ..
+                    } if *request_id == id => session_suggestion(suggestions),
+                    _ => None,
+                });
+                self.answer_tool_request(id, Decision::AllowSession, rule, cx);
+            }
+            RequestAct::Deny => {
+                let simple = self.simple_approvals();
+                let message = if !simple && let View::Code(view) = &mut self.view {
+                    let message = view.dock.reason.read(cx).value().trim().to_string();
+                    view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
+                    Some(message).filter(|message| !message.is_empty())
+                } else {
+                    None
+                };
+                self.answer_tool_request_with_message(id, Decision::Deny, None, message, cx);
+            }
+            RequestAct::QuickAllow => self.emit_code_view(CodeViewEvent::Approve { request: id }, cx),
+            RequestAct::QuickDeny => self.emit_code_view(CodeViewEvent::Deny { request: id }, cx),
+            RequestAct::Rules => self.toggle_rules(cx),
+            RequestAct::Reason => self.open_deny_reason(window, cx),
+        }
+    }
+
+    /// Whether the open session's agent takes only a plain yes or no.
+    fn simple_approvals(&self) -> bool {
+        let View::Code(view) = &self.view else { return false };
+        self.code_session()
+            .map(|session| session.agent)
+            .or_else(|| {
+                nexus_workbench::local_acp::is_custom_thread_id(&view.id)
+                    .then_some(nexus_workbench::event::SessionAgent::Acp)
+            })
+            .is_some_and(|agent| harness(agent).session_features().uses_simple_approvals)
+    }
+
     pub(super) fn render_permission_queue(
         &self,
         view: &CodeView,
@@ -240,297 +239,147 @@ impl Workspace {
         limit: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let pending = view.dock.permissions.pending(&view.blocks);
+        let queue = &view.dock.permissions;
+        let pending = queue.pending(&view.blocks);
         if pending.is_empty() {
             return None;
         }
         let label = needs_label(&pending);
-        let compact = limit < crate::command_tray::REVIEW_MIN && !view.dock.permissions.reviewing;
-        view.dock.permissions.compact.set(compact);
-        let shown = !view.dock.permissions.collapsed && !compact;
+        let compact = !permission::fits(queue, limit);
         let agent = self.code_session().map(|session| session.agent);
-        let simple = agent
-            .or_else(|| {
-                nexus_workbench::local_acp::is_custom_thread_id(&view.id)
-                    .then_some(nexus_workbench::event::SessionAgent::Acp)
-            })
-            .is_some_and(|agent| harness(agent).session_features().uses_simple_approvals);
+        let simple = self.simple_approvals();
         let agent_label = self.code_session().map_or("The agent", |session| {
             super::session_peek::session_agent_label(session, super::code_title::code_meter::agent_name)
         });
-        let mut footer = None;
-        let rows: Vec<_> = pending
-            .into_iter()
-            .flat_map(|block| {
-                let Block::Approval {
-                    request_id,
-                    tool,
-                    summary,
-                    input,
-                    description,
-                    suggestions,
-                    ..
-                } = block
-                else {
-                    unreachable!()
-                };
-                let id = request_id.clone();
-                let open = view.dock.permissions.open.as_ref() == Some(request_id);
-                let busy = view.dock.permissions.is_busy(request_id);
-                let title = open.then(|| {
-                    let mark = match agent {
-                        Some(agent) => super::model_menu::maker_mark(super::new_code::agent_maker(agent), 14., palette),
-                        None => glyph(super::code_view::tool_icon(tool), palette.icon).into_any_element(),
-                    };
-                    (mark, ask_title(agent_label, tool))
-                });
-                let header = request_head(request_id, tool, summary, title, open, busy, palette)
-                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_permission(id.clone(), window, cx)))
-                    .when(!open, |head| head.child(quick_actions(request_id, busy, palette, cx)));
-                let cwd = directory(input)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| self.agents_folder_label(cx));
-                let mut row = v_flex().w_full().gap(px(6.)).child(header);
-                let mut remembered = None;
-                if !open {
-                    row = row.child(request_folder(request_id, cwd, palette));
-                } else {
-                    let allow = request_id.clone();
-                    let session = request_id.clone();
-                    let deny = request_id.clone();
-                    let rules = if simple { Vec::new() } else { describe_all(suggestions) };
-                    let for_session = (!simple).then(|| session_suggestion(suggestions)).flatten();
-                    let noting = !simple && view.dock.permissions.noting;
-                    row = row
-                        .children(
-                            description
-                                .as_ref()
-                                .map(|reason| request_reason(request_id, reason.clone(), palette)),
-                        )
-                        .child(exact_request(request_id, payload(tool, input), palette))
-                        .child(request_folder(request_id, cwd, palette).pl(px(6.)).mt(px(0.)))
-                        .children(
-                            view.dock
-                                .permissions
-                                .error(request_id)
-                                .map(|error| request_error(request_id, error.clone(), palette)),
-                        )
-                        .when(noting, |row| row.child(reason_field(&view.dock.reason, palette)))
-                        // The rules menu and the reason are second steps, on one quiet line under the request.
-                        .child(
-                            h_flex()
-                                .gap(px(4.))
-                                .when(!rules.is_empty(), |line| {
-                                    line.child(
-                                        text_button(
-                                            SharedString::from(format!("permission-always-{request_id}")),
-                                            ALLOW_ALWAYS,
-                                            false,
-                                            palette,
-                                        )
-                                        .debug_selector({
-                                            let selector = format!("permission-always-{request_id}");
-                                            move || selector
-                                        })
-                                        .when(!busy, |button| {
-                                            button.on_click(cx.listener(|this, _, _, cx| this.toggle_rules(cx)))
-                                        }),
-                                    )
-                                })
-                                .when(!simple && !noting, |line| {
-                                    line.child(
-                                        text_button(
-                                            SharedString::from(format!("permission-reason-open-{request_id}")),
-                                            DENY_WITH_REASON,
-                                            false,
-                                            palette,
-                                        )
-                                        .when(!busy, |button| {
-                                            button.on_click(
-                                                cx.listener(|this, _, window, cx| this.open_deny_reason(window, cx)),
-                                            )
-                                        }),
-                                    )
-                                }),
-                        );
-                    footer = Some(
-                        card_footer(
-                            place_line(&self.approval_place(&view.id)),
-                            card_actions()
-                                .child(
-                                    allow_button(
-                                        SharedString::from(format!("permission-allow-{request_id}")),
-                                        !busy,
-                                        palette,
-                                    )
-                                    .debug_selector({
-                                        let selector = format!("permission-allow-{request_id}");
-                                        move || selector
-                                    })
-                                    .track_focus(&view.dock.keys.allow)
-                                    .when(!busy, |button| {
-                                        button.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.answer_tool_request(allow.clone(), Decision::Allow, None, cx)
-                                        }))
-                                    }),
-                                )
-                                .when_some(for_session, |actions, index| {
-                                    actions.child(
-                                        permission_button(
-                                            SharedString::from(format!("permission-session-{request_id}")),
-                                            ALLOW_SESSION,
-                                            false,
-                                            !busy,
-                                            palette,
-                                        )
-                                        .when(!busy, |button| {
-                                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                                this.answer_tool_request(
-                                                    session.clone(),
-                                                    Decision::AllowSession,
-                                                    Some(index),
-                                                    cx,
-                                                )
-                                            }))
-                                        }),
-                                    )
-                                })
-                                .child(
-                                    ghost_button(
-                                        SharedString::from(format!("permission-deny-{request_id}")),
-                                        DENY,
-                                        palette,
-                                    )
-                                    .h(px(32.))
-                                    .debug_selector({
-                                        let selector = format!("permission-deny-{request_id}");
-                                        move || selector
-                                    })
-                                    .when(!busy, |button| {
-                                        button.on_click(cx.listener(move |this, _, window, cx| {
-                                            let message = if !simple && let View::Code(view) = &mut this.view {
-                                                let message = view.dock.reason.read(cx).value().trim().to_string();
-                                                view.dock
-                                                    .reason
-                                                    .update(cx, |state, cx| state.set_value("", window, cx));
-                                                Some(message).filter(|message| !message.is_empty())
-                                            } else {
-                                                None
-                                            };
-                                            this.answer_tool_request_with_message(
-                                                deny.clone(),
-                                                Decision::Deny,
-                                                None,
-                                                message,
-                                                cx,
-                                            )
-                                        }))
-                                    }),
-                                ),
-                            palette,
-                        )
-                        .into_any_element(),
-                    );
-                    if !simple && view.dock.menu == Some(Menu::Always) {
-                        let mut list = v_flex().w_full().gap(px(6.));
-                        for rule in rules {
-                            let id = request_id.clone();
-                            let title = match rule.code {
-                                Some(code) => format!("{} {code}", rule.title),
-                                None => rule.title,
-                            };
-                            list = list.child(remember_rule(
-                                title,
-                                rule.scope,
-                                answer_button(
-                                    SharedString::from(format!("permission-rule-{request_id}-{}", rule.index)),
-                                    "Allow and remember",
-                                    false,
-                                    !busy,
-                                    palette,
-                                )
-                                .rounded_full()
-                                .debug_selector({
-                                    let selector = format!("permission-rule-{request_id}-{}", rule.index);
-                                    move || selector
-                                })
-                                .when(!busy, |button| {
-                                    button.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.answer_tool_request(
-                                            id.clone(),
-                                            Decision::AllowSession,
-                                            Some(rule.index),
-                                            cx,
-                                        )
-                                    }))
-                                }),
-                                palette,
-                            ));
-                        }
-                        remembered = Some(list.into_any_element());
-                    }
-                }
-                // The rules are the body's next child, so opening them scrolls them into view (`toggle_rules`).
-                std::iter::once(row.into_any_element()).chain(remembered)
-            })
-            .collect();
-        let body = v_flex()
-            .id("permission-queue")
-            .track_scroll(&view.dock.permissions.scroll)
-            .w_full()
-            .min_h(px(0.))
-            .max_h(px((limit - 112.).max(0.)))
-            .overflow_y_scroll()
-            .gap(px(4.));
-        let body = if shown { body.children(rows) } else { body };
-        let toggle = crate::pages::ui::focusable(h_flex().id("permission-group-toggle"), palette).on_click(
-            cx.listener(move |this, _, window, cx| this.toggle_permission_group(compact, compact, window, cx)),
-        );
-        let review = (!shown || view.dock.permissions.reviewing).then(|| {
-            let closing = view.dock.permissions.reviewing;
-            crate::pages::ui::ghost_button(
-                "permission-group-review",
-                if closing { "Close" } else { "Review" },
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.toggle_permission_group(true, compact, window, cx)))
+        let this = cx.weak_entity();
+        // A click after the window closed has nothing left to answer.
+        let on: OnRequest = Rc::new(move |id, act, window, cx| {
+            this.update(cx, |this, cx| this.request_act(id, act, window, cx)).ok();
         });
-        let header = needs_header(toggle, shown, label, review, palette);
-        let footer = if shown { footer } else { None };
-        let body = shown.then(|| body.into_any_element());
-        Some(
-            div()
-                .track_focus(&view.dock.keys.card)
-                .child(crate::command_tray::frame(
-                    "permission-tray",
-                    limit,
-                    header.into_any_element(),
-                    body,
-                    footer,
-                    palette,
-                ))
-                .into_any_element(),
-        )
+        let mut footer = None;
+        let mut rows = Vec::new();
+        for block in pending {
+            let Block::Approval {
+                request_id,
+                tool,
+                input,
+                description,
+                suggestions,
+                review,
+                ..
+            } = block
+            else {
+                unreachable!()
+            };
+            let busy = queue.is_busy(request_id);
+            let rules = if simple || !review.allows(true) {
+                Vec::new()
+            } else {
+                describe_all(suggestions)
+            };
+            let open = (queue.open.as_ref() == Some(request_id)).then(|| OpenRequest {
+                mark: match agent {
+                    Some(agent) => super::model_menu::maker_mark(super::new_code::agent_maker(agent), 14., palette),
+                    None => glyph(super::code_view::tool_icon(tool), palette.icon).into_any_element(),
+                },
+                title: ask_title(agent_label, tool),
+                error: queue.error(request_id).map(String::as_str),
+                rules: !rules.is_empty(),
+                reasons: !simple,
+                reason: (!simple && queue.noting).then_some(&view.dock.reason),
+                allow: &view.dock.keys.allow,
+                place: place_line(&self.approval_place(&view.id)),
+            });
+            let ruling = open.is_some() && !simple && view.dock.menu == Some(Menu::Always);
+            let summary = input_summary(agent, tool, input);
+            let cwd = match nexus_workbench::tool_rows::request_folder(input) {
+                nexus_workbench::tool_rows::RequestFolder::Reported(folder) => Some(folder.to_owned()),
+                nexus_workbench::tool_rows::RequestFolder::Absent => Some(self.agents_folder_label(cx)),
+                nexus_workbench::tool_rows::RequestFolder::Uncertain => None,
+            };
+            let can_allow = review.allows(open.is_some());
+            let request = Request {
+                id: request_id,
+                agent,
+                tool,
+                summary: &summary,
+                description: description.as_deref(),
+                input,
+                review: *review,
+                cwd,
+                busy,
+                choices: Choices {
+                    allow: can_allow,
+                    session: can_allow && !simple && session_suggestion(suggestions).is_some(),
+                    deny: true,
+                },
+                open,
+            };
+            let (row, answers) = permission::request_row(request, &on, palette);
+            rows.push(row);
+            footer = footer.or(answers);
+            if ruling {
+                // The rules are the body's next child, so opening them scrolls them into view (`toggle_rules`).
+                rows.push(render_rules(request_id, rules, busy, palette, cx));
+            }
+        }
+        let this = cx.weak_entity();
+        let on: OnTray = Rc::new(move |act, window, cx| {
+            let review = compact || act == TrayAct::Review;
+            this.update(cx, |this, cx| this.toggle_permission_group(review, compact, window, cx))
+                .ok();
+        });
+        let tray = Tray {
+            queue,
+            label,
+            limit,
+            rows,
+            footer,
+            focus: &view.dock.keys.card,
+        };
+        Some(permission::tray(tray, &on, palette))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn the_card_says_who_asks_what_and_where() {
-        assert_eq!(ask_title("Claude Code", "Bash"), "Claude Code wants to run a command");
-        assert_eq!(ask_title("Codex", "Edit"), "Codex wants to edit a file");
-        assert_eq!(place_line(&RunsOn::Here), "On this computer");
-        assert_eq!(place_line(&RunsOn::Cloud), "On a cloud machine");
-        assert_eq!(place_line(&RunsOn::Server("build-box".into())), "On build-box");
-        assert_eq!(
-            (ALLOW, ALLOW_SESSION, DENY),
-            ("Allow", "Allow for this session", "Deny")
-        );
+/// The rules behind "Allow always…": each says what it allows and where, with its button.
+fn render_rules(
+    request_id: &str,
+    rules: Vec<SuggestionView>,
+    busy: bool,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let mut list = v_flex().w_full().gap(px(6.));
+    for rule in rules {
+        let id = request_id.to_owned();
+        let title = match rule.code {
+            Some(code) => format!("{} {code}", rule.title),
+            None => rule.title,
+        };
+        list = list.child(remember_rule(
+            title,
+            rule.scope,
+            answer_button(
+                SharedString::from(format!("permission-rule-{request_id}-{}", rule.index)),
+                "Allow and remember",
+                false,
+                !busy,
+                palette,
+            )
+            .rounded_full()
+            .debug_selector({
+                let selector = format!("permission-rule-{request_id}-{}", rule.index);
+                move || selector
+            })
+            .when(!busy, |button| {
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    this.answer_tool_request(id.clone(), Decision::AllowSession, Some(rule.index), cx)
+                }))
+            }),
+            palette,
+        ));
     }
+    list.into_any_element()
 }
 
 #[cfg(test)]
