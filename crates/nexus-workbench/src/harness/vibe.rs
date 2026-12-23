@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
-    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures,
-    ToolNames, effort_under,
+    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, ToolNames,
+    effort_under,
 };
 use crate::acp::{AppHttp, Driver, ModeMapping, Profile, ProfileKind, Steering, ThinkingLevels, UsageCounts};
 use crate::driver::{Protocol, Start};
