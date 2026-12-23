@@ -89,6 +89,11 @@ impl AgentPage {
         self.composer_changed(window, cx);
     }
 
+    /// The box's words.
+    pub fn typed(&self, cx: &App) -> String {
+        Composes::typed(self, cx)
+    }
+
     /// Presses a key the menus or chips take; false when they do not take it (the text field would).
     pub fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let wanted = self.composer_wants(key, self.typed(cx).trim().is_empty());

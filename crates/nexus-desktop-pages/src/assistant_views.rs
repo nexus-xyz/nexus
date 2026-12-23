@@ -21,7 +21,7 @@ use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
 use nexus_desktop_models::agent::Call;
 
-pub use nexus_assistant::gather::Reply;
+pub use nexus_assistant::gather::{Gather, Reply};
 
 mod approvals;
 mod discover;
