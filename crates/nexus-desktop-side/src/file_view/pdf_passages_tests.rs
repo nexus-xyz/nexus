@@ -465,20 +465,80 @@ fn clicking_a_highlight_opens_its_popover_whose_colours_recolour_it_and_whose_de
         // Beside it, nothing; on it, its popover.
         assert!(!view.click_passage(0, (line[2] + 40., line[3] + 40.), at, cx));
         assert!(view.click_passage(0, ((line[0] + line[2]) / 2., (line[1] + line[3]) / 2.), at, cx));
+        let id = passages(view)[0].id.clone();
         assert!(pdf_of(view).notes.passages.open());
+        assert_eq!(
+            pdf_of(view).notes.selected.as_ref(),
+            Some(&id),
+            "the passage clicked is the note selected"
+        );
         // A colour key with nothing selected recolours the passage whose popover shows.
         view.passage_key(Some(Hue::Mint), window, cx);
         assert_eq!(passages(view)[0].hue, Hue::Mint);
         assert_eq!(drawn(view, 0)[0].hue, Hue::Mint);
-        // Escape closes it, and says it did; the next one goes on.
-        assert!(view.close_passage_popovers(window, cx));
-        assert!(!view.close_passage_popovers(window, cx));
-        let id = passages(view)[0].id.clone();
+        // Escape closes it (and lets the passage go), and says it did; the next one goes on.
+        assert!(view.close_passage_popover(cx));
+        assert!(!view.close_passage_popover(cx));
+        assert_eq!(pdf_of(view).notes.selected, None);
+        // With no popover and no text selected, a colour key recolours the note selected.
+        pdf_of(view).notes.selected = Some(id.clone());
+        view.passage_key(Some(Hue::Orchid), window, cx);
+        assert_eq!(passages(view)[0].hue, Hue::Orchid);
         view.open_passage_popover(id.clone(), 0, at, cx);
-        view.delete_passage(&id, cx);
+        view.delete_passage(&id, window, cx);
         assert!(passages(view).is_empty());
         assert!(drawn(view, 0).is_empty());
         assert!(!pdf_of(view).notes.passages.open());
+        assert_eq!(pdf_of(view).notes.selected, None);
+    });
+}
+
+#[gpui_kit::test]
+fn a_passage_notes_card_sits_at_its_offset_from_where_the_passage_is_found_now(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..2, cx);
+    view.update_in(cx, |view, window, cx| {
+        select_word(view, 0, "networks");
+        view.highlight_selection(Some(Hue::Ice), true, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        let id = passages(view)[0].id.clone();
+        type_words(view, &id, "A word", cx);
+        view.stop_editing(true, window, cx);
+        let note = passages(view)[0].clone();
+        let Some(card) = note.card.clone() else {
+            panic!("Add note gives it a card");
+        };
+        let line = |view: &mut FileView, page: usize, text: &str| {
+            let (first, last) = word(view, page, text);
+            let glyphs = &pdf_of(view).canvas.as_ref().unwrap().texts[&page].glyphs;
+            reader::line_boxes(glyphs, first, last)[0]
+        };
+        // Where it was marked.
+        let here = line(view, 0, "networks");
+        let at = card_at(pdf_of(view), &note).unwrap();
+        // To the 1/64 point every place is kept to.
+        assert_eq!(at.page, 1);
+        assert!((at.x - here[0] - card.offset[0]).abs() <= 1. / 64., "{at:?}");
+        assert!((at.y - here[1] - card.offset[1]).abs() <= 1. / 64., "{at:?}");
+        // Its passage found elsewhere (another file's copy, say): the card goes with it, not to where it was marked.
+        let (first, last) = word(view, 1, "fewer");
+        pdf_of(view)
+            .notes
+            .passages
+            .located
+            .insert(note.id.clone(), Some(vec![Span { page: 1, first, last }]));
+        let there = line(view, 1, "fewer");
+        let at = card_at(pdf_of(view), &note).unwrap();
+        // To the 1/64 point every place is kept to.
+        assert_eq!(at.page, 2);
+        assert!((at.x - there[0] - card.offset[0]).abs() <= 1. / 64., "{at:?}");
+        assert!((at.y - there[1] - card.offset[1]).abs() <= 1. / 64., "{at:?}");
     });
 }
 
@@ -500,10 +560,10 @@ fn add_note_gives_the_passage_a_card_whose_marker_shows_its_words_and_a_card_lef
     let id: NoteId = view.update_in(cx, |view, window, cx| {
         let note = passages(view)[0].clone();
         assert!(!note.is_highlight(), "Add note gives it a card");
-        assert!(pdf_of(view).notes.passages.open(), "typing its words");
-        view.passage_words_typed(&note.id, "MSE falls out of MLE".into(), cx);
-        view.end_passage_note(window, cx);
-        assert!(!pdf_of(view).notes.passages.open());
+        assert_eq!(pdf_of(view).notes.editing(), Some(&note.id), "its card open to type in");
+        type_words(view, &note.id, "MSE falls out of MLE", cx);
+        assert!(view.escape_note_edit(window, cx), "Escape ends typing");
+        assert_eq!(pdf_of(view).notes.editing(), None);
         let kept = passages(view)[0].clone();
         assert_eq!(
             kept.card.as_ref().map(|card| card.text.as_str()),
@@ -523,10 +583,19 @@ fn add_note_gives_the_passage_a_card_whose_marker_shows_its_words_and_a_card_lef
     // A note whose words are all taken away is a highlight again.
     view.update_in(cx, |view, window, cx| {
         view.edit_passage_note(id.clone(), window, cx);
-        view.passage_words_typed(&id, "  ".into(), cx);
-        assert!(view.close_passage_popovers(window, cx), "Escape ends typing");
+        assert_eq!(pdf_of(view).notes.editing(), Some(&id));
+        type_words(view, &id, "  ", cx);
+        assert!(view.escape_note_edit(window, cx), "Escape ends typing");
         assert!(passages(view)[0].is_highlight());
     });
+}
+
+/// The words of the note `id`'s card are `words` now, as typing them leaves them.
+fn type_words(view: &mut FileView, id: &NoteId, words: &str, cx: &mut Context<FileView>) {
+    let notes = pdf_of(view).notes.notes.as_mut().unwrap();
+    let typed = notes.update(id, |note| note.card.as_mut().unwrap().text = words.into());
+    assert_eq!(typed, Ok(true));
+    view.notes_changed(cx);
 }
 
 #[gpui_kit::test]

@@ -46,7 +46,11 @@ pub(super) struct PdfNotes {
     pub(super) notes: Option<Notes>,
     #[allow(dead_code, reason = "the markup features read the tool")]
     pub(super) tool: MarkupTool,
-    /// Highlights and passage notes: where each is found, and their popovers (`pdf_passages.rs`).
+    /// The note selected (a card, or a highlight): Enter edits it, ⌫ deletes it, the colour keys recolour it.
+    pub(super) selected: Option<pdf_notes::NoteId>,
+    /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
+    pub(super) cards: super::pdf_cards::Cards,
+    /// Highlights and passage notes: where each is found, and their popover (`pdf_passages.rs`).
     pub(super) passages: super::pdf_passages::Passages,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
@@ -143,8 +147,7 @@ impl FileView {
 
 /// The markup tools, in the toolbar before Find (Note, Pen and Eraser in the mock), each choosing a `MarkupTool`.
 pub(super) fn markup_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Vec<AnyElement> {
-    let _ = (pdf, palette, cx);
-    Vec::new()
+    vec![super::pdf_cards::note_button(pdf, palette, cx).into_any_element()]
 }
 
 /// A page shown, to paint its notes on: `page`, its index FROM 0 (as the canvas and the engine count pages), its top
@@ -193,15 +196,14 @@ pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<File
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };
-    let _ = notes;
+    // Ink on the page: its bitmap, and the stroke being drawn (`marks.ink`).
+
+    // Cards stuck on the page, and a lifted card's outline (`marks.over`).
+    marks.over.extend(super::pdf_cards::spot_cards(pdf, notes, place, cx));
 
     // Highlights, and passage notes' underlines (`marks.under`); their line flags and cards, a passage's popover, and
     // the selection's strip (`marks.over`).
     super::pdf_passages::paint(pdf, place, &mut marks, cx);
-
-    // Ink on the page: its bitmap, and the stroke being drawn (`marks.ink`).
-
-    // Cards stuck on the page, and a lifted card's outline (`marks.over`).
 
     marks
 }

@@ -41,6 +41,7 @@ mod git;
 mod language;
 mod merge;
 mod pdf_canvas;
+mod pdf_cards;
 mod pdf_contents;
 mod pdf_find;
 mod pdf_marks;
@@ -48,10 +49,11 @@ mod pdf_memory;
 mod pdf_passages;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
+pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
 pub use pdf_passages::{
     HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
-    HighlightPdfOrchid, LAST_HUE_KEYS, PASSAGE_CONTEXT,
+    HighlightPdfOrchid, LAST_HUE_KEYS,
 };
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
@@ -2233,8 +2235,8 @@ impl FileView {
         }
     }
 
-    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
-    /// field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
+    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close, or a note's drag, typing,
+    /// menu, tool or selection to end (`pdf_cards.rs`); from the page or the find field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
     /// sidebar over the pages to close. The window's own Escape (leaving focus reading, putting a maximized Workbench
     /// back) waits for these.
     pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
@@ -2254,6 +2256,7 @@ impl FileView {
         let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
         let contents = &pdf.contents;
         (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some() || pdf.notes.passages.open()))
+            || (page && pdf.notes.takes_escape())
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
@@ -2535,7 +2538,7 @@ fn selectable_page(
         .key_context("PdfPage");
     let palette = cx.global::<crate::pages::Theme>().0;
     let menu = pdf_menu(pdf, palette, cx);
-    let page = pdf_find::with_find_keys(with_travel_keys(page, cx), cx);
+    let page = pdf_cards::with_note_keys(pdf_find::with_find_keys(with_travel_keys(page, cx), cx), cx);
     pdf_passages::with_passage_keys(page, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
@@ -2547,13 +2550,16 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape ends typing a passage note's words, else closes a passage's popover or a menu, else the find bar;
-        // with none open it goes on.
+        // Escape ends a note's drag or typing, closes a passage's popover or a menu, drops a note's tool or selection,
+        // else the find bar; with none of them it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_passage_popovers(window, cx) || this.close_pdf_menus(cx) {
+            if this.escape_note_edit(window, cx)
+                || (this.close_passage_popover(cx) | this.close_pdf_menus(cx))
+                || this.escape_note_tools(window, cx)
+            {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);

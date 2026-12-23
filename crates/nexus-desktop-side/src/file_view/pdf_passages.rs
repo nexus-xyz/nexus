@@ -5,8 +5,9 @@
 //! marker, and resting on it shows the note's words. Clicking a highlight or its flag opens a popover to recolour it or
 //! delete it; while it shows, 1 to 5 recolour it.
 //!
-//! One system: a highlight is a passage note without a card (`pdf_notes::Note::is_highlight`). Add note gives it one;
-//! a card left without words gives it back.
+//! One system: a highlight is a passage note without a card (`pdf_notes::Note::is_highlight`). Add note gives it one,
+//! a note card (`pdf_cards::card`) at its offset from the passage where it is found now (`card_at`); a card left without
+//! words or ink gives it back.
 //!
 //! A passage is kept by its text anchor (`pdf_anchor.rs`), never by a place on screen, so it follows its words through
 //! zoom, layout and page theme, and finds them again when the PDF opens. Where each passage is now is kept as the glyphs
@@ -39,13 +40,10 @@ actions!(
     ]
 );
 
-/// The keys that highlight the selection in each colour, in `Hue::ALL`'s order, and in the last one used.
+/// The keys that highlight the selection in each colour, in `Hue::ALL`'s order, and in the last one used. They work
+/// where the page's other plain keys do (`pdf_cards::NOTE_KEYS_CONTEXT`): never in a card's words being typed.
 pub const HUE_KEYS: [&str; 5] = ["1", "2", "3", "4", "5"];
 pub const LAST_HUE_KEYS: &str = "h";
-/// Where they work: on a PDF page with focus, never while typing a note's words on it (`NOTE_EDITOR`).
-pub const PASSAGE_CONTEXT: &str = "PdfPage && !PdfNoteEditor";
-/// The key context of a note's words being typed, inside the page's: plain keys type there.
-const NOTE_EDITOR: &str = "PdfNoteEditor";
 
 /// How strongly a highlight tints its passage: its colour at this opacity, on every page theme. PROVISIONAL.
 const HIGHLIGHT_ALPHA: f32 = 0.4;
@@ -117,20 +115,12 @@ pub(super) struct Passages {
     popover: Option<(NoteId, usize, Point<Pixels>)>,
     /// The passage note whose marker the pointer rests on: its words show beside it.
     hovered: Option<NoteId>,
-    /// The passage note whose words are being typed.
-    editing: Option<Editing>,
-}
-
-struct Editing {
-    id: NoteId,
-    input: Entity<InputState>,
-    _changes: Subscription,
 }
 
 impl Passages {
-    /// Whether a popover of a passage shows or a passage note's words are being typed: Escape closes them.
+    /// Whether a passage's popover shows: Escape closes it.
     pub(super) fn open(&self) -> bool {
-        self.popover.is_some() || self.editing.is_some()
+        self.popover.is_some()
     }
 
     /// Where the passage `id` is now: None while it is looked for or found nowhere.
@@ -325,6 +315,31 @@ fn selection_of(pdf: &PdfPages) -> Option<(Mark, Mark)> {
     Some((a.min(b), a.max(b)))
 }
 
+/// Where the card of the passage note `note` sits now: its top left, in points on the page of the passage's first line
+/// as it is found now (`Passages::spans`), at the card's offset from that line. Before the passage is found (or when it
+/// is found nowhere), from where it was marked (`Passage::at`). None for a note that is not a passage with a card, and
+/// while the page it is found on has no text read (its line is not known yet). Every place a passage's card is drawn or
+/// placed starts here, so it moves with its passage when the passage is found elsewhere.
+pub(super) fn card_at(pdf: &PdfPages, note: &Note) -> Option<PagePoint> {
+    let (Kind::Passage(passage), Some(card)) = (&note.kind, &note.card) else {
+        return None;
+    };
+    let line = match pdf.notes.passages.spans(&note.id) {
+        Some(spans) => {
+            let first = spans.first()?;
+            let line = *reader::line_boxes(glyphs_of(pdf, first.page)?, first.first, first.last).first()?;
+            let unit = units_per_point(pdf, first.page)?;
+            PagePoint::new(first.page + 1, line[0] / unit, line[1] / unit)
+        }
+        None => passage.at,
+    };
+    Some(PagePoint::new(
+        line.page,
+        line.x + card.offset[0],
+        line.y + card.offset[1],
+    ))
+}
+
 /// Page `place`, in any layout: each passage's tint or underline (`marks.under`); its flag or marker in the outer
 /// margin, a passage note's card, the popover of a passage clicked here, and the strip under the selection if it ends
 /// on this page (`marks.over`).
@@ -387,8 +402,8 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx:
             let Some(first) = passage.lines.first().filter(|_| passage.starts_here) else {
                 continue;
             };
-            let [card_x, card_y, _, bottom] = to_view(*first);
-            let middle = (card_y + bottom) / 2.;
+            let [_, top, _, bottom] = to_view(*first);
+            let middle = (top + bottom) / 2.;
             let wide = if passage.highlight { FLAG.0 } else { MARKER };
             let x = if outer_right {
                 right + FLAG_GAP
@@ -398,22 +413,13 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx:
             marks
                 .over
                 .push(flag(pdf, note, place.page, [x, middle], passages, palette, cx));
-            if let Some(card) = note.card.as_ref().filter(|_| note.lifted.is_none()) {
-                // Its offset is in points, from the passage's first line.
-                let at = [
-                    card_x + card.offset[0] * place.scale,
-                    card_y + card.offset[1] * place.scale,
-                ];
-                let editing = passages.editing.as_ref().filter(|editing| editing.id == note.id);
-                marks.over.push(passage_card(
-                    pdf,
-                    note,
-                    card,
-                    at,
-                    place.scale,
-                    editing.map(|editing| &editing.input),
-                    cx,
-                ));
+            // Its card, at its offset from the passage where it is found now.
+            if note.lifted.is_none()
+                && let Some(at) = card_at(pdf, note).filter(|at| at.page == place.file_page())
+            {
+                marks
+                    .over
+                    .extend(super::pdf_cards::card(pdf, note, place, [at.x, at.y], cx));
             }
         }
     }
@@ -515,52 +521,6 @@ fn flag(
         .children(shown)
         .on_hover(hover)
         .on_mouse_down(MouseButton::Left, open)
-        .into_any_element()
-}
-
-/// A passage note's card, its top left at `at` (view pixels), `scale` pixels a point: its words on a flat card in its
-/// colour, or the field typing them. The plain card until the note cards' own view takes its place; a press on it types.
-fn passage_card(
-    pdf: &PdfPages,
-    note: &Note,
-    card: &Card,
-    [x, y]: [f32; 2],
-    scale: f32,
-    editing: Option<&Entity<InputState>>,
-    cx: &mut Context<FileView>,
-) -> AnyElement {
-    let id = note.id.clone();
-    let page = note.page().map_or_else(String::new, |page| pdf.page_name(page));
-    let words: AnyElement = match editing {
-        Some(input) => div()
-            .key_context(NOTE_EDITOR)
-            .child(Input::new(input).appearance(false))
-            .into_any_element(),
-        None => div().child(card.text.clone()).into_any_element(),
-    };
-    div()
-        .id(note_id("pdf-passage-card", &id))
-        .absolute()
-        .left(px(x))
-        .top(px(y))
-        .w(px(card.size[0] * scale))
-        .min_h(px(card.size[1] * scale))
-        .p(px(8. * scale))
-        .rounded(px(3.))
-        .bg(hue_colour(note.hue))
-        .text_color(rgb(CARD_INK))
-        .text_size(px(12. * scale))
-        .occlude()
-        .role(accesskit::Role::Note)
-        .aria_label(format!("Note on page {page}: {}", card.text))
-        .child(words)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                this.edit_passage_note(id.clone(), window, cx);
-                cx.stop_propagation();
-            }),
-        )
         .into_any_element()
 }
 
@@ -724,7 +684,7 @@ fn popover(pdf: &PdfPages, cx: &mut Context<FileView>) -> Option<AnyElement> {
     };
     let delete = icon_button("pdf-passage-delete", Lucide::Trash, palette)
         .tip_icon(label)
-        .on_click(cx.listener(move |this, _, _, cx| this.delete_passage(&id, cx)));
+        .on_click(cx.listener(move |this, _, window, cx| this.delete_passage(&id, window, cx)));
     Some(
         deferred(
             anchored().position(at).snap_to_window_with_margin(px(8.)).child(
@@ -740,7 +700,9 @@ fn popover(pdf: &PdfPages, cx: &mut Context<FileView>) -> Option<AnyElement> {
                     .border_color(palette.border)
                     .shadow(palette.pop_shadow(palette.pop_ring()))
                     .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_passage_popover(cx)))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.close_passage_popover(cx);
+                    }))
                     .children(hue_dots("pdf-passage-hue", Some(note.hue), palette, cx, recolour))
                     .child(divider(palette))
                     .children(note_button)
@@ -990,15 +952,18 @@ impl FileView {
         true
     }
 
-    /// 1 to 5 (`hue`) and H (None): highlight the selection; with no selection, recolour the passage whose popover
-    /// shows. Else the key goes on.
+    /// 1 to 5 (`hue`) and H (None): highlight the selection; with no text selected, 1 to 5 recolour the passage whose
+    /// popover shows, else the note selected (a card, or a highlight). Else the key goes on.
     fn passage_key(&mut self, hue: Option<Hue>, window: &mut Window, cx: &mut Context<Self>) {
         if self.highlight_selection(hue, false, window, cx) {
             return;
         }
-        let shown = self.pdf_mut().and_then(|pdf| pdf.notes.passages.popover.clone());
-        match (hue, shown) {
-            (Some(hue), Some((id, ..))) => self.recolour_passage(&id, hue, cx),
+        let target = self.pdf_mut().and_then(|pdf| {
+            let shown = pdf.notes.passages.popover.as_ref().map(|(id, ..)| id.clone());
+            shown.or_else(|| pdf.notes.selected.clone())
+        });
+        match (hue, target) {
+            (Some(hue), Some(id)) => self.recolour_passage(&id, hue, cx),
             _ => cx.propagate(),
         }
     }
@@ -1037,32 +1002,31 @@ impl FileView {
         }
     }
 
-    /// Open the popover of the passage `id`, clicked on page `page` (from 0) at window position `position`.
+    /// Open the popover of the passage `id`, clicked on page `page` (from 0) at window position `position`: it is the
+    /// note selected, so ⌫ deletes it and Enter types on its card.
     fn open_passage_popover(&mut self, id: NoteId, page: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(pdf) = self.pdf_mut() {
+            pdf.notes.selected = Some(id.clone());
             pdf.notes.passages.popover = Some((id, page, position));
             pdf.notes.passages.hovered = None;
             cx.notify();
         }
     }
 
-    fn close_passage_popover(&mut self, cx: &mut Context<Self>) {
-        if let Some(pdf) = self.pdf_mut()
-            && pdf.notes.passages.popover.take().is_some()
-        {
-            cx.notify();
+    /// Close the popover of a passage (Escape, a press outside it): the passage is let go too, if it was the note
+    /// selected. Answers whether one showed.
+    pub(super) fn close_passage_popover(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pdf) = self.pdf_mut() else {
+            return false;
+        };
+        let Some((id, ..)) = pdf.notes.passages.popover.take() else {
+            return false;
+        };
+        if pdf.notes.selected.as_ref() == Some(&id) {
+            pdf.notes.selected = None;
         }
-    }
-
-    /// Escape: end typing a passage note's words, else close a passage's popover. Answers whether either was open.
-    pub(super) fn close_passage_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.pdf_mut().is_some_and(|pdf| pdf.notes.passages.editing.is_some()) {
-            self.end_passage_note(window, cx);
-            return true;
-        }
-        let open = self.pdf_mut().is_some_and(|pdf| pdf.notes.passages.popover.is_some());
-        self.close_passage_popover(cx);
-        open
+        cx.notify();
+        true
     }
 
     /// Give the passage `id` the colour `hue`, the last one used from now on.
@@ -1071,25 +1035,17 @@ impl FileView {
             return;
         };
         pdf.notes.passages.last = hue;
-        if pdf.notes.notes.as_mut().is_some_and(|notes| notes.recolour(id, hue)) {
-            self.notes_changed(cx);
-        }
+        self.recolour_note(id, hue, cx);
     }
 
     /// Delete the passage `id`, highlight or note, and close its popover.
-    pub(super) fn delete_passage(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+    pub(super) fn delete_passage(&mut self, id: &NoteId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pdf) = self.pdf_mut() else {
             return;
         };
-        let passages = &mut pdf.notes.passages;
-        passages.popover = None;
-        passages.located.remove(id);
-        if passages.editing.as_ref().is_some_and(|editing| &editing.id == id) {
-            passages.editing = None;
-        }
-        if pdf.notes.notes.as_mut().and_then(|notes| notes.delete(id)).is_some() {
-            self.notes_changed(cx);
-        }
+        pdf.notes.passages.popover = None;
+        pdf.notes.passages.located.remove(id);
+        self.delete_note(id, window, cx);
     }
 
     /// The pointer came onto (`over`) or left the marker of the passage note `id`.
@@ -1108,18 +1064,16 @@ impl FileView {
         cx.notify();
     }
 
-    /// Type the words of the passage `id`, giving it a card if it is a highlight: a field on its card, with the keys.
-    /// Enter or Escape ends it.
+    /// Type the words of the passage `id` on its note card (`pdf_cards.rs`), giving it a card under its lines if it is a
+    /// highlight.
     pub(super) fn edit_passage_note(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pdf) = self.pdf_mut() else {
             return;
         };
-        let passages = &pdf.notes.passages;
-        if passages.editing.as_ref().is_some_and(|editing| editing.id == id) {
-            return;
-        }
         // A card of a passage first marked on this page, under its lines.
-        let below = passages
+        let below = pdf
+            .notes
+            .passages
             .spans(&id)
             .and_then(|spans| {
                 let first = spans.first()?;
@@ -1129,92 +1083,38 @@ impl FileView {
                 Some((lines.last()?[3] - lines.first()?[1]) / unit + CARD_BELOW)
             })
             .unwrap_or(CARD_BELOW);
+        pdf.notes.passages.popover = None;
         let Some(notes) = pdf.notes.notes.as_mut() else {
             return;
         };
-        let Some(kept) = notes.get(&id) else {
-            return;
-        };
-        let words = kept.card.as_ref().map_or_else(String::new, |card| card.text.clone());
-        if kept.card.is_none() {
+        if notes.get(&id).is_some_and(|kept| kept.card.is_none()) {
             let _ = notes.update(&id, |kept| {
                 kept.card = Some(Card {
                     offset: [0., below],
                     ..Card::default()
                 })
             });
-        }
-        pdf.notes.passages.popover = None;
-        let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Note");
-            input.set_value(words, window, cx);
-            input
-        });
-        let typed = id.clone();
-        let changes = cx.subscribe_in(
-            &input,
-            window,
-            move |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    let words = input.read(cx).value().to_string();
-                    this.passage_words_typed(&typed, words, cx);
-                }
-                InputEvent::PressEnter { .. } => this.end_passage_note(window, cx),
-                _ => {}
-            },
-        );
-        input.update(cx, |input, cx| input.focus(window, cx));
-        if let Some(pdf) = self.pdf_mut() {
-            pdf.notes.passages.editing = Some(Editing {
-                id,
-                input,
-                _changes: changes,
-            });
-        }
-        self.notes_changed(cx);
-    }
-
-    /// The words typed on the passage note `id`'s card are `words` now.
-    pub(super) fn passage_words_typed(&mut self, id: &NoteId, words: String, cx: &mut Context<Self>) {
-        let changed = self
-            .pdf_mut()
-            .and_then(|pdf| pdf.notes.notes.as_mut())
-            .is_some_and(|notes| {
-                notes
-                    .update(id, |kept| {
-                        if let Some(card) = kept.card.as_mut() {
-                            card.text = words;
-                        }
-                    })
-                    .unwrap_or(false)
-            });
-        if changed {
             self.notes_changed(cx);
         }
+        self.start_editing(&id, window, cx);
     }
 
-    /// Stop typing a passage note's words, the page taking the keys again. A card left without words or ink is taken
-    /// off: the passage is a highlight again.
-    pub(super) fn end_passage_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pdf) = self.pdf_mut() else {
+    /// Typing ended on the card of the note `id` (`FileView::stop_editing`): a passage's card left without words or
+    /// ink is taken off, and the passage is a highlight again (one system).
+    pub(super) fn passage_card_left(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        let Some(notes) = self.pdf_mut().and_then(|pdf| pdf.notes.notes.as_mut()) else {
             return;
         };
-        let Some(editing) = pdf.notes.passages.editing.take() else {
-            return;
-        };
-        if let Some(focus) = pdf.focus.clone() {
-            window.focus(&focus, cx);
+        let empty = notes.get(id).is_some_and(|kept| {
+            matches!(kept.kind, Kind::Passage(_))
+                && kept
+                    .card
+                    .as_ref()
+                    .is_some_and(|card| card.text.trim().is_empty() && card.ink.strokes.is_empty())
+        });
+        if empty && matches!(notes.update(id, |kept| kept.card = None), Ok(true)) {
+            self.notes_changed(cx);
         }
-        let empty = pdf
-            .notes
-            .notes
-            .as_ref()
-            .and_then(|notes| notes.get(&editing.id)?.card.as_ref())
-            .is_some_and(|card| card.text.trim().is_empty() && card.ink.strokes.is_empty());
-        if empty && let Some(notes) = pdf.notes.notes.as_mut() {
-            let _ = notes.update(&editing.id, |kept| kept.card = None);
-        }
-        self.notes_changed(cx);
     }
 }
 
