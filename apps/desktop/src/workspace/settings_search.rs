@@ -200,12 +200,4 @@ mod tests {
             assert_eq!(all(query), Vec::new(), "{query:?}");
         }
     }
-
-    #[test]
-    fn near_bounds_the_edit_distance() {
-        assert!(near("gatewy", "gateway"));
-        assert!(near("gatweay", "gateway"));
-        assert!(!near("gat", "gate"));
-        assert!(!near("gtwy", "gateway"));
-    }
 }

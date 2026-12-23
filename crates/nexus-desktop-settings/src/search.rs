@@ -166,6 +166,19 @@ pub fn search(query: &str, visibility: &Visibility) -> Vec<Hit> {
         matches.retain(|(_, fuzzy, _)| !fuzzy);
     }
     // Stable: equal scores keep the nav's order.
-    matches.sort_by(|a, b| b.0.cmp(&a.0));
+    matches.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
     matches.into_iter().map(|(_, _, hit)| hit).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_bounds_the_edit_distance() {
+        assert!(near("gatewy", "gateway"));
+        assert!(near("gatweay", "gateway"));
+        assert!(!near("gat", "gate"));
+        assert!(!near("gtwy", "gateway"));
+    }
 }

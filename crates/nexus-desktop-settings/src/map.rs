@@ -1575,7 +1575,7 @@ pub enum Part {
 }
 
 /// The rows of each part, in the order the Nexus web app shares. Some destinations sit under another row (`Dest::row`).
-const YOU_ROWS: [Dest; 11] = [
+pub const YOU_ROWS: [Dest; 11] = [
     Dest::Account,
     Dest::Preferences,
     Dest::Computer,
