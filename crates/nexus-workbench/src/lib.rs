@@ -1084,6 +1084,8 @@ enum SteerSource {
 struct Turn {
     id: String,
     phase: TurnPhase,
+    /// The turn can read the saved transcript. Native commands and notices leave it pending.
+    seed_prompt: bool,
     started: Instant,
     /// The process stop claimed this turn. A concurrent result is interrupted if the stop wins the state lock.
     /// A result arriving after that still leaves the process stopping.
@@ -4656,7 +4658,8 @@ impl Workbench {
                 && source.summary.via == Via::Subscription
                 && source.summary.account == plan.account
         });
-        let at_end = same_login && forks_at_end(&all, at, rewind.is_some(), source.native_started);
+        let at_end =
+            source.seed.is_none() && same_login && forks_at_end(&all, at, rewind.is_some(), source.native_started);
 
         let id = format!("t_{}", short_id());
         let title = format!("Fork of {}", source.summary.title);
@@ -5846,8 +5849,17 @@ impl Workbench {
                         turn.restrict_setup(setup_authority.as_ref());
                     }
                 }
-                if let (Some(seed), Say::User { text, .. }) = (&mut state.seed, &mut *say) {
-                    seed.prepend(text);
+                if seq.is_some()
+                    && let Some(seed) = &mut state.seed
+                {
+                    match say {
+                        // A driver can hold a steer and run it after the current prompt ends.
+                        Say::Steer { text, .. } => seed.prepend(text),
+                        Say::User { text, .. } if state.turns.front().is_some_and(|turn| turn.seed_prompt) => {
+                            seed.prepend(text);
+                        }
+                        _ => {}
+                    }
                 }
                 if let (Some(seq), Say::User { text, .. } | Say::Steer { text, .. } | Say::LinkedSteer { text, .. }) =
                     (seq, &mut *say)
@@ -6180,6 +6192,8 @@ impl Workbench {
                     let turn = Turn {
                         id: turn_id.clone(),
                         phase,
+                        seed_prompt: (seq.is_some() && !matches!(cause, TurnCause::NativeCommand))
+                            || matches!(cause, TurnCause::DriverInput(_)),
                         started: Instant::now(),
                         stopping: false,
                         held,
@@ -7923,7 +7937,7 @@ impl Workbench {
             live.state().last_activity = Instant::now();
         }
         if rewind::answers_seed(&out) {
-            self.confirm_seed(thread_id, live);
+            self.confirm_seed(thread_id, live, None);
         }
         match out {
             Out::AppToolsUnavailable => live.state().grant = None,
@@ -8484,10 +8498,7 @@ impl Workbench {
                     TurnStatus::Completed
                 };
                 if status == TurnStatus::Completed {
-                    self.confirm_seed(thread_id, live);
-                }
-                if let Some(seed) = &mut live.state().seed {
-                    seed.turn_ended();
+                    self.confirm_seed(thread_id, live, Some(&turn));
                 }
                 // No message waits to run next: the agent is about to go idle, so what it left running is its to clean up.
                 let settles = next.is_none();

@@ -8,7 +8,8 @@ use crate::driver::Out;
 use crate::event::{SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::ThreadRecord;
 use crate::{
-    Emit, Live, Result, Reverting, Rewind, StopReason, Workbench, conversation, copied_until, now_ms, reverted_spans,
+    Emit, Live, Result, Reverting, Rewind, StopReason, Turn, TurnPhase, Workbench, conversation, copied_until, now_ms,
+    reverted_spans,
 };
 
 /// The saved text still owed to this conversation.
@@ -26,10 +27,6 @@ impl PendingSeed {
         prompt.insert_str(0, &self.text);
         self.prompted = true;
     }
-
-    pub(super) fn turn_ended(&mut self) {
-        self.prompted = false;
-    }
 }
 
 pub(super) fn seeded_prompt<'a>(seed: Option<&str>, prompt: &'a str) -> Cow<'a, str> {
@@ -42,8 +39,7 @@ pub(super) fn seeded_prompt<'a>(seed: Option<&str>, prompt: &'a str) -> Cow<'a, 
 /// Opening a native session and echoing input do not show that its agent read the prompt.
 pub(super) fn answers_seed(out: &Out) -> bool {
     match out {
-        Out::Title(text)
-        | Out::Delta { text, parent: None, .. }
+        Out::Delta { text, parent: None, .. }
         | Out::Event(WbEvent::Text { text, parent: None, .. } | WbEvent::Thinking { text, parent: None, .. }) => {
             !text.is_empty()
         }
@@ -53,10 +49,13 @@ pub(super) fn answers_seed(out: &Out) -> bool {
 }
 
 impl Workbench {
-    pub(super) fn confirm_seed(&self, thread_id: &str, live: &Live) {
+    pub(super) fn confirm_seed(&self, thread_id: &str, live: &Live, finished: Option<&Turn>) {
         let seed = {
             let mut state = live.state();
-            if !state.initialized || !state.seed.as_ref().is_some_and(|seed| seed.prompted) {
+            let seed_prompt = finished
+                .or_else(|| state.turns.front())
+                .is_some_and(|turn| turn.seed_prompt && turn.phase != TurnPhase::Waiting);
+            if !seed_prompt || !state.initialized || !state.seed.as_ref().is_some_and(|seed| seed.prompted) {
                 return;
             }
             state.seed.take()

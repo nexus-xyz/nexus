@@ -113,6 +113,7 @@ fn main() {
         |update: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "update": update } });
     // The prompt waiting for the person's answer: its id and its text.
     let mut waiting: Option<(Value, String)> = None;
+    let mut held_mode = None;
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -301,7 +302,10 @@ fn main() {
                     .flatten()
                     .as_deref()
                 {
-                    Some("hold") => {
+                    Some(action @ ("hold" | "interrupt")) => {
+                        if action == "interrupt" {
+                            held_mode = Some(id);
+                        }
                         append("opening-held", "");
                         continue;
                     }
@@ -386,7 +390,7 @@ fn main() {
                         "refuse" => say(json!({"jsonrpc":"2.0","id":id,"error":{
                             "code":-32000,"message":"The fixture refused the prompt."
                         }})),
-                        "complete" | "stream" => {
+                        "complete" | "stream" | "refuse-held" => {
                             append("prompt-held", "");
                             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                             while !folder.join("release-prompt").exists() {
@@ -395,6 +399,8 @@ fn main() {
                             }
                             if action == "complete" {
                                 say(end(&id, &text, "end_turn"));
+                            } else if action == "refuse-held" {
+                                say(end(&id, &text, "refusal"));
                             } else {
                                 say(update(json!({"sessionUpdate":"agent_message_chunk",
                                     "content":{"type":"text","text":"The fixture started replying."}})));
@@ -488,6 +494,9 @@ fn main() {
                 }
             }
             Some("session/cancel") => {
+                if let Some(mode) = held_mode.take() {
+                    say(json!({"jsonrpc":"2.0","id":mode,"result":{}}));
+                }
                 if let Some((prompt, text)) = waiting.take() {
                     if grok {
                         append("cancels", "session/cancel");

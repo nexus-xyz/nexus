@@ -104,7 +104,7 @@ impl Workbench {
         let (kept, rewind) = conversation(&all, session.summary.agent);
         let at = kept.last().map_or(0, |(seq, _)| *seq);
         let events = copied_until(&all, at);
-        let at_end = forks_at_end(&all, at, rewind.is_some(), session.native_started);
+        let at_end = session.seed.is_none() && forks_at_end(&all, at, rewind.is_some(), session.native_started);
 
         let now = now_ms();
         let s = &session.summary;

@@ -69,7 +69,7 @@ impl Workbench {
             Some(user.seq),
             true,
             |state| defer || crate::queue_hold::can_submit_command(state),
-            crate::steered_notices::TurnCause::Ordinary,
+            crate::steered_notices::TurnCause::NativeCommand,
         )? {
             // The process stopped or got busy after the checks above, so the command never ran. Its message leaves the
             // conversation as a taken-back one does; the composer keeps the draft and shows this error.
