@@ -190,6 +190,72 @@ async fn without_the_engine_the_older_way_is_asked() {
     assert_eq!(diff_source::commits(&app.folder, 9).expect("commits").len(), 1);
 }
 
+/// What a watch does when the engine did not take its change.
+fn older_way() -> nexus_pull_requests::watch::Changed {
+    Box::pin(async { Err("the older way".to_owned()) })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pull_request_watch_changes_a_session_through_the_engine() {
+    use crate::pr_watch::on_engine;
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let app = App::new();
+    let link = "https://github.com/owner/name/pull/7";
+    let attach = |engine: Option<LocalWorkspace>| {
+        on_engine(engine, "wb_attach_pull_requests", json!({ "urls": [link] }), older_way)
+    };
+    let pulls = || {
+        let mut threads = app.api.workbench().threads().expect("the sessions");
+        let thread = threads.pop().expect("the session");
+        (
+            thread.pulls().into_iter().map(str::to_owned).collect::<Vec<_>>(),
+            thread.aside.settled_at,
+        )
+    };
+    let older = Err("the older way".to_owned());
+    assert_eq!(attach(None).await, older);
+    assert_eq!(attach(Some(app.workspace.clone())).await, older, "no engine yet");
+
+    app.serves().await;
+    assert_eq!(attach(Some(app.workspace.clone())).await, Ok(()));
+    assert_eq!(pulls(), (vec![link.to_owned()], None));
+    let args = json!({ "number": 7, "archive": false });
+    let merged = on_engine(Some(app.workspace.clone()), "wb_settle_merged", args, older_way);
+    assert_eq!(merged.await, Ok(()));
+    assert!(pulls().1.is_some(), "the session is settled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projects_commands_are_saved_through_the_engine() {
+    use crate::core_workspace::save_project_commands;
+    use nexus_workbench::scripts::ProjectScript;
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let app = App::new();
+    app.serves().await;
+    let folder = app.folder.to_string_lossy().into_owned();
+    let project = app.api.project_add(folder, true).await.expect("a project").id;
+    let script = |name: &str| ProjectScript {
+        id: name.to_lowercase(),
+        name: name.into(),
+        command: "npm run dev".into(),
+        shortcut: Some("Mod+Alt+KeyD".into()),
+    };
+    let save = |scripts: Vec<ProjectScript>| {
+        let engine = app.host.session_logs.client().expect("the engine");
+        save_project_commands(engine, project.clone(), scripts)
+    };
+    let saved = save(vec![script("Dev")]).await.expect("an answer").expect("saved");
+    assert_eq!(saved, [script("Dev")]);
+    let kept = app.api.project_scripts(project.clone()).await;
+    assert_eq!(kept, Ok(saved));
+
+    // Two of one key: the workbench says why.
+    let twice = vec![script("Dev"), script("Test")];
+    let refused = save(twice.clone()).await.expect("an answer").expect_err("refused");
+    let here = app.api.project_scripts_set(project.clone(), twice).await;
+    assert_eq!(Err(String::from(refused)), here);
+}
+
 /// The editor watches the file that the path leads to.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
