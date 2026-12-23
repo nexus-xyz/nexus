@@ -114,6 +114,8 @@ pub struct SideChat {
     runs: Runs,
     events: Vec<StoredEvent>,
     blocks: Vec<Block>,
+    /// Which waiting messages wait for the person (`resumable`).
+    queue: nexus_workbench::queued_delivery::Queue,
     texts: HashMap<usize, Entity<TextViewState>>,
     /// The parent session's file chips (`file_chips.rs`), while this side chat shows beside it: a file its answers
     /// name opens in the Workbench, as in the session.
@@ -247,6 +249,7 @@ impl SideChat {
             runs,
             events: vec![],
             blocks: vec![],
+            queue: Default::default(),
             texts: HashMap::new(),
             files: None,
             streamed: None,
@@ -431,6 +434,7 @@ impl SideChat {
             let after = self.events.last().map_or(0, |event| event.seq);
             self.events.extend(events.into_iter().filter(|event| event.seq > after));
             self.blocks = own_blocks(&self.events, self.summary.created_at, self.summary.agent);
+            self.queue = own_queue(&self.events, self.summary.created_at);
             self.history
                 .versions
                 .set_groups(own_versions(&self.events, self.summary.created_at));
@@ -638,6 +642,16 @@ fn own_blocks(events: &[StoredEvent], since: i64, agent: nexus_workbench::event:
     )
 }
 
+/// The side thread's own waiting messages, as `own_blocks` reads them.
+fn own_queue(events: &[StoredEvent], since: i64) -> nexus_workbench::queued_delivery::Queue {
+    let own: Vec<_> = events
+        .iter()
+        .filter(|s| s.at >= since)
+        .map(|s| (s.seq, s.at, s.event.clone()))
+        .collect();
+    nexus_workbench::queued_delivery::Queue::of(&own)
+}
+
 /// Which of the side thread's own messages are versions of one edited message (`code::versions`), as `own_blocks`
 /// reads them.
 fn own_versions(events: &[StoredEvent], since: i64) -> Vec<Vec<i64>> {
@@ -682,6 +696,10 @@ impl SideChat {
     }
     pub fn test_set_blocks(&mut self, blocks: Vec<Block>) {
         self.blocks = blocks;
+    }
+    /// Says that the waiting message `seq` waits for the person.
+    pub fn test_hold(&mut self, seq: i64) {
+        self.queue.hold(seq);
     }
     pub fn test_has_files(&self) -> bool {
         self.files.is_some()
