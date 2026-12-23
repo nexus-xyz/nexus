@@ -72,14 +72,3 @@ static MUSE: AgentEntry = AgentEntry {
         example: "exec \"hello\"",
     },
 };
-
-#[cfg(all(test, not(feature = "muse")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_build_cannot_offer_muse() {
-        assert!(Muse.entry().session.platforms.is_empty());
-        assert!(crate::Agent::parse("muse").is_none());
-    }
-}

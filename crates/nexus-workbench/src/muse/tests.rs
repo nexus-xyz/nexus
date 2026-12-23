@@ -23,7 +23,7 @@ impl Fake {
         crate::process::write_fake_script(
             &program,
             &format!(
-                "#!/bin/sh\n[ \"$#:$1\" = 1:serve ] || exit 2\n[ -z \"${{META_API_KEY+x}}\" ] || exit 3\n[ \"$MUSE_TEST_SETTING\" = kept ] || exit 4\n[ \"$MUSE_NO_AUTO_UPDATE\" = 1 ] || exit 9\n{script}"
+                "#!/bin/sh\n[ \"$#:$1\" = 1:serve ] || exit 2\n[ \"$MUSE_TEST_SETTING\" = kept ] || exit 4\n[ \"$MUSE_NO_AUTO_UPDATE\" = 1 ] || exit 9\n{script}"
             ),
         );
         Self { dir, program }

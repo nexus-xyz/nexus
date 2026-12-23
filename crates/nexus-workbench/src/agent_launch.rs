@@ -1443,18 +1443,19 @@ pub(crate) mod tests {
         })
         .await;
         let client = Client::new(nexus_client::ClientOptions::new(&url));
-        for agent in [
+        for (agent, refuses_plan) in [
             #[cfg(feature = "copilot")]
-            SessionAgent::Copilot,
+            (SessionAgent::Copilot, true),
             #[cfg(feature = "muse")]
-            SessionAgent::Muse,
+            (SessionAgent::Muse, false),
         ] {
             let entry = agent.coding().expect("coding agent").entry();
-            let plan_refusal = format!("{} sessions are not available in this build.", entry.identity.name);
-            for (via, expected) in [
-                (Via::Nexus, entry.route_unsupported()),
-                (Via::Subscription, plan_refusal.clone()),
-            ] {
+            let plan_refusal =
+                refuses_plan.then(|| format!("{} sessions are not available in this build.", entry.identity.name));
+            let routes = [(Via::Nexus, entry.route_unsupported())]
+                .into_iter()
+                .chain(plan_refusal.clone().map(|text| (Via::Subscription, text)));
+            for (via, expected) in routes {
                 let request = crate::LaunchRequest {
                     agent,
                     ..auto_request(via)
@@ -1474,15 +1475,17 @@ pub(crate) mod tests {
                 .await;
                 assert_eq!(result.err().expect("launch refused"), expected);
             }
-            let result = local_subscription(
-                SubscriptionAdmission(()),
-                &local_request(agent),
-                program.clone(),
-                env.clone(),
-                |_| panic!("refused launch reached process setup"),
-            )
-            .await;
-            assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+            if let Some(plan_refusal) = plan_refusal {
+                let result = local_subscription(
+                    SubscriptionAdmission(()),
+                    &local_request(agent),
+                    program.clone(),
+                    env.clone(),
+                    |_| panic!("refused launch reached process setup"),
+                )
+                .await;
+                assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
+            }
         }
         server.abort();
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);

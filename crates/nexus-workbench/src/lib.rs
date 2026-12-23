@@ -1500,6 +1500,8 @@ struct Live {
     tx: mpsc::UnboundedSender<Input>,
     state: Mutex<LiveState>,
     exited: watch::Receiver<bool>,
+    #[cfg(feature = "muse")]
+    launch_stop: tokio::sync::Notify,
     /// The agent's protocol for this run: what goes on its stdin, what its stdout means.
     protocol: Mutex<Box<dyn Protocol>>,
     /// Orders turn state transitions and their log rows. Take before state, and release before status writes.
@@ -6666,6 +6668,7 @@ impl Workbench {
         // Never above an ancestor's permission mode, whatever was stored when it last ran.
         let record = self.clamp_to_ancestors(record)?;
         let mut record = self.side_chat_read_only(record)?;
+        let agent = record.summary.agent;
         if record.summary.agent.permission_settings().is_some()
             && (record.summary.permission_mode != PermissionMode::Default || record.summary.parent_thread_id.is_some())
         {
@@ -6701,7 +6704,7 @@ impl Workbench {
         // As the person sent it, for a resume the agent can't open ([`resume_recovery`]).
         let sent = (record.native_started || record.fork_from.is_some()).then(|| first.clone());
         let mut first = first;
-        if rewind == Some(Rewind::Replay) {
+        if rewind == Some(Rewind::Replay) && agent.coding() != Some(nexus_agents::Agent::Muse) {
             self.restart_rewound_conversation(&mut record, &events, seq)?;
             rewind = None;
         }
@@ -6844,7 +6847,6 @@ impl Workbench {
             prompt: prompt.as_deref(),
             name: record.summary.name.as_deref(),
         };
-        let agent = record.summary.agent;
         let is_agy = agent == SessionAgent::Antigravity;
         let sandbox = is_agy && self.inner.host.antigravity_sandbox();
         let agy_auto_offered = is_agy.then(|| self.agy_auto(&record.summary.account)).flatten();
@@ -6879,6 +6881,8 @@ impl Workbench {
             turn_order: Mutex::new(()),
             tx,
             exited,
+            #[cfg(feature = "muse")]
+            launch_stop: tokio::sync::Notify::new(),
             state: Mutex::new(LiveState {
                 sandbox: None,
                 pid: None,
@@ -7119,6 +7123,23 @@ impl Workbench {
             written.map(|()| false)
         };
 
+        #[cfg(feature = "muse")]
+        if agent == SessionAgent::Muse
+            && let Err(error) = muse::launch_refusal(request.via, request.provider.is_some())
+                .and_then(|()| driver::check_mode(agent, run.mode, None))
+                .and_then(|()| {
+                    muse::check_history(
+                        run.fork
+                            || rewind == Some(Rewind::Replay)
+                            || run.rewind.is_some()
+                            || run.rewind_required
+                            || record.summary.source_thread_id.is_some(),
+                    )
+                })
+        {
+            return fail(self, error, None);
+        }
+
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
         // registered as running with no agent reading it.
         let opened = (|| {
@@ -7142,13 +7163,6 @@ impl Workbench {
             Err(error) => return fail(self, UNSAVED.into(), Some(error)),
         }
         start_timing::mark("prepare");
-        #[cfg(feature = "muse")]
-        if agent == SessionAgent::Muse
-            && let Err(error) = muse::launch_refusal(request.via, request.provider.is_some())
-                .and_then(|()| driver::check_mode(agent, record.summary.permission_mode, None))
-        {
-            return fail(self, error, None);
-        }
 
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
@@ -7537,36 +7551,44 @@ impl Workbench {
         let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
         live.state().sandbox = Some(sandbox);
         #[cfg(feature = "muse")]
-        if let Some(trust) = trust.muse {
-            let check = muse::ProjectCheck::new(trust, launch.spawn.cwd.clone(), &launch.spawn.env);
-            let for_launch = check.clone();
-            let checked = nexus_task::spawn_blocking(move || for_launch.check())
-                .await
-                .unwrap_or_else(|_| Err(muse::hooks_refusal(None)));
-            if let Err(error) = checked {
-                drop(local_run.take());
-                self.end_unspawned(launch.nexus_session.clone()).await;
-                return fail(self, error, None);
-            }
-            live.protocol().project_trusted(check);
+        let project_check = trust
+            .muse
+            .map(|trust| muse::ProjectCheck::new(trust, launch.spawn.cwd.clone(), &launch.spawn.env));
+        #[cfg(feature = "muse")]
+        if let Some(check) = &project_check
+            && let Err(error) = check.check_on_worker().await
+        {
+            drop(local_run.take());
+            self.end_unspawned(launch.nexus_session.clone()).await;
+            return fail(self, error, None);
         }
         let prepared = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox).await;
         #[cfg(feature = "muse")]
-        if agent == SessionAgent::Muse {
-            let account = match &prepared {
-                Ok((start, _)) => muse::check_account(start).await,
-                Err(error) => muse::Account::NotChecked(error.to_string()),
+        if agent == SessionAgent::Muse
+            && let Ok((start, _)) = &prepared
+        {
+            let checked = tokio::select! {
+                biased;
+                () = live.launch_stop.notified() => None,
+                checked = muse::check_prepared_launch(start, project_check.as_ref()) => Some(checked),
             };
-            if stopped(&live) {
-                drop(local_run.take());
-                return self
-                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
-                    .await;
-            }
-            if !matches!(account, muse::Account::Subscription { .. }) {
-                drop(local_run.take());
-                self.end_unspawned(launch.nexus_session.clone()).await;
-                return fail(self, account.to_string(), None);
+            match checked.filter(|_| !stopped(&live)) {
+                None => {
+                    drop(local_run.take());
+                    return self
+                        .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                        .await;
+                }
+                Some(Err(error)) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+                Some(Ok(())) => {
+                    if let Some(check) = project_check {
+                        live.protocol().project_trusted(check);
+                    }
+                }
             }
         }
         let mut sandbox_notice = None;
@@ -9750,6 +9772,10 @@ impl Workbench {
         drop(run);
         // Still starting: `start` sees the stop before it spawns the agent, or as it stores the pid, and ends the run.
         if !spawned {
+            #[cfg(feature = "muse")]
+            if live.agent == SessionAgent::Muse {
+                live.launch_stop.notify_one();
+            }
             return Some(false);
         }
         if busy {

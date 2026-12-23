@@ -333,8 +333,8 @@ impl Protocol for Driver {
         if let Err(error) = check_mode(SessionAgent::Muse, self.mode, None) {
             return self.close(error);
         }
-        if self.unsupported_history {
-            return self.close("Muse Code sessions cannot fork or rewind. Start a new session.".into());
+        if let Err(error) = super::check_history(self.unsupported_history) {
+            return self.close(error);
         }
         vec![self.request(Request::Initialize, "initialize", initialize::params(&["sessionMcp"]))]
     }

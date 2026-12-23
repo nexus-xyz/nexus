@@ -687,12 +687,10 @@ pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<Per
     if agent == SessionAgent::Muse {
         let modes: Vec<_> = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions))
             .into_iter()
-            .map(crate::connection_view::mode_label)
+            .map(|mode| nexus_session_types::mode_words::mode_words(agent, mode).0)
             .collect();
-        return Err(format!(
-            "Muse Code does not offer Ask first. Choose {}.",
-            modes.join(", ")
-        ));
+        let (name, _) = nexus_session_types::mode_words::mode_words(agent, mode);
+        return Err(format!("Muse Code does not offer {name}. Choose {}.", modes.join(", ")));
     }
     let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
     Err(auto_mode_refusal(behavior, mode, &within)
