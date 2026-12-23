@@ -397,9 +397,14 @@ pub mod web_icons {
         AlarmClockOff,
         // What starts one.
         Cloud, MessageSquare,
+        // Settings.
+        AlarmClock, Blocks, BotMessageSquare, Brain, ChartColumn, Clock, FolderGit2, Gift, ScrollText, SlidersHorizontal,
+        Smartphone, Sparkles,
         // Channels.
         AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
         SquareArrowOutUpRight, Strikethrough, Users,
+        // What the search finds.
+        Share2, UsersRound,
         // The mode a session runs in, on its model chip.
         Shield, ShieldX,
     ]);
@@ -459,7 +464,7 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app, the shared Code session views and Channels name: a missing
+    /// The browser build has every icon the browser app, the shared Code session views, Channels and Settings name: a missing
     /// one draws nothing there.
     #[test]
     fn the_browser_has_the_code_session_icons() {
@@ -477,6 +482,7 @@ mod tests {
         for (path, text) in sources(&[
             "../nexus-desktop-transcript/src",
             "../nexus-desktop-channels/src",
+            "../nexus-desktop-settings/src",
             "../../apps/web/src",
         ]) {
             for part in text.split("Lucide::").skip(1) {

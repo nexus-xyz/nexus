@@ -14,8 +14,9 @@ use nexus_desktop_new_session::menus::LaunchMenu;
 use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
 use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
+use nexus_desktop_sidebar::org_menu::OrgMenu;
 use nexus_desktop_sidebar::panel::{self, Panel};
-use nexus_desktop_sidebar::rows::{ROW_TEXT, place_row};
+use nexus_desktop_sidebar::rows::{icon_button, menu_row, place_row};
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_ui::buttons::{focusable, glyph};
@@ -118,6 +119,8 @@ pub struct Shell {
     pub sidebar: Entity<Sidebar>,
     pub open: bool,
     pub person_menu: bool,
+    /// The open account switcher (`accounts.rs`).
+    pub(crate) org_menu: Option<OrgMenu>,
     /// The person opened the side pane. It stays open from one Code session to the next.
     pub(crate) side: bool,
     pub(crate) side_tab: Tab,
@@ -146,6 +149,7 @@ impl Shell {
             sidebar,
             open: true,
             person_menu: false,
+            org_menu: None,
             side: false,
             side_tab: Tab::Changes,
             side_tabs: Vec::new(),
@@ -167,12 +171,15 @@ impl Shell {
 
     /// A menu or a name field is open: Escape is for it.
     pub(crate) fn has_menu(&self) -> bool {
-        self.person_menu || self.row.is_some() || self.launch.is_some()
+        self.person_menu || self.org_menu.is_some() || self.row.is_some() || self.launch.is_some()
     }
 
     /// Closes the open menu or name field. False: none was open.
     pub(crate) fn close_menus(&mut self) -> bool {
-        std::mem::take(&mut self.person_menu) | self.row.take().is_some() | self.launch.take().is_some()
+        std::mem::take(&mut self.person_menu)
+            | self.org_menu.take().is_some()
+            | self.row.take().is_some()
+            | self.launch.take().is_some()
     }
 }
 
@@ -222,6 +229,8 @@ impl NexusWeb {
             .size_full()
             .text_color(palette.foreground)
             .font_family(tokens::UI_FONT)
+            // Before the composer types it: a number picks an account in the open switcher.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.account_key(event, cx)))
             // Escape closes the person's menu, as on Desktop.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && this.shell.close_menus() {
@@ -231,7 +240,7 @@ impl NexusWeb {
             }))
             // An open channel takes Escape and its find key first, as on Desktop.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.shell.has_menu() && this.channels.key(&event.keystroke, window, cx) {
+                if !this.shell.has_menu() && !this.settings.open && this.channels.key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -246,20 +255,22 @@ impl NexusWeb {
                             let mut style = StyleRefinement::default();
                             style.size.width = Some(px(width).into());
                             style.size.height = Some(relative(1.).into());
-                            row.child(
-                                panel::frame().w(px(width + frost::GUTTER)).child(
-                                    panel::frame_content(width)
-                                        .child(self.shell.sidebar.clone().cached(style))
-                                        .child(self.shell.marks.clone())
-                                        .child(self.shell.edge_cue.clone()),
-                                ),
-                            )
+                            let content = panel::frame_content(width);
+                            let content = if self.settings.open {
+                                content.child(self.render_settings_list(width, palette, cx))
+                            } else {
+                                content
+                                    .child(self.shell.sidebar.clone().cached(style))
+                                    .child(self.shell.marks.clone())
+                                    .child(self.shell.edge_cue.clone())
+                            };
+                            row.child(panel::frame().w(px(width + frost::GUTTER)).child(content))
                         })
                         .children(columns),
                 ),
             )
-            // Under the person's menu: a click anywhere else closes it, as on Desktop.
-            .when(self.shell.person_menu, |root| {
+            // Under the person's menu and the account switcher: a click anywhere else closes them, as on Desktop.
+            .when(self.shell.person_menu || self.shell.org_menu.is_some(), |root| {
                 root.child(
                     div()
                         .id("menu-veil")
@@ -268,6 +279,7 @@ impl NexusWeb {
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.shell.person_menu = false;
+                            this.shell.org_menu = None;
                             cx.notify();
                         })),
                 )
@@ -284,6 +296,13 @@ impl NexusWeb {
                 focusable(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
                     .aria_label(name)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
+            )
+            .child(
+                focusable(bar_button("search-button", Lucide::Search, palette), palette)
+                    .debug_selector(|| "search-button".into())
+                    .aria_label("Search")
+                    .tip_icon("Search")
+                    .on_click(cx.listener(|this, event, window, cx| this.press_search(event, window, cx))),
             )
             .when(!open, |head| {
                 head.child(
@@ -314,7 +333,7 @@ impl NexusWeb {
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
         let heading = self.channels.heading().filter(|_| !covers);
-        let chat = !covers && !self.channels.active();
+        let chat = !covers && !self.covered();
         let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
@@ -350,7 +369,7 @@ impl NexusWeb {
 
     /// The side pane of the open session, while it is open.
     fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
-        let code = self.code.as_ref().filter(|_| !self.channels.active())?;
+        let code = self.code.as_ref().filter(|_| !self.covered())?;
         code.read(cx).side()
     }
 
@@ -440,7 +459,7 @@ impl NexusWeb {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let new_selected = self.open().id.is_none() && !self.channels.active();
+        let new_selected = self.open().id.is_none() && !self.covered();
         let new_session = place_row(
             "new-session",
             Lucide::SquarePen,
@@ -480,12 +499,7 @@ impl NexusWeb {
         };
         Panel {
             width: sidebar_width(window),
-            // The switcher's text: the browser has one organization per address, so nothing to switch here.
-            org: div()
-                .text_size(px(ROW_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .child(panel::org_plain(mark, label))
-                .into_any_element(),
+            org: self.render_org(mark, label, palette, cx),
             places,
             selecting: false,
             above_list: Vec::new(),
@@ -500,8 +514,7 @@ impl NexusWeb {
         })
     }
 
-    /// The person at the foot, as Desktop's: their row opens their menu, which signs out. The browser has no settings
-    /// page yet, so the gear beside it is left out.
+    /// The person at the foot, as Desktop's: their row opens their menu, and the gear beside it opens Settings.
     fn render_person(
         &self,
         name: SharedString,
@@ -520,14 +533,20 @@ impl NexusWeb {
         } else {
             tr("Sign out")
         };
-        panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
-            let sign_out = nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
-            let menu = panel::person_menu(sidebar_width(window), palette).child(focusable(sign_out, palette).on_click(
-                cx.listener(|this, _, _, cx| {
+        let gear = focusable(icon_button("settings", Lucide::Settings, palette), palette)
+            .debug_selector(|| "open-settings".into())
+            .aria_label(tr("Settings"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+        panel::person_foot(row, gear).when(self.shell.person_menu, |foot| {
+            let settings = menu_row("menu-settings", Lucide::Settings, tr("Settings"), palette);
+            let settings = focusable(settings, palette).on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+            let sign_out = menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
+            let menu = panel::person_menu(sidebar_width(window), palette)
+                .child(settings)
+                .child(focusable(sign_out, palette).on_click(cx.listener(|this, _, _, cx| {
                     this.shell.person_menu = false;
                     this.sign_out(cx);
-                }),
-            ));
+                })));
             foot.child(
                 div().absolute().top_0().left(px(8.)).child(
                     deferred(
@@ -546,16 +565,16 @@ impl NexusWeb {
 
 /// The names the sidebar shows.
 #[derive(Debug, PartialEq)]
-struct Names {
-    person: SharedString,
-    organization: SharedString,
+pub(crate) struct Names {
+    pub(crate) person: SharedString,
+    pub(crate) organization: SharedString,
     /// The person's own account, which wears a person's mark for a company's initials.
-    personal: bool,
+    pub(crate) personal: bool,
 }
 
 /// Who is signed in, and where. Until Gateway has said who this is, and when that read failed, the person is "You" and
 /// the organization has its name from the sign-in. Without a sign-in, the preview's sample names.
-fn names(session: Option<&Session>) -> Names {
+pub(crate) fn names(session: Option<&Session>) -> Names {
     let Some(session) = session else {
         return Names {
             person: "Preview".into(),

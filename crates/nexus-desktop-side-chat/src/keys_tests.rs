@@ -20,7 +20,7 @@ fn up_recalls_what_was_sent_and_shift_enter_continues_a_list(cx: &mut TestAppCon
                 inbox_ids: vec![],
             },
         )];
-        chat.blocks = own_blocks(&chat.events, chat.summary.created_at);
+        chat.blocks = own_blocks(&chat.events, chat.summary.created_at, chat.summary.agent);
         chat.input.focus_handle(cx).focus(window, cx);
         window.activate_window();
     });

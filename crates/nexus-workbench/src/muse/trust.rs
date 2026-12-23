@@ -75,6 +75,13 @@ impl ProjectCheck {
     pub(crate) fn check(&self) -> Result<(), String> {
         self.trust.check(&self.cwd, self.profile.as_deref())
     }
+
+    pub(crate) async fn check_on_worker(&self) -> Result<(), String> {
+        let project = self.clone();
+        nexus_task::spawn_blocking(move || project.check())
+            .await
+            .unwrap_or_else(|_| Err(hooks_refusal(None)))
+    }
 }
 
 fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
@@ -89,44 +96,74 @@ fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
     Ok(vec![cwd])
 }
 
-pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
+fn inspect_file(
+    folder: &Path,
+    level: usize,
+    file: &str,
+    key: &str,
+    items: &mut BTreeSet<String>,
+    found: &mut Found,
+) -> Option<()> {
+    let path = folder.join(file);
+    if !exists(&path).ok()? {
+        return Some(());
+    }
+    let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    for (section, entries) in value.as_object()? {
+        if section != key {
+            items.insert(format!("{level} {file} {section:?} {entries}"));
+            if file != HOOKS || section != "schema_version" || entries.as_u64() != Some(1) {
+                found.other = true;
+            }
+            continue;
+        }
+        for (name, entry) in entries.as_object()? {
+            let values = if file == HOOKS {
+                let groups = entry.as_array()?;
+                for group in groups {
+                    if let Some(hooks) = group["hooks"].as_array() {
+                        found.hooks += hooks.len() as u32;
+                    } else {
+                        found.other = true;
+                    }
+                }
+                groups.as_slice()
+            } else {
+                found.mcp_servers += 1;
+                std::slice::from_ref(entry)
+            };
+            items.extend(
+                values
+                    .iter()
+                    .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
+            );
+        }
+    }
+    Some(())
+}
+
+fn inspect(folder: &Path, found: &mut Found) -> Option<BTreeSet<String>> {
     let mut items = BTreeSet::new();
+    let mut complete = true;
     let folder = folder.canonicalize().ok()?;
     for (level, folder) in folders(&folder).ok()?.into_iter().rev().enumerate() {
         for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
-            let path = folder.join(file);
-            if !exists(&path).ok()? {
-                continue;
-            }
-            let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-            for (section, entries) in value.as_object()? {
-                if section != key {
-                    items.insert(format!("{level} {file} {section:?} {entries}"));
-                    continue;
-                }
-                for (name, entry) in entries.as_object()? {
-                    let values = if file == HOOKS {
-                        entry.as_array()?.as_slice()
-                    } else {
-                        std::slice::from_ref(entry)
-                    };
-                    items.extend(
-                        values
-                            .iter()
-                            .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
-                    );
-                }
-            }
+            complete &= inspect_file(folder, level, file, key, &mut items, found).is_some();
         }
     }
-    Some(items)
+    complete.then_some(items)
+}
+
+pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
+    inspect(folder, &mut Found::default())
 }
 
 pub(crate) fn scan(folder: &Path) -> Found {
-    Found {
-        other: turned_on(folder).is_none_or(|items| !items.is_empty()),
-        ..Found::default()
+    let mut found = Found::default();
+    if inspect(folder, &mut found).is_none() {
+        found.other = true;
     }
+    found
 }
 
 fn exists(path: &Path) -> io::Result<bool> {

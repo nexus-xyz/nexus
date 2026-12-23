@@ -16,7 +16,7 @@ use nexus_desktop_transcript::prompts::permission::{
 };
 use nexus_desktop_transcript::prompts::plan::{OnPlan, PlanAct, PlanCard, plan_card};
 use nexus_desktop_transcript::prompts::question::{OnQuestion, QuestionAct, QuestionCard, question_card};
-use nexus_desktop_transcript::prompts::words::{RunsOn, ask_title, directory, needs_label, place_line};
+use nexus_desktop_transcript::prompts::words::{RunsOn, ask_title, needs_label, place_line};
 use nexus_desktop_transcript::todo_bar::todo_bar;
 use nexus_desktop_ui::composer_parts::{HALO_WIDTH, halo_room};
 use nexus_desktop_ui::foot_fade;
@@ -25,9 +25,11 @@ use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::prose::prose;
 use nexus_desktop_ui::{external_link, frost, motion, tokens};
+use nexus_session_types::tool_rows::{RequestFolder, request_folder};
 use serde_json::Value;
 
 use super::CodeSession;
+use super::log::collapsed_approval_summary;
 use crate::chat::column;
 
 /// Desktop's words while a session's machine comes up (`nexus-desktop-sessions/src/cloud/words.rs`).
@@ -297,13 +299,21 @@ impl CodeSession {
                 allow: &self.dock.keys.allow,
                 place: place_line(&RunsOn::Cloud),
             });
+            let agent = Some(self.agent);
+            let summary = collapsed_approval_summary(self.agent, tool, input, summary);
+            let cwd = match request_folder(input) {
+                RequestFolder::Reported(folder) => Some(folder.to_owned()),
+                RequestFolder::Absent => Some(tr(FOLDER).to_string()),
+                RequestFolder::Uncertain => None,
+            };
             let request = Request {
                 id: request_id,
+                agent,
                 tool,
-                summary,
+                summary: &summary,
                 description: description.as_deref(),
                 input,
-                cwd: directory(input).map_or_else(|| tr(FOLDER).to_string(), str::to_owned),
+                cwd,
                 busy: queue.is_busy(request_id),
                 choices: self.asks.choices(request_id),
                 open,

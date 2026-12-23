@@ -93,6 +93,10 @@ impl App {
         self.root.path()
     }
 
+    pub(crate) fn api(&self) -> &Api {
+        &self.api
+    }
+
     pub(crate) fn logs(&self) -> &Arc<SessionLogs> {
         &self.host.session_logs
     }

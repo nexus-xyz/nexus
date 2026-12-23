@@ -98,6 +98,8 @@ open_enum! {
         SessionRequests = "sessionRequests",
         AgentWork = "agentWork",
         SessionDetails = "sessionDetails",
+        ProjectSettings = "projectSettings",
+        Folders = "folders",
     }
 }
 

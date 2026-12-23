@@ -19,6 +19,8 @@ use crate::mcp_servers::{McpServer, Values, session_servers};
 pub(crate) mod launch;
 #[path = "vibe_mcp.rs"]
 mod mcp;
+#[path = "vibe_trust.rs"]
+mod trust;
 
 static APP_HTTP: AppHttp = AppHttp {
     prepare: Some(|_, spawn| {
@@ -114,7 +116,11 @@ impl Harness for Vibe {
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        Box::new(Driver::new(start, profile()).with_local_model_selection())
+        Box::new(
+            Driver::new(start, profile())
+                .with_local_model_selection()
+                .with_project_admission(trust::check),
+        )
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {

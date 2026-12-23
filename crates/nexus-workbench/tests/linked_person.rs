@@ -10,7 +10,7 @@ use crate::support;
 use std::path::{Path, PathBuf};
 
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, ThreadStatus, WbEvent};
-use nexus_workbench::linked::results::RESULTS_HEADER;
+use nexus_workbench::linked::results::{RESULTS_HEADER, STARTED_BY_PERSON};
 use nexus_workbench::{Limits, NewThread, NewWorktree, OrchCode, ThreadPatch};
 use support::*;
 
@@ -63,7 +63,7 @@ async fn a_persons_subsession_nests_under_its_parent_on_the_parents_choices_and_
         e.iter().any(|e| {
             matches!(&e.event, WbEvent::User { text, from: Some(_), .. }
                 if text.starts_with(RESULTS_HEADER) && text.contains(&started.id)
-                    && text.contains("started_by=\"the person, from this session\""))
+                    && text.contains(&format!("started_by=\"{STARTED_BY_PERSON}\"")))
         })
     })
     .await;

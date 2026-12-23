@@ -475,6 +475,10 @@ pub enum Out {
     TaskReady(String),
     /// The conversation cannot go on in this process: close the agent's input, so it ends.
     Close,
+    /// The reader must recalculate its next protocol wake-up.
+    ProtocolWake,
+    /// End a process that cannot continue this run.
+    Terminate,
     /// Where the agent's own conversation now stands, for a revert to go back to: Claude Code's latest message in the
     /// main conversation (its `uuid`), or the Codex turn under way.
     Cursor(String),
@@ -520,6 +524,15 @@ pub trait Protocol: Send {
     /// The workbench's current project decision, with review worktrees limited.
     #[cfg(feature = "muse")]
     fn project_trusted(&mut self, _check: crate::muse::ProjectCheck) {}
+    /// Restrict project settings for this run.
+    fn limit_project_settings(
+        &mut self,
+        _project: PathBuf,
+        _spawn: &mut crate::process::Spawn,
+        _instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        Ok(None)
+    }
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).
@@ -528,6 +541,8 @@ pub trait Protocol: Send {
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
     fn open(&mut self) -> Vec<Out>;
+    /// The spawned child can now receive the queued input.
+    fn child_ready(&mut self) {}
     /// This protocol can run a steer as a new prompt without reserving its own turn.
     fn can_run_unreserved_steer(&self) -> bool {
         false
@@ -680,6 +695,15 @@ pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<Per
     let behavior = harness(agent);
     if behavior.offered_modes().contains(&mode) {
         return Ok(());
+    }
+    #[cfg(feature = "muse")]
+    if agent == SessionAgent::Muse {
+        let modes: Vec<_> = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions))
+            .into_iter()
+            .map(|mode| nexus_session_types::mode_words::mode_words(agent, mode).0)
+            .collect();
+        let (name, _) = nexus_session_types::mode_words::mode_words(agent, mode);
+        return Err(format!("Muse Code does not offer {name}. Choose {}.", modes.join(", ")));
     }
     let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
     Err(auto_mode_refusal(behavior, mode, &within)

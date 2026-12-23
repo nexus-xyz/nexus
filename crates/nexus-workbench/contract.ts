@@ -34,7 +34,7 @@ export interface StoredProjectDefaults {
   /** Where `start_session` with `location: "auto"` runs a subsession. Absent: this computer. */
   runsOn?: "local" | "cloud";
 }
-/** What a project's own Claude settings would turn on (`.claude/settings*.json`, `.mcp.json`, and the skills, subagents and commands under `.claude`), or its OpenCode config (`opencode.json(c)`, `.opencode/`). */
+/** What a project's settings would turn on for an agent. */
 export interface ClaudeSettingsFound {
   hooks: number;
   allowed: number;
@@ -47,12 +47,14 @@ export interface ClaudeSettingsFound {
 }
 /** Whether a project's agents share notes with the person's other projects. */
 export type MemorySharing = "shared" | "repository" | "off";
-/** A project's answer about its own Claude settings and OpenCode config. `trusted` null: never asked. */
+/** A project's answer about its own agent settings. Null means the person has never been asked. */
 export interface ClaudeTrust {
   trusted: boolean | null;
   found: ClaudeSettingsFound;
   /** What the project's OpenCode config would turn on. Absent from an older runner. */
   opencode?: ClaudeSettingsFound;
+  /** Hooks and MCP servers Muse Code would load. Absent when the runner does not support Muse Code. */
+  muse?: ClaudeSettingsFound;
 }
 /** The agent's reasoning effort on each turn. */
 export type Effort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
@@ -1489,7 +1491,7 @@ export interface Commands {
   wb_pick_folder: { args: Record<string, never>; result: string | null };
   /**
    * Adds the folder at `path` as a project. `own` is set by the app's Add a project only, never by an agent's tool: a
-   * project never answered then starts trusted for its own Claude and OpenCode settings.
+   * project never answered then starts trusted for its own agent settings.
    */
   wb_project_add: { args: { path: string; own?: boolean }; result: Project };
   /**
@@ -1547,7 +1549,7 @@ export interface Commands {
   wb_project_defaults_set: { args: { projectId: string; defaults: StoredProjectDefaults }; result: StoredProjectDefaults };
   /** The project's answer about its own Claude settings (null: never asked) and what they would turn on. */
   wb_project_claude_trust: { args: { projectId: string }; result: ClaudeTrust };
-  /** Keeps the answer. Untrusted, Claude and OpenCode sessions there load only the person's own settings. */
+  /** Keeps the answer. Until trusted, Claude, OpenCode and Muse Code load only the person's own settings. */
   wb_project_claude_trust_set: { args: { projectId: string; trusted: boolean }; result: ClaudeTrust };
   /** The project's Memory choice. "shared" is the default. "repository" keeps notes in this repository. "off" disables shared memory. */
   wb_project_memory_sharing: { args: { projectId: string }; result: MemorySharing };

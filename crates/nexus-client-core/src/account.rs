@@ -18,6 +18,13 @@ pub struct Account {
     /// The teams the person is in.
     #[serde(default)]
     pub teams: Vec<Team>,
+    /// `owner`, `admin` or `member`.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// What the person may do in the organization, such as `org.billing`. A client only hides what they cannot use with
+    /// it; the server decides.
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]

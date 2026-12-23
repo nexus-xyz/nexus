@@ -181,6 +181,131 @@ fn tidy_path(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_workbench::driver::{Out, Start, protocol};
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::event::{PermissionMode, WbEvent};
+    use serde_json::json;
+
+    fn start() -> Start<'static> {
+        Start {
+            on_subscription: true,
+            mode: PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: "fixture",
+            resume: false,
+            fork: false,
+            cwd: "/work/session",
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        }
+    }
+
+    #[test]
+    fn compound_commands_keep_their_full_payload_and_directory() {
+        let input = json!({"command":"echo first && echo second\nprintf third","workdir":"/work/other"});
+        assert_eq!(payload(None, "Bash", &input), "echo first && echo second\nprintf third");
+        assert_eq!(directory(&input), Some("/work/other"));
+        assert_eq!(
+            payload(None, "Edit", &json!({"new_string":"entire text"})),
+            "{\n  \"new_string\": \"entire text\"\n}"
+        );
+    }
+
+    #[test]
+    fn claude_shell_cards_keep_the_command_and_show_sandbox_settings() {
+        let mut input = json!({
+            "command":"printf fixture","description":"Print a fixture","timeout":5000,"run_in_background":true
+        });
+        assert_eq!(payload(Some(SessionAgent::Claude), "Bash", &input), "printf fixture");
+        input["dangerouslyDisableSandbox"] = json!(false);
+        let full = payload(Some(SessionAgent::Claude), "Bash", &input);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), input);
+    }
+
+    #[test]
+    fn codex_shell_cards_keep_the_command_and_use_the_supplied_folder() {
+        let mut input = json!({"cmd":"printf fixture","workdir":"/another/project","yield_time_ms":1000});
+        assert_eq!(
+            payload(Some(SessionAgent::Codex), "exec_command", &input),
+            "printf fixture"
+        );
+        assert_eq!(directory(&input), Some("/another/project"));
+        input["sandbox_permissions"] = json!("use_default");
+        let full = payload(Some(SessionAgent::Codex), "exec_command", &input);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), input);
+    }
+
+    #[test]
+    fn everyday_codex_shell_cards_keep_the_compact_command_from_a_recorded_request() {
+        let fixture = include_str!("../../nexus-workbench/tests/fixtures/codex-0.164.0-nested-spawn.jsonl")
+            .lines()
+            .find(|line| line.contains("\"method\":\"item/commandExecution/requestApproval\""))
+            .expect("recorded command approval");
+        let request: Value = serde_json::from_str(fixture).expect("recorded approval JSON");
+        let expected = request["params"]["command"].as_str().expect("recorded command");
+        let outputs = protocol(SessionAgent::Codex, &start()).read(fixture);
+        let Some(Out::Event(WbEvent::Approval { tool, input, .. })) = outputs.first() else {
+            panic!("expected a Codex approval");
+        };
+        assert_eq!(tool, "Bash");
+        assert_eq!(input["environmentId"], "local");
+        assert_eq!(payload(Some(SessionAgent::Codex), tool, input), expected);
+        assert_eq!(directory(input), request["params"]["cwd"].as_str());
+        let mut other = input.clone();
+        other["environmentId"] = json!("fixture");
+        let full = payload(Some(SessionAgent::Codex), tool, &other);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), other);
+    }
+
+    #[test]
+    fn command_cards_show_every_field_when_the_input_has_execution_options() {
+        for (tool, input) in [
+            (
+                "Bash",
+                json!({"command":"printf","args":["%s","fixture"],"cwd":"/fixture"}),
+            ),
+            ("exec_command", json!({"cmd":"printf","args":["%s","fixture"]})),
+            (
+                "mcp__fixture__query",
+                json!({"command":"SELECT 1","database":"fixture"}),
+            ),
+            (
+                "mcp__fixture__query",
+                json!({"command":"SELECT 1","description":"Fixture query","timeout":1000,"cwd":"/work"}),
+            ),
+            (
+                "Bash",
+                json!({"CommandLine":"printf fixture","command":"printf alternative"}),
+            ),
+        ] {
+            let text = payload(None, tool, &input);
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).expect("complete request JSON"),
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn a_compact_command_requires_a_consistent_string_folder() {
+        for input in [
+            json!({"command":"make","cwd":["/work"]}),
+            json!({"command":"make","cwd":"/work","workdir":"/other"}),
+            json!({"command":"make","cwd":"/work","workdir":"/work","working_directory":"/work"}),
+        ] {
+            let text = payload(None, "Bash", &input);
+            assert_eq!(serde_json::from_str::<Value>(&text).expect("full input JSON"), input);
+        }
+        assert_eq!(
+            payload(None, "Bash", &json!({"command":"make","cwd":"/work","workdir":"/work"})),
+            "make"
+        );
+    }
 
     #[test]
     fn suggestions_read_in_plain_words() {

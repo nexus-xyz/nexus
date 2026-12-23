@@ -193,13 +193,22 @@ impl CodeSession {
     }
 
     /// What the session list says of it.
-    pub fn listed_as(&mut self, row: Option<&SessionRow>, listed: impl Iterator<Item = String>) {
+    pub fn listed_as(
+        &mut self,
+        row: Option<&SessionRow>,
+        listed: impl Iterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
         self.listed = listed.collect();
         let Some(row) = row else { return };
         self.starting = row.state == SessionState::Starting;
         self.ended = has_ended(row);
-        if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse) {
+        if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse)
+            && agent != self.agent
+        {
             self.agent = agent;
+            self.read = None;
+            self.follow(cx);
         }
     }
 
@@ -235,7 +244,7 @@ impl CodeSession {
         if self.read != Some(store.after()) {
             worked = self.read.is_some_and(|seq| Log::worked(store.events(), seq));
             self.read = Some(store.after());
-            self.log = Log::read(store.events());
+            self.log = Log::read(store.events(), Some(self.agent));
             self.lines = self.log.lines();
         }
         let asks = Asks::of(&self.log.blocks, store.prompts());
