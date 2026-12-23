@@ -6831,7 +6831,7 @@ impl Workbench {
                 .iter()
                 .rev()
                 .find_map(|event| match event.event {
-                    WbEvent::Rewind { .. } => Some(true),
+                    WbEvent::Rewind { .. } => Some(matches!(rewind, Some(Rewind::At(_)))),
                     WbEvent::Revert { .. }
                     | WbEvent::Notice {
                         kind: Some(event::NoticeKind::AgentContextReset),

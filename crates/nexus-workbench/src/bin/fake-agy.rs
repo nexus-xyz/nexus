@@ -10,6 +10,7 @@
 //! `FAKE_AGY_DIR/project_config_off`, and its `OPENCODE_CONFIG_CONTENT` a line of `FAKE_AGY_DIR/opencode_config`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
 //! and `authenticate` with ACP's auth-required error, as agy does with no Google sign-in.
 //! Set `FAKE_AGY_VERSION` to report an ACP version without advertising MCP capabilities.
+//! `FAKE_ACP_RECORD_HISTORY` gives new conversations unique ids and records each prompt with its conversation id.
 
 use std::io::{BufRead, Write};
 
@@ -32,6 +33,7 @@ fn main() {
     }
     let grok_dir = std::env::var("FAKE_GROK_DIR").ok();
     let grok = grok_dir.is_some();
+    let record_history = std::env::var_os("FAKE_ACP_RECORD_HISTORY").is_some();
     let mut app_tools = None;
     let ask_id = if grok { json!(0) } else { json!(ASK) };
     let folder = std::path::PathBuf::from(
@@ -214,7 +216,11 @@ fn main() {
                         append("app-endpoint", &app.to_string());
                     }
                 }
-                let session = params["sessionId"].as_str().unwrap_or("fake-agy-session");
+                let new_session = (record_history && method == "session/new").then(|| uuid::Uuid::new_v4().to_string());
+                let session = params["sessionId"]
+                    .as_str()
+                    .or(new_session.as_deref())
+                    .unwrap_or("fake-agy-session");
                 if method == "session/load" {
                     append("loads", session);
                 }
@@ -359,6 +365,9 @@ fn main() {
                     append("prompts", &params["prompt"].to_string());
                 }
                 let prompt_body = prompt_text(params);
+                if record_history {
+                    append("history", &json!([params["sessionId"], prompt_body]).to_string());
+                }
                 let text = prompt_body.lines().next().unwrap_or_default().to_string();
                 if !grok
                     && std::env::var_os("FAKE_AGY_LIST_ON_PROMPT").is_some()
