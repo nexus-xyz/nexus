@@ -590,8 +590,9 @@ impl FileView {
     }
 }
 
-/// Whether Escape is the Notes tab's now: from its filter, text to clear or a sidebar over the pages to close; from a
-/// row, a sidebar over the pages to close.
+/// Whether Escape is the Notes tab's now: from its filter, the Export menu to close, text to clear or a sidebar over the
+/// pages to close; from a row, the Export menu or a sidebar over the pages to close (`notes_key` takes them in that
+/// order).
 pub(super) fn takes_escape(pdf: &PdfPages, pane: f32, window: &Window, cx: &App) -> bool {
     let contents = &pdf.contents;
     if contents.tab != Tab::Notes || !contents.shows() {
@@ -602,8 +603,8 @@ pub(super) fn takes_escape(pdf: &PdfPages, pane: f32, window: &Window, cx: &App)
         .filter
         .as_ref()
         .is_some_and(|(input, _)| input.read(cx).focus_handle(cx).contains_focused(window, cx));
-    (in_filter && (list.filtering() || contents.overlays(pane)))
-        || (list.row_focused(window) && contents.overlays(pane))
+    (in_filter && (list.menu || list.filtering() || contents.overlays(pane)))
+        || (list.row_focused(window) && (list.menu || contents.overlays(pane)))
 }
 
 /// The strip across the sidebar's top: the Contents tab (on a PDF with an outline) and the Notes tab, and on the Notes

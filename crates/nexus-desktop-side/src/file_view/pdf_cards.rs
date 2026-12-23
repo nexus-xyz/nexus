@@ -11,9 +11,10 @@
 //! behaves the same; `spot_cards` draws the cards stuck on a page. Every card drawn here peeks when pointed at
 //! (`pdf_peek.rs`), and lifts off its page to the desk (`pdf_lift.rs`).
 //!
-//! Esc, most local first: a drag in progress is cancelled, then typing ends (`escape_note_edit`); after the page's
-//! popovers, the card's menu closes, then the markup tool in hand goes back to the pointer, then the note selected is let
-//! go (`escape_note_tools`). While any of these holds the page keeps Esc from the window (`PdfNotes::takes_escape`).
+//! Esc, most local first (`FileView::escape_on_page` holds the whole order): a drag in progress is cancelled, then typing
+//! ends (`escape_note_edit`); the card's menu closes with the page's other popovers (`close_note_popovers`); then the
+//! markup tool in hand goes back to the pointer, then the note selected is let go (`escape_note_tools`). While any of
+//! these holds the page keeps Esc from the window (`PdfNotes::takes_escape`).
 //! The note keys (N, Enter, ⌫) work on the page only while no card is typed in (`NOTE_KEYS_CONTEXT`): the card being
 //! typed in has its own key context (`NOTE_EDITOR_CONTEXT`), so its words take every key. Screen readers find each card as a note with its page and words.
 
@@ -617,15 +618,27 @@ impl FileView {
         self.stop_editing(true, window, cx)
     }
 
-    /// Esc, after the page's popovers: close a card's menu or the desk's pile, else put down the markup tool in hand, else
-    /// let go of the note selected. Answers whether there was one.
+    /// Esc, with the page's other popovers (`FileView::escape_on_page`): close a card's menu and the desk's pile. Answers
+    /// whether either was open.
+    pub(super) fn close_note_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pdf_notes) = self.notes_mut() else {
+            return false;
+        };
+        let closed = pdf_notes.cards.menu.take().is_some() | std::mem::take(&mut pdf_notes.lift.pile_open);
+        if closed {
+            self.focus_pdf(window, cx);
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Esc, after the popovers: put down the markup tool in hand, else let go of the note selected. Answers whether there
+    /// was one.
     pub(super) fn escape_note_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pdf_notes) = self.notes_mut() else {
             return false;
         };
-        let done = if pdf_notes.cards.menu.take().is_some() || std::mem::take(&mut pdf_notes.lift.pile_open) {
-            true
-        } else if pdf_notes.tool != MarkupTool::None {
+        let done = if pdf_notes.tool != MarkupTool::None {
             pdf_notes.tool = MarkupTool::None;
             true
         } else {

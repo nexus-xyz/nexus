@@ -2301,6 +2301,33 @@ impl FileView {
         }
         open
     }
+
+    /// Esc on a PDF's page, in every layout, most local first, each step taking the key (as `apps/desktop/docs/sticky-notes.md` orders it): a drag
+    /// (a stroke, a card moved or lifted), then typing in a note, then every popover at once (a passage's, a link's or a
+    /// flag's preview, the page's menus, a card's menu, the desk's pile), then the markup tool in hand, then the note
+    /// selected, then the find bar. The go-to-page field and the sidebar's filter take it in their own fields. Answers
+    /// whether it took the key; else it goes on, to the window.
+    pub(super) fn escape_on_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.cancel_ink(cx) || self.escape_note_edit(window, cx) {
+            return true;
+        }
+        if self.close_passage_popover(cx)
+            | self.close_preview(cx)
+            | self.close_flag_preview(cx)
+            | self.close_pdf_menus(cx)
+            | self.close_note_popovers(window, cx)
+        {
+            return true;
+        }
+        if self.escape_note_tools(window, cx) {
+            return true;
+        }
+        if self.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+            self.close_find(window, cx);
+            return true;
+        }
+        false
+    }
 }
 
 /// The right-click menu over a PDF selection: Copy, and Copy with citation, each with its keys.
@@ -2577,20 +2604,9 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape cancels a stroke being drawn, ends a note's drag or typing, closes a passage's popover or a menu, drops a
-        // note's tool or selection, else the find bar; with none of them it goes on.
+        // Escape in the order every layout keeps (`FileView::escape_on_page`); with nothing left it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
-            if this.cancel_ink(cx)
-                || this.escape_note_edit(window, cx)
-                || (this.close_passage_popover(cx) | this.close_pdf_menus(cx))
-                || this.escape_note_tools(window, cx)
-            {
-                cx.stop_propagation();
-            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
-                this.close_find(window, cx);
+            if event.keystroke.key == "escape" && this.escape_on_page(window, cx) {
                 cx.stop_propagation();
             }
         }))
@@ -3405,6 +3421,9 @@ mod tests {
 
 #[cfg(test)]
 mod retention_tests;
+
+#[cfg(test)]
+mod pdf_escape_tests;
 
 #[cfg(test)]
 #[path = "pdf_notes_recovery_tests.rs"]

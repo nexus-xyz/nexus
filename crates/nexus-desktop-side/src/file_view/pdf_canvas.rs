@@ -1503,23 +1503,9 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape cancels a stroke being drawn, ends a note's drag or typing, closes a passage's popover, a link's or a
-        // flag's preview or a menu, drops a note's tool or selection, else the find bar; with none of them it goes on.
+        // Escape in the order every layout keeps (`FileView::escape_on_page`); with nothing left it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
-            if this.cancel_ink(cx)
-                || this.escape_note_edit(window, cx)
-                || (this.close_passage_popover(cx)
-                    | this.close_preview(cx)
-                    | this.close_flag_preview(cx)
-                    | this.close_pdf_menus(cx))
-                || this.escape_note_tools(window, cx)
-            {
-                cx.stop_propagation();
-            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
-                this.close_find(window, cx);
+            if event.keystroke.key == "escape" && this.escape_on_page(window, cx) {
                 cx.stop_propagation();
             }
         }))

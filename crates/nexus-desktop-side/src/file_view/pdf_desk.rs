@@ -332,13 +332,11 @@ pub(super) fn loose_card(
 }
 
 /// Esc in a loose note being typed in: the desk's layer is not inside the page's element, so the page's own Esc does not
-/// see it. The same order as the page's (`pdf_cards.rs`): typing ends, then a menu closes, then the tool in hand or the
-/// note selected goes.
+/// see it. The page's own order (`FileView::escape_on_page`): typing ends, then the popovers close, then the tool in hand
+/// or the note selected goes.
 pub(super) fn with_escape<E: InteractiveElement>(element: E, cx: &mut Context<FileView>) -> E {
     element.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-        if event.keystroke.key == "escape"
-            && (this.escape_note_edit(window, cx) || this.close_pdf_menus(cx) || this.escape_note_tools(window, cx))
-        {
+        if event.keystroke.key == "escape" && this.escape_on_page(window, cx) {
             cx.stop_propagation();
         }
     }))
