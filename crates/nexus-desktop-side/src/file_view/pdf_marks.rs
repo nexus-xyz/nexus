@@ -54,6 +54,10 @@ pub(super) struct PdfNotes {
     pub(super) ink: super::pdf_ink::PdfInk,
     /// Highlights and passage notes: where each is found, and their popover (`pdf_passages.rs`).
     pub(super) passages: super::pdf_passages::Passages,
+    /// The card the pointer rests on and ⌥ held, which peek (`pdf_peek.rs`).
+    pub(super) peek: super::pdf_peek::Peek,
+    /// The desk lifted notes park on (`pdf_lift.rs`).
+    pub(super) lift: super::pdf_lift::Lift,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
     _load: Option<Task<()>>,
@@ -246,7 +250,8 @@ pub(super) fn paint_view(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<File
     // Flags: notes behind on the left edge, ahead on the right, at their height on their page (`pdf_flags.rs`).
     marks.extend(super::pdf_flags::flags(pdf, view, cx));
 
-    // Notes on the desk: loose ones, and lifted ones with Put back.
+    // Notes on the desk: loose ones, and lifted ones with Put back (`pdf_lift.rs`).
+    marks.push(super::pdf_lift::desk(pdf, view, cx));
 
     marks
 }
