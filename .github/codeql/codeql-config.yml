@@ -10,11 +10,9 @@
 name: nexus-codeql-rust
 
 paths-ignore:
-  # Patched copies of the GPUI crates (gpui-pre, gpui-pre-apple, gpui-pre-linux,
-  # gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows) and of global-hotkey, taken from
-  # crates.io and used through `[patch.crates-io]`. Third-party code (about 5% of the
-  # Rust files, about 14% of the Rust lines), kept in the repo only to carry a small set
-  # of Nexus changes.
+  # Patched copies of GPUI's crates, global-hotkey and alacritty_terminal, used through
+  # `[patch.crates-io]`. Third-party code (about 5% of the Rust files), kept in the repo
+  # only to carry a small set of Nexus changes.
   - vendor/**
 
   # Semgrep rule test cases for the OSS leak gate. The files hold synthetic

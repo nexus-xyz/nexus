@@ -1,5 +1,7 @@
 # CodeQL for Rust, as an advanced setup so the job can be bounded: GitHub's default setup gave it the 6-hour job timeout
-# and never cancelled a superseded run. The other languages stay on default setup. No secrets.
+# and never cancelled a superseded run. No secrets.
+# GitHub rejects this workflow's results while default setup is enabled for the repository, for any language:
+# https://docs.github.com/en/code-security/code-scanning/troubleshooting-sarif-uploads/default-setup-enabled
 name: codeql-rust
 
 on:
@@ -23,13 +25,14 @@ env:
   # The paths whose change runs the Rust analysis on a pull request. Read by the changes job. Push to main and the
   # schedule always run, whatever changed.
   CI_PATHS: >-
-    *.rs Cargo.toml */Cargo.toml Cargo.lock rust-toolchain* .cargo/** .github/workflows/codeql-rust.yml .github/codeql/**
+    *.rs Cargo.toml */Cargo.toml Cargo.lock rust-toolchain* .cargo/** .github/workflows/codeql-rust.yml .github/codeql/** .github/scripts/ci_changed.py
 
 jobs:
   # Whether this pull request touches CI_PATHS. A push to main and the weekly schedule always run the analysis.
   # A failed changes job runs the analysis (outputs.run is then empty, and analyze tests for != 'false').
+  # It runs for seconds, so it takes the small machine, RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.paths.outputs.run }}
@@ -50,9 +53,10 @@ jobs:
     name: codeql-rust
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.run != 'false') }}
-    # The large boat runner for the team's own pull requests and pushes to main, as in crates.yml: query evaluation
-    # scales with threads and memory. Anything else (a fork's pull request, the schedule) runs on ubuntu-latest.
-    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    # Boat (RUNNER_OPEN_L) for a push to main or the schedule, or a pull request whose author and whoever started the
+    # run are both in NEXUS_DEV_LOGINS, as in crates.yml: query evaluation scales with threads and memory. Everything
+    # else, and either variable unset: ubuntu-latest.
+    runs-on: ${{ (github.event_name != 'pull_request' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 75
     # Only what the CodeQL action needs on top of the workflow's contents: read. actions and packages are read for a
     # private repository (the workflow run metadata and the CodeQL packs).
@@ -68,8 +72,8 @@ jobs:
       # The extractor runs cargo to read the workspace, and a boat runner has rustup with no default toolchain.
       - name: Install Rust
         run: |
-          rustup toolchain install 1.97 --profile minimal --no-self-update
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --no-self-update
+          rustup default 1.100
       # Rust needs no build: CodeQL extracts the source files itself.
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
