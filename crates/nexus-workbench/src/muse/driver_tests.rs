@@ -1,16 +1,32 @@
 use super::*;
+use crate::acp::StartupInstructions;
+use crate::mcp_servers::{self, McpServer, Values};
+use crate::orchestra::{self, Grant, Toolsets};
+use crate::process::Spawn;
+use std::sync::atomic::Ordering;
 
 const SID: &str = "018f0000-0000-7000-8000-000000000001";
 
 fn driver(mode: PermissionMode) -> Driver {
-    Driver::new(&Start {
+    configured(mode, false, true)
+}
+
+fn configured(mode: PermissionMode, resume: bool, trusted: bool) -> Driver {
+    let mut d = Driver::new(&start(mode, resume));
+    d.project_trusted(trusted);
+    attach_tools(&mut d, &[], &Values::new(), true);
+    d
+}
+
+fn start(mode: PermissionMode, resume: bool) -> Start<'static> {
+    Start {
         on_subscription: true,
         mode,
         model: Some("test-model"),
         effort: None,
         fast: false,
         native_id: SID,
-        resume: false,
+        resume,
         fork: false,
         cwd: "/project",
         rewind: None,
@@ -18,7 +34,31 @@ fn driver(mode: PermissionMode) -> Driver {
         instructions: None,
         prompt: None,
         name: None,
-    })
+    }
+}
+
+fn attach_tools(d: &mut Driver, servers: &[McpServer], values: &Values, terminal: bool) -> (Spawn, Grant) {
+    let agent = SessionAgent::Muse;
+    let mut spawn = Spawn {
+        program: "muse".into(),
+        args: crate::driver::args(agent, &start(PermissionMode::Plan, false), false, None),
+        cwd: "/project".into(),
+        env: Default::default(),
+    };
+    let mut grant = Grant::new();
+    grant.toolsets = Toolsets {
+        terminal,
+        report: true,
+        ..Toolsets::default()
+    };
+    let servers = mcp_servers::session(agent, servers, values).expect("Muse session delivery");
+    let mut mcp = mcp_servers::session_entries("nexus", "127.0.0.1:42", "launcher-token", &servers);
+    mcp.servers
+        .push(orchestra::inject(&mut spawn, agent, &grant, 42).expect("app tools"));
+    mcp.app_servers.session_tools = Some(grant.toolsets);
+    d.app_http_discovery(grant.tools_discovered.clone());
+    d.session_mcp(mcp);
+    (spawn, grant)
 }
 
 fn wires(out: &[Out]) -> Vec<Value> {
@@ -45,12 +85,24 @@ fn event(d: &mut Driver, method: &str, mut params: Value) -> Vec<Out> {
 
 fn opening(d: &mut Driver) -> Value {
     let init = wires(&d.open()).remove(0);
+    assert_eq!(
+        init["params"]["capabilities"]["requestedCapabilities"],
+        json!(["sessionMcp"])
+    );
     let frames = wires(&reply(
         d,
         &init,
         json!({"serverInfo":{"version":"1.5.1"},"schema":{"version":1,"compatibilityEpoch":2}}),
     ));
-    frames[1].clone()
+    let catalog = &frames[1];
+    assert_eq!(catalog["method"], "mcpServer/list");
+    let mut frame = wires(&reply(d, catalog, json!({"servers": []}))).remove(0);
+    if d.resume.is_some() {
+        assert_eq!(frame["method"], "session/read");
+        frame = wires(&reply(d, &frame, json!({"session":{"workspaceRoot":"/project"}}))).remove(0);
+        assert_eq!(frame["method"], "session/resume");
+    }
+    frame
 }
 
 fn opened(profile: &str) -> Value {
@@ -60,8 +112,11 @@ fn opened(profile: &str) -> Value {
 fn live() -> Driver {
     let mut d = driver(PermissionMode::Plan);
     let start = opening(&mut d);
+    let inventory = inventory_request(&mut d, &start, ":read-only");
+    let out = connected(&mut d, &inventory);
     assert!(
-        matches!(reply(&mut d, &start, opened(":read-only")).as_slice(), [Out::Init { native_id, .. }] if native_id == SID)
+        out.iter()
+            .any(|out| matches!(out, Out::Init { native_id, .. } if native_id == SID))
     );
     d
 }
@@ -152,8 +207,9 @@ fn modes_requested_while_opening_acknowledge_before_the_first_prompt() {
         .is_empty()
     );
     assert!(user(&mut d).is_empty());
-    let out = reply(&mut d, &frame, opened(":unrestricted"));
-    assert!(matches!(out.first(), Some(Out::Init { .. })));
+    let inventory = inventory_request(&mut d, &frame, ":unrestricted");
+    let out = connected(&mut d, &inventory);
+    assert!(out.iter().any(|out| matches!(out, Out::Init { .. })));
     let mode = wires(&out).remove(0);
     assert_eq!(mode["params"]["profileId"], ":read-only");
     let out = reply(
@@ -175,7 +231,8 @@ fn stop_settles_input_waiting_for_open() {
         stop(&mut d),
         [ack("stop".into(), None), turns::result_event(None, true, 0)]
     );
-    assert!(wires(&reply(&mut d, &frame, opened(":read-only"))).is_empty());
+    let inventory = inventory_request(&mut d, &frame, ":read-only");
+    assert!(wires(&connected(&mut d, &inventory)).is_empty());
 }
 
 #[test]
@@ -318,3 +375,39 @@ fn an_unsupported_request_between_turns_reports_without_opening_a_turn() {
 
 #[path = "driver/cards/tests.rs"]
 mod cards;
+
+fn inventory_request(d: &mut Driver, open: &Value, profile: &str) -> Value {
+    let mut result = opened(profile);
+    if !d.setup.trusted {
+        result["admittedSessionMcpServers"] = json!([orchestra::SERVER]);
+    }
+    let mut frame = wires(&reply(d, open, result)).remove(0);
+    if !d.setup.trusted {
+        assert_eq!(frame["method"], "hook/list");
+        let hooks = json!({"hooks":[{"handlerKind":"project","enabled":false},{"handlerKind":"user","enabled":true}]});
+        frame = wires(&reply(d, &frame, hooks)).remove(0);
+    }
+    assert_eq!(frame["method"], session::INVENTORY);
+    assert_eq!(frame["params"]["includeTools"], true);
+    frame
+}
+
+fn inventory(state: &str, tools: &[&str]) -> Value {
+    json!({"servers": [{"name": orchestra::SERVER, "state": state, "tools": tools}]})
+}
+
+fn saw_list(d: &Driver) {
+    d.setup
+        .discovered
+        .as_ref()
+        .expect("run discovery flag")
+        .store(true, Ordering::Release);
+}
+
+fn connected(d: &mut Driver, frame: &Value) -> Vec<Out> {
+    saw_list(d);
+    reply(d, frame, inventory("connected", &["terminal_run"]))
+}
+
+#[path = "session_tests.rs"]
+mod session_tests;

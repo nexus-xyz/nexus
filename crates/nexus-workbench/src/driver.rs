@@ -96,10 +96,15 @@ pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
 /// Adds guidance for the app tools granted to this session, using the agent's tool names.
 pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crate::orchestra::Toolsets>) -> String {
     let mut text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
-    if matches!(names, ToolNames::ServerQualified) {
-        text = qualify_session_tool_names(text);
+    let prefix = match names {
+        ToolNames::ServerQualified => Some(""),
+        ToolNames::McpQualified => Some("mcp__"),
+        ToolNames::Native | ToolNames::Bare => None,
+    };
+    if let Some(prefix) = prefix {
+        text = qualify_session_tool_names(text, prefix);
         if tools.is_some_and(|tools| tools.crew) {
-            text = qualify_app_tool_names(&text);
+            text = qualify_app_tool_names(&text, prefix);
         }
     }
     if let Some(tools) = tools {
@@ -114,8 +119,11 @@ pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crat
         .flatten()
         {
             text.push_str("\n\n");
-            if matches!(names, ToolNames::ServerQualified) {
-                text.push_str(&qualify_app_tool_names(&qualify_session_tool_names(section.to_owned())));
+            if let Some(prefix) = prefix {
+                text.push_str(&qualify_app_tool_names(
+                    &qualify_session_tool_names(section.to_owned(), prefix),
+                    prefix,
+                ));
             } else {
                 text.push_str(section);
             }
@@ -124,7 +132,7 @@ pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crat
     text
 }
 
-fn qualify_app_tool_names(text: &str) -> String {
+fn qualify_app_tool_names(text: &str, prefix: &str) -> String {
     let spans = text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
         let word = span.trim_end_matches(|ch| !tool_name_char(ch));
         let app_tool = crate::orchestra::tools::NAMES.contains(&word)
@@ -132,7 +140,7 @@ fn qualify_app_tool_names(text: &str) -> String {
             || crate::terminal::NAMES.contains(&word);
         (span, app_tool)
     });
-    qualify_tool_names(spans, crate::orchestra::SERVER)
+    qualify_tool_names(spans, &format!("{prefix}{}", crate::orchestra::SERVER))
 }
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
@@ -148,14 +156,14 @@ fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
         .chain(nexus_agent_memory::tools::NAMES)
 }
 
-fn qualify_session_tool_names(mut text: String) -> String {
+fn qualify_session_tool_names(mut text: String, prefix: &str) -> String {
     use crate::mcp_servers::{BROWSER, BUILTIN};
 
     // Qualify exact backticked Nexus names, regardless of other backticks in the text.
     for name in builtin_tool_names() {
         let bare = format!("`{name}`");
         if text.contains(&bare) {
-            text = text.replace(&bare, &format!("`{BUILTIN}__{name}`"));
+            text = text.replace(&bare, &format!("`{prefix}{BUILTIN}__{name}`"));
         }
     }
 
@@ -168,7 +176,7 @@ fn qualify_session_tool_names(mut text: String) -> String {
                 browser_tools.iter().any(|tool| tool["name"].as_str() == Some(word)),
             )
         }),
-        BROWSER,
+        &format!("{prefix}{BROWSER}"),
     )
 }
 
@@ -509,6 +517,9 @@ pub trait Protocol: Send {
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
     fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    /// The workbench's current project decision, with review worktrees limited.
+    #[cfg(feature = "muse")]
+    fn project_trusted(&mut self, _trusted: bool) {}
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).
@@ -552,7 +563,11 @@ pub trait Protocol: Send {
     fn quiet_after(&self) -> Option<std::time::Duration> {
         None
     }
-    /// The agent said nothing for [`Protocol::quiet_after`] since its last line.
+    /// The next protocol wake-up, which may have an absolute deadline.
+    fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.quiet_after().map(|delay| last_line + delay)
+    }
+    /// The protocol's wake-up is due.
     fn quiet(&mut self) -> Vec<Out> {
         Vec::new()
     }
@@ -892,7 +907,7 @@ mod tests {
         let expected = "` stray `nexus__createPage` `nexus__ask` `nexus__remember` \
                         `nexus__watch_pull_request` `nexus__request_secret` `pageId` \
                         `nexus_browser__browser_open` browser_take_screenshot playwright__browser_open";
-        assert_eq!(qualify_session_tool_names(text.into()), expected);
+        assert_eq!(qualify_session_tool_names(text.into(), ""), expected);
     }
 
     #[test]

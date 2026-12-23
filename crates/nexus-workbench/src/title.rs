@@ -301,8 +301,8 @@ impl Protocol for Titled {
         self.inner.live_steering()
     }
 
-    fn quiet_after(&self) -> Option<std::time::Duration> {
-        self.inner.quiet_after()
+    fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.inner.wake_at(last_line)
     }
 
     fn quiet(&mut self) -> Vec<Out> {

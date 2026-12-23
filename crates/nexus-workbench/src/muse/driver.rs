@@ -3,8 +3,8 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::initialize;
 use super::wire::{self, Id, Message, RpcError};
+use super::{hooks_refusal, initialize, session};
 use crate::driver::{InputOrigin, Out, Protocol, QueuedTurn, Say, Start, check_mode};
 use crate::event::{PermissionMode, SessionAgent, WbEvent};
 use crate::harness::muse::permission_profile;
@@ -23,6 +23,8 @@ pub(crate) struct Driver {
     mode: PermissionMode,
     session: Option<String>,
     closed: bool,
+    setup: session::Setup,
+    opening: Option<Opening>,
     next_id: i64,
     pending: HashMap<i64, Request>,
     turn: Option<RunningTurn>,
@@ -36,8 +38,18 @@ pub(crate) struct Driver {
     cards: cards::Cards,
 }
 
+struct Opening {
+    id: String,
+    version: String,
+    model: Option<String>,
+}
+
 enum Request {
     Initialize,
+    Catalog(String),
+    ResumePath(String),
+    Hooks,
+    Inventory(Option<String>),
     Session(String, &'static str),
     Start(String),
     Mode { request: String, profile: &'static str },
@@ -57,6 +69,8 @@ impl Driver {
             mode: start.mode,
             session: None,
             closed: false,
+            setup: session::Setup::default(),
+            opening: None,
             next_id: 0,
             pending: HashMap::new(),
             turn: None,
@@ -83,24 +97,38 @@ impl Driver {
 
     fn open_session(&mut self, info: &Value) -> Result<Vec<Out>, String> {
         let version = initialize::check(info)?.to_owned();
+        self.setup.begin()?;
+        Ok(vec![
+            send(wire::notification("initialized", None)),
+            self.request(Request::Catalog(version), "mcpServer/list", json!({})),
+        ])
+    }
+
+    fn catalog(&mut self, version: String, result: &Value) -> Result<Vec<Out>, String> {
+        self.setup.check_catalog(result)?;
+        if let Some(id) = &self.resume {
+            let params = json!({"sessionId": id, "excludeItems": true});
+            return Ok(vec![self.request(Request::ResumePath(version), "session/read", params)]);
+        }
+        self.send_open(version)
+    }
+
+    fn send_open(&mut self, version: String) -> Result<Vec<Out>, String> {
         let profile = permission_profile(self.mode).ok_or("Muse Code could not select a permission profile.")?;
-        let mut params = json!({"permissionProfile": profile});
+        let mut params = json!({"permissionProfile": profile, "config": self.setup.config()});
         if let Some(model) = &self.model {
             params["modelId"] = json!(model);
         }
-        // Session-scoped MCP servers and trust settings enter with these open parameters.
         let method = if let Some(id) = &self.resume {
             params["sessionId"] = json!(id);
             params["excludeItems"] = json!(true);
+            params["autoRecover"] = json!(false);
             "session/resume"
         } else {
             params["workspaceRoot"] = json!(self.cwd);
             "session/start"
         };
-        Ok(vec![
-            send(wire::notification("initialized", None)),
-            self.command(Request::Session(version, profile), method, params),
-        ])
+        Ok(vec![self.command(Request::Session(version, profile), method, params)])
     }
 
     fn opened(&mut self, version: String, profile: &str, result: &Value) -> Result<Vec<Out>, String> {
@@ -117,13 +145,57 @@ impl Driver {
         if !session["activeTurnId"].is_null() {
             return Err("Muse Code has a running turn. Stop it in Muse Code and try again.".into());
         }
-        self.session = Some(id.into());
-        let mut out = vec![Out::Init {
-            native_id: id.into(),
+        self.setup.check_admission(result)?;
+        self.opening = Some(Opening {
+            id: id.into(),
+            version,
             model: model.map(str::to_owned),
-            version: Some(version),
-        }];
-        out.extend(self.next_turn());
+        });
+        if self.setup.trusted {
+            Ok(vec![self.check_inventory()])
+        } else {
+            Ok(vec![self.request(
+                Request::Hooks,
+                "hook/list",
+                json!({"sessionId": id}),
+            )])
+        }
+    }
+
+    fn checked_hooks(&mut self, result: &Value) -> Result<Vec<Out>, String> {
+        let hooks = result["hooks"].as_array().ok_or_else(|| hooks_refusal(None))?;
+        if hooks
+            .iter()
+            .any(|hook| hook["handlerKind"] == "project" && hook["enabled"].as_bool() != Some(false))
+        {
+            return Err(hooks_refusal(None));
+        }
+        Ok(vec![self.check_inventory()])
+    }
+
+    fn check_inventory(&mut self) -> Out {
+        let opening = self.opening.as_ref().expect("inventory check follows session open");
+        let params = json!({"sessionId": opening.id, "includeTools": true});
+        self.request(Request::Inventory(None), session::INVENTORY, params)
+    }
+
+    fn checked_inventory(&mut self, result: &Value) -> Result<Vec<Out>, String> {
+        let health = self.setup.inventory(result)?;
+        let mut out = vec![Out::Observe(json!({"mcp": health}))];
+        match self.setup.ready(result) {
+            Ok(true) => {
+                let Opening { id, version, model } = self.opening.take().expect("startup inventory");
+                self.session = Some(id.clone());
+                out.push(Out::Init {
+                    native_id: id,
+                    model,
+                    version: Some(version),
+                });
+                out.extend(self.next_turn());
+            }
+            Ok(false) => {}
+            Err(error) => out.extend(self.close(error)),
+        }
         Ok(out)
     }
 
@@ -131,14 +203,37 @@ impl Driver {
         let Some(request) = self.pending.remove(&id) else {
             return vec![];
         };
+        if let Err(error) = self.setup.check_deadline() {
+            return self.close(error);
+        }
         let result = match (request, result) {
             (Request::Initialize, Ok(info)) => self.open_session(&info),
-            (Request::Session(version, profile), Ok(result)) => self.opened(version, profile, &result),
-            (Request::Initialize, Err(error)) => Err(format!("Muse Code could not initialize. {}", error.message)),
-            (Request::Session(..), Err(error)) => {
-                let action = if self.resume.is_some() { "resume" } else { "start" };
-                Err(format!("Muse Code could not {action} the session. {}", error.message))
+            (Request::Initialize, Err(_)) => Err("Muse Code could not initialize. Check its installation.".into()),
+            (Request::Catalog(version), Ok(result)) => self.catalog(version, &result),
+            (Request::Catalog(_), Err(_)) | (Request::Inventory(None), Err(_)) => {
+                Err(session::TOOLS_UNAVAILABLE.into())
             }
+            (Request::ResumePath(version), Ok(result)) if result["session"]["workspaceRoot"] == self.cwd => {
+                self.send_open(version)
+            }
+            (Request::ResumePath(_), _) => Err(
+                "Muse Code could not verify the saved session folder. Open the original folder or start a new session."
+                    .into(),
+            ),
+            (Request::Session(version, profile), Ok(result)) => self.opened(version, profile, &result),
+            (Request::Session(..), Err(error)) => {
+                Err(session::open_failure(&error, self.resume.is_some(), self.setup.trusted))
+            }
+            (Request::Hooks, Ok(result)) => self.checked_hooks(&result),
+            (Request::Hooks, Err(_)) => Err(hooks_refusal(None)),
+            (Request::Inventory(None), Ok(result)) => self.checked_inventory(&result),
+            (Request::Inventory(Some(request_id)), result) => Ok(vec![Out::Answered {
+                request_id,
+                result: result
+                    .map_err(|_| session::TOOLS_UNAVAILABLE.to_string())
+                    .and_then(|result| self.setup.inventory(&result))
+                    .map(|servers| json!({"servers": servers})),
+            }]),
             (Request::Start(turn), result) => self.start_result(&turn, result),
             (Request::Mode { request, profile }, result) => {
                 let checked = result.map_err(|error| error.message).and_then(|result| {
@@ -182,6 +277,11 @@ impl Driver {
                 .is_some_and(|turn| string(value, "turnId") == Some(&turn.id))
         };
         match method {
+            "mcpServer/forfeited" => string(params, "server").map_or_else(Vec::new, |name| {
+                vec![Out::Observe(
+                    json!({"mcpUpdate": {"name": name, "status": "disconnected"}}),
+                )]
+            }),
             "turn/started" => self.started(params),
             "turn/unqueued" => string(params, "turnId").map_or_else(Vec::new, |id| self.unqueued(id)),
             "turn/completed" if owns_turn(params) => {
@@ -240,7 +340,37 @@ impl Protocol for Driver {
         if self.unsupported_history {
             return self.close("Muse Code sessions cannot fork or rewind. Start a new session.".into());
         }
-        vec![self.request(Request::Initialize, "initialize", initialize::params(&[]))]
+        vec![self.request(Request::Initialize, "initialize", initialize::params(&["sessionMcp"]))]
+    }
+
+    fn project_trusted(&mut self, trusted: bool) {
+        self.setup.trusted = trusted;
+    }
+
+    fn session_mcp(&mut self, mcp: crate::mcp_servers::SessionMcp) {
+        self.setup.mcp = mcp;
+    }
+
+    fn app_http_discovery(&mut self, discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.setup.discovered = Some(discovered);
+    }
+
+    fn startup_instructions(&mut self, instructions: crate::acp::StartupInstructions) {
+        self.setup.set_memory(instructions);
+    }
+
+    fn wake_at(&self, _: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        (!self.closed).then(|| self.setup.wake_at()).flatten()
+    }
+
+    fn quiet(&mut self) -> Vec<Out> {
+        if let Err(error) = self.setup.check_deadline() {
+            return self.close(error);
+        }
+        if self.setup.retry_due() {
+            return vec![self.check_inventory()];
+        }
+        vec![]
     }
 
     fn launch_model(&mut self, model: &str) {
@@ -286,6 +416,15 @@ impl Protocol for Driver {
                     Some("Muse Code does not offer this permission mode.".into()),
                 )],
             },
+            Say::Inspect { request, field, .. } if field == "mcp" && self.session.is_some() => {
+                let params = json!({"sessionId": self.session});
+                vec![self.request(Request::Inventory(Some(request)), session::INVENTORY, params)]
+            }
+            Say::ForgetInspection { request } => {
+                self.pending
+                    .retain(|_, pending| !matches!(pending, Request::Inventory(Some(id)) if id == &request));
+                vec![]
+            }
             Say::Inspect { request, .. }
             | Say::Compact { request, .. }
             | Say::TaskStop { request, .. }
@@ -305,7 +444,7 @@ impl Protocol for Driver {
                 ..
             } => self.answer_card(&request_id, Ok((remember, answers))),
             Say::Deny { request_id, message } => self.answer_card(&request_id, Err(message)),
-            Say::Rename { .. } | Say::ForgetInspection { .. } => vec![],
+            Say::Rename { .. } => vec![],
         }
     }
 
@@ -313,6 +452,7 @@ impl Protocol for Driver {
         if self.closed {
             return vec![];
         }
+        let line = self.setup.redact(line);
         match wire::decode(line.as_bytes()) {
             Some(Message::Response {
                 id: Id::Number(id),
@@ -344,7 +484,7 @@ fn command_id() -> String {
     Uuid::now_v7().to_string()
 }
 
-fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value[key].as_str().filter(|text| !text.is_empty())
 }
 

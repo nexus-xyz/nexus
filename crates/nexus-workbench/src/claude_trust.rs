@@ -613,6 +613,8 @@ pub struct Launch {
     pub notice: Option<String>,
     pub instructions: Option<String>,
     pub env: Vec<(String, String)>,
+    #[cfg(feature = "muse")]
+    pub(crate) muse: Option<crate::muse::ProjectTrust>,
 }
 
 /// Where a Claude or OpenCode session starts, as far as the project's settings go.
@@ -753,7 +755,7 @@ pub fn launch(place: Place, events: &[StoredEvent]) -> Launch {
         notice,
         // A review branch's text comes from the pull request's author: the person's own checkout stands in for it.
         instructions: project_instructions(if place.review { place.root } else { place.folder }),
-        env: Vec::new(),
+        ..Launch::default()
     }
 }
 
@@ -777,6 +779,11 @@ type SettingsLimit = fn(Place, &[StoredEvent]) -> Launch;
 pub(crate) fn settings_limit(agent: SessionAgent) -> Option<SettingsLimit> {
     match agent {
         SessionAgent::Claude => Some(launch),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => Some(|place, _| Launch {
+            muse: Some(crate::muse::ProjectTrust::for_project(place)),
+            ..Launch::default()
+        }),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => Some(opencode_launch),
         #[cfg(feature = "vibe")]
@@ -822,7 +829,7 @@ impl Workbench {
     }
 
     /// A launch's settings limit ([`launch`]) for the session `thread` of `project` in `folder` (a review worktree
-    /// when `review`), for Claude and OpenCode; nothing for another agent. A store that does not read is no answer, so
+    /// when `review`), for agents with their own project settings. A store that does not read is no answer, so
     /// the project's settings stay off. A session `nexus devices serve` started under the desktop app's computer takes
     /// the desktop's answer, which is not kept here ([`Workbench::desktop_trust`]).
     pub(crate) fn claude_trust_launch(
@@ -1054,7 +1061,7 @@ mod tests {
                 args: setting_sources(None),
                 notice: None,
                 instructions: None,
-                env: vec![]
+                ..Launch::default()
             }
         );
         for dir in [root, review, empty] {
@@ -1274,7 +1281,7 @@ mod tests {
                 args: vec![],
                 notice: None,
                 instructions: None,
-                env: vec![]
+                ..Launch::default()
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1286,7 +1293,7 @@ mod tests {
                 args: setting_sources(None),
                 notice: None,
                 instructions: None,
-                env: vec![]
+                ..Launch::default()
             }
         );
         std::fs::remove_dir_all(empty).ok();

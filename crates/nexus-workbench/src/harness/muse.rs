@@ -10,7 +10,7 @@ use super::{
 };
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{self, HttpEntry, McpServer, Values};
 use crate::muse::Driver;
 
 pub(crate) fn permission_profile(mode: PermissionMode) -> Option<&'static str> {
@@ -25,7 +25,7 @@ pub(crate) fn permission_profile(mode: PermissionMode) -> Option<&'static str> {
 
 impl Harness for Muse {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
-        Vec::new()
+        vec!["serve".into()]
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
@@ -187,8 +187,26 @@ impl Harness for Muse {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        let mut session = mcp_servers::session_servers(servers, values);
+        for (_, server) in mcp_servers::enabled(servers) {
+            if let Some(url) = server.url.as_ref().filter(|_| server.command.is_none()) {
+                let headers = server
+                    .secrets
+                    .iter()
+                    .filter_map(|name| Some((name.clone(), values.get(&server.name)?.get(name)?.clone())))
+                    .collect();
+                session.http.insert(
+                    server.name.clone(),
+                    HttpEntry {
+                        url: url.clone(),
+                        headers,
+                    },
+                );
+            }
+        }
+        session.remote.retain(|name| !session.http.contains_key(name));
+        McpDelivery::Session(session)
     }
 
     fn mcp_launcher(&self, _program: &str, _servers: &[McpServer], _values: &Values) -> Option<LauncherDelivery> {
@@ -196,19 +214,19 @@ impl Harness for Muse {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::SessionHttp
     }
 
     fn mcp_status(&self) -> McpStatus {
         McpStatus {
-            page_key: "data",
-            status_keys: &[],
+            page_key: "servers",
+            status_keys: &["status"],
             reauthentication_failure: None,
         }
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionTools(super::ToolNames::McpQualified)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

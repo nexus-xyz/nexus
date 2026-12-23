@@ -69,6 +69,8 @@ pub enum ToolNames {
     Bare,
     /// Use `<server>__<tool>`.
     ServerQualified,
+    /// Use the model-visible <mcp__server> namespace and qualified call name.
+    McpQualified,
 }
 
 impl ToolNames {
@@ -76,6 +78,7 @@ impl ToolNames {
         match self {
             Self::Native | Self::Bare => Cow::Borrowed(tool),
             Self::ServerQualified => Cow::Owned(format!("{server}__{tool}")),
+            Self::McpQualified => Cow::Owned(format!("mcp__{server}__{tool}")),
         }
     }
 }
@@ -89,7 +92,9 @@ pub(crate) fn local_guidance(server: &str, names: ToolNames, claude: bool) -> St
     let [remember, recall, edit, forget] = NAMES.map(|tool| names.tool(server, tool));
     let tools = match names {
         ToolNames::Native => Cow::Borrowed("the shared memory tools"),
-        ToolNames::Bare | ToolNames::ServerQualified => Cow::Owned(format!("the `{server}` MCP server")),
+        ToolNames::Bare | ToolNames::ServerQualified | ToolNames::McpQualified => {
+            Cow::Owned(format!("the `{server}` MCP server"))
+        }
     };
     let mut guidance = format!(
         "# Nexus Shared memory\n\
@@ -118,7 +123,9 @@ pub(crate) fn cloud_guidance(server: &str, names: ToolNames, claude: bool, left_
     let [remember, recall, edit, forget] = NAMES.map(|tool| names.tool(server, tool));
     let recall_tool = match names {
         ToolNames::Native => format!("`{recall}`"),
-        ToolNames::Bare | ToolNames::ServerQualified => format!("the `{server}` MCP server's `{recall}`"),
+        ToolNames::Bare | ToolNames::ServerQualified | ToolNames::McpQualified => {
+            format!("the `{server}` MCP server's `{recall}`")
+        }
     };
     // The built-in server hands writes to the person's app (`nexus_workbench::memory::relay_write`). Native tools (the
     // CLI's own agent) have no link to it.
@@ -126,7 +133,7 @@ pub(crate) fn cloud_guidance(server: &str, names: ToolNames, claude: bool, left_
         ToolNames::Native => format!(
             "This session can't save notes: `{remember}`, `{edit}` and `{forget}` refuse here. When the person asks to remember something, tell them so, and that they can save it from a session on their computer."
         ),
-        ToolNames::Bare | ToolNames::ServerQualified => format!(
+        ToolNames::Bare | ToolNames::ServerQualified | ToolNames::McpQualified => format!(
             "`{remember}`, `{edit}` and `{forget}` change the person's notes on their computer, through their Nexus app, and the copy here follows. When the person asks to remember something, call `{remember}` before confirming that it was saved. While no app of theirs is connected to this machine, it keeps the change and hands it to the app at the next connect: the result says so, and you tell the person."
         ),
     };

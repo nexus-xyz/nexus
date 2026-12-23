@@ -6818,6 +6818,14 @@ impl Workbench {
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let protocol = driver::protocol(agent, &run);
+        #[cfg(feature = "muse")]
+        let protocol = {
+            let mut protocol = protocol;
+            if let Some(trust) = trust.muse {
+                protocol.project_trusted(trust.is_trusted());
+            }
+            protocol
+        };
         // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
         // session's end resumes the session's conversation, but is still a new session the agent names.
         let protocol = if !resumed && record.automatic_title {
@@ -7282,6 +7290,15 @@ impl Workbench {
                 .await;
         }
         start_timing::mark("arm");
+        #[cfg(feature = "muse")]
+        if let Some(trust) = trust.muse {
+            let terminal = launch
+                .session_mcp
+                .app_servers
+                .session_tools
+                .is_some_and(|tools| tools.terminal);
+            trust.configure(&mut launch.spawn, terminal);
+        }
         let session_memory = memory
             .as_ref()
             .and_then(|memory| memory.after_launch(&launch.session_mcp));
@@ -7475,6 +7492,19 @@ impl Workbench {
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
         live.state().sandbox = Some(sandbox);
+        #[cfg(feature = "muse")]
+        if let Some(trust) = trust.muse {
+            let cwd = launch.spawn.cwd.clone();
+            let profile = muse::trust_profile(&launch.spawn.env, &cwd);
+            let checked = nexus_task::spawn_blocking(move || trust.check(&cwd, profile.as_deref()))
+                .await
+                .unwrap_or_else(|_| Err(muse::hooks_refusal(None)));
+            if let Err(error) = checked {
+                drop(local_run.take());
+                self.end_unspawned(launch.nexus_session.clone()).await;
+                return fail(self, error, None);
+            }
+        }
         let mut sandbox_notice = None;
         let spawned = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox)
             .await
@@ -7625,7 +7655,15 @@ impl Workbench {
             });
         }
         let stderr_live = live.clone();
+        #[cfg(feature = "muse")]
+        let session_http = matches!(harness::harness(agent).app_tools(), harness::AppTools::SessionHttp);
         nexus_task::spawn(async move {
+            // This wire protocol sends the tool credential directly. Its adapter supplies safe setup errors.
+            #[cfg(feature = "muse")]
+            if session_http {
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+                return;
+            }
             let mut buffer = [0u8; 4096];
             while let Ok(read) = stderr.read(&mut buffer).await {
                 if read == 0 {
@@ -7654,7 +7692,7 @@ impl Workbench {
             let mut buffer = Vec::new();
             let mut last_line = tokio::time::Instant::now();
             loop {
-                let quiet = live.protocol().quiet_after();
+                let wake = live.protocol().wake_at(last_line);
                 tokio::select! {
                     saved = this.flush_context_when_due(&thread_id, &live) => {
                         if let Err(error) = saved {
@@ -7694,7 +7732,7 @@ impl Workbench {
                         this.notice_turn_begun(&thread_id, &live);
                         buffer.clear();
                     }
-                    () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
+                    () = tokio::time::sleep_until(wake.unwrap_or(last_line)), if wake.is_some() => {
                         let outs = live.read_output(None);
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
