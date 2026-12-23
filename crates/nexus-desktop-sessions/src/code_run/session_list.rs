@@ -170,7 +170,6 @@ impl SessionLogs {
     }
 }
 
-#[expect(clippy::large_enum_variant, reason = "one is made, read and dropped at a time")]
 enum Next {
     Item(Option<WatchItem<SessionsChanged>>),
     Status(Status),

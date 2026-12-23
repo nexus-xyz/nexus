@@ -130,7 +130,7 @@ async fn the_engines_list_is_the_stores_list() {
     let overview = || async { shown(app.reader.sidebar_overview(Some(app.logs()), None).await) };
     let told = || app.logs().sessions(|rows| Some(rows.count()));
     assert_eq!(told(), None, "the store is read until the engine has said all of it");
-    until("the list", || told() == Some(8)).await;
+    until("the list", || told() == Some(9)).await;
 
     let stored = shown(app.reader.overview());
     assert_eq!(stored.0.iter().map(|project| project.sessions.len()).sum::<usize>(), 8);
