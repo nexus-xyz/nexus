@@ -115,9 +115,10 @@ impl Workbench {
             }
             _ => return Err(Problem::argument("project", "Name a project or a session.")),
         };
+        // A session with no project says so with an empty id.
         match self.store().project(&project).map_err(failed)? {
-            Some(_) => Ok(project),
-            None => Err(unknown),
+            Some(_) if !project.is_empty() => Ok(project),
+            _ => Err(unknown),
         }
     }
 
