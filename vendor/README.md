@@ -1,8 +1,8 @@
-# Patched GPUI crates
+# Patched crates
 
 These are copies of eight of GPUI's crates from crates.io, at the version GPUI Kit 1.0.0 pins (`gpui` 0.3.0), and of
-`global-hotkey` 0.8.0. `Cargo.toml` uses them in place of the published ones (`[patch.crates-io]`). They add eight
-things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
+`global-hotkey` 0.8.0 and `alacritty_terminal` 0.26.0. `Cargo.toml` uses them in place of the published ones
+(`[patch.crates-io]`). They add eight things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
 that sleep while nothing changes. And a zoom for the whole window (`apps/desktop/src/ui/zoom.rs`). And a backdrop blur (frosted
@@ -143,6 +143,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `global-hotkey/src/platform_impl/x11/mod.rs`: the thread that reads the global shortcut's key presses waits in
   `poll` on the X connection and a socket the manager writes to with each message. Upstream checked both every 50 ms,
   20 wakeups a second for the life of the app. The crate's `Cargo.toml` adds `libc` for `poll`.
+- `alacritty_terminal/src/lib.rs`: without `event_loop`, `sync`, `thread` and `tty`, and the dependencies only they use.
+  They run processes. Nexus starts its shells itself, and the browser app (`apps/web`), which draws a shell on another
+  machine, could not build with them.
 - `gpui_platform_macos/src/window.rs`: three calls to `Option::map_or_default` become `.map(f).unwrap_or_default()`.
   `map_or_default` is unstable on the pinned Rust (1.97), so the macOS build failed without this.
 - `gpui_platform_macos/src/window.rs`: a window with no title bar gets `NSWindowStyleMask::Resizable` when
@@ -225,5 +228,5 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 The D3D11 renderer is its own crate in 0.3.0 (`gpui_renderer_d3d11`), so the Windows changes live there.
 `gpui_platform` is not patched.
 
-To update GPUI or global-hotkey, copy the new versions from `~/.cargo/registry/src/*/` and apply the changes again.
+To update one of them, copy the new versions from `~/.cargo/registry/src/*/` and apply the changes again.
 Remove this folder when GPUI draws external textures itself, or move the changes to a fork.
