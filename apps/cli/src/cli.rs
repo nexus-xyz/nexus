@@ -347,10 +347,6 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         if let Some(code) = crate::sessions::cloud_command(words, ctx, config, args, json, style)? {
             return Ok(code);
         }
-        #[cfg(unix)]
-        if let Some(code) = crate::sessions::engine_command(words, ctx, config, args, json, style)? {
-            return Ok(code);
-        }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
@@ -465,8 +461,6 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 _ => false,
             };
             save(ctx, &Config::with_url(&config.url))?;
-            #[cfg(unix)]
-            crate::sessions::sign_out_of_engine(ctx);
             if json {
                 return Ok(print(&json!({ "loggedOut": true, "url": config.url })));
             }
@@ -3145,10 +3139,13 @@ mod tests {
     fn home_lists_linux_launchers_in_order() {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
-        #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "opencode", "grok"];
-        #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "opencode"];
+        let mut expected = vec!["claude", "codex", "agy", "opencode"];
+        if cfg!(feature = "grok") {
+            expected.push("grok");
+        }
+        if cfg!(feature = "copilot") && Agent::Copilot.entry().session.has_cli_launcher() {
+            expected.push("copilot");
+        }
         assert_eq!(commands, expected);
         assert_eq!(
             rows[3],

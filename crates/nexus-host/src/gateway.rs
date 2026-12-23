@@ -13,6 +13,7 @@ use futures::future::BoxFuture;
 use nexus_client::agent_setup::subscriptions_allowed;
 use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
+use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
@@ -223,7 +224,7 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
                     .coding()
                     .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
                 {
-                    env.remove(*name);
+                    remove_env_var(&mut env, name);
                 }
                 nexus_workbench::harness::harness(agent).read_plan(
                     nexus_workbench::harness::PlanProbe {
@@ -255,6 +256,8 @@ pub struct HeadlessHost {
     credentials: RwLock<Option<PathBuf>>,
     /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
     local_sync: crate::local_sync::LocalSync,
+    own_account: crate::own_account::OwnAccount,
+    pull_watch: OnceLock<Arc<crate::pull_watch::PullRequests>>,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -388,6 +391,8 @@ impl HeadlessHost {
             ))),
             credentials: RwLock::new(None),
             local_sync: Default::default(),
+            own_account: Default::default(),
+            pull_watch: OnceLock::new(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -523,6 +528,26 @@ impl HeadlessHost {
     /// Session sync in the desktop app's service, with the device key of the app's sign-in.
     pub fn local_sync(&self) -> &crate::local_sync::LocalSync {
         &self.local_sync
+    }
+
+    /// Who signed the desktop app's service in: an app, or the service itself ([`crate::own_account`]).
+    pub(crate) fn own_account(&self) -> &crate::own_account::OwnAccount {
+        &self.own_account
+    }
+
+    /// Watches this computer's pull requests while no app is connected ([`crate::pull_watch`]).
+    pub(crate) fn set_pull_watch(&self, watch: Arc<crate::pull_watch::PullRequests>) {
+        let _ = self.pull_watch.set(watch);
+    }
+
+    pub(crate) fn pull_watch(&self) -> Option<&Arc<crate::pull_watch::PullRequests>> {
+        self.pull_watch.get()
+    }
+
+    /// Ends the sign-in, back to the local workspace: agents started from now on have none.
+    pub(crate) fn sign_out(&self) {
+        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            SignIn::new("", None, SessionScope::Local);
     }
 
     /// Session sync's slot, which `serve` fills once this server's device is trusted.
@@ -1168,10 +1193,8 @@ impl Host for HeadlessHost {
                     nexus_agent_memory::tools::SHARING_ENV.into(),
                     request.memory_sharing.as_str().into(),
                 );
-                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref())
-                    && let Some(variable) = accounts::account_variable(request.agent)
-                {
-                    env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref()) {
+                    accounts::set_account_dir_env(&mut env, request.agent, dir);
                 }
                 // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
                 if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
@@ -1353,6 +1376,9 @@ impl Host for HeadlessHost {
 
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
+        if let Some(watch) = self.pull_watch.get() {
+            watch.heard(&emit);
+        }
     }
 
     fn wants_raw_deltas(&self) -> bool {

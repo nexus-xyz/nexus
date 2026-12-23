@@ -20,6 +20,7 @@
 
 pub mod agent_context;
 pub mod agent_files;
+mod alone;
 pub mod app_relay;
 mod child_gateway;
 pub mod client;
@@ -39,12 +40,14 @@ pub mod memory_queue;
 #[cfg(target_os = "linux")]
 pub mod one_host;
 pub mod outputs;
+pub mod own_account;
 mod owner_key;
 pub mod personal_files;
 mod plan_accounts;
 mod project_memory;
 pub mod project_secrets;
 pub mod provision;
+pub mod pull_watch;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;
@@ -172,8 +175,8 @@ fn subsession_config(mode: &Mode, from_app: Option<nexus_workbench::Subsessions>
 }
 
 /// The host `serve_as` runs. A server follows its credentials file: a cloud wake writes a fresh token there, and
-/// this process keeps its memory across a wake. The app's own service has no sign-in of its own to follow (the app
-/// hands it one in each hello).
+/// this process keeps its memory across a wake. The app's own service follows no file: the app hands it a sign-in in
+/// each hello, and with no app it reads the app's ([`own_account`]).
 fn build_host(
     mode: &Mode,
     credentials: Option<&Credentials>,
@@ -319,8 +322,8 @@ async fn listen_on_port(
     Ok((Listening::Port(port), accept))
 }
 
-/// [`serve`] as a server or as the desktop app's service. The service has no sign-in of its own: the app hands it
-/// its own in each hello, and the lost sessions are ended once it has one. It also stops by itself once no app has
+/// [`serve`] as a server or as the desktop app's service. The app hands the service its sign-in in each hello; with no
+/// app, the service reads the one the app saved ([`own_account`]). The lost sessions are ended once it has one. It also stops by itself once no app has
 /// been connected and no session has been busy for its `idle_exit`.
 pub async fn serve_as(
     mode: Mode,
@@ -565,6 +568,21 @@ pub async fn serve_locked(
                 }));
                 relay.browse_here(browsers);
             }
+            // The app's service runs what needs no app itself while none is connected.
+            if local.is_some()
+                && let Some(relay) = &relay
+            {
+                if let Some(settings) = local::watch_settings() {
+                    let path = {
+                        let machine = machine.clone();
+                        move || nexus_workbench::api::Machine::tool_path(machine.as_ref())
+                    };
+                    let watch = pull_watch::PullRequests::start(workbench.clone(), hub.clone(), settings, path);
+                    host.set_pull_watch(watch);
+                }
+                let browsers = cloud_browser::Browsers::on_this_computer(hub.clone(), paths.dir.join("run/headless"));
+                relay.work_alone(alone::Alone::new(host.pull_watch().cloned(), browsers));
+            }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
                 relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
@@ -614,6 +632,9 @@ pub async fn serve_locked(
         runners,
         tools_host: Some(host.clone()),
     });
+    if let Some(relay) = host.app_tools().and_then(|tools| tools.relay.clone()) {
+        relay.serves(&server);
+    }
     // A cloud machine's Gateway tools alone (`cloud_tools`), when its app's socket could not open. They also mark the
     // host as a cloud machine for its launches.
     if local.is_none()
@@ -638,6 +659,12 @@ pub async fn serve_locked(
         (quit, stop)
     };
 
+    // With no app to sign it in, the app's service signs in with what the app saved.
+    let own_source = local.as_ref().and_then(|_| local::own_account());
+    if let (Some(host), Some(_)) = (&server.local, &own_source) {
+        host.own_account().begins();
+    }
+
     let (listening, accept) = match listen {
         Listen::Socket => listen_on_socket(&paths, server.clone(), stop.clone()).await?,
         Listen::Port(port) => listen_on_port(port, &paths, server.clone(), stop.clone()).await?,
@@ -654,6 +681,17 @@ pub async fn serve_locked(
             }
         });
     ready(&listening);
+
+    let own_account = own_source.map(|source| {
+        let (server, host) = (server.clone(), host.clone());
+        nexus_task::spawn(async move {
+            own_account::sign_in(server, source).await;
+            // The organization's sessions show from now on.
+            if let Some(watch) = host.pull_watch() {
+                watch.look();
+            }
+        })
+    });
 
     let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();
@@ -822,6 +860,15 @@ pub async fn serve_locked(
     let _ = stop.wait_for(|stopped| *stopped).await;
     let _ = accept.await;
     upkeep.abort();
+    if let Some(own_account) = own_account {
+        own_account.abort();
+    }
+    if let Some(watch) = host.pull_watch() {
+        watch.stop();
+    }
+    if let Some(alone) = host.app_tools().and_then(|tools| tools.relay.clone()?.alone().cloned()) {
+        alone.close().await;
+    }
     if let Some(heartbeat) = heartbeat {
         heartbeat.abort();
     }

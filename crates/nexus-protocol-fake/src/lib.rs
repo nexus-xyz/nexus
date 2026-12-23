@@ -1,8 +1,8 @@
 //! An in-memory core protocol server with a fake clock and a fake engine, for tests.
 //!
 //! It implements [`Target`], so it plays the conformance scenarios directly, with no socket. It offers the session
-//! reads, `watchSession`, `getTurn`, `sendSessionMessage`, `answerSessionPrompt`, `configureSession`, `updateSession`
-//! and `deleteSession`; other operations get `unknown_call`. A session whose first row has no `listing` stands for an
+//! reads, `watchSessions`, `watchSession`, `getTurn`, `sendSessionMessage`, `changeQueuedMessage`, `interruptSession`,
+//! `answerSessionPrompt`, `configureSession`, `updateSession` and `deleteSession`; other operations get `unknown_call`. A session whose first row has no `listing` stands for an
 //! older server's: `updateSession` ignores its pin, snooze and settle.
 //! It also offers the workspace and terminal operations, over files and output it keeps in memory.
 //! It plays Gateway for a session on a person's computer, and an engine that connected to Gateway itself.
@@ -23,6 +23,8 @@ mod calls;
 mod clock;
 mod computer;
 mod engine;
+mod lists;
+mod queue;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -33,6 +35,7 @@ mod workspace_calls;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
@@ -74,18 +77,25 @@ struct Waiting {
     deadline: u64,
 }
 
-/// What a subscription follows in its session.
+/// What a subscription follows: a part of its session, or the list.
 #[derive(Debug, Clone, PartialEq)]
 enum Follows {
-    Events,
+    /// The events, and the messages that waited when it last said them.
+    Events(Value),
     /// The changed files, and the list it sent last.
     Changes(Vec<ChangedFile>),
     Terminal(String),
+    /// The rows a filter takes, and each row it sent last, by id.
+    Sessions {
+        filter: WatchSessionsArgs,
+        sent: BTreeMap<String, Value>,
+    },
 }
 
-/// One subscription to a session.
+/// One subscription.
 #[derive(Debug, Clone)]
 struct Watch {
+    /// The session. Empty for a watch on the list.
     session: String,
     follows: Follows,
     /// The last seq the app has read on it: what `lagged` names.
@@ -165,7 +175,12 @@ impl FakeServer {
                 connection: format!("co_{}", self.connections),
                 machine: self.connects_out.then(|| "fake-computer".into()),
             },
-            features: vec![Feature::Sessions, Feature::Workspace, Feature::Terminals],
+            features: vec![
+                Feature::Sessions,
+                Feature::Workspace,
+                Feature::Terminals,
+                Feature::ChatSettings,
+            ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
                 person: "pe_fake".into(),
@@ -219,7 +234,7 @@ impl FakeServer {
 
     /// Sends a push to each watch of a session's events.
     fn fan_out(&mut self, session: &str, event: &str, payload: &Value, seq: Option<u64>) {
-        for sub in self.subs(session, |follows| *follows == Follows::Events) {
+        for sub in self.subs(session, |follows| matches!(follows, Follows::Events(_))) {
             self.send_to(sub, event, payload.clone(), seq);
         }
     }
@@ -240,9 +255,10 @@ impl FakeServer {
         self.outbox.retain(|item| item.sub != Some(sub));
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
-                Follows::Events => json!({"session": watch.session, "after": watch.read}),
+                Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes(_) => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
+                Follows::Sessions { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -258,12 +274,16 @@ impl FakeServer {
         let at = self.now();
         let session = self.session_mut(session_id)?;
         let stored = session.store(event, turn, &at);
+        session.row.insert("updatedAt".into(), at.into());
         let seq = stored.get("seq").and_then(Value::as_u64);
-        let ended = (stored["event"]["kind"] == "turnEnd").then(|| text(&stored["event"], "turnId"));
+        let event = &stored["event"];
+        let ended = (event["kind"] == "turnEnd").then(|| (text(event, "turnId"), text(event, "status")));
         let payload = json!({"session": session_id, "events": [stored]});
         self.fan_out(session_id, "sessionEvents", &payload, seq);
-        if let Some(turn) = ended {
+        if let Some((turn, status)) = ended {
             self.answer_waits(|wait| wait.session == session_id && wait.turn == turn);
+            self.hold_queue(session_id, &status);
+            self.run_queue(session_id);
         }
         Ok(())
     }
@@ -380,6 +400,7 @@ impl Target for FakeServer {
         for effect in after {
             self.run(effect);
         }
+        self.send_news();
     }
 
     fn receive(&mut self) -> Received {
@@ -406,6 +427,7 @@ impl Target for FakeServer {
         }
         let now = self.clock;
         self.answer_waits(|wait| wait.deadline <= now);
+        self.send_news();
         if !self.helloed && self.clock - self.opened_at >= HELLO_WITHIN_MS {
             self.closing = Some(1008);
         } else if self.helloed && self.token_expires_ms.is_some_and(|expires| self.clock >= expires) {
@@ -415,15 +437,18 @@ impl Target for FakeServer {
 
     fn emit(&mut self, emit: &Value) {
         if let Some(change) = emit.get("computer") {
-            return self.computer(change);
+            self.computer(change);
+            return self.send_news();
         }
         if emit.get("event").is_none() {
-            return self.act(emit);
+            self.act(emit);
+            return self.send_news();
         }
         let turn = emit.get("turn").and_then(Value::as_str).map(str::to_owned);
         let event = emit.get("event").cloned().unwrap_or(Value::Null);
         // A scenario that names an unknown session is wrong; the next expect step says where.
         let _ = self.store(&text(emit, "session"), event, turn);
+        self.send_news();
     }
 
     fn emit_delta(&mut self, emit: &Value) {

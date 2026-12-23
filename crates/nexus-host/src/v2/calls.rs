@@ -27,6 +27,8 @@ pub(super) struct Client {
     pub(super) limits: Limits,
     pub(super) place: Place,
     pub(super) running: super::commands::Running,
+    /// The features of the app's hello: the work it does for this host's agents.
+    pub(super) offers: Vec<nexus_protocol::hello::Feature>,
 }
 
 /// A call's arguments. A missing field gets `invalid_request` with its name.
@@ -127,6 +129,9 @@ impl Client {
                 let resolved = self.server.api.resolve_session_start(&intent).await;
                 ok::<ops::ResolveSessionStart>(&resolved.map_err(super::commands::not_started)?)
             }
+            name if name == ops::ListSessionTools::INFO.name => self.tools(call).await,
+            name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
+            name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
             name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",

@@ -1025,6 +1025,7 @@ fn acp_setup_proposal_input_is_redacted_from_tool_and_approval_events() {
             description: None,
             suggestions: vec![],
             parent: None,
+            feature: None,
         },
     ];
     let fixture = Fixture::new();

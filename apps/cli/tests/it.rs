@@ -52,8 +52,6 @@ mod session_sync_e2e;
 mod sessions;
 mod sessions_cloud;
 mod sessions_cloud_core;
-#[cfg(unix)]
-mod sessions_engine;
 mod shared_memory;
 mod sign_in;
 mod skill_promotions;

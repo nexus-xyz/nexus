@@ -32,6 +32,7 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{self, Limit, PlanUsage};
@@ -220,7 +221,7 @@ fn plan_env(agent: SessionAgent) -> HashMap<String, String> {
         .coding()
         .map_or(&[][..], |client| client.entry().billing.plan_overrides)
     {
-        env.remove(*name);
+        remove_env_var(&mut env, name);
     }
     env
 }
@@ -731,9 +732,7 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
         // sign-out. An agent without one keeps no login to sign out here.
         if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
             let mut env = plan_env(agent);
-            if let Some(variable) = accounts::account_variable(agent) {
-                env.insert(variable.into(), dir.to_string_lossy().into_owned());
-            }
+            accounts::set_account_dir_env(&mut env, agent, dir);
             let logout = Spawn {
                 program,
                 args: args.iter().map(|arg| arg.to_string()).collect(),

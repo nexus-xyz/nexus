@@ -212,8 +212,16 @@ impl Titled {
 }
 
 impl Protocol for Titled {
+    fn context_from_usage_update(&self) -> bool {
+        self.inner.context_from_usage_update()
+    }
+
     fn session_mcp(&mut self, mcp: crate::mcp_servers::SessionMcp) {
         self.inner.session_mcp(mcp);
+    }
+
+    fn additional_directories(&mut self, directories: Vec<std::path::PathBuf>) {
+        self.inner.additional_directories(directories);
     }
 
     fn startup_instructions(&mut self, instructions: crate::acp::StartupInstructions) {

@@ -1,5 +1,5 @@
 //! "Keep agents running when Nexus quits": this computer's Code sessions run in a background service, so a turn in
-//! progress goes on after this build quits. Off by default; macOS and Linux only. The setting, its managed policy
+//! progress goes on after this build quits. Off by default. The setting, its managed policy
 //! (`AllowLocalCache` keeps it off) and the rules are `nexus_desktop_core::service`'s.
 //!
 //! The service is nexus-host's `local` mode. This build starts it from its own binary
@@ -27,6 +27,8 @@
 //!   service passes their pull request tools' and `request_secret`'s calls here, and this build answers them as on its
 //!   own socket (`code_run.rs`'s `ServiceSink`). With session sync on, this build hands the service this computer's
 //!   device key in each sign-in, and the service syncs the sessions (nexus-host's `local_sync`).
+//! - Started with no app connected, the service signs in with what this build saved (`service/own_account.rs`).
+//!   It then watches this computer's pull requests, and gives its agents a headless browser (nexus-host's `alone`).
 //! - Settings › App shows what the switch does now ([`note`]) and offers Restart now. Signing out stops the service
 //!   with its agents (`CodeRunner::signed_out`).
 //!
@@ -34,9 +36,12 @@
 //! this build quits, with its agents. A service left running with no app stops by itself (`nexus_host::lifetime`):
 //! soon with the switch off, later with it on, and not while a schedule is on.
 
-use std::path::Path;
+mod own_account;
+
+use std::path::{Path, PathBuf};
 
 use nexus_desktop_core::settings::Settings;
+use nexus_remote::local::{LocalService, SignIn};
 use nexus_remote::machine::Status;
 
 /// The shared app identifier: the service socket's folder in the runtime folder (`services/paths.rs` has its data folder).
@@ -92,7 +97,6 @@ pub fn note(allow_local_cache: bool, enabled: bool, active: bool, status: Option
 }
 
 /// Whether a process holds the store's lock (`run/workbench.lock` in `data`), checked without taking it.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub fn store_held(data: &Path) -> bool {
     let Ok(file) = std::fs::File::open(data.join("run").join("workbench.lock")) else {
         return false;
@@ -102,7 +106,6 @@ pub fn store_held(data: &Path) -> bool {
 
 /// Whether the app the service runs from (`program`) is still on this computer. Uninstalled, its schedules do not keep
 /// the service up.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn installed(program: Option<&Path>) -> bool {
     program.is_some_and(Path::exists)
 }
@@ -114,18 +117,22 @@ pub fn serve() -> Option<i32> {
     if args.next().as_deref() != Some("service") {
         return None;
     }
-    #[cfg(unix)]
-    {
-        Some(serve_desktop(&args.collect::<Vec<_>>()))
+    Some(serve_desktop(&args.collect::<Vec<_>>()))
+}
+
+/// This build's settings, for the pull request watch the service runs with no app connected.
+struct WatchSettings;
+
+impl nexus_host::pull_watch::WatchSettings for WatchSettings {
+    fn load(&self) -> Settings {
+        crate::desktop_settings::load()
     }
-    #[cfg(not(unix))]
-    {
-        eprintln!("nexus-desktop-gpui: the background service runs on macOS and Linux only.");
-        Some(2)
+
+    fn update(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<Settings, String> {
+        crate::desktop_settings::update_as_service(change)
     }
 }
 
-#[cfg(unix)]
 fn serve_desktop(args: &[String]) -> i32 {
     use nexus_workbench::app_actions::acp_setup::set_desktop_service_blocker;
 
@@ -135,6 +142,8 @@ fn serve_desktop(args: &[String]) -> i32 {
         crate::desktop_settings::load().antigravity_sandboxed()
     }));
     nexus_host::local::set_desktop_secrets(nexus_desktop_services::agent_sandbox::service_secrets);
+    // Protected credentials are macOS and Linux only: a Windows service keeps its token in the data folder.
+    #[cfg(unix)]
     nexus_host::local::set_desktop_credentials(nexus_desktop_services::service_credentials::prepare);
     nexus_host::local::set_subsessions_source(|| crate::desktop_settings::load().subsessions());
     let program = nexus_desktop_core::service::program().ok();
@@ -150,55 +159,52 @@ fn serve_desktop(args: &[String]) -> i32 {
     nexus_host::local::set_plans(std::sync::Arc::new(|| {
         crate::code_run::app_hooks::read_plans().unwrap_or_default()
     }));
+    nexus_host::local::set_own_account(std::sync::Arc::new(own_account::SavedByApp));
+    nexus_host::local::set_watch_settings(std::sync::Arc::new(WatchSettings));
     nexus_workbench::usage::install_service_usage_reader(crate::code_run::app_hooks::read_usage_report_plans);
     nexus_host::local::main(args)
 }
 
-#[cfg(unix)]
-pub use unix::*;
-
-#[cfg(unix)]
-mod unix {
-    use std::path::PathBuf;
-
-    use nexus_remote::local::{LocalService, SignIn};
-
-    use super::*;
-
-    /// The service as this build starts and reaches it: the shared data folder, socket and version, and this
-    /// build's binary. `worktrees` and `reviews` are the folders new work goes in (Settings, Worktrees).
-    pub fn local_service(
-        data: PathBuf,
-        worktrees: PathBuf,
-        reviews: PathBuf,
-        sign_in: SignIn,
-    ) -> Result<LocalService, String> {
-        // The same binary serves the built-in Nexus server the service's agents get.
-        let program = nexus_desktop_core::service::program()?;
+/// The service as this build starts and reaches it: the shared data folder, socket and version, and this
+/// build's binary. `worktrees` and `reviews` are the folders new work goes in (Settings, Worktrees).
+pub fn local_service(
+    data: PathBuf,
+    worktrees: PathBuf,
+    reviews: PathBuf,
+    sign_in: SignIn,
+) -> Result<LocalService, String> {
+    // The same binary serves the built-in Nexus server the service's agents get.
+    let program = nexus_desktop_core::service::program()?;
+    // Protected credentials are macOS and Linux only.
+    #[cfg(unix)]
+    let protected_credentials = {
         let sandbox = nexus_desktop_core::agent_sandbox::enabled();
         let protected = nexus_desktop_services::service_credentials::paths(&data);
-        let protected_credentials = if sandbox { Some(protected?) } else { protected.ok() }
-            .map(|paths| nexus_remote::local::ProtectedCredentials { paths, wanted: sandbox });
-        Ok(LocalService {
-            app_program: Some(program.clone()),
-            program,
-            command: vec!["service".into()],
-            socket: nexus_desktop_core::service::socket_here(APP_ID, &data),
-            data,
-            protected_credentials,
-            worktrees: Some(worktrees),
-            reviews: Some(reviews),
-            idle_exit: nexus_host::local::IDLE_EXIT,
-            env: Vec::new(),
-            version: Some(nexus_host::VERSION.to_string()),
-            sign_in,
-        })
-    }
+        if sandbox { Some(protected?) } else { protected.ok() }
+            .map(|paths| nexus_remote::local::ProtectedCredentials { paths, wanted: sandbox })
+    };
+    #[cfg(not(unix))]
+    let protected_credentials = None;
+    Ok(LocalService {
+        app_program: Some(program.clone()),
+        program,
+        command: vec!["service".into()],
+        socket: nexus_desktop_core::service::socket_here(APP_ID, &data),
+        data,
+        protected_credentials,
+        worktrees: Some(worktrees),
+        reviews: Some(reviews),
+        idle_exit: nexus_host::local::IDLE_EXIT,
+        env: Vec::new(),
+        version: Some(nexus_host::VERSION.to_string()),
+        sign_in,
+    })
+}
 
-    /// Whether the Nexus app holds the store in its own process: the lock is held, and not by a service.
-    pub fn held_in_process(local: &LocalService) -> bool {
-        store_held(&local.data) && local.running().is_none()
-    }
+/// Whether the Nexus app holds the store in its own process: the lock is held, and not by a service. Asked of the
+/// service's lock, not its process id, which Windows keeps unreadable while the lock is held.
+pub fn held_in_process(local: &LocalService) -> bool {
+    store_held(&local.data) && !local.is_running()
 }
 
 #[cfg(test)]
@@ -284,7 +290,7 @@ mod tests {
             keep_agents_running: Some(true),
             ..Settings::default()
         };
-        assert_eq!(wanted(&on, true), cfg!(unix));
+        assert!(wanted(&on, true));
         assert!(!wanted(&on, false), "AllowLocalCache off keeps it off");
         assert!(!wanted(&Settings::default(), true), "off by default");
         let off = Settings {
@@ -304,9 +310,6 @@ mod tests {
 
     #[test]
     fn the_note_says_what_the_switch_does_now() {
-        if !cfg!(unix) {
-            return;
-        }
         assert!(note(false, false, false, None).contains("organization"));
         assert!(note(true, true, false, None).starts_with("Restart Nexus to move"));
         assert!(note(true, false, true, None).starts_with("Restart Nexus to bring"));
