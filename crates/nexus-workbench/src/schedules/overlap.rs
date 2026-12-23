@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use super::local_bots::PlanLimit;
 use super::{RunStatus, Schedule};
 use crate::Workbench;
 use crate::event::WbEvent;
@@ -122,9 +123,10 @@ pub fn timed_out(minutes: u32) -> String {
     format!("timed out after {minutes} minutes")
 }
 
-/// Whether `events` hold a first turn end, and whether it completed.
-fn first_turn(events: &[WbEvent]) -> Option<bool> {
-    super::local_bots::first_turn(events).map(|(completed, _)| completed)
+/// Whether `events` hold a first turn end, and whether it completed. A turn Nexus continues by itself (a busy retry, a
+/// move to another plan account) has not ended.
+fn first_turn(events: &[WbEvent], limit: PlanLimit) -> Option<bool> {
+    super::local_bots::first_turn(events, limit).map(|ended| ended.done)
 }
 
 impl Schedule {
@@ -172,12 +174,13 @@ impl Workbench {
                         .events_after(&run.thread_id, 0)
                         .map(|events| events.into_iter().map(|stored| stored.event).collect())
                         .unwrap_or_default();
-                    let busy = store
-                        .thread(&run.thread_id)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|record| record.summary.status.busy());
-                    match settle(&run, first_turn(&events), busy, now, schedule.timeout_minutes) {
+                    let record = store.thread(&run.thread_id).ok().flatten();
+                    let busy = record.as_ref().is_some_and(|record| record.summary.status.busy());
+                    let limit = record
+                        .as_ref()
+                        .map(|record| PlanLimit::of(&record.summary))
+                        .unwrap_or_default();
+                    match settle(&run, first_turn(&events, limit), busy, now, schedule.timeout_minutes) {
                         Settled::Working => schedule.active.push(run),
                         Settled::Ended { completed } => {
                             if !completed {
