@@ -212,6 +212,18 @@ async fn a_read_gives_what_the_command_has_and_then_only_what_is_new() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_panes_own_size_is_no_error_on_a_command_that_ended() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let app = App::new().await;
+    app.plays("c1", false, "one\n");
+    app.workbench.command_exits("c1", 0);
+    let size = json!({"id": "c1", "cols": 90, "rows": 25});
+    assert_eq!(app.asks("resize", size).await, Ok(Value::Null));
+    let typed = app.asks("input", json!({"id": "c1", "data": "x"})).await;
+    assert!(typed.is_err(), "the person learns that nothing took the text");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_older_call_answers_where_the_protocol_cannot() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
     let app = App::new().await;

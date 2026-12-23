@@ -289,7 +289,11 @@ impl Change {
             rows: side("rows", SIZE.1),
             idempotency_key: Client::new_key(),
         };
-        once::<ResizeTerminal>(&self.client, &resize).await.map(|_| Value::Null)
+        match once::<ResizeTerminal>(&self.client, &resize).await {
+            // It ended, so it has no size. The person asked for nothing: the pane sends its own size.
+            Err(CallError::Refused(error)) if error.code == "terminal_wrong_state" => Ok(Value::Null),
+            done => done.map(|_| Value::Null),
+        }
     }
 
     /// Takes a command that ended off the list.
