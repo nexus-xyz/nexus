@@ -83,6 +83,56 @@ fn opencode_gateway_launch_removes_ambient_config_in_any_windows_spelling() {
     );
 }
 
+#[test]
+fn the_shared_settings_source_uses_windows_profile_variable_casing() {
+    let home = Path::new("home");
+    for (agent, canonical, mixed, fallback) in [
+        (
+            SessionAgent::Claude,
+            "CLAUDE_CONFIG_DIR",
+            "Claude_Config_Dir",
+            ".claude",
+        ),
+        (SessionAgent::Codex, "CODEX_HOME", "Codex_Home", ".codex"),
+    ] {
+        let mut env = HashMap::from([(mixed.into(), "source profile".into())]);
+        assert_eq!(agent_home_in(agent, home, &env, false), Some(home.join(fallback)));
+        assert_eq!(
+            agent_home_in(agent, home, &env, true),
+            Some(PathBuf::from("source profile"))
+        );
+        let expected = if cfg!(windows) {
+            PathBuf::from("source profile")
+        } else {
+            super::home().join(fallback)
+        };
+        assert_eq!(agent_home(agent, &env), Some(expected));
+        env.insert(canonical.into(), "exact profile".into());
+        assert_eq!(
+            agent_home_in(agent, home, &env, true),
+            Some(PathBuf::from("exact profile"))
+        );
+    }
+}
+
+#[test]
+fn conflicting_windows_profile_spellings_do_not_share_settings() {
+    let agent = SessionAgent::Codex;
+    let home = Path::new("home");
+    let mut env = HashMap::from([
+        ("Codex_Home".into(), "first account".into()),
+        ("codex_home".into(), "second account".into()),
+    ]);
+    assert_eq!(agent_home_in(agent, home, &env, false), Some(home.join(".codex")));
+    assert_eq!(agent_home_in(agent, home, &env, true), None);
+
+    env.insert("codex_home".into(), "first account".into());
+    assert_eq!(
+        agent_home_in(agent, home, &env, true),
+        Some(PathBuf::from("first account"))
+    );
+}
+
 #[tokio::test]
 async fn a_child_receives_the_selected_account_profile() {
     for (agent, canonical, other_case) in [
@@ -91,6 +141,11 @@ async fn a_child_receives_the_selected_account_profile() {
         (SessionAgent::Nexus, "NEXUS_CONFIG_DIR", "Nexus_Config_Dir"),
         #[cfg(feature = "grok")]
         (SessionAgent::Grok, "GROK_HOME", "Grok_Home"),
+        (SessionAgent::Opencode, "OPENCODE_CONFIG_DIR", "OpenCode_Config_Dir"),
+        #[cfg(feature = "copilot")]
+        (SessionAgent::Copilot, "COPILOT_HOME", "Copilot_Home"),
+        #[cfg(feature = "vibe")]
+        (SessionAgent::Vibe, "VIBE_HOME", "Vibe_Home"),
     ] {
         let selected = "selected profile";
         let ambient = "ambient profile";
