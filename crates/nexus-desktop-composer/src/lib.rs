@@ -19,10 +19,10 @@ mod passing_note;
 pub mod picker;
 pub mod sent_files;
 pub mod slash_menu;
-/// A session's state as a shape, at its old path: it moved to `nexus-desktop-ui`, which builds for the browser too.
-pub use nexus_desktop_ui::status_marks;
 /// The strip's rules, at their old path: they moved to `nexus-desktop-ui`, which builds for the browser too.
 pub use nexus_desktop_ui::composer_strip as strip;
+/// A session's state as a shape, at its old path: it moved to `nexus-desktop-ui`, which builds for the browser too.
+pub use nexus_desktop_ui::status_marks;
 pub mod text_keys;
 pub use nexus_desktop_transcript::row_ids;
 pub use nexus_desktop_transcript::tool_input;
