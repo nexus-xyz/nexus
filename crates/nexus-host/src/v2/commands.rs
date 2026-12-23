@@ -209,6 +209,15 @@ impl Running {
         } else {
             None
         };
+        self.holds(held)
+    }
+
+    /// A call that names no session changes the log of `session`.
+    pub(super) fn starts_on(&self, session: String) -> Runs {
+        self.holds(Some(Held::Log(session)))
+    }
+
+    fn holds(&self, held: Option<Held>) -> Runs {
         if let Some(held) = &held {
             self.counts
                 .send_modify(|running| *running.entry(held.clone()).or_default() += 1);

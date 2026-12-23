@@ -79,6 +79,9 @@ Calls about different resources do not wait for each other.
 
 - So `sendSessionMessage` followed by `interruptSession` does what it says.
   An interrupt never waits behind a slow `pull`.
+- An app that watches a session gets the answer to its command before the pushes that the command caused.
+  `answerUiRequest` keeps this order too. Three commands can wait for an agent, so their pushes can come first:
+  `sendSessionMessage`, `configureSession` and `rewindSession`.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
 - Reads have no order. A read sees every change that answered before the read was sent.
@@ -111,8 +114,8 @@ The server answers:
 - `features` names optional parts. A server sends a feature's messages only to an app that listed it.
   An app uses a server feature only when the server listed it.
 - A server lists `workspace` and `terminals` when it offers those operations.
-- `fullWorkspace` and `sharedCommands` name later additions to the two. A server without one ignores its arguments,
-  so an app sends them only to a server that lists it.
+- `fullWorkspace`, `sharedCommands` and `commandHistory` name later additions to the two. A server without one ignores
+  its arguments, so an app sends them only to a server that lists it.
 - A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
@@ -208,6 +211,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
 | `answerUiRequest` | Answers a request that the server sent to this app. | both | none | internal |
 | `signInEngine` | Signs the local engine in to an account. | engine | none | internal |
+| `listAgentInputs` | What the agent typed in a shared shell, as the engine recorded it. | both | none | internal |
 
 <!-- /protocol.json -->
 
@@ -639,7 +643,10 @@ Shared commands:
 - `openTerminal` with `command` runs it once in the person's shell. With `shared: true` the agent can read it.
 - With `record: true` the terminal is only a record: the agent's own tools ran the command, or the engine restarted.
   It takes only `rename`, `restore` and `closeTerminal`.
-- An engine lists every open command, and the last 200 that ended.
+- `listTerminals` gives every open terminal, and the last 200 commands that ended. With `commandHistory`, `next` is the
+  cursor of the page with older ones.
+- With `commandHistory`, `agentInputs` counts how many times the agent typed in a shared shell.
+  `listAgentInputs` gives the last inputs, for the person to check. What the person types is not recorded.
 - No push says that the list changed. List again when the session's events move, and after your own calls.
 
 Access:

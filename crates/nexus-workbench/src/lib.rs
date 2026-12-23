@@ -8621,11 +8621,14 @@ impl Workbench {
                 sent?;
             }
             Out::Ack { request_id, error } => {
+                // From here to its save: `configure_session` reads the setting once no change waits.
+                let status = live.status_lock();
                 let change = live.state().changes.remove(&request_id);
                 match (error.filter(|_| request_id != "init"), change) {
                     // Refused: nothing to save, but the session is shown again (a newer `updated_at`) without the
                     // change it showed as pending, so it reads the value in force.
                     (Some(error), change) => {
+                        drop(status);
                         // The agent's own words are protocol text ("Invalid model", "busy"): the log keeps them.
                         eprintln!("nexus-workbench: {thread_id}: the agent refused a setting change: {error}");
                         let text =
@@ -8633,7 +8636,7 @@ impl Workbench {
                         self.append_from(thread_id, live, WbEvent::notice(text))?;
                         self.change(thread_id, |_| {})?;
                     }
-                    (None, Some((n, change))) => self.accepted(thread_id, live, n, change)?,
+                    (None, Some((n, change))) => self.accepted(thread_id, live, status, n, change)?,
                     (None, None) => {}
                 }
             }
@@ -9333,14 +9336,13 @@ impl Workbench {
 
     /// Saves `change`, from the line numbered `n`, which the agent accepted. Saved only now: the session never shows a
     /// mode the running agent does not have. Not over a mode an answer sent after it saved already: the agent read
-    /// that one last.
-    fn accepted(&self, thread_id: &str, live: &Live, n: u64, change: Change) -> Result<()> {
+    /// that one last. `status` is the lock of `live`.
+    fn accepted(&self, thread_id: &str, live: &Live, status: MutexGuard<'_, ()>, n: u64, change: Change) -> Result<()> {
         let mode = if let Change::Mode(mode) = change {
             Some(mode)
         } else {
             None
         };
-        let status = live.status_lock();
         if live.state().newer(n, &change) {
             // An accepted setting does not report its resolved runtime value. Drop the older
             // observation until a new init or model call reports it; keep the saved choice separate.

@@ -31,6 +31,8 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# This computer's name (`code.rs`).
+nexus-desktop-values = { path = "../nexus-desktop-values" }
 nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # State without a view (`src/models` before step 4 item 3).
