@@ -268,6 +268,9 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return None;
         };
+        if view.dock.permissions.reviewing {
+            return None;
+        }
         let pending = view.dock.permissions.current(&view.blocks);
         match pending {
             Some(Block::Approval {
@@ -330,19 +333,24 @@ impl Workspace {
 
     /// Deny, with the reason typed, if any; the field empties.
     pub(super) fn deny_with_reason(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, request, ..)) = self.pending_request() else {
+        let Some(request) = self.shown_permission_request() else {
             return;
         };
-        let Some(dock) = self.dock_mut() else {
-            return;
-        };
-        if !dock.permissions.notes_request(&request) {
+        let View::Code(view) = &self.view else { return };
+        if !view.dock.permissions.notes_request(request) {
             return;
         }
-        let reason = dock.reason.clone();
-        let message = reason.read(cx).value().trim().to_string();
-        reason.update(cx, |state, cx| state.set_value("", window, cx));
-        self.answer(Decision::Deny, Some(message).filter(|m| !m.is_empty()), None, None, cx);
+        let request = request.to_owned();
+        let message = view.dock.reason.read(cx).value().trim().to_string();
+        view.dock.reason.update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer.edit(cx, |composer, _| composer.note = None);
+        self.answer_tool_request_with_message(
+            request,
+            Decision::Deny,
+            None,
+            Some(message).filter(|m| !m.is_empty()),
+            cx,
+        );
     }
 
     /// No, keep planning: deny the plan, with what to change, if anything was typed.

@@ -242,6 +242,7 @@ pub struct Tray<'a> {
     pub limit: f32,
     /// The rows, and what comes under each.
     pub rows: Vec<AnyElement>,
+    pub selected_row: Option<usize>,
     pub footer: Option<AnyElement>,
     /// The card's focus: the keys go here when no button has them.
     pub focus: &'a FocusHandle,
@@ -260,6 +261,7 @@ pub fn tray(tray: Tray<'_>, on: &OnTray, palette: Palette) -> AnyElement {
         label,
         limit,
         rows,
+        selected_row,
         footer,
         focus,
     } = tray;
@@ -268,6 +270,7 @@ pub fn tray(tray: Tray<'_>, on: &OnTray, palette: Palette) -> AnyElement {
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| on(act, window, cx)
     };
     let shown = !queue.collapsed && !queue.compact.get();
+    queue.layout_selected_row(selected_row.filter(|_| shown));
     let body = v_flex()
         .id("permission-queue")
         .track_scroll(&queue.scroll)

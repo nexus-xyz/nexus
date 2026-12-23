@@ -274,6 +274,26 @@ fn assert_summary_only(server: &mut Server, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn a_browser_deny_leaves_the_previous_requests_reason_behind(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    asks(&mut server, "rq_first", "Bash", json!({"command": "make clean"}), cx);
+    asks(&mut server, "rq_next", "Bash", json!({"command": "make check"}), cx);
+    press("permission-reason-open-rq_first", &mut server, cx);
+    cx.simulate_input("Keep the build artifacts");
+    server.emit_in(
+        "cs_c",
+        json!({"kind": "approvalResolved", "requestId": "rq_first", "decision": "deny"}),
+        cx,
+    );
+    draw(cx);
+    press("permission-deny-rq_next", &mut server, cx);
+    assert_eq!(
+        answer(&server),
+        json!({"session": "cs_c", "requestId": "rq_next", "decision": "deny"})
+    );
+}
+
+#[gpui_kit::test]
 fn a_pending_browser_approval_can_be_allowed_when_its_event_arrives(cx: &mut TestAppContext) {
     let (_, mut server, cx) = open(cx);
     let approval = summary_only(&mut server, false, cx);

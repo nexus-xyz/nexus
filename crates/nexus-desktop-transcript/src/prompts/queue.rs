@@ -12,11 +12,12 @@ use crate::read::Block;
 /// The tool requests waiting on the person, and which one is open.
 #[derive(Default)]
 pub struct PermissionQueue {
-    pub open: Option<String>,
+    open: Option<String>,
     /// The notification's request, while its session history loads.
     review_request: Option<String>,
-    /// The reviewed row still needs to be scrolled into view.
-    review_scroll: std::cell::Cell<bool>,
+    scroll_selected: std::cell::Cell<bool>,
+    /// The selected row's index in the displayed scroll body, including any intervening controls.
+    selected_row: std::cell::Cell<Option<usize>>,
     /// Requests whose answer is on its way.
     busy: HashSet<String>,
     settled: HashSet<String>,
@@ -75,11 +76,46 @@ impl PermissionQueue {
         self.follow(blocks);
     }
 
-    /// Place the reviewed row at the top of the viewport once the view knows its position.
-    pub fn scroll_to_review(&self, row: usize) {
-        if self.review_scroll.take() && self.reviewing {
+    pub fn open(&self) -> Option<&str> {
+        self.open.as_deref()
+    }
+
+    pub fn select(&mut self, id: Option<String>) {
+        if self.open != id {
+            self.open = id;
+            self.noting = false;
+            self.selected_row.set(None);
+            self.scroll_selected.set(self.open.is_some());
+        }
+    }
+
+    /// Track the displayed row and place it in view when the selection changes.
+    pub fn layout_selected_row(&self, row: Option<usize>) {
+        self.selected_row.set(row);
+        if let Some(row) = row
+            && self.scroll_selected.take()
+        {
             self.scroll.scroll_to_top_of_item(row);
         }
+    }
+
+    /// An Allow for an offscreen row reveals it first. Only a subsequent press can answer.
+    pub fn reveal_before_allow(&self, id: &str) -> bool {
+        if self.open() != Some(id) || self.collapsed || self.compact.get() {
+            return false;
+        }
+        if let Some(row) = self.selected_row.get().and_then(|row| self.scroll.bounds_for_item(row)) {
+            let viewport = self.scroll.bounds();
+            let offset = self.scroll.offset().y;
+            if viewport.size.height > gpui_kit::px(0.)
+                && row.top() + offset < viewport.bottom()
+                && row.bottom() + offset > viewport.top()
+            {
+                return true;
+            }
+        }
+        self.scroll_selected.set(true);
+        false
     }
 
     /// Whether the reason field belongs to this request.
@@ -88,7 +124,6 @@ impl PermissionQueue {
     }
 
     pub fn follow(&mut self, blocks: &[Block]) {
-        let before = self.open.clone();
         let ids: HashSet<_> = blocks.iter().filter_map(open_request).map(str::to_owned).collect();
         self.busy.retain(|id| ids.contains(id));
         self.settled.retain(|id| ids.contains(id));
@@ -105,36 +140,28 @@ impl PermissionQueue {
             .filter_map(|block| tool_request(block))
             .map(str::to_owned)
             .collect();
-        if self.initialized
-            && self.open.is_none()
-            && let Some(id) = arrived
-        {
-            self.open = Some(id);
-        } else if !self.initialized
-            || self
-                .open
-                .as_deref()
-                .is_some_and(|id| !pending.iter().any(|block| tool_request(block) == Some(id)))
-        {
-            self.open = pending.first().and_then(|block| tool_request(block)).map(str::to_owned);
-        }
-        if let Some(id) = self.review_request.as_deref() {
-            if pending.iter().any(|block| tool_request(block) == Some(id)) {
-                self.open = self.review_request.take();
-                self.collapsed = false;
-                self.reviewing = true;
-                self.review_scroll.set(true);
-            } else if blocks
+        let has_row = |id: &str| pending.iter().any(|block| tool_request(block) == Some(id));
+        let next = if let Some(id) = self.review_request.as_deref().filter(|id| has_row(id)) {
+            self.collapsed = false;
+            self.reviewing = true;
+            self.scroll_selected.set(true);
+            Some(id.to_owned())
+        } else if self.initialized && self.open.is_none() {
+            arrived
+        } else if !self.initialized || self.open().is_some_and(|id| !has_row(id)) {
+            pending.first().and_then(|block| tool_request(block)).map(str::to_owned)
+        } else {
+            self.open.clone()
+        };
+        if self.review_request.as_deref().is_some_and(|id| {
+            blocks
                 .iter()
                 .any(|block| matches!(block, Block::Approval { request_id, .. } if request_id == id))
-            {
-                self.review_request = None;
-            }
+        }) {
+            self.review_request = None;
         }
         self.initialized = !pending.is_empty();
-        if self.open != before {
-            self.noting = false;
-        }
+        self.select(next);
         if !self.initialized {
             self.reviewing = false;
             self.keep_focus = false;
@@ -163,8 +190,10 @@ impl PermissionQueue {
                 self.errors.insert(id, error);
             }
             _ => {
+                if self.open() == Some(&id) {
+                    self.noting = false;
+                }
                 self.settled.insert(id);
-                self.noting = false;
             }
         }
     }

@@ -121,7 +121,7 @@ fn real_permission_actions_fit_after_resize_and_collapsed_requests_stay_visible(
             unreachable!()
         };
         assert!(view.dock.permissions.reviewing);
-        assert_eq!(view.dock.permissions.open.as_deref(), Some("request-0"));
+        assert_eq!(view.dock.permissions.open(), Some("request-0"));
     });
 }
 
@@ -271,3 +271,6 @@ fn remember_shows_its_rules_inside_the_tray(cx: &mut TestAppContext) {
         "the rule {rule:?} must show inside the tray {tray:?}"
     );
 }
+
+#[path = "review_tests.rs"]
+mod review_tests;

@@ -276,6 +276,7 @@ impl CodeSession {
         });
         let reason = self.dock.fields.as_ref().map(|fields| &fields.reason);
         let mut footer = None;
+        let mut selected_row = None;
         let mut rows = Vec::new();
         for ask in pending {
             let Block::Approval {
@@ -289,7 +290,7 @@ impl CodeSession {
             else {
                 continue;
             };
-            let open = (queue.open.as_ref() == Some(request_id)).then(|| OpenRequest {
+            let open = (queue.open() == Some(request_id)).then(|| OpenRequest {
                 mark: maker_mark(self.agent.maker(), 14., palette),
                 title: ask_title(self.agent.label(), tool),
                 error: queue.error(request_id).map(String::as_str),
@@ -318,6 +319,9 @@ impl CodeSession {
                 choices: self.asks.choices(request_id),
                 open,
             };
+            if request.open.is_some() {
+                selected_row = Some(rows.len());
+            }
             let (row, answers) = permission::request_row(request, &on, palette);
             rows.push(row);
             footer = footer.or(answers);
@@ -332,6 +336,7 @@ impl CodeSession {
             label,
             limit,
             rows,
+            selected_row,
             footer,
             focus: &self.dock.keys.card,
         };
