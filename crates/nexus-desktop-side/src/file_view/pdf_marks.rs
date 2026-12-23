@@ -237,7 +237,9 @@ pub(super) fn paint_view(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<File
 
     // Flags: notes behind on the left edge, ahead on the right, at their height on their page.
 
-    // Notes on the desk: loose ones, and lifted ones with Put back (`pdf_lift.rs`).
+    // Notes on the desk: loose ones (`pdf_desk.rs`, with the Note tool's catcher under them), and lifted ones with Put
+    // back (`pdf_lift.rs`).
+    marks.extend(super::pdf_desk::ground(pdf, view, cx));
     marks.push(super::pdf_lift::desk(pdf, view, cx));
 
     marks
