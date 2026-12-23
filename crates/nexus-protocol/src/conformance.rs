@@ -634,6 +634,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "tools/02-ui-prompt",
     "tools/03-ui-ends",
     "tools/04-ui-who-answers",
+    "tools/05-browser-request",
     "turns/01-pages",
     "turns/02-wait",
     "workspace/01-files",

@@ -238,7 +238,12 @@ interface Prompt {
   feature?: string;
 }
 
-/** A tool that waits for an app. Its prompt has the same id. */
+/** Whether a request waits for a person, so it is also an open prompt. An app does `browser` and `window` by itself. */
+function opensPrompt({ feature }: JsonObject): boolean {
+  return feature !== "browser" && feature !== "window";
+}
+
+/** A tool that waits for an app. Its prompt, when it has one, has the same id. */
 interface UiWait {
   session: string;
   /** The `uiRequest` payload. */
@@ -1110,7 +1115,7 @@ export class FakeServer implements Target {
     throw new Refusal("feature_required", `Only the owner's Nexus app that offers ${feature} may answer this.`);
   }
 
-  /** A tool asks an app: an open prompt, and a `uiRequest` to an app that offers the feature. */
+  /** A tool asks an app: an open prompt when a person must act, and a `uiRequest` to an app that offers the feature. */
   private askApp(sessionId: string, ui: JsonObject): void {
     const { id = null, feature = null, command = null, args = null, summary = null, waitMs } = ui;
     const event = {
@@ -1123,7 +1128,7 @@ export class FakeServer implements Target {
       suggestions: [],
       feature,
     };
-    this.happen({ session: sessionId, event });
+    if (opensPrompt(ui)) this.happen({ session: sessionId, event });
     const request = { id, session: sessionId, feature, command, args };
     this.uiWaits.push({ session: sessionId, request, deadline: this.clock + Number(waitMs ?? 600_000) });
     this.each(() => this.sendRequest(request));
@@ -1139,11 +1144,13 @@ export class FakeServer implements Target {
     if (!wait) throw new Refusal("prompt_not_open", `Request ${String(args.request)} is not open.`, "request");
     this.mustOffer(String(wait.request.feature));
     this.uiWaits = this.uiWaits.filter((other) => other !== wait);
-    after.push(() => this.closeRequest(wait, "allow", null));
+    const failed = typeof args.error === "string";
+    after.push(() => this.closeRequest(wait, failed ? "deny" : "allow", failed ? "ui_failed" : null));
     return {};
   }
 
   private closeRequest({ session, request }: UiWait, decision: string, message: string | null): void {
+    if (!opensPrompt(request)) return;
     const event = { kind: "approvalResolved", requestId: request.id ?? null, decision, message };
     this.happen({ session, event });
   }

@@ -523,4 +523,8 @@ pub struct AnswerUiRequestArgs {
     pub request: String,
     #[serde(default)]
     pub answer: Value,
+    /// The app could not do the work. The agent reads this, so say in plain words what went wrong. `answer` then counts
+    /// for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }

@@ -852,14 +852,37 @@ Some tools need a screen and a person. An app offers that work in its hello `fea
 - `listSessionTools` answers each tool with `requires`, a list of features, and `available`.
   `available` is false while no connected app offers a required feature. A long list comes in pages.
 - The engine sends a `uiRequest` push, `{id, session, feature, command, args}`, to one app that listed the feature.
-  `id` is the prompt's `requestId`.
 - Only the owner's Nexus apps take requests. A third-party app, or a person the session is shared with, gets none.
 - The app answers with `answerUiRequest`. A secret goes only to the engine. No event stores it.
-- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
-- While the request waits, it is an open prompt of kind `ui`. An app with the feature that connects meanwhile gets it.
+- When the app cannot do the work, it answers with `error`, in plain words. The agent reads them. No event stores them.
+- An app that leaves loses its requests. The next app with the feature gets them, with the same `id`.
+  An app that gets an `id` twice does the work once.
 - For a cloud session, Gateway sends the request to the person's Nexus apps, and returns the answer.
 - With no app for the feature after the tool's wait, the caller gets `ui_unavailable`.
-  The prompt closes with `deny`, and `ui_unavailable` as its message.
+
+A `secret` or `consent` request waits for a person, so it is also an open prompt of kind `ui`:
+
+- The request's `id` is the prompt's `requestId`. Every app sees the prompt.
+- To say no, the app answers the prompt with `deny`, in `answerSessionPrompt`. That is its only option.
+- After an `error`, the prompt closes with `deny` and the message `ui_failed`. After the wait, the message is
+  `ui_unavailable`.
+
+A `browser` or `window` request waits for no person. The app does the work by itself:
+
+- It opens no prompt and stores no event. The session stays at work, and nothing says that it needs the person.
+- The app says no with `error`. `answerSessionPrompt` gets `prompt_not_open`.
+- The agent's run can end first. No push says so, and a late answer gets `prompt_not_open`.
+- When no app offers the feature for 30 seconds, the agent gets `ui_unavailable` before the tool's wait is over.
+
+A `browser` request drives the tabs of its `session`:
+
+- `command` is the name of a browser tool, such as `browser_open`, `browser_read` or `browser_click`.
+  `args` are the tool's arguments, as its schema in `tools/list` gives them.
+- `answer` is the tool's result. For `browser_screenshot` it is `{data, mediaType, tab?}`, with a PNG image in base64.
+  The app scales the image down until the answer fits `limits.frameBytes`.
+- The app asks the person itself before an agent may control a tab, as its own rules say.
+- An app on version 1 gets the browser calls first. With no app, the engine uses a hidden browser of its own.
+- A cloud session uses the browser of its machine, and sends no request.
 
 ## Errors
 

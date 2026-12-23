@@ -29,6 +29,7 @@ const NOT_YET: [&str; 7] = [
     "ui-prompt",
     "ui-ends",
     "ui-who-answers",
+    "browser-request",
 ];
 
 /// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.

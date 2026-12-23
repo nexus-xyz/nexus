@@ -24,6 +24,7 @@ const NOT_YET = [
   "ui-prompt",
   "ui-ends",
   "ui-who-answers",
+  "browser-request",
   "workspace-watch-changes",
   "workspace-shared-repository",
   "workspace-shared-no-repository",
