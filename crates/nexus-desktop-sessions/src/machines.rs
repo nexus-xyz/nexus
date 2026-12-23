@@ -545,6 +545,18 @@ impl Machines {
         self.codex.lock().ok()?.get(machine).cloned()
     }
 
+    /// Drops Codex's last word on `machine`: its session ended, so the code it showed signs nothing in.
+    pub fn forget_codex_login(&self, machine: &str) {
+        let forgot = self
+            .codex
+            .lock()
+            .ok()
+            .is_some_and(|mut codex| codex.remove(machine).is_some());
+        if forgot {
+            self.changed(machine);
+        }
+    }
+
     /// The latest word of the GitHub sign-in on cloud machine `machine` (`cloud:github`): `{state: code, code, link}`,
     /// `{state: done, user}` or `{state: failed, error}`. Taken once read when it is the last.
     pub fn github_login(&self, machine: &str) -> Option<Value> {
