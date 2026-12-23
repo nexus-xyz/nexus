@@ -31,7 +31,8 @@ use gpui_kit::*;
 use nexus_workbench::driver::label as agent_label;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::schedules::{
-    DEFAULT_RUNS_PER_DAY, Run, RunStatus, Schedule, ScheduleInput, ScheduleView, Trigger, WebhookSecret, When,
+    DEFAULT_RUNS_PER_DAY, Overlap, RUNS_WHILE_OPEN, Run, RunStatus, Schedule, ScheduleInput, ScheduleView, Trigger,
+    WebhookSecret, When,
 };
 
 use super::desktop_app::{off_thread, owned_note};
@@ -167,6 +168,8 @@ pub(super) fn input_of(schedule: &Schedule) -> ScheduleInput {
         enabled: schedule.enabled,
         max_runs_per_day: Some(schedule.max_runs_per_day),
         catch_up: schedule.catch_up,
+        overlap: schedule.overlap,
+        timeout_minutes: schedule.timeout_minutes,
     }
 }
 
@@ -196,6 +199,9 @@ pub(super) struct Draft {
     /// Kept as saved: the form does not pick a model or effort, as the Nexus app's does not.
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    /// Kept as saved too: the person or an agent sets them, and the form does not show them.
+    pub overlap: Overlap,
+    pub timeout_minutes: Option<u32>,
     pub mode: PermissionMode,
     pub via: Via,
     pub kind: Kind,
@@ -219,6 +225,8 @@ impl Draft {
             agent: SessionAgent::Claude,
             model: None,
             effort: None,
+            overlap: Overlap::default(),
+            timeout_minutes: None,
             mode: PermissionMode::Default,
             via: if signed_in { Via::Nexus } else { Via::Subscription },
             kind: Kind::Interval,
@@ -242,6 +250,8 @@ impl Draft {
             agent: schedule.agent,
             model: schedule.model.clone(),
             effort: schedule.effort,
+            overlap: schedule.overlap,
+            timeout_minutes: schedule.timeout_minutes,
             mode: schedule.permission_mode,
             via: schedule.via,
             worktree: schedule.worktree,
@@ -328,6 +338,8 @@ impl Draft {
             enabled: self.enabled,
             max_runs_per_day: Some(max_runs_per_day),
             catch_up: self.catch_up,
+            overlap: self.overlap,
+            timeout_minutes: self.timeout_minutes,
         })
     }
 }
@@ -1192,11 +1204,11 @@ impl Render for SchedulesSection {
             .child(ui::section_head("Scheduled sessions", palette))
             .child(ui::note(
                 "A prompt that starts a new session on a project at an interval, at a time on chosen days, or when \
-                 its webhook is called. Schedules run while Nexus is open, and after it quits with Keep agents \
-                 running when Nexus quits on (Settings › App). A run Nexus missed runs once when it opens, unless \
-                 the schedule skips missed runs. Each schedule runs at most its daily limit.",
+                 its webhook is called. A run Nexus missed runs once when it opens, unless the schedule skips \
+                 missed runs. Each schedule runs at most its daily limit.",
                 palette,
             ))
+            .child(ui::note(RUNS_WHILE_OPEN, palette))
             .when_some(self.note.clone(), |section, note| {
                 section.child(owned_note(note, palette).mt(px(10.)))
             })
@@ -1292,6 +1304,8 @@ mod tests {
             enabled: true,
             max_runs_per_day: Some(4),
             catch_up: false,
+            overlap: Overlap::Queue,
+            timeout_minutes: Some(30),
         };
         Schedule::build(input, "s_1".into(), None, None, 1_000_000, &chrono::Utc).expect("a valid schedule")
     }

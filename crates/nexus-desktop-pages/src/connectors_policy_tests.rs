@@ -56,6 +56,37 @@ fn settle_refresh(gateway: &BackendFixture, level: &str, usable: bool, cx: &mut 
 }
 
 #[gpui_kit::test]
+fn an_expanded_service_uses_only_the_current_list_of_writes(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"one\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.open = Some("github".into());
+        page.load(cx);
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    answer(
+        gateway.take("/v1/connectors/github"),
+        json!({"name":"github","operations":[{"name":"monitor_create","effect":"mutate"}]}),
+        cx,
+    );
+    page.update(cx, |page, cx| {
+        let detail = &page.chat_editor.details["github"];
+        assert!(super::policy::writes("github", detail).contains("monitor_create"));
+        page.load(cx);
+        assert!(page.chat_editor.details.is_empty());
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    answer(
+        gateway.take("/v1/connectors/github"),
+        json!({"name":"different","operations":[{"name":"monitor_delete","effect":"mutate"}]}),
+        cx,
+    );
+    page.read_with(cx, |page, _| assert!(page.chat_editor.details.is_empty()));
+    assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn the_switch_requires_an_explicit_review_of_the_current_version(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);
     settle_refresh(&gateway, "available", true, cx);
@@ -174,6 +205,45 @@ fn an_older_catalog_cannot_restore_a_removed_service(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn escape_returns_to_the_filtered_gallery_and_restores_search_focus(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let (page, gateway, window) = fixture_on(super::Side::Mine, cx);
+    answer(
+        gateway.take("/v1/tenants/me"),
+        json!({"permissions":["connections.manage_own"]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/connectors"),
+        json!({"connectors":[{"name":"github", "connects":["user"]}]}),
+        cx,
+    );
+    answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            page.filter.update(cx, |filter, cx| {
+                filter.set_value("github", window, cx);
+                filter.focus(window, cx);
+            });
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "enter");
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert_eq!(page.open.as_deref(), Some("github")));
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        let page = page.read(cx);
+        assert!(page.open.is_none());
+        assert_eq!(page.filter.read(cx).value().as_ref(), "github");
+        assert!(page.filter.read(cx).focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn denied_personal_accounts_do_not_imply_organization_setup(cx: &mut TestAppContext) {
     let (page, gateway, window) = fixture_on(super::Side::Mine, cx);
     answer(gateway.take("/v1/tenants/me"), json!({"permissions":[]}), cx);
@@ -187,8 +257,11 @@ fn denied_personal_accounts_do_not_imply_organization_setup(cx: &mut TestAppCont
             let (group, cards) = &page.gallery.shelves[0];
             assert_eq!(*group, super::Shelf::Restricted);
             let card = cards[0].clone();
-            assert!(!super::quick_connect(&card, Rights::default()));
+            assert!(!page.footer_connect(&card, Rights::default()));
             page.toggle(&card, window, cx);
+            page.key_form = Some("mail".into());
+            page.toggle(&card, window, cx);
+            assert!(page.key_form.is_none(), "closing a tile must discard its form");
         });
     })
     .unwrap();
