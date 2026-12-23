@@ -45,7 +45,7 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   For shared projects, choose **Folder trust…** from the project's menu to open **This computer**.
   If no folder is linked, choose **Use existing folder…**, then change **Trust this folder**.
   Choosing a folder does not grant trust. If the trust check fails, use **Retry trust check**.
-- Runs Claude Code, Codex, Grok, OpenCode, Antigravity and Muse Code sessions on this computer.
+- Runs Claude Code, Codex, Grok, OpenCode, Antigravity, Muse Code and Mistral Vibe sessions on this computer.
   Start a session in a project, send prompts, stop it, and answer tool requests.
   One app owns the sessions at a time. While another app holds them (an older
   Nexus install still running), this build only reads them and says so. Take over, then quit the other app: this

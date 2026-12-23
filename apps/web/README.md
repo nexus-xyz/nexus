@@ -5,8 +5,8 @@ WebAssembly and GPUI paints the whole page into one `<canvas>` with WebGPU, or W
 This crate is the first step toward one codebase for Desktop and the web: the same framework, components (gpui-kit),
 fonts and colors as Desktop, running as nexus.inc's signed-in workspace (`nexus.inc/<org>`, `nexus.inc/<org>/sessions/<id>`).
 
-It is early. Today it does chats, the Code sessions that run on cloud machines, and the organization's Channels. The
-sidebar lists them, one opens with its messages, and a message streams its answer from Gateway. Everything else in
+It is early. Today it does chats, the Code sessions that run on cloud machines, the organization's Channels, and the
+conversation with the Assistant. The sidebar lists them, one opens with its messages, and a message streams its answer from Gateway. Everything else in
 Desktop is not here yet ("Code sessions" and "What is left" below).
 
 Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
@@ -23,6 +23,7 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
               │
               ├─ POST /app/api/session ─────── nexus.inc trades its session cookie for a Gateway token
               ├─ /app/api/board/<id>/* ─────── nexus.inc forwards to the organization's Board (Channels)
+              ├─ /app/api/agent* ───────────── nexus.inc asks the Assistant, with the person's sign-in
               ├─ /v1/core ──────────────────── a WebSocket to Gateway: the chat list, chats, messages
               └─ POST /v1/chat/sessions ────── nexus.inc forwards /v1/* to Gateway
 ```
@@ -42,12 +43,15 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
 - **Channels are their own service, the Board.** The app talks to it with Desktop's client (`nexus-board-client`): its
   requests, and one feed of events. The page names the Board's address on its own origin, so the person's token goes
   only to nexus.inc, and only for the organization the address is of.
+- **The Assistant answers through nexus.inc.** nexus.inc's server adds the person's sign-in and streams the answer back.
+  The app sends no token, only the organization's name. `nexus_assistant::web` has the addresses.
 - **A Gateway without the core protocol.** The app says "This server can't open Nexus on the web yet." and keeps trying.
   It opens by itself once the server has the protocol. There is no second path.
 - **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
   only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token), `signOut`, `core`
   (the core protocol's address, when it is not `/v1/core` on the page's origin), and `board` (a path on the page's
-  origin that ends with the organization's id; without it there are no Channels) (`src/route.rs`, `Boot` and
+  origin that ends with the organization's id; without it there are no Channels), and `agent` (where nexus.inc serves the Assistant, on
+  the page's origin; without it there is no Assistant) (`src/route.rs`, `Boot` and
   `Links`). A page with no boot data under a base path (an older page) signs out at `<base>/sign-out`.
 - **Single-threaded.** Multithreaded WebAssembly needs nightly Rust and cross-origin isolation headers on the page.
   Single-threaded builds on the repo's pinned Rust and needs neither.
@@ -80,7 +84,9 @@ nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and 
 ## Addresses
 
 Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
-a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/settings/preferences` for Settings (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
+a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/settings/preferences` for Settings, and
+`<base>/<org>/agent` for the Assistant, with `?c=<id>` for one conversation (`src/route.rs`). Opening a chat adds its
+address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
@@ -100,7 +106,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
   end shows.
 - The gear at the sidebar's foot opens Settings, drawn with Desktop's pieces (`src/settings.rs`). The app draws one page
-  so far, Preferences: "Reduce motion" and "Show replies", kept in this browser. The list has every other page of
+  so far, Preferences: the theme, "Reduce motion" and "Show replies", kept in this browser. nexus.inc's React pages
+  keep the theme in the same place, so a pick there holds here, and the other way round. The list has every other page of
   Settings the person may see (`src/settings_pages.rs`), and those open nexus.inc's. At nexus.inc's root the gear opens
   nexus.inc's own Settings until nexus.inc hands `/settings/preferences` over in its boot data (`owns`), so no setting
   goes missing. The copy for screen readers names the page and the way in; it does not have the switches yet.
@@ -143,6 +150,19 @@ reactions, direct messages, files, search, groups and unread marks work as in De
 
 Left out: the private Nexus pane beside a channel, which runs on code that does not build for the browser yet, and an
 address for each channel.
+
+## The Assistant
+
+Desktop's own thread (`nexus-desktop-assistant`) and rules (`nexus-assistant`): `src/assistant.rs` holds one
+conversation and makes its calls. Its row is the first in the sidebar (`src/assistant_place.rs`).
+
+- An answer comes word by word. It goes on while the person is in a chat, and Stop ends it on the server too.
+- A question that did not go out can be asked again. While nothing answers, it is asked again by itself.
+- A change that waits for the person can be approved, declined or edited in the thread.
+- Starters, quick replies, the first open, and the cards for connecting an account and for coding sessions work.
+
+Left out so far: the model's chip, `@` and `/` in the composer, reactions, the brief, watches, text cards and voice.
+What the Assistant remembers, the vault and the rest of its settings are on nexus.inc's own pages.
 
 ## Code sessions
 
@@ -234,6 +254,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
 | `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
 | `src/channels.rs` | Channels: when they are offered, how they open and close, and who is signed in to them. |
+| `src/assistant.rs` | The conversation with the Assistant: what it holds, its calls, its composer. |
+| `src/assistant_place.rs` | The Assistant in the window: its row, its address, New conversation. |
 | `src/start.rs` | Starting a Code session: the project and the machine under a new chat's composer. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |

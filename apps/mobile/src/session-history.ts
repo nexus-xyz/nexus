@@ -21,16 +21,16 @@ export function sessionTitle(session: UnifiedSession, titles: Record<string, Tit
   if (session.source === "chat") return session.chat.title || "Untitled";
   return titleText(session.thread.lastSeq === null ? "empty" : session.thread.keyVersion === null ? "local" : "sealed", titles[session.id]);
 }
-/** Where a session runs: "Chat", or its computer or cloud machine. */
+/** Where a session runs: "Nexus", or its computer or cloud machine. */
 export function sessionPlace(session: UnifiedSession, titles: Record<string, TitleState> = {}): string {
-  if (session.source === "chat") return "Chat";
+  if (session.source === "chat") return "Nexus";
   const title = titles[session.id];
   return originLabel(title?.state === "open" ? title.title.origin ?? session.origin : session.origin);
 }
 
 /** Where a session runs and its state in words: "MacBook · Running". */
 export function sessionDetail(session: UnifiedSession, titles: Record<string, TitleState> = {}): string {
-  if (session.source === "chat") return "Chat";
+  if (session.source === "chat") return "Nexus";
   return [sessionPlace(session, titles), session.thread.status ? STATUS_WORDS[session.thread.status] : null].filter(Boolean).join(" · ");
 }
 

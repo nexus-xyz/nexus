@@ -430,7 +430,7 @@ impl ModelMenu {
 
 impl Render for ModelMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         let chip = self
             .render_chip(palette)
             .debug_selector(|| "model-chip".into())

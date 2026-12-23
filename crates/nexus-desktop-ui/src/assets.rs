@@ -481,6 +481,7 @@ mod tests {
         let mut named = 0;
         for (path, text) in sources(&[
             "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
             "../nexus-desktop-channels/src",
             "../nexus-desktop-settings/src",
             "../../apps/web/src",
@@ -521,6 +522,7 @@ mod tests {
         for (path, text) in sources(&[
             "src",
             "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
             "../nexus-desktop-sidebar/src",
             "../nexus-desktop-rich-text/src",
             "../../apps/web/src",

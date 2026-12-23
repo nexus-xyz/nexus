@@ -1,10 +1,15 @@
 //! The Inbox's items and how they read, ported from Nexus UI (`ui/src/components/nexus-ui/inbox.ts`): Gateway's
 //! notifications (`GET /v1/notifications`), the page each opens, which need the person, and their order. The view is
-//! `workspace/inbox_view.rs`.
+//! `view.rs`.
 
 use serde_json::Value;
 
-use nexus_desktop_services::model::text;
+use nexus_client_core::url::enc;
+use nexus_desktop_values::{ago, web_url};
+
+fn text(value: &Value, field: &str) -> Option<String> {
+    value.get(field).and_then(Value::as_str).map(String::from)
+}
 
 /// Gateway's notification groups, as the Inbox names them (`GROUP_LABELS`).
 pub fn group_label(group: &str) -> &'static str {
@@ -153,7 +158,7 @@ impl Target {
             Target::Artifact(_) | Target::Code(_) => None,
             Target::Viewer(id) => Some(format!("{site}/a/{id}")),
             Target::Org(path) => Some(match org {
-                Some(org) => nexus_desktop_core::web_url::org_url(site, org, path),
+                Some(org) => web_url::org_url(site, org, path),
                 None => format!("{site}/app"),
             }),
             Target::Approval(id) => Some(format!("{site}/app/approvals/{id}")),
@@ -305,7 +310,7 @@ fn promotion_path(item: &Item) -> String {
         .collect();
     ids.dedup();
     match ids.as_slice() {
-        [only] if item.count <= 1 => format!("/skills/promotions/{}", nexus_client::url::enc(only)),
+        [only] if item.count <= 1 => format!("/skills/promotions/{}", enc(only)),
         _ if requested => "/skills?view=requests&of=reach&state=held".into(),
         _ => "/skills?view=requests&of=mine".into(),
     }
@@ -517,7 +522,7 @@ fn sort_key(entry: &Entry) -> i64 {
     entry
         .at_ms
         .map(|ms| ms / 1000)
-        .or_else(|| nexus_desktop_services::library::chrono_lite::parse(&entry.at))
+        .or_else(|| ago::parse(&entry.at))
         .unwrap_or(0)
 }
 
@@ -675,5 +680,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "inbox_group_tests.rs"]
+#[path = "rules_group_tests.rs"]
 mod group_tests;
