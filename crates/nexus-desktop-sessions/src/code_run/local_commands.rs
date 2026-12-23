@@ -1,0 +1,380 @@
+//! What the person does in a session on this computer, over the core protocol: a message, Stop, the answer to a prompt
+//! and a change to a message that waits.
+//!
+//! All of it goes to this computer's engine on the one connection of [`SessionLogs`], which keeps the order. None from
+//! a function here means that the engine did not do it, so the caller goes the older way and the person reads that
+//! answer. That is so when the engine is away or too old, when the protocol has no word for the act, and when the
+//! engine refused. An act whose answer was lost never goes twice: it goes again with the same key.
+
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use nexus_host::typed_input::Typed;
+use nexus_protocol::args::{
+    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs,
+    UploadAttachmentArgs,
+};
+use nexus_protocol::error::ErrorObject;
+use nexus_protocol::ops::{
+    AnswerSessionPrompt, ChangeQueuedMessage, InterruptSession, Operation, SendSessionMessage, StopSession,
+    UploadAttachment,
+};
+use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
+use nexus_protocol::turns::Decision as Asked;
+use nexus_protocol_client::{CallError, Client, Status};
+use nexus_workbench::event::{Decision, WbEvent};
+use nexus_workbench::turn_results::message_turn_id;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use super::session_logs::SessionLogs;
+use crate::attachments::{Attachment, Draft};
+
+/// What came of an act. None: the engine did not do it.
+pub(super) type Did = Option<Result<(), String>>;
+
+/// How long the engine may take, in the client's waits for an answer of half a minute each: a message can start an
+/// agent, which can prepare a folder first.
+const WAITS: usize = 40;
+/// How many times the connection may drop under one act.
+const DROPS: usize = 3;
+/// The bytes of one piece of an upload.
+const PIECE: usize = 512 * 1024;
+/// A larger image is refused on the older way, which says so. The protocol would send it as a file.
+const MAX_IMAGE: usize = 20 * 1024 * 1024;
+
+const UNHEARD: &str = "Nexus did not hear whether this was done. Look at the session before you try again.";
+
+/// The arguments of the older calls that [`SessionLogs::call`] knows. A call has some of them.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Older {
+    thread_id: String,
+    #[serde(default)]
+    seq: Option<i64>,
+    #[serde(default)]
+    before: Option<i64>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    images: Vec<Value>,
+    #[serde(default)]
+    files: Vec<Value>,
+    #[serde(default)]
+    queued: bool,
+    #[serde(default)]
+    message_id: Option<String>,
+    #[serde(default)]
+    on: bool,
+    #[serde(default)]
+    restart: bool,
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    decision: Option<Decision>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    suggestion: Option<usize>,
+    #[serde(default)]
+    answers: Option<Map<String, Value>>,
+}
+
+enum Not {
+    /// The engine did not do it.
+    Done(Option<Box<ErrorObject>>),
+    /// Nobody knows.
+    Heard,
+}
+
+/// Sends a change until its answer comes. `still`: whether it may go out, asked each time.
+async fn change<O: Operation>(client: &Client, args: &O::Args, still: impl Fn() -> bool) -> Result<O::Answer, Not> {
+    let (mut waits, mut drops) = (0, 0);
+    let mut sent = false;
+    loop {
+        if !still() {
+            return Err(if sent { Not::Heard } else { Not::Done(None) });
+        }
+        let answer = client.call::<O>(args).await;
+        sent = true;
+        match answer {
+            Ok(answer) => return Ok(answer),
+            Err(CallError::Refused(error)) => return Err(Not::Done(Some(error))),
+            Err(CallError::TooLarge { .. }) => return Err(Not::Done(None)),
+            Err(CallError::TimedOut) if waits < WAITS && client.status() == Status::Up => waits += 1,
+            Err(CallError::Lost) if drops < DROPS => drops += 1,
+            Err(CallError::TimedOut | CallError::Lost | CallError::NotConnected | CallError::Unreadable(_)) => {
+                return Err(Not::Heard);
+            }
+        }
+    }
+}
+
+/// An act whose refusal the older way says.
+fn did<T>(answer: Result<T, Not>) -> Did {
+    match answer {
+        Ok(_) => Some(Ok(())),
+        Err(Not::Done(_)) => None,
+        Err(Not::Heard) => Some(Err(UNHEARD.into())),
+    }
+}
+
+/// A message on its way, counted until this is dropped ([`SessionLogs::is_sending`]).
+struct Sending<'a> {
+    logs: &'a SessionLogs,
+    id: &'a str,
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        self.logs.sent(self.id);
+    }
+}
+
+impl SessionLogs {
+    /// The older call `name`, for the parts of the app that name their calls: a prompt's card, a side chat, a page's
+    /// comments. None for a call that is not here, or that brings files.
+    pub(super) async fn call(&self, name: &str, args: &Value) -> Did {
+        let known = [
+            "wb_send",
+            "wb_send_files",
+            "wb_interrupt",
+            "wb_stop",
+            "wb_approve",
+            "wb_queue_cancel",
+            "wb_queue_edit",
+            "wb_queue_move",
+            "wb_queue_hold",
+            "wb_queue_steer",
+        ];
+        if !known.contains(&name) {
+            return None;
+        }
+        let args = Older::deserialize(args).ok()?;
+        if !args.images.is_empty() || !args.files.is_empty() {
+            return None;
+        }
+        let id = args.thread_id.as_str();
+        let change = match name {
+            // A message with an id of its own is told apart by it on the older way.
+            "wb_send" | "wb_send_files" if args.message_id.is_none() => {
+                return self.send(id, &args.text?, &Draft::default(), args.queued, None).await;
+            }
+            "wb_interrupt" => return self.interrupt(id, || true).await,
+            "wb_stop" if !args.restart => return self.stop(id).await,
+            "wb_approve" if args.answers.is_none() => {
+                let request = args.request_id?;
+                return self
+                    .answer(id, &request, args.decision?, args.message, args.suggestion)
+                    .await;
+            }
+            "wb_queue_move" => return self.move_queued(id, args.seq?, args.before).await,
+            "wb_queue_cancel" => QueueChange::Cancel,
+            "wb_queue_edit" => QueueChange::Edit { text: args.text? },
+            "wb_queue_hold" => QueueChange::Hold { held: args.on },
+            "wb_queue_steer" => QueueChange::SendNow,
+            _ => return None,
+        };
+        self.change_queue(id, args.seq?, change, None).await
+    }
+
+    /// A message with its attachments. `queued`: it waits for the turn that runs, else it joins that turn.
+    /// `authority`: the account of the person who typed it here.
+    pub(super) async fn send(
+        &self,
+        id: &str,
+        text: &str,
+        draft: &Draft,
+        queued: bool,
+        authority: Option<String>,
+    ) -> Did {
+        // A large file goes the older way: its chip shows the progress, and a cancel deletes what went up.
+        if draft.sends_in_pieces() || draft.images.iter().any(|image| image.bytes.len() > MAX_IMAGE) {
+            return None;
+        }
+        let client = self.client()?;
+        self.sends(id);
+        let _sending = Sending { logs: self, id };
+        let mut attachments = Vec::new();
+        for file in draft.all() {
+            // Nothing was sent yet, so whatever is wrong, the older way sends it all.
+            attachments.push(upload(&client, id, file).await?);
+        }
+        let args = SendSessionMessageArgs {
+            session: id.into(),
+            text: text.into(),
+            attachments,
+            turn: None,
+            team: None,
+            web_search: None,
+            idempotency_key: Client::new_key(),
+        };
+        let _typed = self.typed(&args.idempotency_key, authority);
+        match change::<SendSessionMessage>(&client, &args, || true).await {
+            Ok(answer) => {
+                if !queued && answer.queued {
+                    // Refused: its own turn began already, or the agent stops and takes it next.
+                    let _ = change_queued(&client, id, answer.turn, QueueChange::SendNow, Client::new_key()).await;
+                }
+                Some(Ok(()))
+            }
+            Err(Not::Done(Some(error))) if !matches!(error.code.as_str(), "unknown_call" | "session_not_found") => {
+                // The message can be in the log all the same, such as when its agent did not start. Never twice.
+                Some(Err(error.message))
+            }
+            Err(Not::Done(_)) => None,
+            Err(Not::Heard) => Some(Err(UNHEARD.into())),
+        }
+    }
+
+    /// Stop: the turn that runs. `valid`: whether it may still go out.
+    pub(super) async fn interrupt(&self, id: &str, valid: impl Fn() -> bool) -> Did {
+        // Commands of one session wait for each other. A message can start an agent, and Stop must not wait for that.
+        if self.is_sending(id) {
+            return None;
+        }
+        let client = self.client()?;
+        did(change::<InterruptSession>(&client, &on(id), valid).await)
+    }
+
+    /// Ends the session's agent.
+    pub(super) async fn stop(&self, id: &str) -> Did {
+        if self.is_sending(id) {
+            return None;
+        }
+        let client = self.client()?;
+        did(change::<StopSession>(&client, &on(id), || true).await)
+    }
+
+    /// The answer to a prompt. `suggestion`: the rule to keep, by its place in the prompt's event.
+    pub(super) async fn answer(
+        &self,
+        id: &str,
+        request: &str,
+        decision: Decision,
+        message: Option<String>,
+        suggestion: Option<usize>,
+    ) -> Did {
+        let decision = match (decision, suggestion) {
+            (Decision::Deny, None) => Asked::Deny,
+            // With words, the engine takes an answer to a question for the answer of each of its questions.
+            (Decision::Allow, None) if message.is_none() => Asked::Allow,
+            (Decision::AllowSession, Some(rule)) => self.rule(id, request, rule)?,
+            _ => return None,
+        };
+        let client = self.client()?;
+        let args = AnswerSessionPromptArgs {
+            session: id.into(),
+            request_id: request.into(),
+            decision,
+            message,
+            answers: None,
+            idempotency_key: Client::new_key(),
+        };
+        did(change::<AnswerSessionPrompt>(&client, &args, || true).await)
+    }
+
+    /// The protocol's decision that keeps rule `rule` of prompt `request`. None: it has none for that rule.
+    fn rule(&self, id: &str, request: &str, rule: usize) -> Option<Asked> {
+        let rules = self.last_event(id, |event| match event {
+            WbEvent::Approval {
+                request_id,
+                suggestions,
+                ..
+            } if request_id == request => Some(suggestions.clone()),
+            _ => None,
+        })?;
+        if session_suggestion(&rules) == Some(rule) {
+            Some(Asked::AllowSession)
+        } else if always_suggestion(&rules) == Some(rule) {
+            Some(Asked::AllowAlways)
+        } else {
+            None
+        }
+    }
+
+    /// A change to message `seq` that waits. `authority`: as in [`SessionLogs::send`], for new words.
+    pub(super) async fn change_queue(&self, id: &str, seq: i64, change: QueueChange, authority: Option<String>) -> Did {
+        let client = self.client()?;
+        let key = Client::new_key();
+        let _typed = self.typed(&key, authority);
+        did(change_queued(&client, id, message_turn_id(id, seq), change, key).await)
+    }
+
+    /// Puts message `seq` just before message `before`, or last.
+    pub(super) async fn move_queued(&self, id: &str, seq: i64, before: Option<i64>) -> Did {
+        let position = place(
+            &self.waiting(id)?,
+            &message_turn_id(id, seq),
+            before.map(|seq| message_turn_id(id, seq)),
+        )?;
+        self.change_queue(id, seq, QueueChange::Move { position }, None).await
+    }
+
+    fn typed(&self, key: &str, authority: Option<String>) -> Option<Typed> {
+        Some(self.news()?.typed(key, authority?))
+    }
+}
+
+/// The number, from 1, that puts `message` just before `before`, or last. None: `before` does not wait any more.
+fn place(waiting: &[String], message: &str, before: Option<String>) -> Option<u32> {
+    let mut others = waiting.iter().filter(|turn| *turn != message);
+    let ahead = match before {
+        Some(before) => others.position(|turn| *turn == before)?,
+        None => others.count(),
+    };
+    u32::try_from(ahead + 1).ok()
+}
+
+fn on(id: &str) -> SessionCommandArgs {
+    SessionCommandArgs {
+        session: id.into(),
+        idempotency_key: Client::new_key(),
+    }
+}
+
+async fn change_queued(
+    client: &Client,
+    id: &str,
+    turn: String,
+    queue_change: QueueChange,
+    key: String,
+) -> Result<(), Not> {
+    let args = ChangeQueuedMessageArgs {
+        session: id.into(),
+        message: turn,
+        change: queue_change,
+        idempotency_key: key,
+    };
+    change::<ChangeQueuedMessage>(client, &args, || true).await.map(drop)
+}
+
+/// Sends one file, and gives the id that a message names it by. None: it did not go.
+async fn upload(client: &Client, id: &str, file: &Attachment) -> Option<String> {
+    let bytes: Arc<Vec<u8>> = file.bytes.clone();
+    // An empty file is one empty piece.
+    let pieces = bytes.len().div_ceil(PIECE).max(1);
+    let upload = Client::new_key();
+    let mut attachment = None;
+    for piece in 0..pieces {
+        let start = piece * PIECE;
+        let args = UploadAttachmentArgs {
+            session: Some(id.into()),
+            upload: upload.clone(),
+            name: file.name.clone(),
+            // A file of the draft goes as a file, also when it is an image.
+            media_type: file.media_type.unwrap_or("application/octet-stream").into(),
+            data: STANDARD.encode(&bytes[start..bytes.len().min(start + PIECE)]),
+            done: piece + 1 == pieces,
+            idempotency_key: Client::new_key(),
+        };
+        let answer = change::<UploadAttachment>(client, &args, || true).await.ok()?;
+        attachment = answer.attachment;
+    }
+    attachment
+}
+
+#[cfg(test)]
+#[path = "local_commands_tests.rs"]
+mod tests;
