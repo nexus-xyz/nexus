@@ -57,7 +57,7 @@ export class Assistant {
     if (path === "/watches" && req.method === "POST") {
       this.kept.push(body);
       const now = new Date().toISOString();
-      return json(201, { watch: { id: "w1", ...WATCH, state: "watching", createdAt: now, until: now } });
+      return json(201, { watch: { id: "w1", ...WATCH, title: null, paused: false, since: now, until: now, link: "https://example.com/pull/12", lastFired: null } });
     }
     if (path === "/context") return json(200, { items: this.items });
     if (path === "/writes" && req.method === "POST") {

@@ -226,8 +226,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      `workspace/channels.rs`: whether the account has a Board, opening it, and where a message leads.
    - `nexus-desktop-assistant` (`crates/nexus-desktop-assistant`): started. What the Assistant's conversation is drawn
      with, for Desktop and the browser app: bubbles, time lines, the approval and Connect cards, quick replies,
-     session cards and the composer's menus. The page (`pages::agent`) holds the state and makes the calls. Tapbacks, the
-     brief and the other cards still sit in `nexus-desktop-pages`.
+     session cards, the composer's menus, the morning brief and the watch card. The page (`pages::agent`) holds the state
+     and makes the calls. Tapbacks and the other cards still sit in `nexus-desktop-pages`.
    - `nexus-desktop-settings` (`crates/nexus-desktop-settings`): started. What Settings is drawn with, for Desktop and the
      browser app: the frame's list and page, the pieces of a page (`pages::ui`), what happened to a change, "Show
      replies" and "Reduce motion". The window that shows a setting holds its state and saves it. The registry, the
