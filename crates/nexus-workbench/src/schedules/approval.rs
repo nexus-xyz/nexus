@@ -13,7 +13,7 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Schedule, ScheduleView, TurnedOn, TurnedOnFrom, When};
+use super::{Overlap, Schedule, ScheduleView, TurnedOn, TurnedOnFrom, When};
 use crate::Workbench;
 use crate::event::{Effort, PermissionMode, SessionAgent, Via};
 use crate::linked::{OrchCode, OrchError};
@@ -47,10 +47,14 @@ pub struct Approved {
     effort: Option<Effort>,
     via: Via,
     worktree: bool,
+    repo: Option<String>,
     when: When,
     max_runs_per_day: u32,
     catch_up: bool,
     webhook: bool,
+    /// Runs beside a run still working ([`Overlap::Allow`]) or a longer time limit loosen what the person approved.
+    overlap: Overlap,
+    timeout_minutes: Option<u32>,
 }
 
 impl Approved {
@@ -65,10 +69,13 @@ impl Approved {
             effort: schedule.effort,
             via: schedule.via,
             worktree: schedule.worktree,
+            repo: schedule.repo.clone(),
             when: schedule.when.clone(),
             max_runs_per_day: schedule.max_runs_per_day,
             catch_up: schedule.catch_up,
             webhook: schedule.webhook,
+            overlap: schedule.overlap,
+            timeout_minutes: schedule.timeout_minutes,
         }
     }
 }
@@ -79,6 +86,7 @@ pub fn keep_approval<Tz: TimeZone>(previous: &Schedule, saved: &mut Schedule, no
     if previous.enabled && Approved::of(previous) == Approved::of(saved) {
         saved.enabled = true;
         saved.turned_on = previous.turned_on.clone();
+        saved.queued = previous.queued.clone();
         saved.next_run_at = saved.next(now, tz);
     }
 }
@@ -95,6 +103,9 @@ pub struct ScheduleCard {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub worktree: bool,
+    /// The repository each run's worktree comes from, in a project that is a folder of repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub when: When,
     /// The first run once it is on (epoch milliseconds). None: it runs only when started.
     pub next_run_at: Option<i64>,
@@ -103,6 +114,10 @@ pub struct ScheduleCard {
     pub max_runs_per_day: u32,
     pub catch_up: bool,
     pub webhook: bool,
+    #[serde(default)]
+    pub overlap: Overlap,
+    #[serde(default)]
+    pub timeout_minutes: Option<u32>,
 }
 
 impl ScheduleCard {
@@ -133,12 +148,15 @@ where
         model: schedule.model.clone(),
         permission_mode: schedule.permission_mode,
         worktree: schedule.worktree,
+        repo: schedule.repo.clone(),
         when: schedule.when.clone(),
         next_run_at,
         next_run: next_run_at.and_then(|at| local_label(at, tz, zone)),
         max_runs_per_day: schedule.max_runs_per_day,
         catch_up: schedule.catch_up,
         webhook: schedule.webhook,
+        overlap: schedule.overlap,
+        timeout_minutes: schedule.timeout_minutes,
     }
 }
 

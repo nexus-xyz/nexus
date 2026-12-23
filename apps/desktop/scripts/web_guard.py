@@ -40,6 +40,7 @@ BROWSER_ONLY = {
     "platform.rs": "what this place can do",
     "saved.rs": "settings in the page's storage",
     "a11y.rs": "the text copy for screen readers",
+    "push_browser.rs": "the browser's own push notifications",
 }
 DRAWS = re.compile(r"\bdiv\(\)|\bIntoElement\b|\bimpl\s+Render(?:Once)?\b|\bAnyElement\b")
 

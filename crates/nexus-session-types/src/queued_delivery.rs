@@ -62,6 +62,17 @@ pub struct Queue {
     started: BTreeSet<i64>,
 }
 impl Queue {
+    /// Whether message `seq` waits past the end of a turn: for the person to go on, or for a notice the agent has yet
+    /// to read.
+    pub fn is_held(&self, seq: i64) -> bool {
+        self.notice_held.contains(&seq)
+    }
+
+    /// Says that message `seq`, which waits on a server and is not in this log, is held there.
+    pub fn hold(&mut self, seq: i64) {
+        self.notice_held.insert(seq);
+    }
+
     pub fn of(events: &[(i64, i64, WbEvent)]) -> Self {
         let mut queue = Self::default();
         for (seq, at, event) in events {

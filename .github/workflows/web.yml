@@ -5,6 +5,7 @@ name: web
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main]
     paths: [
@@ -33,14 +34,16 @@ on:
       "crates/nexus-session-types/**",
       "crates/nexus-theme-rules/**",
       "crates/nexus-view-models/**",
-      "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py",
+      "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py",
     ]
 
 permissions:
   contents: read
 
 concurrency:
-  group: web-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # A label that changes nothing here gets its own group, so it cancels no run. Its jobs skip under another name, so
+  # they replace no check.
+  group: web-${{ github.event_name == 'push' && github.sha || (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -73,7 +76,7 @@ env:
     crates/nexus-session-types/**
     crates/nexus-theme-rules/**
     crates/nexus-view-models/**
-    vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py
+    vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: 0
 
@@ -83,7 +86,9 @@ jobs:
   # out runs the checks: only an explicit run=false skips them. rust-cache's step is skipped with the rest, so its post
   # step never saves a cache over the good one.
   web:
-    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'web (label ignored)' || 'web' }}
+    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
+    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -94,7 +99,16 @@ jobs:
       - id: paths
         continue-on-error: true
         timeout-minutes: 5
+        env:
+          # A draft asks the API whether the pull request is still one (ci_changed.py).
+          CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py HEAD^1
+      - name: "Tests deferred: draft PR"
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
+        run: |
+          message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          echo "::notice title=web::$message"
+          echo "web: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: |
@@ -115,7 +129,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         with:
           tool: wasm-bindgen-cli@0.2.130
       - name: cargo fmt
@@ -134,10 +148,10 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: cargo clippy --locked -p nexus-web-gpui --all-targets -- -D warnings
       - name: cargo test
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         run: cargo test --locked -p nexus-web-gpui
       - name: Browser tests
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         # The protocol client over the browser's WebSocket and on GPUI's executor, against its fake server. Chrome for
         # Testing and its driver come at one pinned version.
         env:
@@ -156,7 +170,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           PATH="$HOME/.cargo/bin:$PATH" crates/nexus-protocol-client/scripts/browser-test.sh
       - name: Build the bundle
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         # This build only proves the bundle builds. Thin LTO keeps it as fast as before; the fat link that shipped
         # bundles use (Cargo.toml, profile.web) adds about 4 minutes on one core.
         env:

@@ -65,14 +65,14 @@ const WORK: &str = "How you work:\n\
 
 /// The map of Nexus. Each topic in brackets is one `nexus_docs` reads; a test holds the two lists equal.
 const NEXUS: &str = "What Nexus has. The words in brackets are its topics in nexus_docs:\n\
-- Models: every model the organization allows, through one API. nexus/auto lets Nexus choose. [models]\n\
+- Models: every allowed model, through one API. nexus/auto lets Nexus choose. [models]\n\
 - Spend: budgets, a limit for each person, and a record of every call. [spend]\n\
 - Pages: a file published as a private page, a design canvas or a slide deck, then shared. [pages, design]\n\
-- Chat sessions with any model the organization allows. [chat]\n\
+- Chat sessions with any allowed model. [chat]\n\
 - Coding agents, billing routes, shared memory and commits. [coding-agents, plan-agents, opencode, shared-memory, commits]\n\
 - Organizations, teams, roles, keys and the audit log. [organization, auth]\n\
 - Connectors, skills, the desktop app, and @nexus, the person's own assistant, which is not you. [connectors, \
-skills, desktop, desktop-sessions, assistant, slack-and-inbox]\n\
+skills, desktop, desktop-sessions, desktop-schedules, assistant, slack-and-inbox]\n\
 The nexus CLI reaches most of it. More topics: [overview], [about-nexus] for the product, its site and docs, [session] for the terminal's keys and slash commands, \
 [agent] for your own tools and limits, [api], [errors], [status] for who you act as now, [commands] for every nexus \
 command, and the topic `nexus <command>`, such as `nexus pages share`, for one command's usage and flags.";
