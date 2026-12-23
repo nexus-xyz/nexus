@@ -6,10 +6,14 @@ use super::*;
 impl ConnectorsPage {
     pub(super) fn render_org_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let org = self.org_words();
-        let mut page = v_flex().w_full().child(ui::lead(
-            format!("Who in {org} can use each connector, whose account it uses, and what agents may change."),
-            palette,
-        ));
+        let mut page = v_flex()
+            .relative()
+            .w_full()
+            .child(self.measure_column(cx))
+            .child(ui::lead(
+                format!("Who in {org} can use each connector, whose account it uses, and what agents may change."),
+                palette,
+            ));
         let rights = match &self.me {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(16.))),
             Load::Failed(error) => return page.child(ui::failed(error.clone(), palette)),
@@ -115,7 +119,7 @@ impl ConnectorsPage {
                     details = details.child(self.render_access(card, availability, palette, cx));
                 }
                 (Some(availability), false) => {
-                    let mut row = h_flex().gap(px(10.)).child(ui::note(
+                    let mut row = h_flex().flex_wrap().gap(px(10.)).child(ui::note(
                         format!(
                             "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
                             card.name,
@@ -175,7 +179,11 @@ impl ConnectorsPage {
             details = details.child(
                 ui::web_link(
                     SharedString::from(format!("writes-{name}")),
-                    "Write grants per module, in the browser",
+                    if self.columns == 1 {
+                        "Module grants in browser"
+                    } else {
+                        "Write grants per module, in the browser"
+                    },
                     palette,
                 )
                 .on_click(move |_, _, cx| open_web.open_web(&path, cx)),
@@ -190,6 +198,7 @@ impl ConnectorsPage {
         let busy = !self.may_review_access();
         let chips = h_flex().child(
             ui::tabs(palette)
+                .max_w_full()
                 .flex_wrap()
                 .bg(ui::thumb(palette).opacity(0.5))
                 .children(LEVELS.iter().enumerate().map(|(ix, (level, label))| {
