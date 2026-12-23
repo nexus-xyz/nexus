@@ -30,6 +30,7 @@ impl Render for Card {
                 summary: "npm test",
                 description: None,
                 input: &input,
+                review: Default::default(),
                 cwd: Some("~/app".into()),
                 busy: false,
                 choices: self.choices,
