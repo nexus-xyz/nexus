@@ -1,0 +1,272 @@
+//! An open Code session, as Desktop's session page: its transcript with the same rows (`rows.rs`,
+//! `nexus_desktop_transcript::transcript`), and under it what the agent asks, or the composer (`cards.rs`, `asks.rs`).
+//!
+//! It follows the session's [`Conversation`], which owns the connection, the messages on their way and the text that
+//! streams. What needs the machine's files, such as Changes and Terminal, is not here: README.md lists it.
+
+mod asks;
+mod cards;
+mod log;
+mod rows;
+
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use gpui_kit::component::text::TextViewState;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_desktop_transcript::code_blocks::Block;
+use nexus_desktop_transcript::read::now_ms;
+use nexus_desktop_transcript::transcript::{RowState, TranscriptList};
+use nexus_desktop_ui::short_links::short_links;
+use nexus_protocol::rows::{SessionRow, SessionState};
+use nexus_protocol::wire::Seq;
+use nexus_session_types::event::SessionAgent;
+use nexus_view_models::millis;
+use web_time::Instant;
+
+use crate::conversation::{Conversation, State, Waiting};
+use crate::lines::{Kind, Line};
+use crate::transcript::Move;
+use asks::Dock;
+use log::{Asks, Log};
+
+/// What the session asks of the app around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// Open another session of the list.
+    Open(String),
+    /// Open this one again: it did not load.
+    TryAgain,
+}
+
+/// An answer's text view, and the Markdown it was made from.
+type Text = (String, Entity<TextViewState>);
+
+pub struct CodeSession {
+    chat: Entity<Conversation>,
+    /// The last event `log` was read from.
+    read: Option<Seq>,
+    log: Log,
+    rows: RowState,
+    list: TranscriptList,
+    /// The answers' text views, by their event, made as they come near the screen.
+    texts: HashMap<i64, Text>,
+    /// The answer as it streams.
+    streamed: Option<Text>,
+    /// The turn that runs, and when it started. No turn: a message is on its way.
+    clock: Option<(Option<String>, Instant)>,
+    /// Where the blocks of the turn that runs begin.
+    runs_from: Option<usize>,
+    agent: SessionAgent,
+    /// Its machine is on its way.
+    starting: bool,
+    /// The sessions of the list, which a linked session's message can open.
+    listed: HashSet<String>,
+    /// What is wrong, and whether Try again opens the session again.
+    trouble: Option<SharedString>,
+    again: bool,
+    /// How many fallback fonts the answers were shaped with (`fonts::loaded`).
+    fonts: usize,
+    asks: Asks,
+    dock: Dock,
+    /// The transcript's focus: a press between its rows takes the keys off the composer.
+    pub focus: FocusHandle,
+    lines: Vec<Line>,
+    /// The last thing to answer is gone: the composer takes the keys again.
+    wants_caret: bool,
+    _changes: Subscription,
+}
+
+impl EventEmitter<Asked> for CodeSession {}
+
+impl CodeSession {
+    pub fn new(chat: Entity<Conversation>, cx: &mut Context<Self>) -> CodeSession {
+        let mut this = CodeSession {
+            _changes: cx.observe(&chat, |this, _, cx| this.follow(cx)),
+            chat,
+            read: None,
+            log: Log::default(),
+            rows: RowState::default(),
+            list: TranscriptList::default(),
+            texts: HashMap::new(),
+            streamed: None,
+            clock: None,
+            runs_from: None,
+            agent: SessionAgent::Claude,
+            starting: false,
+            listed: HashSet::new(),
+            trouble: None,
+            again: false,
+            fonts: 0,
+            asks: Asks::default(),
+            dock: Dock::new(cx),
+            focus: cx.focus_handle(),
+            lines: Vec::new(),
+            wants_caret: false,
+        };
+        this.follow(cx);
+        this
+    }
+
+    /// What the session list says of it.
+    pub fn listed_as(&mut self, row: Option<&SessionRow>, listed: impl Iterator<Item = String>) {
+        self.listed = listed.collect();
+        let Some(row) = row else { return };
+        self.starting = row.state == SessionState::Starting;
+        if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse) {
+            self.agent = agent;
+        }
+    }
+
+    /// What to say at the transcript's foot, and whether Try again helps.
+    pub fn say(&mut self, trouble: Option<SharedString>, again: bool) {
+        self.trouble = trouble;
+        self.again = again;
+    }
+
+    /// The conversation changed: reads what is new in it.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let chat = self.chat.read(cx);
+        let Some(store) = chat.store(cx) else { return };
+        if self.read != Some(store.after()) {
+            self.read = Some(store.after());
+            self.log = Log::read(store.events());
+            self.lines = self.log.lines();
+        }
+        let asks = Asks::of(&self.log.blocks, store.prompts());
+        let turn = store.current_turn();
+        let running = turn.is_some();
+        let sending = chat.on_their_way().next().is_some();
+        let clock = match turn {
+            Some(turn) => Some((Some(turn.id.clone()), turn.started_at.as_ref().map(millis))),
+            None if sending => Some((None, None)),
+            None => None,
+        };
+        self.clock = clock.map(|(turn, started)| match self.clock.take() {
+            // The same turn keeps its clock, and a message's own goes on as its turn starts.
+            Some((was, since)) if was == turn || was.is_none() => (turn, since),
+            _ => (turn, since(started)),
+        });
+        self.runs_from = running.then(|| self.log.after_last_turn());
+        let text = chat.streaming(cx).filter(|text| !text.trim().is_empty());
+        self.keep_texts();
+        self.stream(text.map(|text| text.to_string()), cx);
+        self.ask(asks, cx);
+        cx.notify();
+    }
+
+    /// Keeps the text view of every answer that still says the same. The one that streamed becomes the final answer's,
+    /// so its text does not go through the parser again as it ends.
+    fn keep_texts(&mut self) {
+        let mut was = std::mem::take(&mut self.texts);
+        for (block, key) in self.log.blocks.iter().zip(&self.log.starts) {
+            let Block::Text(markdown) = block.inner() else {
+                continue;
+            };
+            if let Some(text) = was.remove(key).filter(|(old, _)| old == markdown) {
+                self.texts.insert(*key, text);
+            } else if self.streamed.as_ref().is_some_and(|(streamed, _)| streamed == markdown)
+                && let Some(streamed) = self.streamed.take()
+            {
+                self.texts.insert(*key, streamed);
+            }
+        }
+    }
+
+    fn stream(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        match (text, &mut self.streamed) {
+            (Some(text), Some((old, view))) => {
+                if *old != text {
+                    view.update(cx, |view, cx| view.set_text(&short_links(&text), cx));
+                    *old = text;
+                }
+            }
+            (Some(text), None) => self.streamed = Some(new_text(text, cx)),
+            (None, _) => self.streamed = None,
+        }
+    }
+
+    /// Makes the text view of the answer at `ix`, once it is near the screen.
+    fn make_text(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(Block::Text(markdown)) = self.log.blocks.get(ix).map(Block::inner) else {
+            return;
+        };
+        let key = self.log.starts[ix];
+        if let Entry::Vacant(place) = self.texts.entry(key) {
+            place.insert(new_text(markdown.clone(), cx));
+        }
+    }
+
+    /// A new fallback font shapes every answer again.
+    fn settle_fonts(&mut self, loaded: usize) {
+        if self.fonts != loaded {
+            self.fonts = loaded;
+            self.texts.clear();
+            self.list.list.remeasure();
+        }
+    }
+
+    /// Whether the events are still on their way.
+    fn is_loading(&self, cx: &App) -> bool {
+        self.chat.read(cx).state(cx) == State::Loading
+    }
+
+    /// The messages that wait for the turn that runs: the server's list. A server that gives none leaves the ones the
+    /// log holds, whichever app sent them, then this page's own that are not in it yet. Only this page's own can be
+    /// changed then: the log does not name the others' turns.
+    pub fn waiting(&self, cx: &App) -> Vec<Waiting> {
+        let chat = self.chat.read(cx);
+        if chat.is_waiting_listed() {
+            return chat.waiting();
+        }
+        let logged = self.log.queued.iter().map(|(seq, text)| {
+            let key = chat.key_of(*seq);
+            Waiting {
+                taken: key.is_some(),
+                key: key.unwrap_or_default().to_owned(),
+                text: text.clone().into(),
+                held: false,
+                error: None,
+            }
+        });
+        logged.chain(chat.waiting()).collect()
+    }
+
+    /// The transcript as text, for screen readers and the browser's find, then what the agent asks.
+    pub fn lines(&self) -> Vec<Line> {
+        let asks = self.asks.blocks.iter().filter_map(|ask| match ask {
+            Block::Approval { summary, .. } => Some(Line::new(Kind::Answer, summary.clone())),
+            _ => None,
+        });
+        self.lines.iter().cloned().chain(asks).collect()
+    }
+
+    pub fn scroll(&mut self, key: Move, cx: &mut Context<Self>) {
+        key.scroll(&self.list.list);
+        cx.notify();
+    }
+
+    pub fn to_end(&self) {
+        self.list.to_end();
+    }
+
+    /// Whether the composer should take the keys back, once.
+    pub fn take_caret(&mut self) -> bool {
+        std::mem::take(&mut self.wants_caret)
+    }
+}
+
+fn new_text(markdown: String, cx: &mut Context<CodeSession>) -> Text {
+    let view = cx.new(|cx| TextViewState::markdown(&short_links(&markdown), cx));
+    (markdown, view)
+}
+
+/// The moment `started` (milliseconds since 1970) on this page's clock. None: now.
+fn since(started: Option<i64>) -> Instant {
+    let now = Instant::now();
+    let passed = started.map_or(0, |started| now_ms().saturating_sub(started));
+    let passed = Duration::from_millis(u64::try_from(passed).unwrap_or(0));
+    now.checked_sub(passed).unwrap_or(now)
+}

@@ -8,7 +8,9 @@ use nexus_protocol::args::{
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
+use nexus_protocol::prompt_events::unfit_answers;
 use nexus_protocol::turns::Decision;
+use nexus_protocol::workspace::WatchSessionChangesArgs;
 use nexus_session_types::limit_stop::CONTINUE;
 use nexus_session_types::session_name;
 use serde::de::DeserializeOwned;
@@ -21,6 +23,7 @@ use crate::{FakeServer, Follows, Remembered, Session, Waiting, Watch, clock};
 const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
+    "watchAccount",
     "listSessions",
     "watchSessions",
     "getSession",
@@ -43,11 +46,14 @@ const OFFERED: &[&str] = &[
     "searchSessionFiles",
     "readSessionFile",
     "writeSessionFile",
+    "readSessionOutput",
     "getSessionChanges",
     "getSessionDiff",
+    "listSessionDiffs",
     "watchSessionChanges",
     "getSessionGit",
     "runSessionGit",
+    "openSessionPullRequest",
     "listTerminals",
     "openTerminal",
     "watchTerminal",
@@ -64,6 +70,8 @@ const PAGE: usize = 100;
 pub(crate) enum Effect {
     /// The first pushes of a new watch: the stored events after `after`, then `sessionLive`.
     CatchUp { sub: u32, session: String, after: u64 },
+    /// The first push of a new watch on the person's organizations and projects.
+    Account { sub: u32 },
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The session's turn stops.
@@ -79,7 +87,7 @@ pub(crate) enum Effect {
         turn: Option<String>,
     },
     /// The first pushes of a watch on a session's changes.
-    Changes { sub: u32, session: String },
+    Changes { sub: u32, args: WatchSessionChangesArgs },
     /// A file or the last commit changed: each watch on the changes looks again.
     Changed { session: String },
     /// The first pushes of a watch on a terminal: its output after `after`.
@@ -161,6 +169,11 @@ impl FakeServer {
                 let args: UnwatchArgs = parse(args)?;
                 self.watches.remove(&args.sub);
                 Ok(json!({}))
+            }
+            "watchAccount" => {
+                let sub = self.new_sub()?;
+                after.push(Effect::Account { sub });
+                Ok(json!({"sub": sub}))
             }
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
@@ -260,6 +273,20 @@ impl FakeServer {
                     let message = format!("Prompt {} is not open.", args.request_id);
                     return Err(ErrorObject::new("prompt_not_open", message).with_param("requestId"));
                 };
+                if args.answers.is_some() && args.decision != Decision::Allow {
+                    let error = ErrorObject::new("invalid_request", "Only an allowed prompt has answers.");
+                    return Err(error.with_param("answers"));
+                }
+                let input = session
+                    .events
+                    .iter()
+                    .rev()
+                    .map(|stored| &stored["event"])
+                    .find(|event| event["kind"] == "approval" && event["requestId"] == args.request_id.as_str());
+                let input = input.map_or(&Value::Null, |event| &event["input"]);
+                if let Some(reason) = args.answers.as_ref().and_then(|given| unfit_answers(input, given)) {
+                    return Err(ErrorObject::new("invalid_request", reason).with_param("answers"));
+                }
                 if let Some(feature) = session.prompts[at].1["feature"].as_str() {
                     self.must_offer(feature)?;
                     if args.decision != Decision::Deny {
@@ -516,6 +543,7 @@ impl FakeServer {
                     None,
                 );
             }
+            Effect::Account { sub } => self.start_account(sub),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),
@@ -528,7 +556,7 @@ impl FakeServer {
             Effect::Store { session, event, turn } => {
                 let _ = self.store(&session, event, turn);
             }
-            Effect::Changes { sub, session } => self.start_changes(sub, session),
+            Effect::Changes { sub, args } => self.start_changes(sub, args),
             Effect::Changed { session } => self.changed(&session),
             Effect::Terminal {
                 sub,

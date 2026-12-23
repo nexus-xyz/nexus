@@ -103,7 +103,8 @@ impl Machines {
         let decision = match call {
             "wb_thread_update" => return self.configure(machine, args),
             "wb_interrupt" => None,
-            // The protocol has no word for a rule to add, or for the answers to a question.
+            // The protocol has no word for a rule to add. Answers to a question go to the machine: a server from before
+            // `answers` would drop them.
             "wb_approve" if is_none("suggestion") && is_none("answers") => Some(match text("decision")? {
                 "allow" => Decision::Allow,
                 "allowSession" => Decision::AllowSession,
@@ -128,6 +129,7 @@ impl Machines {
                     request_id: text("requestId")?.into(),
                     decision,
                     message: text("message").map(str::to_owned),
+                    answers: None,
                     idempotency_key,
                 };
                 change::<AnswerSessionPrompt>(client, args).boxed()

@@ -10,7 +10,7 @@ on:
     branches: [main]
     # Wider than the decision: crates/** and vendor/** for the CLI's crates. The first step narrows it as on every
     # event. .github/scripts/test_cargo_closure.py fails when these miss a path the decision runs on.
-    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py"]
+    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", "apps/desktop/packaging/testdata/notice-cases.json", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py"]
 
 permissions:
   contents: read
@@ -30,7 +30,8 @@ env:
     Cargo.toml apps/*/Cargo.toml crates/*/Cargo.toml Cargo.lock rust-toolchain.toml VERSION rustfmt.toml deny.toml
     .cargo/** build/**
     docs/protocol/README.md packages/kit/recipes/** packages/kit/fixtures/** packages/kit/src/fixtures/**
-    packages/kit/src/link/*.fixture.json .github/workflows/cli.yml
+    packages/kit/src/link/*.fixture.json crates/nexus-browser/src/page.js
+    apps/desktop/packaging/testdata/notice-cases.json .github/workflows/cli.yml
     .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/test_ci_changed.py
     .github/scripts/test_cargo_closure.py
   CI_CARGO_CLOSURE: apps/cli
