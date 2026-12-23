@@ -114,17 +114,12 @@ fn qualified_mcp_updates_and_native_calls_keep_their_display_names() {
 #[test]
 fn native_shell_approval_keeps_the_full_command_with_no_shared_terminal() {
     let mut driver = approval_driver(PermissionMode::Default, &["nexus"]);
-    for (id, raw, name) in [
+    for (id, raw) in [
         (
             "native",
             json!({"command":"nexus-recall","commands":["nexus-recall"],"args":["--help"]}),
-            "Bash",
         ),
-        (
-            "untyped",
-            json!({"command":"nexus-recall","args":["--help"]}),
-            "nexus-recall",
-        ),
+        ("untyped", json!({"command":"nexus-recall","args":["--help"]})),
     ] {
         tool_update(
             &mut driver,
@@ -142,10 +137,27 @@ fn native_shell_approval_keeps_the_full_command_with_no_shared_terminal() {
             result
                 .iter()
                 .any(|out| matches!(out, Out::Event(WbEvent::Approval { tool, input, .. })
-            if tool == name && input == &raw)),
+            if tool == "Bash" && input == &raw)),
             "{id}"
         );
         assert!(!result.iter().any(|out| matches!(out, Out::Reply(_))));
+    }
+}
+
+#[test]
+fn execute_approvals_use_a_command_card_regardless_of_the_title() {
+    let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
+    let raw = json!({"args":["--version"],"cwd":"/work/fixture"});
+    for title in ["AskUserQuestion", "ExitPlanMode", "nexus_app-request_user"] {
+        let result = ask(
+            &mut driver,
+            title,
+            json!({"toolCallId":title,"title":title,"kind":"execute","rawInput":raw}),
+        );
+        assert!(result.iter().any(
+            |out| matches!(out, Out::Event(WbEvent::Approval { tool, input, description: Some(text), .. })
+                if tool == "Bash" && input == &raw && text == title)
+        ));
     }
 }
 
