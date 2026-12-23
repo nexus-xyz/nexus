@@ -85,12 +85,12 @@ impl NexusWeb {
     }
 
     /// The switcher's keys: 1 to 9 pick an account in the open menu, and Ctrl + Alt + O (Ctrl + ⌘ + O on a Mac) opens
-    /// or closes it.
+    /// or closes it. Settings' list has the sidebar's place, so there is no switcher to open there.
     pub(crate) fn account_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let held = keystroke.modifiers;
         if keystroke.key == "o" && held.control && (held.alt != held.platform) && !held.shift {
-            if self.read_orgs.is_some() {
+            if self.read_orgs.is_some() && !self.settings.open {
                 self.toggle_org_menu(cx);
                 cx.stop_propagation();
             }

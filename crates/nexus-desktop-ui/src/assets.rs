@@ -397,6 +397,9 @@ pub mod web_icons {
         AlarmClockOff,
         // What starts one.
         Cloud, MessageSquare,
+        // Settings.
+        AlarmClock, Blocks, BotMessageSquare, Brain, ChartColumn, Clock, FolderGit2, Gift, ScrollText, SlidersHorizontal,
+        Smartphone, Sparkles,
         // Channels.
         AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
         SquareArrowOutUpRight, Strikethrough, Users,
@@ -463,8 +466,8 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app, the shared Code session views, Channels and the Inbox name: a missing
-    /// one draws nothing there.
+    /// The browser build has every icon the browser app, the shared Code session views, Channels, the Inbox and
+    /// Settings name: a missing one draws nothing there.
     #[test]
     fn the_browser_has_the_code_session_icons() {
         let listed = include_str!("assets.rs")
@@ -482,6 +485,7 @@ mod tests {
             "../nexus-desktop-transcript/src",
             "../nexus-desktop-channels/src",
             "../nexus-desktop-inbox/src",
+            "../nexus-desktop-settings/src",
             "../../apps/web/src",
         ]) {
             for part in text.split("Lucide::").skip(1) {

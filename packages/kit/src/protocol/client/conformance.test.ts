@@ -12,6 +12,7 @@ import { WIRES } from "./wires";
 const NOT_YET = [
   "session-list",
   "account",
+  "session-details",
   "computer-offline",
   "terminal-shell",
   "terminal-resume",

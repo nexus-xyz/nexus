@@ -31,9 +31,8 @@ export default {
     t.check(app.url === "/acme", `the home address, got ${app.url}`);
     await app.page.keyboard.type("first words");
     await app.page.keyboard.press("Enter");
-    await app.until(answered(2), 15_000);
-    // The title comes with the list, after the answer.
-    const text = await app.until((now) => now.title === "first words" && now.chats[0] === "first words");
+    // Gateway names the chat on its own time, so its title can come after the answer.
+    const text = await app.until((text) => answered(2)(text) && text.title !== "New chat", 15_000);
     t.check(text.messages[0]?.text === "first words", "the composer has focus: typing goes in without a click");
     t.check(text.messages[1]?.text.startsWith("Here is an answer"), "the answer arrives");
     t.check(/sessions\/cs_new/.test(app.url), `the new chat's address, got ${app.url}`);

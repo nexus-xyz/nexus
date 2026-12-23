@@ -37,6 +37,9 @@ mod inbox;
 #[path = "model_tests.rs"]
 mod model;
 
+#[path = "preferences_tests.rs"]
+mod preferences;
+
 #[path = "code_tests.rs"]
 mod code;
 

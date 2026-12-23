@@ -5439,6 +5439,23 @@ async fn a_side_chat_forks_the_session_in_its_folder_in_plan_only() {
     // It starts with what the session knows.
     let copied = workbench.events(&side.id, 0).unwrap_or_default();
     assert_eq!(texts(&copied), vec!["Message 1 of this session.".to_string()]);
+    // It is no row of the list. The session it is beside tells of it, and that its agent still runs.
+    let filter = nexus_protocol::args::WatchSessionsArgs {
+        details: true,
+        ..Default::default()
+    };
+    let place = nexus_protocol::rows::Place {
+        kind: nexus_protocol::rows::PlaceKind::Local,
+        machine: None,
+        name: None,
+        online: None,
+    };
+    let rows = workbench
+        .session_rows_of([&side.id].into_iter(), &filter, &place)
+        .unwrap_or_default();
+    let details = rows.first().and_then(|row| row.details.as_deref());
+    assert_eq!(rows.first().map(|row| &row.id), Some(&session.id));
+    assert!(details.is_some_and(|details| details.loaded && details.side_chats[0].id == side.id));
     // A side chat is no source for a fork or a side chat.
     let no_fork = workbench.fork_thread(&side.id, None).await.err().unwrap_or_default();
     assert!(no_fork.contains("can't be forked"), "{no_fork}");

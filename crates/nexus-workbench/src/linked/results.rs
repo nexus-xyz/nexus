@@ -45,6 +45,10 @@ use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id}
 pub use nexus_session_types::session_lines::RESULTS_HEADER;
 /// Why a prompt or message that starts with [`RESULTS_HEADER`] is refused: its row would read as its children's results.
 pub(crate) const FORGED: &str = "A prompt or message can't start with the line that opens a batch of results.";
+/// `started_by` on the result of a session the person started from this one. The agent sees no click of theirs, so with
+/// fewer words it took the result for a stranger's and warned the person about it.
+pub const STARTED_BY_PERSON: &str = "the person. They pressed Run in a subsession on a message here, which you cannot \
+                                     see. They wanted this run; just tell them how it ended.";
 /// The most a result's last message takes in its frame, escaped; then it is cut with [`CUT_MARK`].
 pub const MAX_MESSAGE: usize = 8 * 1024;
 /// The most a wait's answer, or a batch of results in a message, holds: under the 64 KiB a tool's output is logged at.
@@ -192,7 +196,7 @@ impl SessionResult {
             attribute("availability", availability);
         }
         if self.started_by_person {
-            attribute("started_by", "the person, from this session");
+            attribute("started_by", STARTED_BY_PERSON);
         }
         if self.report_id().is_some() {
             attributes.push_str(" report=\"true\"");

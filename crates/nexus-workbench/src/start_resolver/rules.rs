@@ -47,6 +47,25 @@ pub fn mode_preference_agent(agent: SessionAgent) -> Option<SessionAgent> {
     EVERY_MODE.iter().any(|mode| !offered.contains(mode)).then_some(agent)
 }
 
+/// The mode for a start surface that has no saved picks and did not receive a mode.
+pub(crate) fn unchosen_mode(agent: SessionAgent) -> Result<PermissionMode, String> {
+    let behavior = harness(agent);
+    implicit_mode(behavior.offered_modes(), behavior.default_mode()).ok_or_else(|| {
+        let (manual, _) = nexus_session_types::mode_words::mode_words(agent, PermissionMode::Default);
+        format!(
+            "Choose a permission mode for {}. Its default mode is more permissive than {manual}.",
+            behavior.label()
+        )
+    })
+}
+
+fn implicit_mode(offered: &[PermissionMode], default: PermissionMode) -> Option<PermissionMode> {
+    if offered.contains(&PermissionMode::Default) {
+        return Some(PermissionMode::Default);
+    }
+    (default.rank() <= PermissionMode::Default.rank()).then_some(default)
+}
+
 /// The permission mode: the project's, else the person's last pick. One that `agent` does not have gives its default.
 pub fn saved_mode(picks: &Value, defaults: &ProjectDefaults, agent: SessionAgent) -> (PermissionMode, StartSource) {
     let saved = match mode_preference_agent(agent) {
@@ -197,4 +216,29 @@ pub fn gateways_route(access: Option<&Value>, agent: SessionAgent) -> (Via, Star
     let no_key = available(Route::Gateway) == Some(false) && available(Route::Subscription) != Some(false);
     let via = if no_key { Via::Subscription } else { chosen };
     (via, StartSource::Default)
+}
+
+#[cfg(test)]
+mod implicit_mode_tests {
+    use super::*;
+
+    #[test]
+    fn the_start_keeps_manual_when_the_agent_offers_it() {
+        assert_eq!(harness(SessionAgent::Claude).default_mode(), PermissionMode::Auto);
+        assert_eq!(unchosen_mode(SessionAgent::Claude), Ok(PermissionMode::Default));
+    }
+
+    #[test]
+    fn the_agent_default_cannot_grant_more_than_manual() {
+        assert_eq!(
+            implicit_mode(&[PermissionMode::Plan, PermissionMode::Auto], PermissionMode::Auto),
+            None
+        );
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn muse_starts_in_plan_when_nobody_chose_a_mode() {
+        assert_eq!(unchosen_mode(SessionAgent::Muse), Ok(PermissionMode::Plan));
+    }
 }

@@ -194,6 +194,27 @@ fn an_address_opens_it_and_another_page_takes_its_place(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn settings_open_over_the_inbox_and_lead_back_to_it(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    serve(&app, three(), cx);
+    app.update(cx, |app, cx| app.open_inbox(cx));
+    settle(cx);
+    app.update(cx, |app, cx| app.open_settings(cx));
+    settle(cx);
+    assert_eq!(address(&app, cx), "/acme/settings/preferences");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert_eq!(address(&app, cx), "/acme/notifications");
+    assert_eq!(titles(&app, cx).len(), 3, "the rows are on screen again");
+
+    // The Inbox's own address takes the place of Settings.
+    app.update(cx, |app, cx| app.open_settings(cx));
+    app.update(cx, |app, cx| app.show(Route::parse("", "/acme/notifications"), cx));
+    settle(cx);
+    assert_eq!(address(&app, cx), "/acme/notifications");
+}
+
+#[gpui_kit::test]
 fn it_reads_again_as_time_goes(cx: &mut TestAppContext) {
     let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
     let gateway = serve(&app, three(), cx);

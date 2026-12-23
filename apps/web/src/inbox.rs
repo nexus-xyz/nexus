@@ -141,6 +141,7 @@ impl NexusWeb {
     /// Opens the Inbox with no change to the address.
     pub(crate) fn show_inbox_page(&mut self, cx: &mut Context<Self>) {
         self.leave_channels();
+        self.leave_settings();
         self.list_open = false;
         self.inbox.open = true;
         self.inbox.state.note = None;
