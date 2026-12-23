@@ -25,6 +25,7 @@ const NOT_YET: [&str; 8] = [
     "session-list",
     "account",
     "session-details",
+    "nested-sessions",
     "tools-list",
     "ui-prompt",
     "ui-ends",

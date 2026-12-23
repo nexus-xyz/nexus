@@ -13,9 +13,6 @@ fn item(id: String, label: &'static str, palette: Palette) -> Stateful<Div> {
         .debug_selector(|| id)
 }
 
-/// The corner of a card of teams under a band. Its rows round theirs to this less the card's 1 px ring.
-const CARD_RADIUS: f32 = 12.;
-
 fn create_team_button(palette: Palette, enabled: bool) -> Stateful<Div> {
     if enabled {
         ui::primary_button("teams-create-open", "Create team", palette)
@@ -49,7 +46,7 @@ impl Render for TeamsPage {
         if self.open.is_some() {
             return self.render_team(&me, palette, window, cx);
         }
-        self.render_tree(&me, palette, cx)
+        self.render_tree(&me, palette, window, cx)
     }
 }
 
@@ -66,7 +63,7 @@ impl TeamsPage {
         ))
     }
 
-    fn render_tree(&self, me: &Me, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn render_tree(&self, me: &Me, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let lead = h_flex()
             .justify_between()
             .items_start()
@@ -122,27 +119,11 @@ impl TeamsPage {
                         .child(div().w(px(110.)).flex_none().text_right().child("Members"))
                         .child(div().w(px(80.)).flex_none().child("You")),
                 )
-                .children(self.blocks.iter().enumerate().map(|(ix, block)| {
-                    match block {
-                        Block::Band(line) => self
-                            .render_band(line, &rows[line.row], ix > 0, palette, cx)
-                            .into_any_element(),
-                        Block::Card(lines) => v_flex()
-                            .mx(px(-ui::ROW_BLEED))
-                            .mb(px(10.))
-                            .rounded(px(CARD_RADIUS))
-                            .bg(palette.raised)
-                            .border_1()
-                            .border_color(palette.border)
-                            .shadow(ui::lift(palette))
-                            .overflow_hidden()
-                            .children(lines.iter().enumerate().map(|(at, line)| {
-                                let edge = ui::CardEdge::of(at, lines.len());
-                                self.render_line(edge, line, &rows[line.row], palette, cx)
-                            }))
-                            .into_any_element(),
-                    }
-                }))
+                .children(
+                    self.blocks
+                        .iter()
+                        .map(|line| self.render_row(line, &rows[line.row], palette, window, cx)),
+                )
                 .child(
                     ui::note(
                         concat!(
@@ -165,46 +146,17 @@ impl TeamsPage {
         page.child(ui::note("From a terminal: nexus team tree, nexus team use <slug>.", palette).mt(px(18.)))
     }
 
-    /// A top-level team with teams under it: a band with a rule above it (`rule`), over its cards.
-    fn render_band(&self, line: &Line, row: &TreeRow, rule: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let slug = row.slug.clone();
-        let name = self.name_cell(line, row, palette, cx).child(ui::label(
-            format!("{} under it", plural(line.below as u64, "team", "teams")),
-            palette,
-        ));
-        let band = h_flex()
-            .id(SharedString::from(format!("teams-row-{}", line.row)))
-            .h(px(44.))
-            .mx(px(-ui::ROW_BLEED))
-            .px(px(ui::ROW_BLEED))
-            .gap(px(12.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_team(slug.clone(), window, cx)))
-            .child(name)
-            .children(tail_cells(row, palette));
-        v_flex()
-            .mb(px(6.))
-            .when(rule, |wrap| {
-                wrap.mt(px(14.)).pt(px(10.)).border_t_1().border_color(palette.border)
-            })
-            .child(band)
-    }
-
-    /// A row on a card, at `edge` of it. Below the first, a head or an area has a hairline above it; leaves hang off
-    /// their guide instead. The hover fill rounds the corners the row shares with the card.
-    fn render_line(
+    /// A row of the tree: indented, with a disclosure when teams sit under it.
+    fn render_row(
         &self,
-        edge: ui::CardEdge,
         line: &Line,
         row: &TreeRow,
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let slug = row.slug.clone();
-        let divided = !edge.top;
-        ui::edge_corners(h_flex(), edge, CARD_RADIUS - 1.)
+        h_flex()
             .id(SharedString::from(format!("teams-row-{}", line.row)))
             .debug_selector(|| format!("teams-row-{}", line.row))
             .h(px(match line.kind {
@@ -212,20 +164,27 @@ impl TeamsPage {
                 Kind::Area => 40.,
                 Kind::Leaf => 36.,
             }))
+            .mb(px(2.))
+            .mx(px(-ui::ROW_BLEED))
             .px(px(ui::ROW_BLEED))
             .gap(px(12.))
+            .rounded(px(8.))
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
-            .when(divided && line.kind != Kind::Leaf, |line| {
-                line.border_t_1().border_color(palette.border)
-            })
             .on_click(cx.listener(move |this, _, window, cx| this.open_team(slug.clone(), window, cx)))
-            .child(self.name_cell(line, row, palette, cx))
+            .child(self.name_cell(line, row, palette, window, cx))
             .children(tail_cells(row, palette))
     }
 
     /// The Team column: the fold control, the name in its level's weight, the level and the slug.
-    fn name_cell(&self, line: &Line, row: &TreeRow, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn name_cell(
+        &self,
+        line: &Line,
+        row: &TreeRow,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (size, weight, color) = match line.kind {
             Kind::Band => (16., FontWeight::SEMIBOLD, palette.strong),
             Kind::Head => (14., FontWeight::MEDIUM, palette.strong),
@@ -234,9 +193,19 @@ impl TeamsPage {
         };
         let fold: AnyElement = match line.fold {
             Some(open) => {
+                let id = SharedString::from(format!("teams-fold-{}", line.row));
+                let focus = window
+                    .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true))
+                    .read(cx)
+                    .clone();
                 let slug = row.slug.clone();
-                h_flex()
-                    .id(SharedString::from(format!("teams-fold-{}", line.row)))
+                let label = format!("Teams under {}", row.name);
+                ui::focusable(h_flex().id(id), palette)
+                    .debug_selector(|| format!("teams-fold-{}", line.row))
+                    .track_focus(&focus)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_expanded(open)
                     .flex_none()
                     .size(px(18.))
                     .justify_center()
@@ -252,9 +221,10 @@ impl TeamsPage {
                         palette.icon,
                     ))
                     // Folding is not opening the team: the row's own click stays out of it.
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_fold(slug.clone(), cx);
+                        focus.focus(window, cx);
                     }))
                     .into_any_element()
             }
@@ -266,21 +236,27 @@ impl TeamsPage {
             .min_w(px(0.))
             .overflow_hidden()
             .gap(px(8.))
-            .pr(px(12.))
-            .when(line.kind == Kind::Leaf, |cell| {
-                cell.pl(px(16. * line.indent as f32)).child(guide(line.last, palette))
-            })
+            .pl(px(18. * line.indent as f32))
+            .when(line.kind == Kind::Leaf, |cell| cell.child(guide(line.last, palette)))
             .child(fold)
             .child(
                 div()
+                    .min_w(px(0.))
+                    .truncate()
                     .text_size(px(size))
                     .font_weight(weight)
                     .text_color(color)
-                    .flex_none()
                     .child(row.name.clone()),
             )
             .when(!row.level.is_empty(), |cell| {
-                cell.child(ui::badge(capitalize(&row.level), palette))
+                let level = capitalize(&row.level);
+                cell.child(
+                    ui::badge(level.clone(), palette)
+                        .id(SharedString::from(format!("teams-level-{}", line.row)))
+                        .debug_selector(|| format!("teams-level-{}", line.row))
+                        .role(Role::Label)
+                        .aria_label(level),
+                )
             })
             // The slug only when the name doesn't already say it (a child's slug is its parents' plus its name):
             // a long slug cut mid-word repeated the tree and crowded the row.

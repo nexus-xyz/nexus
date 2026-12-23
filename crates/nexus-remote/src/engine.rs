@@ -1104,11 +1104,12 @@ impl Engine {
 
     /// The organization's sessions and the projects, for outside access, with the store owner's run facts: the
     /// workbench that runs the sessions knows what their agents run with. None from a service too old to say. Over the
-    /// service, its `wb_overview`.
+    /// service, its `wb_overview` with the sessions only: the whole one waits for every agent's models and for Gateway.
     pub async fn sessions(&self) -> Result<(Vec<ThreadSummary>, Vec<Project>, Option<RunFacts>), String> {
         match &self.service {
             Some(remote) => {
-                let overview: Value = Self::relay(remote, "wb_overview", Value::Null).await?;
+                let args = json!(nexus_workbench::api::OverviewArgs { sessions_only: true });
+                let overview: Value = Self::relay(remote, "wb_overview", args).await?;
                 fn read<T: DeserializeOwned>(overview: &Value, key: &str) -> Result<T, String> {
                     serde_json::from_value(overview.get(key).cloned().unwrap_or_default())
                         .map_err(|error| format!("The background service's {key}: {error}"))

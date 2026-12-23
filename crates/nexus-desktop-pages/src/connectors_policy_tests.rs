@@ -721,6 +721,8 @@ fn a_preview_explains_the_saved_access_in_narrow_settings(cx: &mut TestAppContex
     use gpui_kit::{VisualTestContext, px, size};
     let (page, gateway, window) = fixture(cx);
     settle_refresh(&gateway, "available", true, cx);
+    // The drawer slides in: measure it at rest.
+    cx.update(|cx| cx.set_reduce_motion(true));
     page.update(cx, |page, cx| {
         let Load::Ready(items) = &mut page.catalog else {
             panic!("catalog")
@@ -802,4 +804,38 @@ fn successful_policy_changes_refresh_the_catalog_access_in_both_directions(cx: &
         });
     }
     assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_organization_drawer_survives_a_reload_and_escape_keeps_typed_teams(cx: &mut TestAppContext) {
+    let (page, gateway, window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            let card = page.org_groups()[0].1[0].clone();
+            page.toggle(&card, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        page.load(cx);
+        assert!(matches!(page.drawer_card("github"), Some(None)));
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert_eq!(page.open.as_deref(), Some("github")));
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        assert!(matches!(page.drawer_card("github"), Some(Some(_))));
+        page.review_access("github".into(), "enabled_for_all", cx);
+        assert!(page.access_review.is_some());
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert!(page.open.is_none());
+        assert!(page.access_review.is_none());
+        assert!(page.inputs.contains_key("github|teams"));
+    });
 }

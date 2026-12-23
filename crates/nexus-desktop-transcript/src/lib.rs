@@ -21,6 +21,7 @@ pub mod message_fold;
 pub mod message_versions;
 pub mod now_line;
 pub mod permission_input;
+pub mod prompt_history;
 pub mod prompts;
 pub mod read;
 pub mod reading;

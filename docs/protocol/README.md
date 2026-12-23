@@ -127,6 +127,7 @@ The server answers:
 - A server lists `sessionCards` when it offers `addSessionCard`.
 - A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
 - A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
+- A server lists `nestedSessions` when its lists of sessions take `within`. A server without it ignores the argument.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
@@ -405,6 +406,23 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `halted`, `paused` and `spendLimit` say why a tree of sessions runs no turn by itself.
 - `sideChats` holds the state of the chats beside the session. They have no row. A change of one is a change of the row.
 - A field that is absent, false or 0 does not apply. No path of the computer is in them.
+
+### Sessions inside a session
+
+A cloud machine can hold more than one session: the one that the list shows, its subsessions and their side chats.
+The list of a Gateway shows only the first. `listSessions` and `watchSessions` take `within`, a session's id:
+
+- The answer holds that session and every one below it. Each one names its `parent`.
+- It takes `details: true`, also on a server that does not list `sessionDetails`.
+  A row's `sideChats` then name the chats beside it.
+- Every `id` in the answer is a name for every call that takes `session`. It stays the same for the life of the session.
+- `machineSession`, in `details` and in each side chat, is the id that the machine itself uses.
+  An app that also talks to the machine matches the two with it. No call takes it.
+- The other filters also apply. A session that is not there, or not the person's own, gets `session_not_found`.
+- When the machine sleeps, the server answers what it stored last. When it stored nothing, it answers `host_offline`.
+- Without `within`, a list is the same as before.
+
+An app sends `within` only to a server that lists `nestedSessions`.
 
 ### Continue after a usage limit
 
