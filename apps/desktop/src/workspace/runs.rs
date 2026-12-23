@@ -358,6 +358,8 @@ impl Workspace {
             chat.read(cx).store_changed();
         }
         super::session_result_body::discard_revoked(self, cx);
+        // A session's voice call away from its view reads its session itself (`session_voice_away.rs`).
+        super::session_voice::away::refresh(self, cx);
         if self.stream_changed(cx) {
             cx.notify();
         }
@@ -636,9 +638,15 @@ impl Workspace {
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
                 // Its note passes: it answers one action, not what the person writes. A queued row's Send now or
                 // take back that failed can be pressed again (`queue_actions_answered`).
+                // A refused start's note says where the message goes and stays: the failure is a notice instead.
                 CodeEvent::Failed(error) => {
                     self.queue_actions_answered();
-                    self.composer.pass_note(error, cx);
+                    let shown = self.composer.state(cx).note.clone();
+                    if shown.is_some_and(|note| self.is_start_refusal(&note)) {
+                        self.show_notice(error, None, nexus_desktop_core::notice::NOTICE, cx);
+                    } else {
+                        self.composer.pass_note(error, cx);
+                    }
                 }
             }
         }

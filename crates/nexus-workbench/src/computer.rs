@@ -496,6 +496,11 @@ pub struct CallResult {
 /// takes a new id, since Gateway never rebinds one.
 pub const BINDING_CHANGED: &str = "session sync: Gateway refused the call (409 computer_binding_changed)";
 
+/// The presence's refusal when Gateway holds a newer presence of this computer (`409 computer_presence_stale`): one
+/// of a later generation than this store's, so the same presence is refused for good. The runner then takes a
+/// generation past Gateway's.
+pub const PRESENCE_STALE: &str = "session sync: Gateway refused the call (409 computer_presence_stale)";
+
 /// What Remove from list did with another computer (`DELETE /v1/computers/{computerId}`). It takes an offline computer
 /// off the person's list and keeps its device: the computer keeps syncing, and its next presence lists it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

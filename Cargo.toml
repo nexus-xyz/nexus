@@ -35,6 +35,7 @@ nexus-protocol = { path = "crates/nexus-protocol", version = "0.1.0" }
 nexus-protocol-client = { path = "crates/nexus-protocol-client", version = "0.1.0" }
 nexus-session-store = { path = "crates/nexus-session-store", version = "0.1.0" }
 nexus-session-types = { path = "crates/nexus-session-types" }
+nexus-view-models = { path = "crates/nexus-view-models" }
 nexus-workbench = { path = "crates/nexus-workbench" }
 nix = { version = "=0.31.3", default-features = false, features = ["poll", "signal", "user"] }
 qrcodegen = "=1.8.0"

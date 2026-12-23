@@ -1,5 +1,9 @@
 # Organizations, roles, teams and the audit log
 
+Browsers and phones require the approver's code from its own screen before trusting other devices.
+Use browser Settings › Devices or the phone's Connect screen.
+Never confirm codes for the person.
+
 An organization holds members, provider keys, budgets, teams, repositories and audit events.
 
 On the phone, Agents shows each run's reported person, usually an email, in the list and detail.
@@ -15,6 +19,23 @@ Returning to Agents refreshes its mounted list from the saved cache. Responses f
 - Every person also has a personal organization. They are its owner and its only member.
 - `nexus org` lists the person's organizations. `nexus org switch <org>` signs in to another one.
 - `nexus org settings` shows the organization's settings. Owners and admins change one with `nexus org settings set <key> <value>`.
+- Synced coding sessions open in Nexus UI in a browser until an owner or admin turns that off: `nexus org settings set webSessionViewer false`. The desktop app and the phone still open them.
+- With `sessionContent: user_and_org`, computers encrypt sessions for the organization's recovery key after local confirmation.
+  An administrator computes its fingerprint offline from the vault: `nexus devices org-key --vault-public-key <public-key-file>`.
+  Compare it in `nexus devices org-key`, desktop Settings › Devices, or `nexus-host pair --org-key-fingerprint <fingerprint>`.
+  Reconfirm legacy pins. Never confirm for the person.
+
+## Phone control of terminal sessions
+
+A trusted computer syncs `nexus claude`, `codex`, `agy` and `opencode` runs unless `NEXUS_SESSION_SYNC=0`.
+Under Gateway's device trust, signing in trusts it and Phone control is on. Under approvals, run `nexus devices pair`; Phone control is off.
+`nexus devices control on|off` changes it.
+
+- With it on, the phone can message a terminal session, stop its turn and answer approvals.
+- An approval shows in the terminal and on the phone; the first answer wins.
+- If this cannot start, the agent runs as before; one line says the phone only reads it.
+- Unsent text in Claude Code or agy refuses a phone's message. A closed terminal is offline.
+- Without the desktop app, `nexus devices serve` starts phone sessions in `nexus devices folders`; under approvals, only for `nexus devices phone` phones.
 
 ## Roles
 
@@ -78,3 +99,5 @@ nexus audit --csv > audit.csv
 ```
 
 Owners and admins see every event. A team lead sees their teams' events. Everyone else sees their own actions.
+
+Encrypted team session sharing also needs a machine-local `sessionTeamSync` managed policy. Gateway cannot enable it alone. An administrator verifies and admits exact member roots locally. A missing thread remains private. See `nexus-workbench/src/session_sync/TEAM-SHARING.md`.

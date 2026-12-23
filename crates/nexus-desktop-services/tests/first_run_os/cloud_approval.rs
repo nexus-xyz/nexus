@@ -91,23 +91,13 @@ fn an_approval_stops_at_its_deadline_and_when_dropped() {
 const DECLINED: &str = "console.log('OAuth error: access_denied (the user declined)'); process.exit(1);";
 const PAGE_FAILED: &str = "console.log('OAuth error: Request failed with status code 500'); process.exit(1);";
 
-/// Today: a decline and a failed page both end as `End::Failed`, and the screen shows one sentence for both. When the
-/// open bug below is fixed this test fails: delete it, and drop the `#[ignore]` of the next one.
+/// Connect spec CN-declined-not-failed and CN-names-the-connection, journey `claude-approval-ends-without-approving`:
+/// a decline is not a failure, and a failed page says why.
 #[test]
 #[cfg_attr(
     windows,
     ignore = "open bug: ConPTY asks for the cursor position (portable-pty sets INHERIT_CURSOR) and cloud_approval.rs never answers, so claude setup-token waits until the deadline"
 )]
-fn today_a_decline_and_a_failed_page_end_the_same_way() {
-    let declined = events(fake(DECLINED, Duration::from_secs(30)));
-    assert_eq!(declined, vec![Event::Ended(End::Failed)]);
-    assert_eq!(events(fake(PAGE_FAILED, Duration::from_secs(30))), declined);
-}
-
-/// Connect spec CN-declined-not-failed and CN-names-the-connection, journey `claude-approval-ends-without-approving`:
-/// a decline is not a failure, and a failed page says why.
-#[test]
-#[ignore = "open bug: the Claude cloud approval calls a decline and a failed page the same failure (cloud_approval.rs End::Failed)"]
 fn a_decline_is_not_a_failure_and_a_failed_page_says_why() {
     let declined = events(fake(DECLINED, Duration::from_secs(30)));
     let failed = events(fake(PAGE_FAILED, Duration::from_secs(30)));

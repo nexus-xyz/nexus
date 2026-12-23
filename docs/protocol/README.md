@@ -23,7 +23,8 @@ Version 2 ships only when the checks in [Testing](#testing) pass on both servers
 
 - Two servers speak the protocol. Gateway serves your account, your projects and your cloud sessions.
   The local engine (`nexus-host`) serves the sessions on its own computer.
-- Local sessions never leave their computer through this protocol. Gateway never serves them.
+- Gateway serves a local session only when its owner turned on [remote control](#remote-control) for that computer.
+  Without it, a local session never leaves its computer through this protocol.
 - For a cloud session, Gateway is a client of the cloud machine's engine. An app never connects to a cloud machine.
 - A call has an `id` and gets one answer. A subscription streams pushes, tagged with its `sub`.
 - A session's events are numbered by `seq`, from 1, with no gaps. An app resumes from its last `seq`.
@@ -113,6 +114,8 @@ The server answers:
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
 - An engine speaks versions 1 and 2 on the same socket. Gateway serves only version 2.
 - A hello never signs the engine in to an account, and never changes a server's identity or settings.
+- For [remote control](#remote-control), the engine opens the connection to Gateway, and Gateway is the app.
+  Gateway sends the first hello, with no `token`. The engine answers it as it answers any app.
 
 ## Sign-in and access
 
@@ -176,13 +179,13 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `changeQueuedMessage` | Edits, moves, holds, sends now or cancels a queued message. | both | `sessions.steer` | beta |
 | `answerSessionPrompt` | Answers an open prompt. | both | `sessions.decide` | stable |
 | `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
-| `configureSession` | Changes the agent, the model, the effort or the mode. | both | `sessions.steer` | beta |
+| `configureSession` | Changes the agent, the model, the effort, the mode or fast mode. | both | `sessions.steer` | beta |
 | `rewindSession` | Goes back to an earlier message. | both | `sessions.steer` | beta |
 | `uploadAttachment` | Uploads a file in chunks, for a later message. | both | `sessions.steer` | beta |
 | `resolveSessionStart` | The start for an intent, and the values this caller may pick. Changes nothing. | both | `sessions.start` | stable |
 | `createSession` | Starts a session from an intent. | both | `sessions.start` | stable |
 | `stopSession` | Ends a session. It stays readable. | both | `sessions.steer` | stable |
-| `updateSession` | Renames, archives or unarchives a session. | both | `sessions.steer` | stable |
+| `updateSession` | Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset. | both | `sessions.steer` | stable |
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
@@ -219,7 +222,8 @@ Terminal operations, under the `terminals` feature, are all internal:
 
 - A server that does not offer an operation answers `unknown_call`.
 - A server asked about a session it does not hold answers `session_not_found`.
-- Gateway answers `session_local` for a session that lives on a person's computer.
+- Gateway answers `session_local` for a session on a person's computer that remote control does not include.
+  When Gateway does not know the session at all, it answers `session_not_found`.
 - The argument and answer schemas of every operation are in `protocol.json`.
 
 ## Session rows
@@ -230,14 +234,93 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 {"id": "cs_…", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": true,
  "openPrompts": 1, "queued": 0, "where": {"kind": "cloud", "machine": "cm_…"}, "org": "…", "project": "…",
  "agent": "claude", "model": null, "parent": null, "archived": false,
- "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z"}
+ "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T07:00:00Z",
+ "actedAt": "2026-12-21T06:55:00Z", "attentionAt": "2026-12-21T06:58:00Z",
+ "effort": "high", "mode": "plan", "fast": false, "name": "login-fix",
+ "listing": {"pinned": true, "settled": false}}
 ```
 
 - `id` is opaque. Do not parse it.
 - `kind` is `code` for an agent session on an engine, or `chat` for a Nexus chat that Gateway runs.
 - `state` is `starting`, `running`, `stopped` or `failed`. `stopped` and `failed` are final.
 - `where.kind` is `cloud`, `local` or `server`. Read an unknown kind as "other".
+- On a local session that Gateway serves, `where` also has the computer's `machine` id, its `name` and `online`.
+  While `online` is false, the rest of the row is what Gateway last stored.
 - `parent` is the session that started this one, when an agent delegated it.
+- `updatedAt` moves with any change, an agent's work included. These do not move it: a pin, a settle, a snooze,
+  a `name` and `continueAtReset`.
+- `actedAt` is when a person last acted on the session: they made it, or sent it a message or a command.
+  Sort by it to keep a list still while agents work.
+  - It moves when the server accepts the message, also when the message waits in the queue.
+  - These never change it: an agent's work, a message from another session, an answer to a prompt, a stop, a rename.
+  - When it is absent, use `createdAt`.
+- `attentionAt` is when a person last had a reason to look: a turn ended, in any way, or the agent asked something.
+  Compare it with when the person last opened the session, to say "Finished, unread".
+  - These never change it: a rename, a new model, a cost, a machine that wakes.
+  - When it is absent, use `updatedAt`.
+- `effort` and `mode` are the values in force. A change that the agent has not taken yet does not show.
+  - The agent can change its own `mode`.
+  - No `effort` beside a `mode` is the model's default. With neither, the server does not say.
+  - `configureSession` takes an empty `effort` or `model` for the default.
+- `fast` is fast mode: faster answers at a higher price. `configureSession` changes it.
+  - A session that can have it always sends it, on or off. Whether it can depends on its agent, its model and who pays.
+  - Without `fast`, do not offer it. `configureSession` then refuses `fast: true` with `invalid_request`.
+- `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.
+  - A name has 1 to 40 letters, digits, dots, dashes and underscores.
+    It starts with a letter or a digit, and not with `t_`.
+  - No other session of the organization on this server has it, in any case: `Lead` and `lead` are one name.
+    An archived session keeps its name.
+  - A server that keeps names sends it on every row, empty when there is none. Without `name`, do not offer it.
+  - `updateSession` changes it, and an empty `name` takes it away. Nothing makes one up.
+  - Text that is no name gets `invalid_request`, and a name in use gets `name_taken`.
+    The message does not name a session that the caller cannot open.
+
+A row also says why a session at rest is not done. Each field is absent when it does not apply:
+
+- `limited`: the person's plan refused the last turn at its usage limit.
+  `scheduled` says that the session goes on by itself at `resetsAt`.
+  A person's message ends it, and so do an archive and a settle.
+  See "Continue after a usage limit".
+- `background`: what the agent left running when its turn ended. It is absent while a turn runs.
+  - `waits` says that the agent waits on some of it. `waiting` counts those things.
+  - `running` counts the commands that only run, such as a dev server. A session with only those is at rest.
+  - `work` lists the first 20, with what the agent waits on first. `sessions` names the sessions it waits on.
+- `wake`: the agent set a wake-up for itself, at `at`, with its `reason`.
+- `handoffFrom`: the session that handed its work to this one, with its title and agent at that time.
+
+### Continue after a usage limit
+
+- When the plan says when its limit resets, the server sets `scheduled` by itself. The person can turn it off.
+- `updateSession` takes `continueAtReset`, on or off. A server that sends `limited` takes it.
+  `true` gets `invalid_request` when the session has no `limited`, or its `limited` has no `resetsAt`.
+- At `resetsAt`, or up to two minutes later, the server takes `limited` away.
+  Then it sends "Continue where you left off." in the session, once, with every app closed too.
+  That is not a person's act, so `actedAt` stays.
+- "Continue now" is a message with the same words, sent with `sendSessionMessage`.
+- Show these choices only while no turn runs.
+
+### Pin, settle and snooze
+
+They belong to the session, not to a device or a person. `listing` holds them:
+
+```json
+{"pinned": true, "settled": false, "snoozedUntil": "2026-12-22T09:00:00Z"}
+```
+
+- `updateSession` takes `pinned`, `settled` and `snoozedUntil`. Each changes alone.
+- `pinned` holds the session at the top of its project.
+- `settled` is done with: out of the active list, and at rest.
+  - The server lets a running turn end, then runs nothing more in the session.
+  - A person's message or a new turn brings it back, and so does `settled: false`.
+  - The server may settle a session itself when its pull request merges. After `settled: false` it does not.
+- `snoozedUntil` keeps the session out of the active list until that time.
+  - A time in the past is awake. To wake a session, send `1970-01-01T00:00:00Z`.
+  - A prompt wakes it early. The server may also wake it for news, such as a change in its pull request.
+- A server that keeps them sends `listing` on every row, also when all is off.
+  Without `listing`, do not offer them: an older server ignores the arguments.
+- An app that kept its own values for an older server moves each one once.
+  - For a row with a `listing` that says nothing, call `updateSession` with the app's value. Then forget it.
+  - What the session already says wins. Settle and snooze count as one value here.
 
 ## Subscriptions
 
@@ -355,15 +438,64 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - A prompt opens with an `approval` event, which carries its `requestId`. An `approvalResolved` event closes it.
 - `getSession` and `sessionLive` list the open prompts: `{requestId, kind, summary, options}`.
   `options` holds only the decisions that the agent takes. `allowSession` needs a rule of the agent's for the session.
+  `allowAlways` needs a rule that the agent saves for later sessions. Its option shows that `rule`.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision` and an optional `message`.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
 
+## Remote control
+
+With remote control on, Gateway serves a computer's sessions to their owner's other devices.
+They are in the same lists and take the same operations as cloud sessions.
+An app needs no other code for them than the offline state.
+
+```json
+{"where": {"kind": "local", "machine": "cp_…", "name": "Studio", "online": false}}
+```
+
+The computer:
+
+- Remote control is off until the person accepts it on that computer. No operation of this protocol turns it on.
+- It includes the sessions that start after that. An earlier session stays out until the person adds it on the computer.
+- The engine opens the connection to Gateway. Nothing connects in to the computer.
+- On that connection, the engine offers only the sessions that remote control includes.
+  Any other session gets `session_not_found`.
+- The engine stays the only writer. Gateway stores its events in `seq` order, and people can read them there.
+  After a break, the engine sends the events that Gateway does not have.
+- Apps on the computer use the local engine, and never wait for Gateway.
+
+Access:
+
+- Only the person who owns the computer sees its sessions. Anyone else gets `session_not_found`.
+- A remote app never widens the permission mode that a session has.
+
+While the computer is offline:
+
+- `listSessions`, `watchSessions`, `getSession`, `listSessionEvents`, `watchSession` and `getTurn` work,
+  with what Gateway stored.
+- `sendSessionMessage` answers `queued: true`, and the message waits on Gateway.
+  Its `turn` stays the same when the computer takes it. The messages go in the order the person sent them.
+- `changeQueuedMessage` works on a message that waits on Gateway, so the person can take it back.
+- Every other call on the session gets `computer_offline` at once. Nothing of it happens later.
+  The same call with the same `idempotencyKey` works once the computer is back.
+- A subscription to the session's changes or to a terminal ends with `computer_offline`.
+
+When Gateway sends the computer a message that waited, it adds the message's `turn` to `sendSessionMessage`.
+An app that sends `turn` gets `invalid_request`.
+
+When remote control goes off, on the computer, from another device or for the organization:
+
+- Gateway deletes its copies. The computer keeps the originals.
+- The sessions leave every list, and their subscriptions end with `access_revoked`.
+- Messages that wait are deleted.
+- Gateway closes the engine's connection with code 4002.
+
 ## Workspace
 
 For a cloud session, Gateway checks access, then forwards each call to the machine's engine.
 A sleeping machine cannot answer, so Gateway answers `host_offline`. The session's events stay readable.
+For a session on a person's computer, Gateway forwards in the same way and answers `computer_offline`.
 
 - A path is relative to the session's folder. The engine resolves links first.
   A path outside the folder gets `path_outside_session`. A write under `.git` gets `path_protected`.
@@ -450,8 +582,9 @@ An error is the object that Gateway's REST API returns under `error`:
 | `ui_unavailable` | No app can take the request. |
 | `feature_required` | Only the owner's Nexus app that offers the prompt's feature may answer it. |
 | `start_refused` | The caller may not use this value for a new session. `param` names the field. |
+| `name_taken` | Another session has this name. |
 | `engine_signed_out` | The local engine has no sign-in. |
-| `access_revoked` | The person lost access to the session. It ends a subscription. |
+| `access_revoked` | The person lost access to the session, or remote control went off. It ends a subscription. |
 | `session_deleted` | The session was deleted. It ends a subscription. |
 | `path_outside_session` | The path leaves the session's folder. |
 | `path_protected` | The path is inside `.git`. |
@@ -468,9 +601,10 @@ An error is the object that Gateway's REST API returns under `error`:
 | `unknown_call` | This server has no such operation. |
 | `invalid_request` | The arguments do not match the schema. `param` names the field. |
 | `session_not_found` | This server holds no such session. |
-| `session_local` | The session lives on a person's computer. Gateway does not serve it. |
+| `session_local` | The session lives on a person's computer, and Gateway does not serve it: remote control does not include it. |
 | `session_ended` | The session stopped or failed. It takes no more commands. |
 | `host_offline` | Gateway cannot reach the session's machine now. |
+| `computer_offline` | The session's computer is offline, and this call does not wait for it. |
 | `idempotency_key_required` | This operation needs `idempotencyKey`. |
 | `idempotency_key_reused` | The key came before with other arguments. |
 | `confirmation_required` | The action needs the person to confirm. |
@@ -489,6 +623,7 @@ An error is the object that Gateway's REST API returns under `error`:
 | 1012 | The server restarts. | Reconnect. |
 | 1013 | Try again later. | Reconnect after a wait. |
 | 4001 | The token expired. | Get a new token, then reconnect. |
+| 4002 | Remote control is off for this computer. Only an engine gets it. | Turn the switch off. Do not reconnect. |
 
 - Reconnect with exponential backoff and full jitter.
   The first wait is a random time up to `limits.reconnectBaseMs`. Each later wait doubles, up to `limits.reconnectMaxMs`.
@@ -530,7 +665,9 @@ An error is the object that Gateway's REST API returns under `error`:
 ## Security and privacy
 
 - Gateway serves a cloud session only to its owner and to the people the owner shares it with.
-- Local sessions never leave their computer through this protocol.
+- A local session leaves its computer through this protocol only while remote control is on and includes it.
+  Gateway then stores its events, and serves them to nobody but the owner.
+  The events hold what the agent read and ran. Files that the agent did not read stay on the computer.
 - No cookies, and no token in a URL. Gateway checks a browser's origin. The engine refuses any `Origin`.
 - Each server checks the scope and the schema of every call before it acts.
 - Servers never log message content. Each change of state goes to an audit log, without content or keystrokes.
@@ -543,7 +680,7 @@ An error is the object that Gateway's REST API returns under `error`:
 
 ## Not in version 2
 
-- Reaching a local engine from another device.
+- Starting a session on a person's computer from another device.
 - Isolated environments for agents, and batch jobs across machines.
   Version 2 leaves room: `where.kind` is open, rows carry `parent`, and a new feature can add operations.
 - Worktrees, project settings, pull request links, schedules, voice and presence.
