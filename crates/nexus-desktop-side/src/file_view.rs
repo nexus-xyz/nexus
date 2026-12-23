@@ -53,6 +53,7 @@ mod pdf_lift;
 mod pdf_marks;
 mod pdf_memory;
 mod pdf_notes_list;
+mod pdf_outline;
 mod pdf_passages;
 mod pdf_peek;
 mod pdf_toolbar;

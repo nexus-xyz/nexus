@@ -122,16 +122,9 @@ pub(super) fn faded(body: Stateful<Div>, id: &NoteId, peeked: bool) -> impl Into
     crate::motion::fade_to(body, SharedString::from(format!("pdf-note-peek-{}", id.0)), target)
 }
 
-/// The edge a peeked card keeps, `size` big at `top` in its wrapper, in its hue `fill`: turned as the card's fill
-/// rests, at full strength while it peeks and gone otherwise.
-pub(super) fn edge(
-    id: &NoteId,
-    fill: Hsla,
-    peeked: bool,
-    top: f32,
-    size: [f32; 2],
-    state: CardState,
-) -> impl IntoElement {
+/// The edge a peeked card keeps, `size` big at `top` in its wrapper, in two tones (`pdf_outline.rs`: its hue alone is
+/// under 3:1 on a light page): turned as the card's fill rests, at full strength while it peeks and gone otherwise.
+pub(super) fn edge(id: &NoteId, peeked: bool, top: f32, size: [f32; 2], state: CardState) -> impl IntoElement {
     let tilt = if state == CardState::Editing { 0. } else { NOTE_TILT };
     let name = format!("pdf-note-edge-{}", id.0);
     let line = div()
@@ -150,11 +143,17 @@ pub(super) fn edge(
                         f32::from(bounds.origin.x) + wide[0] / 2.,
                         f32::from(bounds.origin.y) + wide[1] / 2.,
                     ];
-                    let corners = turned_corners(middle, wide, -EDGE / 2., 0., tilt).map(|[x, y]| point(px(x), px(y)));
-                    let mut path = PathBuilder::stroke(px(EDGE));
-                    path.add_polygon(&corners, true);
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, fill);
+                    // The halo just outside the card's edge, the ink just inside it.
+                    for (grow, colour) in [
+                        (EDGE / 2., super::pdf_outline::halo()),
+                        (-EDGE / 2., super::pdf_outline::ink()),
+                    ] {
+                        let corners = turned_corners(middle, wide, grow, 0., tilt).map(|[x, y]| point(px(x), px(y)));
+                        let mut path = PathBuilder::stroke(px(EDGE));
+                        path.add_polygon(&corners, true);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, colour);
+                        }
                     }
                 },
             )

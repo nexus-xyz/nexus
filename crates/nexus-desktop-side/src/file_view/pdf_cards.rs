@@ -837,24 +837,18 @@ pub(super) fn card(
     if state == CardState::Editing {
         // Its own key context: the page's plain keys stay out of the words typed (`NOTE_KEYS_CONTEXT`).
         body = body.key_context(NOTE_EDITOR_CONTEXT);
-        body = body.bg(fill).rounded(px(3.)).shadow(vec![
-            BoxShadow {
-                color: palette.foreground,
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(RING),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0., 0., 0., 0.35),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(14.),
-                spread_radius: px(-8.),
-                inset: false,
-            },
-        ]);
+        // The ring in two tones, so it shows on any page theme (`pdf_outline.rs`).
+        let mut shadows = super::pdf_outline::ring_shadows(RING);
+        shadows.push(BoxShadow {
+            color: hsla(0., 0., 0., 0.35),
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(14.),
+            spread_radius: px(-8.),
+            inset: false,
+        });
+        body = body.bg(fill).rounded(px(3.)).shadow(shadows);
     } else {
-        let ring = (state == CardState::Selected).then_some(palette.foreground);
+        let ring = (state == CardState::Selected).then(super::pdf_outline::ink);
         body = body.child(
             gpui_kit::canvas(
                 |_, _, _| {},
@@ -945,14 +939,7 @@ pub(super) fn card(
     // Faded while it peeks, with its edge kept (`pdf_peek.rs`).
     wrapper = wrapper
         .child(super::pdf_peek::faded(body, &id, peeked))
-        .child(super::pdf_peek::edge(
-            &id,
-            fill,
-            peeked,
-            strip_room,
-            [wide, high],
-            state,
-        ));
+        .child(super::pdf_peek::edge(&id, peeked, strip_room, [wide, high], state));
     if drag.is_some() {
         wrapper = wrapper.child(drag_listener(cx));
     }
@@ -1036,6 +1023,12 @@ pub(super) fn paint_turned(bounds: Bounds<Pixels>, tilt: f32, fill: Hsla, ring: 
         window.paint_path(path, fill);
     }
     if let Some(ring) = ring {
+        // The halo, 1 px outside the ring (`pdf_outline.rs`).
+        let mut halo = PathBuilder::stroke(px(1.));
+        halo.add_polygon(&quad(RING + 0.5, 0.), true);
+        if let Ok(path) = halo.build() {
+            window.paint_path(path, super::pdf_outline::halo());
+        }
         let mut edge = PathBuilder::stroke(px(RING));
         edge.add_polygon(&quad(RING / 2., 0.), true);
         if let Ok(path) = edge.build() {
