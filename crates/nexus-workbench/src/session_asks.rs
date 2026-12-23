@@ -5,10 +5,10 @@ use nexus_protocol::requests::{
     AskedAction, AskedOverlap, AskedSchedule, AskedStart, AskedTimes, AskedTimesKind, SessionAction, SessionRequest,
     SessionRequestKind, StartPlace,
 };
+use nexus_session_types::placement::Location;
 
 use crate::Workbench;
 use crate::app_actions::ActionRequest;
-use crate::placement::Location;
 use crate::schedules::approval::ScheduleCard;
 use crate::schedules::{Overlap, When};
 use crate::session_choice::StartChoice;
