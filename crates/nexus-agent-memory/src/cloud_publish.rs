@@ -99,13 +99,22 @@ pub(crate) fn publish(root: &Path, write: impl FnOnce(&Path) -> io::Result<()>) 
     sync_folder(&versions)?;
 
     let name = version.file_name().expect("a version has a name").to_owned();
-    let replaced = linked(root);
+    // The version this publish replaces waits for its readers from now: recorded before the swap, so a host that stops
+    // after the swap leaves it recorded. A swap that does not happen leaves the record on the current version, which
+    // no retirement deletes.
+    if let Some(old) = linked(root) {
+        note_replaced(&versions, &old)?;
+    }
     let link = sibling(root, "next");
     // A folder there is a copy in place that a swap took out before the host stopped.
     remove_all(&link)?;
     std::os::unix::fs::symlink(Path::new(versions.file_name().expect("named")).join(&name), &link)?;
     let swapped_out = swap(&link, root, &versions)?;
     sync_folder(folder)?;
+    #[cfg(test)]
+    if tests::stops_after_swap() {
+        return Err(io::Error::other("the host stopped after the swap"));
+    }
     // From here the new copy is on disk. A withdrawing mark names an older version, so it no longer covers the copy.
     if let Some(old) = swapped_out
         && let Err(error) = fs::remove_dir_all(&old)
@@ -114,11 +123,6 @@ pub(crate) fn publish(root: &Path, write: impl FnOnce(&Path) -> io::Result<()>) 
     }
     if let Err(error) = unmark(root) {
         eprintln!("nexus-agent-memory: an old withdrawing mark stays on disk: {error}");
-    }
-    if let Some(old) = replaced
-        && let Err(error) = File::create(record(&versions, &old))
-    {
-        eprintln!("nexus-agent-memory: the replaced version goes without a wait for its readers: {error}");
     }
     if let Err(error) = retire(&versions, &name) {
         eprintln!("nexus-agent-memory: an old version of the copy stays on disk: {error}");
@@ -213,6 +217,15 @@ fn record(versions: &Path, name: &std::ffi::OsStr) -> PathBuf {
     let mut file = name.to_owned();
     file.push(".replaced");
     versions.join(file)
+}
+
+/// Records, on disk, that a publish replaces the version `name` now.
+fn note_replaced(versions: &Path, name: &std::ffi::OsStr) -> io::Result<()> {
+    let file = File::create(record(versions, name))?;
+    // A record left by a swap that did not happen is renewed: its time is this publish's.
+    file.set_modified(SystemTime::now())?;
+    file.sync_all()?;
+    sync_folder(versions)
 }
 
 /// Deletes the versions in `versions` that no reader can hold any more: all but `current`, and those a publish

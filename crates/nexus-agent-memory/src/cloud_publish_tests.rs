@@ -28,6 +28,15 @@ fn shown(store: &Store) -> Vec<String> {
     texts
 }
 
+thread_local! {
+    /// Makes this thread's publishes stop right after the swap, as a host that stopped there.
+    static STOP_AFTER_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn stops_after_swap() -> bool {
+    STOP_AFTER_SWAP.with(std::cell::Cell::get)
+}
+
 fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("permissions");
 }
@@ -248,6 +257,27 @@ fn a_version_never_published_does_not_retire_a_pinned_one() {
         .expect("installed");
     assert_eq!(shown(&pinned), ["Old repository", "Old shared"]);
     assert!(!staged.exists(), "a version never published has no reader");
+}
+
+/// A host that stops right after a publish's swap leaves the version it replaced waiting for its readers: the next
+/// publish does not delete a version a reader pinned.
+#[test]
+fn a_stop_after_the_swap_keeps_the_pinned_version_for_its_readers() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Old shared", "Old repository"))
+        .expect("installed");
+    let pinned = machine.pinned().expect("a published copy");
+
+    STOP_AFTER_SWAP.with(|stop| stop.set(true));
+    let stopped = machine.install_copy(&copy(tmp.path(), "Next shared", "Next repository"));
+    STOP_AFTER_SWAP.with(|stop| stop.set(false));
+    assert!(stopped.is_err(), "the publish stopped after its swap");
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    assert_eq!(shown(&pinned), ["Old repository", "Old shared"]);
 }
 
 /// A removal that stopped before the old versions went leaves no version that reads as on: a reader pinned to the
