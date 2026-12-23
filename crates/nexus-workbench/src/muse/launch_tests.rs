@@ -359,7 +359,10 @@ async fn stop_drops_the_account_process_and_ends_the_prepared_run() {
         f.wb.shutdown().await;
         panic!("stop waited on the account process");
     }
-    stopped.unwrap().expect("start task").expect("stopped session");
+    stopped
+        .expect("stop completed")
+        .expect("start task")
+        .expect("stopped session");
     assert!(!f.wb.is_live(&thread));
     assert!(f.log("runs").is_empty());
     assert!(
@@ -367,8 +370,8 @@ async fn stop_drops_the_account_process_and_ends_the_prepared_run() {
             .iter()
             .any(|row| matches!(row.event, WbEvent::Session { .. } | WbEvent::Error { .. }))
     );
-    assert_eq!(*f.host.ended.lock().unwrap(), ["test-nexus-muse"]);
-    assert_eq!(*f.host.revoked.lock().unwrap(), ["test-local-muse"]);
+    assert_eq!(*f.host.ended.lock().expect("ended sessions"), ["test-nexus-muse"]);
+    assert_eq!(*f.host.revoked.lock().expect("revoked grants"), ["test-local-muse"]);
     tokio::time::timeout(Duration::from_secs(2), async {
         while kill(pid, None) != Err(Errno::ESRCH) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -386,14 +389,20 @@ async fn a_refused_plan_ends_the_prepared_run_and_sandbox_failure_reports_start_
     f.account("out");
     let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
     f.refused(&thread.id, 0, "signed out");
-    assert_eq!(*f.host.ended.lock().unwrap(), ["test-nexus-muse"]);
-    assert_eq!(*f.host.revoked.lock().unwrap(), ["test-local-muse"]);
+    assert_eq!(*f.host.ended.lock().expect("ended sessions"), ["test-nexus-muse"]);
+    assert_eq!(*f.host.revoked.lock().expect("revoked grants"), ["test-local-muse"]);
 
     f.touch("unwrapped-muse-fixture.blocked");
     let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
     f.refused(&thread.id, 0, "Could not start");
-    assert_eq!(*f.host.ended.lock().unwrap(), ["test-nexus-muse", "test-nexus-muse"]);
-    assert_eq!(*f.host.revoked.lock().unwrap(), ["test-local-muse", "test-local-muse"]);
+    assert_eq!(
+        *f.host.ended.lock().expect("ended sessions"),
+        ["test-nexus-muse", "test-nexus-muse"]
+    );
+    assert_eq!(
+        *f.host.revoked.lock().expect("revoked grants"),
+        ["test-local-muse", "test-local-muse"]
+    );
     assert_eq!(f.log("checks"), ["out"]);
     assert!(f.log("runs").is_empty());
     f.wb.shutdown().await;
