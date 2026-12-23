@@ -14,8 +14,8 @@
 //!   first ([`sendable_files`], as `attachment-upload.ts`).
 
 use nexus_desktop_ui::format::attachment_size;
-pub use nexus_desktop_ui::message_file::data_file_type;
-use nexus_desktop_ui::message_file::{self, DATA_FILE_TYPES, extension};
+use nexus_desktop_ui::message_file::{self, DATA_FILE_TYPES};
+pub use nexus_desktop_ui::message_file::{data_file_type, image_type};
 use nexus_desktop_ui::message_image;
 pub use nexus_desktop_ui::message_image::{
     IMAGE_BYTES, IMAGE_COUNT, IMAGE_TOTAL_BYTES, IMAGE_TYPES, SEND_SIDE, fitted, is_image_type,
@@ -255,17 +255,6 @@ pub fn image_attachment(name: String, media_type: &'static str, bytes: Arc<Vec<u
         bytes,
         media_type: Some(media_type),
         thumbnail: None,
-    }
-}
-
-/// An image's type from its name's extension.
-pub fn image_type(name: &str) -> Option<&'static str> {
-    match extension(name)?.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
     }
 }
 

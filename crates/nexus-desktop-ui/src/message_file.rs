@@ -35,6 +35,17 @@ pub fn extension(name: &str) -> Option<String> {
         .map(|(_, extension)| extension.to_ascii_lowercase())
 }
 
+/// An image's type from its name's extension.
+pub fn image_type(name: &str) -> Option<&'static str> {
+    match extension(name)?.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
 /// A data file's type from its name's extension. `None`: a chat does not take the file.
 pub fn data_file_type(name: &str) -> Option<&'static str> {
     let extension = extension(name)?;

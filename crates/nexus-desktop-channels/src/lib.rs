@@ -9,30 +9,30 @@ mod link;
 mod members;
 mod mentions;
 mod nexus;
+mod platform;
 mod position;
 mod sessions;
 mod unread;
 mod view;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod live_tests;
 
 // The app's module paths this code was written against, pointing at the crates that hold them now.
-#[cfg(test)]
+#[cfg(feature = "native")]
 use nexus_desktop_gateway as gateway;
-use nexus_desktop_gateway::account::AccountGateway;
+#[cfg(feature = "native")]
 use nexus_desktop_models::agent;
-use nexus_desktop_services as services;
-use nexus_desktop_services::{attachments, desktop_settings, paths, wakeups};
+#[cfg(all(test, feature = "native"))]
+use nexus_desktop_services::{paths, runtime::runtime};
 use nexus_desktop_ui as ui;
 use nexus_desktop_ui::{assets, external_link, i18n, motion, palette, tokens};
 
-use crate::services::runtime::runtime;
 use composer::{Composer, Pane};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{prelude::*, *};
 use nexus_board_client::{Board, Message, ThreadSummary};
-use nexus_task::SpawnBoxed;
+use platform::start;
 use std::{collections::HashMap, rc::Rc};
 
 pub use members::Members;
@@ -58,9 +58,36 @@ pub enum Leave {
 }
 impl EventEmitter<Leave> for Channels {}
 
+/// The sign-in Channels was opened with.
+pub trait Account {
+    /// Whether it is still the app's.
+    fn current(&self) -> bool;
+    /// Asks Nexus in private, for the pane beside a channel. None: this app has no such pane.
+    #[cfg(feature = "native")]
+    fn ask(&self, _: agent::Call) -> Option<agent::Stream> {
+        None
+    }
+}
+
+#[cfg(feature = "native")]
+impl Account for gateway::account::AccountGateway {
+    fn current(&self) -> bool {
+        self.current()
+    }
+    fn ask(&self, call: agent::Call) -> Option<agent::Stream> {
+        let base = nexus_desktop_core::agent::base_url(
+            nexus_desktop_services::desktop_settings::load()
+                .agents_api_url
+                .as_deref(),
+            self.url(),
+        );
+        Some(self.agent(base, call))
+    }
+}
+
 /// The account Channels is open for.
 pub struct Session {
-    pub gateway: AccountGateway,
+    pub account: Rc<dyn Account>,
     pub board: Board,
     pub name: String,
     pub own_name: String,
@@ -161,7 +188,7 @@ impl Channels {
     }
 
     fn metadata(&mut self, board: Board, cx: &mut Context<Self>) {
-        let metadata = runtime().spawn_boxed(async move { tokio::join!(board.slack_channels(), board.slack_emoji()) });
+        let metadata = start(async move { tokio::join!(board.slack_channels(), board.slack_emoji()) });
         self._metadata = Some(cx.spawn(async move |this, cx| {
             let Ok((channels, emoji)) = metadata.await else { return };
             if this
@@ -194,7 +221,7 @@ impl Channels {
     pub fn refresh_account(&mut self, intro_key: &str, members: Members, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_unread(window, cx);
         if let Some(session) = &mut self.session
-            && session.gateway.current()
+            && session.account.current()
             && session.intro_key == intro_key
             && members.refresh(session)
         {
@@ -221,7 +248,7 @@ impl Channels {
     fn board(&self) -> Option<Board> {
         self.session
             .as_ref()
-            .filter(|s| s.gateway.current())
+            .filter(|s| s.account.current())
             .map(|s| s.board.clone())
     }
 
@@ -344,7 +371,7 @@ impl Channels {
         self.loading = true;
         self.problem = None;
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
-        runtime().spawn_boxed(feed::run(board, load, tx));
+        drop(start(feed::run(board, load, tx)));
         self.feed = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(update) = rx.recv().await {
                 if this

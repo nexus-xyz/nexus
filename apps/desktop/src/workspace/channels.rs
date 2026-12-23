@@ -151,7 +151,7 @@ impl ChannelsOpen {
         };
         let Ok(board) = Board::new(&url, token) else { return };
         let session = Session {
-            gateway,
+            account: std::rc::Rc::new(gateway),
             board,
             name: account.org_name.clone(),
             own_name: account.name.clone(),
