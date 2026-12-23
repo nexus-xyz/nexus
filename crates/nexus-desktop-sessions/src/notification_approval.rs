@@ -10,14 +10,15 @@ pub(crate) fn buttons(
     session_folder: impl FnOnce() -> Option<String>,
 ) -> crate::notify::Buttons {
     let exact = match event {
-        WbEvent::Approval { tool, input, .. }
-            if agent == Some(SessionAgent::Codex) && input["environmentId"].as_str() == Some("local") =>
-        {
+        WbEvent::Approval { tool, input, .. } if matches!(tool.as_str(), "Bash" | "exec_command") => match agent {
             // A local Codex command in its own folder needs no separate folder line.
-            directory(input)
+            Some(SessionAgent::Codex) => directory(input)
+                .filter(|_| input["environmentId"].as_str() == Some("local"))
                 .and_then(|_| session_folder())
-                .and_then(|folder| complete_action(agent, tool, input, Some(&folder)))
-        }
+                .and_then(|folder| complete_action(agent, tool, input, Some(&folder))),
+            Some(_) => complete_action(agent, tool, input, None),
+            None => None,
+        },
         WbEvent::Approval { tool, input, .. } => complete_action(agent, tool, input, None),
         _ => None,
     };
@@ -86,23 +87,29 @@ mod tests {
             assert_eq!(review.reviews.as_deref(), Some(request_id.as_str()));
         }
 
-        for (key, replacement) in [("environmentId", Some(json!("other"))), ("cwd", None)] {
+        for (agent, environment, reported_folder) in [
+            (codex, None, None),
+            (None, None, None),
+            (codex, None, Some(folder)),
+            (codex, Some("other"), Some(folder)),
+            (codex, Some("local"), None),
+        ] {
             let mut incomplete = event.clone();
             let WbEvent::Approval { input, .. } = &mut incomplete else {
                 unreachable!();
             };
             let fields = input.as_object_mut().expect("recorded input");
-            match replacement {
-                Some(value) => {
-                    fields.insert(key.into(), value);
-                }
-                None => {
+            for (key, value) in [("environmentId", environment), ("cwd", reported_folder)] {
+                if let Some(value) = value {
+                    fields.insert(key.into(), json!(value));
+                } else {
                     fields.remove(key);
                 }
             }
-            let review = buttons(&incomplete, codex, || Some(folder.to_owned()));
-            assert_eq!(review.allows, None, "{key}");
-            assert_eq!(review.reviews.as_deref(), Some(request_id.as_str()), "{key}");
+            let review = buttons(&incomplete, agent, || Some(folder.to_owned()));
+            let case = format!("{agent:?} in environment {environment:?}, folder {reported_folder:?}");
+            assert_eq!(review.allows, None, "{case}");
+            assert_eq!(review.reviews.as_deref(), Some(request_id.as_str()), "{case}");
         }
     }
 
