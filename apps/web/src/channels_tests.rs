@@ -1,5 +1,5 @@
 //! Channels in the app's window: when they are offered, their address, and the way in and out. Their screens have their
-//! own tests (`nexus-desktop-channels`), and the browser cases talk to a Board (`qa/cases/channels.mjs`).
+//! own tests (`nexus-desktop-channels`), and the browser cases talk to a Board (`qa/cases/9-channels.mjs`).
 
 use gpui_kit::Modifiers;
 use nexus_board_client::Shared;

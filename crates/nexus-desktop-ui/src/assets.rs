@@ -396,7 +396,7 @@ pub mod web_icons {
         // What starts one.
         Cloud, MessageSquare,
         // Channels.
-        AtSign, Bold, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
+        AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
         SquareArrowOutUpRight, Strikethrough, Users,
     ]);
 
@@ -464,7 +464,11 @@ mod tests {
             .nth(1)
             .expect("the browser's icons");
         let listed = listed.split("]);").next().expect("the end of the list");
-        let known: Vec<&str> = listed.split(|c: char| !c.is_alphanumeric()).collect();
+        // Without the comments: their words are no icons.
+        let listed = listed.lines().filter(|line| !line.trim_start().starts_with("//"));
+        let known: Vec<&str> = listed
+            .flat_map(|line| line.split(|c: char| !c.is_alphanumeric()))
+            .collect();
         let mut named = 0;
         for (path, text) in sources(&[
             "../nexus-desktop-transcript/src",
