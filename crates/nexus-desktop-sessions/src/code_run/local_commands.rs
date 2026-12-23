@@ -44,7 +44,7 @@ const PIECE: usize = 512 * 1024;
 /// A larger image is refused on the older way, which says so. The protocol would send it as a file.
 const MAX_IMAGE: usize = 20 * 1024 * 1024;
 
-const UNHEARD: &str = "Nexus did not hear whether this was done. Look at the session before you try again.";
+pub(super) const UNHEARD: &str = "Nexus did not hear whether this was done. Look at the session before you try again.";
 
 /// The arguments of the older calls that [`SessionLogs::call`] knows. A call has some of them.
 #[derive(Deserialize)]
@@ -81,7 +81,7 @@ struct Older {
     answers: Option<Map<String, Value>>,
 }
 
-enum Not {
+pub(super) enum Not {
     /// The engine did not do it.
     Done(Option<Box<ErrorObject>>),
     /// Nobody knows.
@@ -89,7 +89,11 @@ enum Not {
 }
 
 /// Sends a change until its answer comes. `still`: whether it may go out, asked each time.
-async fn change<O: Operation>(client: &Client, args: &O::Args, still: impl Fn() -> bool) -> Result<O::Answer, Not> {
+pub(super) async fn change<O: Operation>(
+    client: &Client,
+    args: &O::Args,
+    still: impl Fn() -> bool,
+) -> Result<O::Answer, Not> {
     let (mut waits, mut drops) = (0, 0);
     let mut sent = false;
     loop {
@@ -120,8 +124,8 @@ fn did<T>(answer: Result<T, Not>) -> Did {
     }
 }
 
-/// A message on its way, counted until this is dropped ([`SessionLogs::is_sending`]).
-struct Sending<'a> {
+/// A call on its way that can take a while, counted until this is dropped ([`SessionLogs::is_sending`]).
+pub(super) struct Sending<'a> {
     logs: &'a SessionLogs,
     id: &'a str,
 }
@@ -133,6 +137,11 @@ impl Drop for Sending<'_> {
 }
 
 impl SessionLogs {
+    pub(super) fn on_its_way<'a>(&'a self, id: &'a str) -> Sending<'a> {
+        self.sends(id);
+        Sending { logs: self, id }
+    }
+
     /// The older call `name`, for the parts of the app that name their calls: a prompt's card, a side chat, a page's
     /// comments. None for a call that is not here, or that brings files.
     pub(super) async fn call(&self, name: &str, args: &Value) -> Did {
@@ -194,8 +203,7 @@ impl SessionLogs {
             return None;
         }
         let client = self.client()?;
-        self.sends(id);
-        let _sending = Sending { logs: self, id };
+        let _sending = self.on_its_way(id);
         let mut attachments = Vec::new();
         for file in draft.all() {
             // Nothing was sent yet, so whatever is wrong, the older way sends it all.

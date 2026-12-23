@@ -369,6 +369,18 @@ impl LocalSessions {
             .await
     }
 
+    /// What the person changes about a session, as [`LocalSessions::update`] and over the core protocol where it has
+    /// the words.
+    pub(super) async fn change(&self, args: UpdateArgs) -> Result<(), String> {
+        if !is_custom_thread_id(&args.thread_id)
+            && let Some(core) = &self.core
+            && let Some(changed) = core.change_session(&args).await
+        {
+            return changed;
+        }
+        self.update(args).await.map(drop)
+    }
+
     pub async fn update(&self, args: UpdateArgs) -> Result<LocalSession, String> {
         let Some(acp) = self.custom_for(&args.thread_id)? else {
             return LocalSession::builtin(self.engine.thread_update(args).await?);
