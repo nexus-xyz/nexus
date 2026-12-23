@@ -38,8 +38,14 @@ pub(crate) fn mark_notice_hold(state: &mut LiveState) -> Vec<i64> {
         .collect()
 }
 
-/// Put a queued input at the front of the waiting messages.
-pub(crate) fn to_position(state: &mut LiveState, at: usize, position: usize) {
+/// Puts the queued input at `at` first among the waiting messages. It stays behind the turn under way and the turns
+/// reserved for input the agent already has: those run first.
+pub(crate) fn to_next(state: &mut LiveState, at: usize) {
+    let first = state.turns.iter().position(|turn| turn.held.is_some());
+    to_position(state, at, first.unwrap_or(at));
+}
+
+fn to_position(state: &mut LiveState, at: usize, position: usize) {
     if let Some(mut turn) = state.turns.remove(at) {
         turn.editing = false;
         state.turns.insert(position, turn);

@@ -44,6 +44,7 @@ mod core_place;
 mod core_queue;
 mod core_rows;
 mod core_shells;
+mod core_tabs;
 mod hooks;
 mod machine_browser;
 mod server_tools;
@@ -717,9 +718,10 @@ impl Machines {
 
     /// Whether machine `machine` is connected and its host names `feature` in its hello (`host.features`).
     pub fn has_feature(&self, machine: &str, feature: &str) -> bool {
-        self.remote(machine).is_ok_and(|remote| {
+        let named = self.remote(machine).is_ok_and(|remote| {
             matches!(remote.status(), Status::Connected { host, .. } if host.features.iter().any(|named| named == feature))
-        })
+        });
+        named || self.tabs_cover(machine, feature)
     }
 
     /// The name machine `machine`'s host gives itself, while it is connected (the Connection pane's execution host).
@@ -1247,6 +1249,7 @@ impl Machines {
             return answered;
         }
         let over_core = self.call_over_core(machine, call, &args);
+        let tabs_over_core = self.tabs_over_core(machine, call, &args);
         let args = core_queue::for_machine(call, args);
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
@@ -1254,6 +1257,12 @@ impl Machines {
                 && done.await
             {
                 let _ = answer.send(Ok(Value::Null));
+                return;
+            }
+            if let Some(done) = tabs_over_core
+                && let Some(done) = done.await
+            {
+                let _ = answer.send(done.map_err(error));
                 return;
             }
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);

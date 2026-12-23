@@ -33,7 +33,7 @@ async fn a_session_is_pinned_and_settled_without_its_machine() {
     });
     let held = serde_json::from_value(held).expect("a session");
     machines.with_server("place1", |server| server.threads.insert("t1".into(), held));
-    let mut side = greeted(&mut connections).await;
+    let mut side = greeted(&mut connections, &["sessions"]).await;
     until("the connection", || client.status() == Status::Up).await;
 
     for args in [
