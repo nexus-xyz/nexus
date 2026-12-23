@@ -221,6 +221,7 @@ impl ReadPermissions {
                     .into_any_element();
             }
             return ui::button("agents-antigravity-reads-retry", "Retry", palette)
+                .debug_selector(|| "agents-antigravity-reads-retry".into())
                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
                 .into_any_element();
         };
@@ -238,6 +239,7 @@ impl ReadPermissions {
                 .child(ui::status("Allowed", Palette::success(), palette))
                 .child(
                     ui::ghost_button("agents-antigravity-reads-toggle", toggle_label, palette)
+                        .debug_selector(|| "agents-antigravity-reads-toggle".into())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                 )
                 .into_any_element();
@@ -249,16 +251,19 @@ impl ReadPermissions {
                 .child(ui::status("Overridden", palette.warning, palette))
                 .child(
                     ui::ghost_button("agents-antigravity-reads-toggle", toggle_label, palette)
+                        .debug_selector(|| "agents-antigravity-reads-toggle".into())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                 )
                 .into_any_element();
         }
         if self.preview_open {
             ui::ghost_button("agents-antigravity-reads-toggle", toggle_label, palette)
+                .debug_selector(|| "agents-antigravity-reads-toggle".into())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)))
                 .into_any_element()
         } else {
             ui::button("agents-antigravity-reads-toggle", toggle_label, palette)
+                .debug_selector(|| "agents-antigravity-reads-toggle".into())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)))
                 .into_any_element()
         }

@@ -1,8 +1,8 @@
 //! OpenCode setup with an inert fixer. Click only the disclosure and copy controls.
 
 use gpui_kit::{
-    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformInput, TestAppContext,
-    VisualTestContext, px, size,
+    AppContext as _, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformInput,
+    TestAppContext, VisualTestContext, px, size,
 };
 use nexus_client::local_agents::{LocalAgent, Login};
 use serde_json::{Value, json};
@@ -310,11 +310,7 @@ fn opencode_admin_and_unavailable_steps_have_no_commands(cx: &mut TestAppContext
 fn opencode_manual_controls_expose_accessible_names_and_keyboard_actions(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (mut cx, _) = fixture(cx, access(true), true, Some(Login::SignedOut));
-    cx.simulate_click(
-        bounds(&mut cx, "agents-opencode-manual-toggle").center(),
-        Modifiers::none(),
-    );
-    draw(&mut cx);
+    toggle(&mut cx);
     assert!(cx.debug_bounds("agents-opencode-manual").is_some());
     let nodes = a11y_nodes(&mut cx);
     let open = button_node(&nodes, "Hide manual setup").expect("named disclosure");
@@ -333,10 +329,8 @@ fn opencode_manual_controls_expose_accessible_names_and_keyboard_actions(cx: &mu
         cx.debug_bounds("agents-opencode-manual").is_some(),
         "focus stays on the disclosure"
     );
-    cx.simulate_click(
-        bounds(&mut cx, "agents-manual-copy-opencode auth login").center(),
-        Modifiers::none(),
-    );
+    let copy = bounds(&mut cx, "agents-manual-copy-opencode auth login");
+    cx.simulate_click(copy.center(), Modifiers::none());
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
         Some("opencode auth login")
