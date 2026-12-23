@@ -108,6 +108,10 @@ async fn only_what_the_agent_typed_is_in_its_record() {
     let id = shell.id.as_str();
     wb.write_command(SESSION, id, b"PASS=the-persons-secret\n")
         .expect("typed");
+    let older = json!({"id": id, "data": "echo older\n"});
+    wb.terminal(SESSION, "input", older, true)
+        .await
+        .expect("typed the older way");
     wb.change_command(SESSION, id, TerminalChange::Return)
         .await
         .expect("returned");
