@@ -913,5 +913,4 @@ async fn preview_carries_settled_summary_tests_and_result_status() {
     support::cross::done(s).await;
 }
 
-#[path = "linked_merge_recovery.rs"]
 mod recovery;
