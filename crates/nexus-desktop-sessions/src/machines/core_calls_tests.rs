@@ -86,14 +86,16 @@ async fn what_the_person_does_goes_to_the_server_that_has_the_session() {
     // The edited message follows by the same way.
     let (events, _) = futures::channel::mpsc::unbounded();
     let runs = crate::runs::Runs::There(crate::runs::Relay::new("calls1".into(), machines.clone(), events));
-    let again = nexus_task::spawn(async move { runs.send_again("t1", "Fix it, with a test").await });
-    let call = next(&mut side).await;
-    assert_eq!(
-        (&call["call"], &call["args"]["text"]),
-        (&json!("sendSessionMessage"), &json!("Fix it, with a test"))
-    );
-    answer(&side, &call, json!({"ok": {"turn": "tu_2", "queued": false}}));
-    assert_eq!(again.await.expect("a task"), Ok(true));
+    let server = async {
+        let call = next(&mut side).await;
+        assert_eq!(
+            (&call["call"], &call["args"]["text"]),
+            (&json!("sendSessionMessage"), &json!("Fix it, with a test"))
+        );
+        answer(&side, &call, json!({"ok": {"turn": "tu_2", "queued": false}}));
+    };
+    let (again, ()) = futures::join!(runs.send_again("t1", "Fix it, with a test"), server);
+    assert_eq!(again, Ok(true));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
