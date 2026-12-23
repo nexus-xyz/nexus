@@ -12,7 +12,7 @@ use gpui_kit::*;
 use super::settings_shell::{RowStatus, Shell};
 use super::{ThemeChoice, View, Workspace, glyph};
 use crate::i18n::tr;
-use crate::pages::{PageId, ui};
+use crate::pages::ui;
 use crate::palette::Palette;
 use crate::settings::{
     ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
