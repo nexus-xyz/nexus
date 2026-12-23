@@ -4,6 +4,7 @@
 
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{SessionAgent, Via};
+use nexus_workbench::start_resolver::rules::drops_model;
 use std::collections::HashSet;
 
 use super::code_picker::Source;
@@ -162,14 +163,7 @@ impl Workspace {
     /// The model a new OpenCode session starts on: `model` while its route's rows list it, else OpenCode's default.
     /// Other agents, and rows still being read, keep `model`.
     pub(super) fn opencode_model(&self, agent: SessionAgent, model: Option<String>) -> Option<String> {
-        if agent != SessionAgent::Opencode {
-            return model;
-        }
-        let rows = self.opencode_route_models(agent);
-        match model {
-            Some(id) if id != AUTO && !rows.is_empty() && !rows.iter().any(|row| row.id == id) => None,
-            model => model,
-        }
+        model.filter(|id| !drops_model(agent, id, &self.opencode_route_models(agent)))
     }
 }
 

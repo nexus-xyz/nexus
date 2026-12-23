@@ -1,12 +1,12 @@
 {
   "name": "question-answers",
-  "about": "An agent's questions open a prompt. Its answers go with allow, and the log keeps the message. Answers with a no are refused, and the prompt stays open.",
+  "about": "An agent's questions open a prompt. Its answers go with allow, and the log keeps the message. Answers with a no, answers that leave a question out and answers to a question it did not ask are refused, and the prompt stays open.",
   "covers": ["prompts"],
   "needs": ["engine"],
   "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Pick a date library", "state": "running", "busy": true, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
     {"kind": "user", "text": "Add a date picker"},
     {"kind": "turnStart", "turnId": "tu_1"},
-    {"kind": "approval", "requestId": "rq_1", "toolUseId": "tool_1", "tool": "AskUserQuestion", "input": {"questions": [{"question": "Which library?", "header": "Library", "multiSelect": false, "options": [{"label": "Luxon"}, {"label": "date-fns"}]}]}, "description": null, "suggestions": []}
+    {"kind": "approval", "requestId": "rq_1", "toolUseId": "tool_1", "tool": "AskUserQuestion", "input": {"questions": [{"question": "Which library?", "header": "Library", "multiSelect": false, "options": [{"label": "Luxon"}, {"label": "date-fns"}]}, {"id": "langs", "question": "Which languages?", "header": "Languages", "multiSelect": true, "options": [{"label": "Rust"}, {"label": "Go"}]}]}, "description": null, "suggestions": []}
   ]}]},
   "steps": [
     {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
@@ -16,10 +16,16 @@
     {"expect": {"event": "sessionLive", "sub": "$var:sub", "payload": {"prompts": [{"requestId": "rq_1"}]}}},
     {"send": {"id": 2, "call": "answerSessionPrompt", "args": {"session": "cs_a", "requestId": "rq_1", "decision": "deny", "answers": {"Which library?": ["Luxon"]}, "idempotencyKey": "k-a"}}},
     {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "answers"}}},
-    {"send": {"id": 3, "call": "getSession", "args": {"session": "cs_a"}}},
-    {"expect": {"id": 3, "ok": {"row": {"openPrompts": 1}}}},
-    {"send": {"id": 4, "call": "answerSessionPrompt", "args": {"session": "cs_a", "requestId": "rq_1", "decision": "allow", "message": "Luxon", "answers": {"Which library?": ["Luxon"]}, "idempotencyKey": "k-b"}}},
-    {"expect": {"id": 4, "ok": {}}},
+    {"send": {"id": 3, "call": "answerSessionPrompt", "args": {"session": "cs_a", "requestId": "rq_1", "decision": "allow", "message": "Luxon", "answers": {"Which library?": ["Luxon"]}, "idempotencyKey": "k-b"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "answers"}}},
+    {"send": {"id": 4, "call": "answerSessionPrompt", "args": {"session": "cs_a", "requestId": "rq_1", "decision": "allow", "message": "Luxon", "answers": {"Which library?": ["Luxon"], "langs": [" "]}, "idempotencyKey": "k-c"}}},
+    {"expect": {"id": 4, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "answers"}}},
+    {"send": {"id": 5, "call": "answerSessionPrompt", "args": {"session": "cs_a", "requestId": "rq_1", "decision": "allow", "message": "Luxon", "answers": {"Which library?": ["Luxon"], "Which languages?": ["Rust"], "langs": ["Rust"]}, "idempotencyKey": "k-d"}}},
+    {"expect": {"id": 5, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "answers"}}},
+    {"send": {"id": 6, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 6, "ok": {"row": {"openPrompts": 1}}}},
+    {"send": {"id": 7, "call": "answerSessionPrompt", "args": {"session": "cs_a", "requestId": "rq_1", "decision": "allow", "message": "Luxon", "answers": {"Which library?": ["Luxon"], "langs": ["Rust", "Go"]}, "idempotencyKey": "k-e"}}},
+    {"expect": {"id": 7, "ok": {}}},
     {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"events": [{"seq": 4, "event": {"kind": "approvalResolved", "requestId": "rq_1", "decision": "allow", "message": "Luxon"}}]}}}
   ]
 }

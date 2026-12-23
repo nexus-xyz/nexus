@@ -4,8 +4,8 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::start::{Choice, StartFlag, StartIntent, StartSource, StartText};
 
 use super::facts::StartFacts;
+use super::rules::{saved_worktree, usual_base, worktree_choices};
 use super::{refused, text};
-use crate::project_defaults::Workspace;
 use crate::pull_link::{pull_number, repo_of_pull, repo_of_remote};
 
 pub(super) struct Works {
@@ -15,13 +15,6 @@ pub(super) struct Works {
     pub review: StartText,
     pub worktree_choices: Vec<bool>,
     pub bases: Vec<Choice>,
-}
-
-/// Main, even when the repository's default or checked-out branch is another. A repository without main keeps its own
-/// default, the first base.
-fn usual_base(bases: &[String]) -> Option<&String> {
-    let named = |name: &str| bases.iter().find(|base| *base == name);
-    named("origin/main").or_else(|| named("main")).or(bases.first())
 }
 
 /// Why a start may not have a worktree here, for a person. None: it may.
@@ -60,13 +53,18 @@ pub(super) fn resolve(
             }
         }
     }
-    let worktree_choices = match closed {
+    let choices = match closed {
         Some(_) => vec![false],
-        None if review.is_some() || facts.on_cloud_machine => vec![true],
-        None => vec![false, true],
+        None if review.is_some() => vec![true],
+        None => worktree_choices(
+            facts.project.git,
+            !facts.project.bases.is_empty(),
+            facts.on_cloud_machine,
+        )
+        .to_vec(),
     };
     let worktree = match intent.worktree {
-        Some(asked) if !worktree_choices.contains(&asked) => {
+        Some(asked) if !choices.contains(&asked) => {
             return Err(refused("worktree", closed.unwrap_or("This session needs a worktree.")));
         }
         Some(value) => StartFlag {
@@ -77,13 +75,13 @@ pub(super) fn resolve(
             value: true,
             from: StartSource::Asked,
         },
-        None => match (worktree_choices.as_slice(), saved_workspace(facts)) {
-            ([only], _) => StartFlag {
-                value: *only,
-                from: StartSource::Default,
-            },
-            (_, saved) => saved,
-        },
+        None => {
+            let (value, from) = match choices.as_slice() {
+                [only] => (*only, StartSource::Default),
+                _ => saved_worktree(&facts.picks, &facts.project.defaults),
+            };
+            StartFlag { value, from }
+        }
     };
 
     let forks = worktree.value && review.is_none();
@@ -124,7 +122,7 @@ pub(super) fn resolve(
         },
         branch: asked(&intent.branch),
         review: asked(&intent.review),
-        worktree_choices,
+        worktree_choices: choices,
         bases: bases
             .into_iter()
             .map(|base| Choice {
@@ -147,29 +145,6 @@ fn asked(value: &Option<String>) -> StartText {
         StartSource::Default
     };
     text(value.as_ref(), from)
-}
-
-fn saved_workspace(facts: &StartFacts) -> StartFlag {
-    if let Some(workspace) = facts.project.defaults.workspace {
-        return StartFlag {
-            value: workspace == Workspace::Worktree,
-            from: StartSource::Project,
-        };
-    }
-    match facts.pick(&["workspace"]) {
-        Some("folder") => StartFlag {
-            value: false,
-            from: StartSource::Person,
-        },
-        Some("worktree") => StartFlag {
-            value: true,
-            from: StartSource::Person,
-        },
-        _ => StartFlag {
-            value: true,
-            from: StartSource::Default,
-        },
-    }
 }
 
 /// The pull request is one of this project's own: the checkout reads its number from the project's repository.

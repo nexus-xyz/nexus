@@ -265,7 +265,7 @@ pub struct AnswerSessionPromptArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it
-    /// has none. Each value lists the choices, or the person's own words.
+    /// has none. Each value lists the choices, or the person's own words. Every question needs an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<BTreeMap<String, Vec<String>>>,
     pub idempotency_key: String,

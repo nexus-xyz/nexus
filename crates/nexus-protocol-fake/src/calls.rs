@@ -8,6 +8,7 @@ use nexus_protocol::args::{
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
+use nexus_protocol::prompt_events::unfit_answers;
 use nexus_protocol::turns::Decision;
 use nexus_session_types::limit_stop::CONTINUE;
 use nexus_session_types::session_name;
@@ -271,6 +272,18 @@ impl FakeServer {
                 if args.answers.is_some() && args.decision != Decision::Allow {
                     let error = ErrorObject::new("invalid_request", "Only an allowed prompt has answers.");
                     return Err(error.with_param("answers"));
+                }
+                let input = session
+                    .events
+                    .iter()
+                    .rev()
+                    .map(|stored| &stored["event"])
+                    .find(|event| {
+                        event["kind"] == "approval" && event["requestId"] == Value::from(args.request_id.as_str())
+                    });
+                let input = input.map_or(&Value::Null, |event| &event["input"]);
+                if let Some(reason) = args.answers.as_ref().and_then(|given| unfit_answers(input, given)) {
+                    return Err(ErrorObject::new("invalid_request", reason).with_param("answers"));
                 }
                 if let Some(feature) = session.prompts[at].1["feature"].as_str() {
                     self.must_offer(feature)?;
