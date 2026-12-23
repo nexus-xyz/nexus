@@ -12,7 +12,7 @@ use crate::code::cloud_children::tests::machine;
 use crate::machines::CloudView;
 use crate::workspace::composer::ComposerEvent;
 use crate::workspace::machine_source::MachineSource;
-use crate::workspace::model_picker_tests::codex_effort_catalog;
+use crate::workspace::new_code::model_picker_tests::codex_effort_catalog;
 use crate::workspace::{Auth, View, Workspace};
 
 thread_local! {
