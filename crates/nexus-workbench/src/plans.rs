@@ -45,6 +45,24 @@ pub(crate) const CLAUDE_PROBE: [&str; 9] = [
     "--no-session-persistence",
 ];
 
+/// A Codex tier as a person says it: `plus` is Plus, `self_serve_business_prolite` is Business.
+pub fn tier_name(tier: &str) -> String {
+    let lower = tier.to_lowercase();
+    if lower.contains("business") {
+        return "Business".into();
+    }
+    lower
+        .split('_')
+        .filter(|word| !word.is_empty() && !matches!(*word, "self" | "serve"))
+        .map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{}", chars.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// One usage limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

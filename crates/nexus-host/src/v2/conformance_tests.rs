@@ -43,6 +43,11 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-extras-owner-only", GUEST),
     ("agent-work-owner-only", GUEST),
     (
+        "agents",
+        "the host reads the agents of its own computer (agents_tests.rs plays them)",
+    ),
+    ("agent-accounts", "this host changes no accounts yet"),
+    (
         "account",
         "this host has no list of the person's organizations and projects",
     ),
@@ -280,7 +285,11 @@ impl Host {
     pub(super) fn new(token: &str) -> Host {
         let root = tempfile::tempdir().expect("a folder");
         std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
-        let hub = Hub::new();
+        // No test starts the agents of the computer it runs on.
+        let hub = Hub {
+            agents: super::agents_tests::none_installed(),
+            ..Hub::new()
+        };
         let host = Arc::new(HeadlessHost::new(
             None,
             root.path().to_path_buf(),

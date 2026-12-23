@@ -26,6 +26,11 @@ const OFFERED: &[&str] = &[
     "ping",
     "unwatch",
     "watchAccount",
+    "watchAgents",
+    "checkAgents",
+    "signInAgent",
+    "continueAgentSignIn",
+    "changeAgent",
     "listProjects",
     "addProject",
     "listFolders",
@@ -99,6 +104,10 @@ pub(crate) enum Effect {
     CatchUp { sub: u32, session: String, after: u64 },
     /// The first push of a new watch on the person's organizations and projects.
     Account { sub: u32 },
+    /// The first push of a new watch on the agents.
+    WatchAgents { sub: u32 },
+    /// The agents changed.
+    Agents,
     /// The first pushes of a new watch on the list.
     List { sub: u32, filter: WatchSessionsArgs },
     /// The session's turn stops.
@@ -202,6 +211,8 @@ impl FakeServer {
                 after.push(Effect::Account { sub });
                 Ok(json!({"sub": sub}))
             }
+            "watchAgents" => self.watch_agents(args, after),
+            "checkAgents" => self.check_agents(args, after),
             "listSessions" => {
                 let args: ListSessionsArgs = parse(args)?;
                 Ok(json!({"rows": self.rows(&args.filter), "next": null}))
@@ -483,6 +494,9 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
+            "signInAgent" => self.sign_in_agent(args, after),
+            "continueAgentSignIn" => self.continue_sign_in(args, after),
+            "changeAgent" => self.change_agent(args, after),
             "updateProject" => self.update_project(args),
             "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
@@ -632,6 +646,8 @@ impl FakeServer {
                 );
             }
             Effect::Account { sub } => self.start_account(sub),
+            Effect::WatchAgents { sub } => self.start_agents(sub),
+            Effect::Agents => self.tell_agents(),
             Effect::List { sub, filter } => self.start_list(sub, filter),
             Effect::Interrupt(session) => self.interrupt(&session),
             Effect::RunQueue(session) => self.run_queue(&session),

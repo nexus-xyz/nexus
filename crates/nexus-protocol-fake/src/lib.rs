@@ -21,6 +21,7 @@
 )]
 
 mod agent_work;
+mod agents;
 mod calls;
 mod clock;
 mod computer;
@@ -41,6 +42,7 @@ mod workspace_calls;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use nexus_protocol::agents::AgentStatus;
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
@@ -98,6 +100,8 @@ enum Follows {
     Terminal(String),
     /// The person's organizations and projects, which stay as the setup has them.
     Account,
+    /// The agents of the server.
+    Agents,
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
@@ -146,6 +150,9 @@ pub struct FakeServer {
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
+    agents: Vec<AgentStatus>,
+    /// The sign-ins of agents so far.
+    sign_ins: u32,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
     /// The tools that wait for an app.
@@ -214,6 +221,8 @@ impl FakeServer {
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
                 Feature::Folders,
+                Feature::Agents,
+                Feature::AgentAccounts,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -292,7 +301,7 @@ impl FakeServer {
                 Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
-                Follows::Account | Follows::Sessions { .. } => json!({}),
+                Follows::Account | Follows::Agents | Follows::Sessions { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -372,6 +381,7 @@ impl Target for FakeServer {
         self.start = setup.start.clone().unwrap_or_default();
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
+        self.agents.clone_from(&setup.agents);
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);

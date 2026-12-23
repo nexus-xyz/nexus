@@ -3,6 +3,7 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { FakeAgents, ownComputer } from "./fake-agents";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeProjects } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
@@ -55,6 +56,11 @@ const INTERNAL = new Set([
   "updateProject",
   "removeProject",
   "signInEngine",
+  "watchAgents",
+  "checkAgents",
+  "signInAgent",
+  "continueAgentSignIn",
+  "changeAgent",
   "deleteSession",
   "startFromSession",
   "finishSession",
@@ -136,6 +142,11 @@ const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
   watchAccount: [],
+  watchAgents: [],
+  checkAgents: [],
+  signInAgent: ["agent"],
+  continueAgentSignIn: ["signIn", "step"],
+  changeAgent: ["agent", "change"],
   listProjects: [],
   addProject: ["folder"],
   listFolders: ["path"],
@@ -292,6 +303,7 @@ interface Watch {
   follows:
     | { kind: "events"; queue: string }
     | { kind: "account" }
+    | { kind: "agents" }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -371,6 +383,7 @@ export class FakeServer implements Target {
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
+  private agents = new FakeAgents([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -389,6 +402,7 @@ export class FakeServer implements Target {
     this.start = setup.start ?? {};
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
+    this.agents = new FakeAgents(setup.agents ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -580,7 +594,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "agents", "agentAccounts"],
       limits: this.limits,
       now: this.now(),
     };
@@ -712,6 +726,19 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchAgents": {
+        ownComputer(args);
+        const sub = this.newSub();
+        after.push(() => {
+          this.app.watches.set(sub, { session: "", follows: { kind: "agents" }, read: 0 });
+          this.sendTo(sub, "agentsChanged", this.agents.list());
+        });
+        return { sub };
+      }
+      case "checkAgents":
+        ownComputer(args);
+        after.push(() => this.tellAgents());
+        return this.agents.check(args);
       case "watchSessions": {
         const sub = this.newSub();
         after.push(() => {
@@ -777,6 +804,12 @@ export class FakeServer implements Target {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
     if (name === "addProject") return this.projects.add(args);
+    if (name === "signInAgent" || name === "continueAgentSignIn" || name === "changeAgent") {
+      ownComputer(args);
+      after.push(() => this.tellAgents());
+      if (name === "signInAgent") return this.agents.signIn(args);
+      return name === "changeAgent" ? this.agents.change(args) : this.agents.continue(args);
+    }
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
@@ -1220,6 +1253,15 @@ export class FakeServer implements Target {
         if (!queue || follows.queue === JSON.stringify(queue)) continue;
         follows.queue = JSON.stringify(queue);
         this.sendTo(sub, "sessionQueue", { session, queue });
+      }
+    });
+  }
+
+  /** The agents changed: each watch on them gets them all. */
+  private tellAgents(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind === "agents") this.sendTo(sub, "agentsChanged", this.agents.list());
       }
     });
   }

@@ -22,6 +22,7 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::agents::AgentStatus;
 use crate::rows::{Org, Project};
 
 /// One scenario file.
@@ -100,6 +101,9 @@ pub struct Setup {
     /// The projects the person can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
+    /// The agents of the server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<SetupStart>,
     /// The server is a computer's engine, with remote control on, and it opened the connection itself. The scenario is
@@ -602,6 +606,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "40-session-details",
     "41-agent-work",
     "42-agent-work-owner-only",
+    "51-agents",
+    "52-agent-accounts",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",

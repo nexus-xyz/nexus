@@ -3401,7 +3401,8 @@ impl Workbench {
 
     // Accounts.
 
-    fn accounts_root(&self) -> Result<PathBuf> {
+    /// Where the extra accounts are. An error: this host has none.
+    pub fn accounts_root(&self) -> Result<PathBuf> {
         self.config()
             .accounts
             .ok_or_else(|| "Extra plan accounts aren't available here.".to_string())
@@ -3496,6 +3497,18 @@ impl Workbench {
                 rotation.skip = choice.skip.clone();
             }
         }
+    }
+
+    /// The accounts and rotation of `agent` as they are now. None: its sessions know one login only.
+    pub fn account_choice_of(&self, agent: SessionAgent) -> Option<accounts::Choice> {
+        self.accounts_root().ok()?;
+        let rotation = self.rotation_of(agent)?;
+        Some(accounts::Choice {
+            agent,
+            account: rotation.active.clone(),
+            rotate: !rotation.manual,
+            skip: rotation.skip.clone(),
+        })
     }
 
     /// Whether sessions move to the Claude account with the most left near a limit ([`rotate`]); on by default.
