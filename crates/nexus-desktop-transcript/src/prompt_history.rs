@@ -179,10 +179,10 @@ mod tests {
                 Some("")
             ]
         );
-        assert_eq!(steps[0].as_ref().unwrap().caret, Caret::Start);
-        assert_eq!(steps[3].as_ref().unwrap().caret, Caret::End);
+        assert_eq!(steps[0].as_ref().expect("a step").caret, Caret::Start);
+        assert_eq!(steps[3].as_ref().expect("a step").caret, Caret::End);
         // Past the newest, the walk is over: a second Down does nothing.
-        assert_eq!(steps[5].as_ref().unwrap().walk, None);
+        assert_eq!(steps[5].as_ref().expect("a step").walk, None);
         assert_eq!(recall(true, "", 0..0, &entries, None), None);
     }
 
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn an_edited_recalled_message_ends_the_walk() {
         let entries = texts(&["one", "two"]);
-        let up = recall(false, "", 0..0, &entries, None).unwrap();
+        let up = recall(false, "", 0..0, &entries, None).expect("a step");
         assert_eq!(recall(false, "two!", 0..0, &entries, up.walk.as_ref()), None);
         assert_eq!(recall(true, "two!", 4..4, &entries, up.walk.as_ref()), None);
     }
@@ -224,13 +224,19 @@ mod tests {
         assert_eq!(recall(false, "a\nb", 3..3, &entries, Some(&walk)), None);
         assert_eq!(recall(true, "a\nb", 0..0, &entries, Some(&walk)), None);
         // On the last line, Down steps on.
-        assert_eq!(recall(true, "a\nb", 3..3, &entries, Some(&walk)).unwrap().text, "c");
+        assert_eq!(
+            recall(true, "a\nb", 3..3, &entries, Some(&walk)).expect("a step").text,
+            "c"
+        );
         // On the first line, Up would step back, but this is the oldest message.
         let newer = Walk {
             index: 1,
             shown: "c".into(),
         };
-        assert_eq!(recall(false, "c", 0..0, &entries, Some(&newer)).unwrap().text, "a\nb");
+        assert_eq!(
+            recall(false, "c", 0..0, &entries, Some(&newer)).expect("a step").text,
+            "a\nb"
+        );
     }
 
     #[test]
