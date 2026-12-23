@@ -181,7 +181,7 @@ operations! {
     /// Events after a `seq`, then live events and deltas.
     WatchSession = "watchSession" (WatchSessionArgs => WatchSessionAnswer) {
         scope: Some("sessions.read"), level: Stable, servers: Both, feature: SESSIONS, changes_state: false,
-        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "lagged", "subscriptionEnded"]
+        pushes: ["sessionEvents", "sessionLive", "sessionDelta", "sessionQueue", "lagged", "subscriptionEnded"]
     }
     /// A turn's state and result. It can wait for the turn's end.
     GetTurn = "getTurn" (GetTurnArgs => crate::turns::Turn) {
@@ -211,7 +211,7 @@ operations! {
     InterruptSession = "interruptSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Changes the agent, the model, the effort or the mode.
+    /// Changes the agent, the model, the effort, the mode or fast mode.
     ConfigureSession = "configureSession" (ConfigureSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -235,7 +235,7 @@ operations! {
     StopSession = "stopSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Renames, archives or unarchives a session.
+    /// Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset.
     UpdateSession = "updateSession" (UpdateSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -375,6 +375,7 @@ pub const PUSHES: &[(&str, SchemaFn)] = &[
     ("sessionEvents", |g| g.subschema_for::<crate::session::SessionEvents>()),
     ("sessionLive", |g| g.subschema_for::<crate::session::SessionLive>()),
     ("sessionDelta", |g| g.subschema_for::<crate::session::SessionDelta>()),
+    ("sessionQueue", |g| g.subschema_for::<crate::session::SessionQueue>()),
     ("lagged", |g| g.subschema_for::<crate::session::Lagged>()),
     ("subscriptionEnded", |g| {
         g.subschema_for::<crate::session::SubscriptionEnded>()

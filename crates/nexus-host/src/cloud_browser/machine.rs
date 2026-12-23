@@ -609,8 +609,8 @@ fn selector(args: &Value) -> Result<&str, String> {
 /// What the agent hears for a password, card or ID field: nobody can fill it on the machine's browser.
 pub(crate) fn secret_refusal(kind: fields::Kind) -> String {
     format!(
-        "This field asks for {}. No agent types a password, card number or ID. This browser runs on the cloud \
-         machine, so the person cannot fill it here. Do not ask for the value in the chat. Tell the person what the \
+        "This field asks for {}. No agent types a password, card number or ID. This browser has no \
+         window, so the person cannot fill it here. Do not ask for the value in the chat. Tell the person what the \
          step needs, and go on without it.",
         kind.noun()
     )
@@ -625,7 +625,7 @@ pub(crate) fn purchase_refusal(found: &purchase::Purchase) -> String {
         .unwrap_or_default();
     format!(
         "This click would complete a purchase on {}{price}. A purchase needs the person's approval, and nobody can \
-         approve it on the cloud machine's browser. Nothing was bought. Ask the person in the chat.",
+         approve it on this browser, which has no window. Nothing was bought. Ask the person in the chat.",
         found.merchant
     )
 }

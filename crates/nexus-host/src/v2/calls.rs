@@ -1,0 +1,223 @@
+//! The operations this host offers, each over the workbench's own handler. Any other name gets `unknown_call`.
+
+use std::sync::Arc;
+
+use nexus_protocol::args::{
+    Empty, GetTurnArgs, ListModelsAnswer, ListProjectsAnswer, ListProjectsArgs, ListSessionEventsArgs,
+    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs,
+};
+use nexus_protocol::envelope::Call;
+use nexus_protocol::error::ErrorObject;
+use nexus_protocol::hello::Limits;
+use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::rows::{Place, Project};
+use nexus_workbench::Workbench;
+use nexus_workbench::session_rows::{PageError, PageSize, agents_to_pick};
+use serde_json::{Map, Value};
+
+use crate::server::{Peer, Server};
+
+/// What a call answers: its `ok`, or its error.
+pub(super) type Answer<T = Map<String, Value>> = Result<T, ErrorObject>;
+
+/// One connected client, as its calls need it.
+pub(super) struct Client {
+    pub(super) server: Arc<Server>,
+    pub(super) peer: Peer,
+    pub(super) limits: Limits,
+    pub(super) place: Place,
+    pub(super) running: super::commands::Running,
+    /// The features of the app's hello: the work it does for this host's agents.
+    pub(super) offers: Vec<nexus_protocol::hello::Feature>,
+}
+
+/// A call's arguments. A missing field gets `invalid_request` with its name.
+pub(super) fn args<O: Operation>(args: Map<String, Value>) -> Answer<O::Args> {
+    serde_json::from_value(Value::Object(args)).map_err(|error| {
+        let message = error.to_string();
+        let missing = message
+            .strip_prefix("missing field `")
+            .and_then(|rest| rest.split('`').next())
+            .map(str::to_owned);
+        let refusal = ErrorObject::new("invalid_request", message);
+        match missing {
+            Some(field) => refusal.with_param(field),
+            None => refusal,
+        }
+    })
+}
+
+pub(super) fn ok<O: Operation>(answer: &O::Answer) -> Answer {
+    match serde_json::to_value(answer) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        _ => Err(failed("The answer is not an object.")),
+    }
+}
+
+/// A fault of this host's own.
+pub(super) fn failed(message: impl Into<String>) -> ErrorObject {
+    ErrorObject::new("server_error", message)
+}
+
+pub(super) fn no_session(id: &str) -> ErrorObject {
+    ErrorObject::new("session_not_found", format!("This Nexus host has no session {id}.")).with_param("session")
+}
+
+/// Reads the store off the async threads.
+pub(super) async fn read<T: Send + 'static>(
+    workbench: &Workbench,
+    read: impl FnOnce(&Workbench) -> Answer<T> + Send + 'static,
+) -> Answer<T> {
+    let workbench = workbench.clone();
+    nexus_task::spawn_blocking(move || read(&workbench))
+        .await
+        .map_err(|error| failed(error.to_string()))?
+}
+
+impl Client {
+    pub(super) fn workbench(&self) -> &Workbench {
+        self.server.api.workbench()
+    }
+
+    /// A service nobody signed in belongs to the computer's own user, who does not come through Gateway.
+    pub(super) fn reachable(&self) -> Answer<()> {
+        let local = self.server.local.as_ref();
+        if self.peer == Peer::Relayed && local.is_some_and(|host| host.session_scope().is_local()) {
+            return Err(ErrorObject::new(
+                "engine_signed_out",
+                "Only an app on this computer can use the signed-out service.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn answer(&self, call: Call) -> Answer {
+        self.reachable()?;
+        match call.call.as_str() {
+            name if name == ops::Ping::INFO.name => {
+                let Empty {} = args::<ops::Ping>(call.args)?;
+                ok::<ops::Ping>(&PingAnswer { now: super::now() })
+            }
+            name if name == ops::ListProjects::INFO.name => {
+                ok::<ops::ListProjects>(&self.projects(args::<ops::ListProjects>(call.args)?).await?)
+            }
+            name if name == ops::ListSessions::INFO.name => {
+                ok::<ops::ListSessions>(&self.sessions(args::<ops::ListSessions>(call.args)?).await?)
+            }
+            name if name == ops::GetSession::INFO.name => {
+                let SessionArgs { session } = args::<ops::GetSession>(call.args)?;
+                let place = self.place.clone();
+                let now = read(self.workbench(), move |workbench| {
+                    let now = workbench.session_now(&session, &place).map_err(failed)?;
+                    now.ok_or_else(|| no_session(&session))
+                });
+                ok::<ops::GetSession>(&now.await?)
+            }
+            name if name == ops::ListSessionEvents::INFO.name => {
+                self.events(args::<ops::ListSessionEvents>(call.args)?).await
+            }
+            name if name == ops::GetTurn::INFO.name => self.turn(args::<ops::GetTurn>(call.args)?).await,
+            name if name == ops::ListModels::INFO.name => {
+                let Empty {} = args::<ops::ListModels>(call.args)?;
+                let agents = self.server.api.agent_models().await.map_err(failed)?;
+                ok::<ops::ListModels>(&ListModelsAnswer {
+                    agents: agents_to_pick(agents),
+                })
+            }
+            name if name == ops::ListSessionTools::INFO.name => self.tools(call).await,
+            name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
+            name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
+            name if super::workspace::is_read(name) => self.read_workspace(call).await,
+            name => Err(ErrorObject::new(
+                "unknown_call",
+                format!("This Nexus host does not offer {name}."),
+            )),
+        }
+    }
+
+    /// A project here is a folder, which no organization owns. An archived one is out of every picker.
+    async fn projects(&self, args: ListProjectsArgs) -> Answer<ListProjectsAnswer> {
+        if args.org.is_some() {
+            return Ok(ListProjectsAnswer { projects: Vec::new() });
+        }
+        read(self.workbench(), |workbench| {
+            let projects = workbench.projects().map_err(failed)?.into_iter();
+            Ok(ListProjectsAnswer {
+                projects: projects
+                    .filter(|project| !project.archived)
+                    .map(|project| Project {
+                        id: project.id,
+                        name: project.name,
+                        org: None,
+                    })
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    async fn sessions(&self, args: ListSessionsArgs) -> Answer<ListSessionsAnswer> {
+        let place = self.place.clone();
+        read(self.workbench(), move |workbench| {
+            let page = workbench.session_rows(&args, &place).map_err(failed)?;
+            let (rows, next) = page.ok_or_else(|| {
+                ErrorObject::new("invalid_request", "cursor is not the next of a page.").with_param("cursor")
+            })?;
+            Ok(ListSessionsAnswer { rows, next })
+        })
+        .await
+    }
+
+    async fn events(&self, args: ListSessionEventsArgs) -> Answer {
+        let most = PageSize::default();
+        let size = PageSize {
+            events: args
+                .limit
+                .map_or(most.events, |limit| (limit as usize).clamp(1, most.events)),
+            ..most
+        };
+        let page = read(self.workbench(), move |workbench| {
+            if !workbench.holds_session(&args.session).map_err(failed)? {
+                return Err(no_session(&args.session));
+            }
+            workbench
+                .session_page(&args.session, args.after.0, size)
+                .map_err(page_error)
+        });
+        ok::<ops::ListSessionEvents>(&page.await?)
+    }
+
+    async fn turn(&self, args: GetTurnArgs) -> Answer {
+        let session = args.session.clone();
+        let held = move |workbench: &Workbench| match workbench.holds_session(&session).map_err(failed)? {
+            true => Ok(()),
+            false => Err(no_session(&session)),
+        };
+        read(self.workbench(), held.clone()).await?;
+        let turn = self.workbench().turn(&args, &self.limits).await;
+        // The session can go, or its organization change, while the call waits.
+        read(self.workbench(), held).await?;
+        let turn = turn.map_err(|error| match error.code() {
+            Some((code, param)) => ErrorObject::new(code, turn_message(param)).with_param(param),
+            None => failed("This Nexus host could not read the session."),
+        })?;
+        ok::<ops::GetTurn>(&turn)
+    }
+}
+
+fn turn_message(param: &str) -> &'static str {
+    match param {
+        "offset" => "offset is not a nextOffset of this text.",
+        _ => "The session has no such turn.",
+    }
+}
+
+pub(super) fn page_error(error: PageError) -> ErrorObject {
+    match error {
+        PageError::Ahead(head) => {
+            let message = format!("after is past the session's last event, {head}.");
+            ErrorObject::new("seq_ahead", message).with_param("after")
+        }
+        PageError::Store(error) => failed(error),
+    }
+}

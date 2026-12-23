@@ -234,6 +234,11 @@ impl AccountGateway {
         crate::voice::gateway_voice::voice(say, crate::voice::speaker::system())
     }
 
+    /// The core protocol's connection, while this account is current ([`crate::Gateway::core`]).
+    pub fn core(&self) -> Option<nexus_protocol_client::Client> {
+        self.dispatch(|gate| gate.core()).flatten()
+    }
+
     /// The signed-in client, while this account is current.
     pub fn live_client(&self) -> Option<nexus_client::Client> {
         self.dispatch(|gate| gate.session_client()()).flatten()

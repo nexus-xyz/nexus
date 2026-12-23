@@ -31,6 +31,12 @@ pub struct HandOff {
     pub effort: Option<Effort>,
 }
 
+#[derive(Debug)]
+pub struct ArchiveResult {
+    pub was_running: bool,
+    pub expired_message_ids: Vec<i64>,
+}
+
 struct HandoffAdmission {
     caller: ThreadRecord,
     mode: crate::PermissionMode,
@@ -84,7 +90,7 @@ impl Workbench {
         };
         let mut archived = caller.summary;
         archived.updated_at = record.summary.created_at;
-        self.on_archived(&archived);
+        self.on_archived(&archived, None);
         self.emit_summary(caller_id);
         self.emit_summary(&id);
         for child in children {
@@ -326,10 +332,10 @@ impl Workbench {
     }
 
     /// Archives session `caller_id` itself (`target` None), or a session it started, which stops first, with no halt.
-    /// The person can restore either. True when the archived session was running.
+    /// The person can restore either. Returns whether it was running and which of the caller's messages expired.
     ///
     /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
-    pub fn archive_session(&self, caller_id: &str, target: Option<&str>) -> Result<bool, OrchError> {
+    pub fn archive_session(&self, caller_id: &str, target: Option<&str>) -> Result<ArchiveResult, OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
         self.check_plan_mutation(&caller, "archive sessions")?;
         let id = match target.filter(|target| *target != caller_id) {
@@ -350,12 +356,13 @@ impl Workbench {
         if id != caller_id {
             self.stop_tree(&id, None)?;
         }
-        self.update(
+        let archived = self.update_with_archiver(
             &id,
             ThreadPatch {
                 archived: Some(true),
                 ..ThreadPatch::default()
             },
+            (id != caller_id).then_some(caller_id),
         )?;
         if id == caller_id && running {
             let this = self.clone();
@@ -365,6 +372,9 @@ impl Workbench {
                 }
             });
         }
-        Ok(running)
+        Ok(ArchiveResult {
+            was_running: running,
+            expired_message_ids: archived.expired_message_ids,
+        })
     }
 }

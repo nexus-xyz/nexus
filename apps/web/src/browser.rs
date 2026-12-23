@@ -41,19 +41,35 @@ pub fn boot_json() -> Option<String> {
         .text_content()
 }
 
-/// Adds `path` to the tab's history, as following a link does.
-pub fn push(path: &str) {
+/// Adds `path` to the tab's history at `place`, as following a link does.
+pub fn push(path: &str, place: u32) {
     if let Some(history) = web_sys::window().and_then(|window| window.history().ok())
-        && let Err(error) = history.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path))
+        && let Err(error) = history.push_state_with_url(&place.into(), "", Some(path))
     {
         log::warn!("history: {error:?}");
     }
 }
 
-/// Puts `path` in place of the address, with no new history entry.
-pub fn replace(path: &str) {
+/// Puts `path` in place of the address, with no new history entry. The entry stays at `place`.
+pub fn replace(path: &str, place: u32) {
     if let Some(history) = web_sys::window().and_then(|window| window.history().ok())
-        && let Err(error) = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path))
+        && let Err(error) = history.replace_state_with_url(&place.into(), "", Some(path))
+    {
+        log::warn!("history: {error:?}");
+    }
+}
+
+/// The place [`push`] gave the current history entry; 0 for the entry the page opened on.
+pub fn place() -> u32 {
+    web_sys::window()
+        .and_then(|window| window.history().ok()?.state().ok()?.as_f64())
+        .map_or(0, |place| place as u32)
+}
+
+/// Moves as the browser's own Back (`-1`) or Forward (`1`) does.
+pub fn travel(by: i32) {
+    if let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+        && let Err(error) = history.go_with_delta(by)
     {
         log::warn!("history: {error:?}");
     }
@@ -69,6 +85,59 @@ pub fn on_history(changed: impl FnMut() + 'static) {
     {
         listener.forget();
     }
+}
+
+/// This page's origin, such as `https://nexus.inc`.
+pub fn origin() -> String {
+    web_sys::window()
+        .and_then(|window| window.location().origin().ok())
+        .unwrap_or_default()
+}
+
+/// Calls `changed` when the network comes or goes, and when the person looks at the tab again. For the life of the page.
+pub fn on_network(changed: impl FnMut() + 'static) {
+    let Some(window) = web_sys::window() else { return };
+    let listener = Closure::<dyn FnMut()>::new(changed);
+    let call = listener.as_ref().unchecked_ref();
+    let mut heard = false;
+    for event in ["online", "offline", "focus", "pageshow"] {
+        heard |= window.add_event_listener_with_callback(event, call).is_ok();
+    }
+    if let Some(document) = window.document() {
+        heard |= document
+            .add_event_listener_with_callback("visibilitychange", call)
+            .is_ok();
+    }
+    if heard {
+        listener.forget();
+    }
+}
+
+/// The unsent text this tab kept, by organization. It lives in the tab's own storage: it survives the way through
+/// sign-in, and goes with the tab.
+pub fn drafts(org: &str) -> Option<String> {
+    tab_storage()?.get_item(&drafts_key(org)).ok()?
+}
+
+/// Keeps the unsent text of this tab, or with None forgets it. A tab without storage keeps nothing.
+pub fn keep_drafts(org: &str, json: Option<&str>) {
+    let Some(storage) = tab_storage() else { return };
+    let key = drafts_key(org);
+    let kept = match json {
+        Some(json) => storage.set_item(&key, json),
+        None => storage.remove_item(&key),
+    };
+    if kept.is_err() {
+        log::warn!("the unsent text is not kept: this tab's storage is full");
+    }
+}
+
+fn tab_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.session_storage().ok()?
+}
+
+fn drafts_key(org: &str) -> String {
+    format!("nexus.drafts.{org}")
 }
 
 /// Whether the browser thinks it is online (`navigator.onLine`).

@@ -139,6 +139,10 @@ pub trait Backend: Send + Sync {
     }
     /// Nexus UI's site (the UI's address without `/app`).
     fn site_url(&self) -> String;
+    /// The core protocol's connection, up or not. None: go on over the REST API ([`crate::Gateway::core`]).
+    fn core(&self) -> Option<nexus_protocol_client::Client> {
+        None
+    }
     /// The first refusal of this app's version (`services/revoked.rs`). Backends that never refuse it have none.
     fn revoked(&self) -> Option<std::sync::Arc<crate::revoked::Latch>> {
         None
@@ -428,6 +432,9 @@ impl Backend for Gateway {
     }
     fn site_url(&self) -> String {
         Gateway::site_url(self)
+    }
+    fn core(&self) -> Option<nexus_protocol_client::Client> {
+        Gateway::core(self)
     }
     fn revoked(&self) -> Option<std::sync::Arc<crate::revoked::Latch>> {
         Some(Gateway::revoked(self))

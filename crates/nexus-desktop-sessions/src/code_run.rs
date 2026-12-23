@@ -21,9 +21,8 @@
 //! connected server (`nexus_remote::cleanup`). Both loops belong to the runner, so they run only while this build
 //! holds the store's lock, and they stop when the runner goes.
 //!
-//! Session sync and Remote control are off in this build (`nexus_workbench::session_sync::AVAILABLE`): the runner
-//! starts neither. With them on, sync runs only with the managed `AllowLocalCache`, a sign-in and this computer's
-//! device key. The backend comes from `nexus_desktop_core::session_sync`.
+//! Session sync runs with the store too. It is on by default, and runs only with the managed `AllowLocalCache`, a
+//! sign-in and this computer's device key. The backend comes from `nexus_desktop_core::session_sync`.
 //!
 //! With "Keep agents running when Nexus quits" on, the runner does not take the lock: the background service holds it
 //! and runs the sessions (`service.rs`). The commands go there (`nexus_remote::engine`), the service runs its own upkeep,
@@ -71,7 +70,6 @@ pub use acp_runs::{AcpProfileStatus, AcpRunner};
 mod acp_proposals;
 #[cfg(all(feature = "test-support", target_os = "linux"))]
 pub use acp_proposals::PickerFixture;
-#[cfg(unix)]
 pub(crate) use acp_proposals::desktop_service_blocker;
 pub use acp_proposals::{
     AcpProposalDecline, AcpProposalOrigin, AcpProposalReview, AcpProposalSave, AcpProposalSaveError,
@@ -392,6 +390,11 @@ impl Schedules {
         self.ask(move |api| async move { api.schedule_delete(id).await })
     }
 
+    /// Turn off (`wb_schedule_pause`): only `enabled` changes, so it works whatever the project's state.
+    pub fn pause(&self, id: String) -> Answer<ScheduleView> {
+        self.ask(move |api| async move { api.schedule_pause(id).await })
+    }
+
     /// Run now: a new session at once, counted against the day's cap. Answers with the session's id.
     pub fn run_now(&self, id: String) -> Answer<String> {
         self.ask(move |api| async move { api.schedule_run(&id).await.map(|thread| thread.id) })
@@ -472,6 +475,19 @@ fn outside_access(
         changed,
     });
     // `AllowLocalCache` off: nothing on disk, so the grants last until the runner goes.
+    #[cfg(unix)]
+    let grants = loops
+        .local_cache
+        .then(|| {
+            nexus_desktop_services::service_credentials::outside_grants(
+                data,
+                nexus_desktop_core::agent_sandbox::enabled(),
+            )
+            .map_err(|error| log::warn!("{error} Outside access grants will last until Desktop exits."))
+            .ok()
+        })
+        .flatten();
+    #[cfg(not(unix))]
     let grants = loops.local_cache.then(|| data.join("outside-access.json"));
     Arc::new(OutsideAccess::new(
         grants,
@@ -528,11 +544,8 @@ pub struct CodeRunner {
     /// Whether the service should keep running when this build quits (`Loops::keep_running`).
     keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The background service, when it runs the sessions: stopped at quit if the switch was turned off.
-    #[cfg(unix)]
     service: Option<nexus_remote::local::LocalService>,
-    #[cfg(unix)]
     service_handoff: Arc<Mutex<service_handoff::State>>,
-    #[cfg(unix)]
     service_account_generation: Arc<std::sync::atomic::AtomicU64>,
     service_status: Option<Arc<Mutex<nexus_remote::machine::Status>>>,
     /// The store's lock, while this build holds it. None while the service holds it.
@@ -763,22 +776,16 @@ impl CodeRunner {
     ) -> Result<Option<(CodeRunner, UnboundedReceiver<CodeEvent>)>, String> {
         let data = crate::paths::data_dir().ok_or("This computer has no app data folder.")?;
         let loops = Loops::app(client, local_providers_opt_in);
-        #[cfg(unix)]
-        {
-            let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
-            let service = data.clone();
-            Self::start_with(data, gateway, scope, loops, move |host| {
-                let host = host.clone();
-                crate::service::local_service(service, worktrees, reviews, Arc::new(move || host.service_session()))
-            })
-        }
-        #[cfg(not(unix))]
-        Self::start_in(data, gateway, scope, loops)
+        let (worktrees, reviews) = worktree_roots(&home(), &(loops.settings)());
+        let service = data.clone();
+        Self::start_with(data, gateway, scope, loops, move |host| {
+            let host = host.clone();
+            crate::service::local_service(service, worktrees, reviews, Arc::new(move || host.service_session()))
+        })
     }
 
     /// Over the background service `local` makes when the switch is on now (`Loops::keep_running`), else on the
     /// store's lock in `data`.
-    #[cfg(unix)]
     pub fn start_with(
         data: PathBuf,
         gateway: &str,
@@ -879,6 +886,8 @@ impl CodeRunner {
             }),
             // A turn that quitting, a crash or an update cut goes on at the next start, as the service does.
             resume_cut_turns: true,
+            // A phone may ask to turn Remote control on while it is off: this window asks the person.
+            remote_control_asks: true,
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.
@@ -970,19 +979,17 @@ impl CodeRunner {
                 swept.clone(),
             ))
             .abort_handle();
-        // Off in this build (`session_sync::AVAILABLE`): no sync worker, no link host and no `serve` socket.
+        // It asks the host for a backend on each pass: none while the switch is off.
         let computer = api.clone();
         let sync = api.workbench().clone();
-        let syncs = nexus_workbench::session_sync::AVAILABLE.then(|| {
-            runtime
-                .spawn_boxed(async move {
-                    tokio::join!(
-                        sync.run_session_sync_until_shutdown(),
-                        computer.run_computer_control_until_shutdown()
-                    );
-                })
-                .abort_handle()
-        });
+        let syncs = runtime
+            .spawn_boxed(async move {
+                tokio::join!(
+                    sync.run_session_sync_until_shutdown(),
+                    computer.run_computer_control_until_shutdown()
+                );
+            })
+            .abort_handle();
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
@@ -995,14 +1002,11 @@ impl CodeRunner {
             secrets,
             app_socket,
             outside,
-            syncs,
+            syncs: Some(syncs),
             settings: loops.settings.clone(),
             keep_running: loops.keep_running.clone(),
-            #[cfg(unix)]
             service: None,
-            #[cfg(unix)]
             service_handoff: Default::default(),
-            #[cfg(unix)]
             service_account_generation: Default::default(),
             service_status: None,
             _owner: Some(owner),
@@ -1018,7 +1022,6 @@ impl CodeRunner {
     /// [`CodeRunner::start_owned`] over the background service, which holds the store in `data`: the service `local`
     /// makes for this build's host. `None` when the Nexus app holds the store in its own process: no second owner is
     /// started. A running service is reached; else one is started, from `local`'s binary.
-    #[cfg(unix)]
     fn start_service_in(
         data: PathBuf,
         gateway: &str,
@@ -1173,9 +1176,7 @@ impl CodeRunner {
             settings: loops.settings.clone(),
             keep_running: loops.keep_running.clone(),
             service: Some(local),
-            #[cfg(unix)]
             service_handoff: Default::default(),
-            #[cfg(unix)]
             service_account_generation: Default::default(),
             service_status: Some(service_status),
             _owner: None,
@@ -1225,7 +1226,6 @@ impl CodeRunner {
             }
             return;
         }
-        #[cfg(unix)]
         if let (Some(remote), Some(local)) = (self.api.remote().cloned(), self.service.clone()) {
             remote.drop_connection();
             self.runtime.spawn_boxed(async move {
@@ -1247,7 +1247,6 @@ impl CodeRunner {
     /// switch was turned off since this build started: then the service stops now, with its agents.
     fn hand_over(&self, remote: &nexus_remote::machine::Remote) {
         remote.close();
-        #[cfg(unix)]
         if !(self.keep_running)()
             && let Some(local) = self.service.clone()
             && let Err(error) = self.runtime.block_on(async move { local.stop().await })
@@ -1438,7 +1437,6 @@ impl CodeRunner {
             self.signed_out();
         }
         self.apply_scope(scope);
-        #[cfg(unix)]
         self.resume_service_after_sign_out();
         // For a service, read the live fields after it takes the scope.
         if !hand_sign_in(&self.api, &self.host, &self.runtime) {
@@ -2042,20 +2040,21 @@ impl CodeRunner {
     }
 
     /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
-    /// Write the window's links for `gateway`. The answer says whether the store took them: a window keeps them to send
-    /// again until it does. `still` is read through any wait for the background service and as the write goes: once the
+    /// Write the window's links and drops for `gateway`. The answer says whether the store took them: a window keeps them
+    /// to send again until it does. `still` is read through any wait for the background service and as the write goes: once the
     /// window writes for another account, or none, the write is dropped.
     pub fn set_project_links(
         &self,
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
         let (done, answer) = futures::channel::oneshot::channel();
         let still: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::from(still);
         self.run(move |api| async move {
             let written = api
-                .project_links_set(gateway, links, still)
+                .project_links_set(gateway, links, drops, still)
                 .await
                 .map_err(|error| error.to_string());
             let _ = done.send(written.clone());
@@ -2430,6 +2429,30 @@ pub struct GpuiHost {
     sync: Arc<session_sync::Slot>,
 }
 
+/// The sign-in the background service runs agents on (`{ gateway, token, scope }`), with this computer's device key
+/// while session sync is on, and Settings' MCP servers and plan accounts. A connected app hands it over
+/// ([`GpuiHost::sign_in`]); with none, the service makes it itself (`service/own_account.rs`).
+pub(crate) fn service_sign_in(gateway: &str, token: &str, scope: &str) -> Value {
+    let mut sign_in = json!({ "gateway": gateway, "token": token, "scope": scope });
+    // The service syncs as this computer while this build's own sync would run (nexus-host's `local_sync`).
+    if let Some(key) = session_sync::service_device_key(
+        &crate::keychain::vault(),
+        gateway,
+        crate::managed::local_cache(crate::managed::policy()),
+    ) {
+        sign_in["deviceKey"] = json!(key.as_str());
+    }
+    // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
+    let settings = crate::desktop_settings::load();
+    sign_in["mcp"] = crate::mcp::for_service(
+        &crate::mcp::session_servers(&settings),
+        settings.opencode_allows_mcp_reads(),
+    );
+    // Settings' plan accounts: the service's new sessions start on them, as this build's own.
+    sign_in["accounts"] = json!(account_choices(&settings));
+    sign_in
+}
+
 impl GpuiHost {
     /// A moment worth a notification (`notify.rs`), and the pull request watch's nudge when a turn ends.
     fn notify(&self, emit: &Emit) {
@@ -2506,27 +2529,9 @@ impl GpuiHost {
             SessionScope::Local | SessionScope::Unscoped => return None,
             SessionScope::Other(scope) => scope.as_str(),
         };
-        let mut sign_in = json!({ "gateway": gateway, "token": token, "scope": scope });
-        // The service syncs as this computer while this build's own sync would run (nexus-host's `local_sync`).
-        if let Some(key) = session_sync::service_device_key(
-            &crate::keychain::vault(),
-            gateway,
-            crate::managed::local_cache(crate::managed::policy()),
-        ) {
-            sign_in["deviceKey"] = json!(key.as_str());
-        }
-        // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
-        let settings = crate::desktop_settings::load();
-        sign_in["mcp"] = crate::mcp::for_service(
-            &crate::mcp::session_servers(&settings),
-            settings.opencode_allows_mcp_reads(),
-        );
-        // Settings' plan accounts: the service's new sessions start on them, as this build's own.
-        sign_in["accounts"] = json!(account_choices(&settings));
-        Some(sign_in)
+        Some(service_sign_in(gateway, token, scope))
     }
 
-    #[cfg(unix)]
     fn service_session(&self) -> Option<Value> {
         self.sign_in().or_else(|| {
             if !self.local_providers_opt_in.enabled() || !self.session_scope().is_local() {
@@ -2830,12 +2835,8 @@ impl Host for GpuiHost {
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
-            let Some(client) = client else { return };
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
+            if let Some(client) = client {
+                refresh_catalog(&client, &known).await;
             }
         })
     }
@@ -3130,9 +3131,7 @@ impl Host for GpuiHost {
                         if let Some(home) = agent_home(request.agent, &env) {
                             accounts::share(dir, request.agent, &home);
                         }
-                        if let Some(variable) = accounts::account_variable(request.agent) {
-                            env.insert(variable.into(), dir.to_string_lossy().into_owned());
-                        }
+                        accounts::set_account_dir_env(&mut env, request.agent, dir);
                     }
                     let configured_mcp = Some(if in_session {
                         session_mcp.names()
@@ -3210,44 +3209,22 @@ impl Host for GpuiHost {
             let Some(client) = client else {
                 return false;
             };
-            let path = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&nexus_session));
-            let exit_code = if (0..=255).contains(&end.exit_code) {
-                end.exit_code
-            } else {
-                1
-            };
-            let body = json!({ "exitCode": exit_code, "durationMs": end.duration_ms, "signal": end.signal });
-            match client.post(&path, body).await {
-                Ok(_) => true,
+            match session_end::end(&client, &nexus_session, &end).await {
+                Ok(()) => true,
                 Err(error) => {
                     log::warn!("could not end agent session {nexus_session}: {error}");
-                    end_refused(&error)
+                    session_end::refused_for_good(&error)
                 }
             }
         })
     }
 
     fn price(&self, model: &str, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let key = model_key(model);
-        let (input, output) = prices.get(&key).copied().or_else(|| {
-            prices
-                .iter()
-                .filter(|(id, _)| key.starts_with(id.as_str()))
-                .max_by_key(|(id, _)| id.len())
-                .map(|(_, price)| *price)
-        })?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.price(model, usage)
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        // The highest input and the highest output price, each of any model: never below what the call cost.
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.top_price(usage)
     }
 
     fn emit(&self, emit: Emit) {
@@ -3331,7 +3308,6 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
 
 /// What the background service pushes, as this build's own workbench emits it: notifications, streamed text, and the
 /// windows read the store again. Its agents' calls of the built-in server's tools, answered as on this build's socket.
-#[cfg_attr(not(unix), allow(dead_code))]
 struct ServiceSink {
     host: Arc<GpuiHost>,
     status: Arc<Mutex<nexus_remote::machine::Status>>,
@@ -3366,7 +3342,6 @@ fn serve_server_tools(
 
 /// Whether a browser call the background service passed on still holds, as a credential on this build's socket does:
 /// this build is signed in to the run's organization (`scope`) as the run's person (`sign_in`), and the run goes on.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn relayed_call_holds(
     grant: &nexus_desktop_mcp::app_socket::Grant,
     scope: &str,
@@ -3376,7 +3351,6 @@ fn relayed_call_holds(
     grant.scope == scope && sign_in == Some(grant.sign_in.as_str()) && !ended.contains(&grant.run)
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     /// A call of the built-in server's or the browser's tools that the service passes on
     /// (`nexus_desktop_mcp::service_relay`): answered on a thread of its own, as on this build's socket
@@ -3460,7 +3434,6 @@ impl ServiceSink {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 impl ServiceSink {
     fn attach(&self, remote: nexus_remote::machine::Remote) {
         let (status, generation) = {
@@ -3499,7 +3472,6 @@ impl ServiceSink {
 }
 
 /// Keep the visible refusal while the service silently retries. A retry countdown is not shown in the app.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn update_presented_service_status(
     shown: &mut nexus_remote::machine::Status,
     incoming: &nexus_remote::machine::Status,
@@ -3895,20 +3867,7 @@ pub fn find(agent: SessionAgent) -> Option<PathBuf> {
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
 }
 
-/// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.
-fn end_refused(error: &nexus_client::Error) -> bool {
-    matches!(error, nexus_client::Error::Core(core)
-        if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
-}
-
-use nexus_workbench::agent_launch::{Catalog, load_catalog, model_key};
-
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
-    let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
-    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
-}
+use nexus_workbench::agent_launch::{Catalog, refresh_catalog, session_end};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_agents;
@@ -3920,6 +3879,8 @@ pub mod tests {
     use super::*;
     use nexus_client::agent_entries::Agent as ClientAgent;
 
+    #[cfg(test)]
+    mod launch_environment;
     mod sign_in;
 
     #[tokio::test]
@@ -4345,19 +4306,29 @@ pub mod tests {
     }
 
     #[test]
-    fn the_runner_starts_no_session_sync_and_no_remote_control() {
+    fn session_sync_runs_with_the_store_and_stops_with_the_runner() {
         let scope = format!("{GATEWAY}|org-sync");
         let data = store_with_a_missed_schedule("sync", &scope);
         let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
             .expect("the store opens")
             .expect("free, so taken");
-        assert!(runner.syncs.is_none(), "no sync worker and no link host");
+        let syncs = runner.syncs.clone().expect("this build runs session sync");
+        assert!(
+            !syncs.is_finished(),
+            "the sync loop runs while this build owns the store"
+        );
+        // Sync has no switch, but the test's sign-in source gives no client (`loops`): no backend, so no Gateway call
+        // and no device key read. Tests keep the keychain in memory too (`keychain::vault`).
         assert!(runner.host.session_sync().is_none());
         assert!(
             runner.host.sign_in().is_none(),
             "signed out: no device key goes to the service"
         );
         drop(runner);
+        assert!(
+            wait_for(Duration::from_secs(5), || syncs.is_finished()),
+            "the sync loop ended with the lock"
+        );
         let _ = std::fs::remove_dir_all(data);
     }
 
@@ -4987,17 +4958,6 @@ pub mod tests {
             !relayed_call_holds(&grant, "gw|acme", Some("me"), &ended),
             "the run ended"
         );
-    }
-
-    #[test]
-    fn prices_by_the_agents_names() {
-        let usage = Usage {
-            input_tokens: 1_000_000,
-            output_tokens: 1_000_000,
-            ..Usage::default()
-        };
-        assert_eq!(list_price(1.0, 5.0, &usage), 6.0);
-        assert_eq!(model_key("anthropic/claude-haiku-4.5"), "claude-haiku-4-5");
     }
 }
 

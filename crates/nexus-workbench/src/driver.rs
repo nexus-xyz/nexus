@@ -401,6 +401,8 @@ pub enum Out {
         model: Option<String>,
         version: Option<String>,
     },
+    /// The current context reported separately from model call usage.
+    ContextUsage { used: Option<u64>, size: Option<u64> },
     /// One API call finished: what it used. `parent` is the sub-agent's tool call, if any.
     Call {
         model: String,
@@ -416,6 +418,14 @@ pub enum Out {
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The agent started a turn on its own.
+    OwnTurnStarted,
+    /// Settle the automatic turn if Workbench opened a row for it. Never closes a turn the person started.
+    OwnTurnResult {
+        duration_ms: u64,
+        error: Option<String>,
+        interrupted: bool,
+    },
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,
@@ -482,12 +492,19 @@ pub enum Background {
 
 /// One agent's protocol, for one run of its process.
 pub trait Protocol: Send {
+    /// Whether context comes from its own report instead of the model call counts.
+    fn context_from_usage_update(&self) -> bool {
+        false
+    }
+
     /// The MCP servers the host launched this run with, for an agent that takes them in its session
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
     /// Instructions for the ACP session, resolved after the host grants its tools.
     fn startup_instructions(&mut self, _instructions: crate::acp::StartupInstructions) {}
+    /// Pass extra directories when the agent opens or loads the conversation.
+    fn additional_directories(&mut self, _directories: Vec<PathBuf>) {}
     /// The capability checked for the installed binary before configuring the app's HTTP server.
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.

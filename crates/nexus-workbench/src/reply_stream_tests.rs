@@ -4,174 +4,61 @@ fn key() -> Key {
     ("m:0".into(), None)
 }
 
-/// Streams `pieces` in paragraph mode, each `PARAGRAPH_EVERY` after the last, and returns what reached the screen.
-fn paragraphs(pieces: &[&str]) -> Vec<String> {
-    let mut filter = ReplyFilter::default();
+/// Plays the reveal fixtures (`nexus-session-types`) through this filter in `mode`, and compares what the screen has.
+fn play_fixtures(mode: ReplyStreaming) {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../nexus-session-types/fixtures/reply-reveal.json"
+    );
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the fixture file")).expect("JSON");
     let start = Instant::now();
-    let mut text = String::new();
-    let mut shown = Vec::new();
-    for (n, piece) in pieces.iter().enumerate() {
-        text.push_str(piece);
-        let now = start + PARAGRAPH_EVERY * n as u32;
-        shown.extend(filter.delta(ReplyStreaming::Paragraph, &key(), &text, now));
+    for case in fixture["cases"].as_array().expect("the cases") {
+        let mut filter = ReplyFilter::default();
+        let (mut text, mut screen) = (String::new(), String::new());
+        for step in case["steps"].as_array().expect("the steps") {
+            let now = start + Duration::from_millis(step["at"].as_u64().expect("a time"));
+            if let Some(whole) = step["text"].as_str() {
+                text = whole.to_owned();
+            }
+            if let Some(more) = step["add"].as_str() {
+                text.push_str(more);
+            }
+            if step.get("add").is_some() || step.get("text").is_some() {
+                // Word by word sends each text as it comes. The other modes send only what is new.
+                let next = filter.delta(mode, &key(), &text, now);
+                let twice = mode != ReplyStreaming::Word && next.as_ref() == Some(&screen);
+                assert!(!twice, "{} at {}: sent twice", case["name"], step["at"]);
+                screen = next.unwrap_or(screen);
+            }
+            let held = match step.get("end") {
+                Some(_) => filter.finish(DraftTarget::All),
+                None => filter.due(now),
+            };
+            for (_, shown) in held {
+                assert_ne!(shown, screen, "{} at {}: sent twice", case["name"], step["at"]);
+                screen = shown;
+            }
+            let wake = filter
+                .next_due()
+                .map(|due| due.duration_since(start).as_millis() as u64);
+            let want = &step[mode.id()];
+            assert_eq!(
+                serde_json::json!([screen, wake]),
+                *want,
+                "{} at {}",
+                case["name"],
+                step["at"]
+            );
+        }
     }
-    shown
 }
 
 #[test]
-fn a_blank_line_ends_a_paragraph() {
-    assert_eq!(
-        paragraphs(&["First para", "graph.\n", "\nSecond", " one"]),
-        vec!["First paragraph.\n\n"]
-    );
-}
-
-#[test]
-fn nothing_shows_before_the_first_paragraph_ends() {
-    assert!(paragraphs(&["Just one line", " still going"]).is_empty());
-}
-
-#[test]
-fn a_code_fence_holds_until_it_closes() {
-    let shown = paragraphs(&[
-        "Run this:\n\n",
-        "```sh\nnpm test\n",
-        "\nnpm run lint\n",
-        "```\n",
-        "After.",
-    ]);
-    assert_eq!(
-        shown,
-        vec![
-            "Run this:\n\n".to_string(),
-            "Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\n".to_string(),
-        ]
-    );
-}
-
-#[test]
-fn inline_backticks_open_no_fence() {
-    assert_eq!(
-        paragraphs(&["```npm test``` runs.\n", "\nNext"]),
-        vec!["```npm test``` runs.\n\n"]
-    );
-}
-
-#[test]
-fn a_fence_inside_a_list_item_ends_with_the_item() {
-    // The item's fence never closes: the next unindented line ends it, and the blank line after counts again.
-    let shown = paragraphs(&["- ```sh\n", "  ls\n", "Done\n", "\nMore"]);
-    assert_eq!(shown, vec!["- ```sh\n  ls\nDone\n\n"]);
-}
-
-#[test]
-fn each_list_item_is_a_boundary() {
-    let shown = paragraphs(&["Steps:\n", "- one\n", "- tw", "o\n- th", "ree"]);
-    assert_eq!(
-        shown,
-        vec![
-            "Steps:\n".to_string(),
-            "Steps:\n- one\n".to_string(),
-            "Steps:\n- one\n- two\n".to_string(),
-        ]
-    );
-}
-
-#[test]
-fn a_bare_list_marker_is_not_an_item_yet() {
-    // "- " alone may still become "---": it waits for text after the marker.
-    assert!(paragraphs(&["Intro\n- "]).is_empty());
-    assert_eq!(paragraphs(&["Intro\n1. x"]), vec!["Intro\n"]);
-}
-
-#[test]
-fn a_heading_starts_a_new_paragraph() {
-    assert_eq!(paragraphs(&["Some text\n", "## Next\n", "Body"]), vec!["Some text\n"]);
-}
-
-#[test]
-fn a_heading_waits_for_its_content() {
-    // The blank line after a heading does not cut it from the text under it.
-    let shown = paragraphs(&["Intro.\n\n", "## Plan\n", "\n", "Do it.\n", "\nNext"]);
-    assert_eq!(
-        shown,
-        vec!["Intro.\n\n".to_string(), "Intro.\n\n## Plan\n\nDo it.\n\n".to_string()]
-    );
-}
-
-#[test]
-fn a_bold_title_waits_for_its_content() {
-    let shown = paragraphs(&["Intro.\n\n", "**Next steps:**\n", "\n", "- one\n", "- two"]);
-    assert_eq!(
-        shown,
-        vec![
-            "Intro.\n\n".to_string(),
-            "Intro.\n\n**Next steps:**\n\n- one\n".to_string(),
-        ]
-    );
-}
-
-#[test]
-fn section_titles() {
-    assert!(section_title("**Next steps:**"));
-    assert!(section_title("**Next steps**:"));
-    assert!(section_title("### Plan"));
-    assert!(section_title("   #"));
-    assert!(!section_title("**bold** and more"));
-    assert!(!section_title("****"));
-    assert!(!section_title("#hashtag"));
-    assert!(!section_title("    # code"));
-}
-
-#[test]
-fn text_is_shown_at_most_every_400_ms() {
-    let mut filter = ReplyFilter::default();
-    let start = Instant::now();
-    let first = filter.delta(ReplyStreaming::Paragraph, &key(), "A.\n\n", start);
-    assert_eq!(first.as_deref(), Some("A.\n\n"));
-    let soon = start + Duration::from_millis(100);
-    assert_eq!(
-        filter.delta(ReplyStreaming::Paragraph, &key(), "A.\n\nB.\n\n", soon),
-        None
-    );
-    let later = start + PARAGRAPH_EVERY;
-    assert_eq!(
-        filter
-            .delta(ReplyStreaming::Paragraph, &key(), "A.\n\nB.\n\nC", later)
-            .as_deref(),
-        Some("A.\n\nB.\n\n")
-    );
-}
-
-#[test]
-fn held_text_shows_after_800_ms_without_new_text() {
-    let mut filter = ReplyFilter::default();
-    let start = Instant::now();
-    assert_eq!(
-        filter.delta(ReplyStreaming::Paragraph, &key(), "Looking at", start),
-        None
-    );
-    let at = start + Duration::from_millis(300);
-    assert_eq!(
-        filter.delta(ReplyStreaming::Paragraph, &key(), "Looking at the code", at),
-        None
-    );
-    // The clock restarts with each new piece of text.
-    assert_eq!(filter.next_due(), Some(at + IDLE_FLUSH));
-    assert!(filter.due(at + IDLE_FLUSH - Duration::from_millis(1)).is_empty());
-    assert_eq!(
-        filter.due(at + IDLE_FLUSH),
-        vec![(key(), "Looking at the code".to_string())]
-    );
-    assert_eq!(filter.next_due(), None);
-    // What the idle flush showed is never taken back by a shorter boundary.
-    let next = at + IDLE_FLUSH + PARAGRAPH_EVERY;
-    assert_eq!(
-        filter
-            .delta(ReplyStreaming::Paragraph, &key(), "Looking at the code\n\nNow", next)
-            .as_deref(),
-        Some("Looking at the code\n\n")
-    );
+fn the_filter_shows_what_the_reveal_fixtures_say() {
+    for mode in ReplyStreaming::ALL {
+        play_fixtures(mode);
+    }
 }
 
 #[test]
@@ -212,50 +99,6 @@ fn a_reloaded_screen_gets_the_shown_text_again() {
 }
 
 #[test]
-fn paragraph_mode() {
-    let mut filter = ReplyFilter::default();
-    let now = Instant::now();
-    assert_eq!(filter.delta(ReplyStreaming::Paragraph, &key(), "One", now), None);
-    assert_eq!(
-        filter
-            .delta(ReplyStreaming::Paragraph, &key(), "One.\n\nTwo", now)
-            .as_deref(),
-        Some("One.\n\n")
-    );
-}
-
-#[test]
-fn whole_reply_mode() {
-    let mut filter = ReplyFilter::default();
-    let now = Instant::now();
-    assert_eq!(filter.delta(ReplyStreaming::Whole, &key(), "One.\n\nTwo", now), None);
-    // No idle flush: the reply shows at its end.
-    assert_eq!(filter.next_due(), None);
-    assert!(filter.due(now + IDLE_FLUSH * 10).is_empty());
-    // A stop or an error shows what was written.
-    assert_eq!(
-        filter.finish(DraftTarget::All),
-        vec![(key(), "One.\n\nTwo".to_string())]
-    );
-}
-
-#[test]
-fn word_by_word_mode() {
-    let mut filter = ReplyFilter::default();
-    let now = Instant::now();
-    assert_eq!(
-        filter.delta(ReplyStreaming::Word, &key(), "On", now).as_deref(),
-        Some("On")
-    );
-    assert_eq!(
-        filter.delta(ReplyStreaming::Word, &key(), "One t", now).as_deref(),
-        Some("One t")
-    );
-    assert_eq!(filter.next_due(), None);
-    assert!(filter.finish(DraftTarget::All).is_empty());
-}
-
-#[test]
 fn a_mode_change_applies_to_the_next_text() {
     let mut filter = ReplyFilter::default();
     let now = Instant::now();
@@ -264,14 +107,4 @@ fn a_mode_change_applies_to_the_next_text() {
         filter.delta(ReplyStreaming::Word, &key(), "Half more", now).as_deref(),
         Some("Half more")
     );
-}
-
-#[test]
-fn the_stored_ids_read_back() {
-    for mode in ReplyStreaming::ALL {
-        let id = serde_json::to_value(mode).unwrap_or_default();
-        assert_eq!(ReplyStreaming::parse(id.as_str().unwrap_or_default()), Some(mode));
-        assert_eq!(ReplyStreaming::from_u8(mode.to_u8()), mode);
-    }
-    assert_eq!(ReplyStreaming::parse("token"), None);
 }

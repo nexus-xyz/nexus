@@ -1199,6 +1199,8 @@ const ENVIRONMENT: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
+    #[cfg(feature = "copilot")]
+    ("NEXUS_COPILOT_AUTH", "subscription: use your GitHub Copilot plan"),
     (
         "NEXUS_RUNNER_TOKEN",
         "nexus runner: the runner token from your organization's settings (starts with nxr_; required)",
@@ -1965,6 +1967,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     (
         "sessions send --key",
         "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text",
+    ),
+    (
+        "sessions list --cloud",
+        "Your cloud sessions through Gateway, signed in, not those in Nexus for desktop",
     ),
     (
         "sessions start --cloud",
@@ -3307,9 +3313,17 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|revoke] [--json]",
-            "Your devices: this computer and the others signed in to your account. Revoke a device here",
-            &["nexus devices", "nexus devices revoke dev_…"],
+            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
+            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
+            &[
+                "nexus devices pair",
+                "nexus devices",
+                "nexus devices control",
+                "nexus devices trust gateway",
+                "nexus devices folders add ~/code/app",
+                "nexus devices serve --install",
+                "nexus devices revoke dev_…",
+            ],
         )
     }));
     commands.push(command(lit(
@@ -3372,9 +3386,15 @@ pub fn command_catalog(version: &str) -> Value {
         "usage": "nexus <command> [options]",
         "globalFlags": GLOBAL_FLAGS.iter().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
         "exitCodes": exit_codes(EXIT_CODES),
-        "environment": ENVIRONMENT.iter().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
+        "environment": published_environment().map(|(name, description)| json!({ "name": name, "description": description })).collect::<Vec<_>>(),
         "commands": commands,
     })
+}
+
+fn published_environment() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    ENVIRONMENT
+        .iter()
+        .filter(|(name, _)| *name != "NEXUS_COPILOT_AUTH" || Agent::Copilot.entry().session.has_cli_launcher())
 }
 
 /// `[{ command: "nexus <parent> <verb>", description }]`, the per-group `help --json` of the TypeScript CLI.
@@ -3401,10 +3421,25 @@ mod tests {
         {
             let variable = nexus_client::agents::route_variable(agent);
             assert!(
-                ENVIRONMENT.iter().any(|(name, _)| *name == variable),
+                published_environment().any(|(name, _)| *name == variable),
                 "{variable} is not in ENVIRONMENT"
             );
         }
+    }
+
+    #[test]
+    fn copilot_catalog_and_help_follow_the_feature() {
+        let enabled = cfg!(feature = "copilot");
+        let catalog = nexus_client::agent_setup::agent_catalog();
+        assert_eq!(catalog.iter().any(|row| row["agent"] == "copilot"), enabled);
+        let help = command_catalog("test");
+        let env = help["environment"].as_array().expect("help environment");
+        let launches = enabled && Agent::Copilot.entry().session.has_cli_launcher();
+        assert_eq!(env.iter().any(|row| row["name"] == "NEXUS_COPILOT_AUTH"), launches);
+        assert_eq!(
+            find_command(help["commands"].as_array().expect("help commands"), &["copilot".into()]).is_some(),
+            launches
+        );
     }
 
     /// `nexus help` has one row per launcher, from the catalog.

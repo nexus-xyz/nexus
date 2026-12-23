@@ -12,6 +12,9 @@ license = "MIT"
 [features]
 # Grok on the person's subscription, for `plan_book`'s Grok tests. The app turns it on with its own `grok` feature.
 grok = ["nexus-workbench/grok"]
+copilot = ["nexus-workbench/copilot"]
+vibe = ["nexus-workbench/vibe"]
+muse = ["nexus-workbench/muse"]
 # The app's tests read a few model states that only tests need (`ProjectsMode::probing`, ...). `cfg(test)` is set
 # only for this crate's own tests.
 test-support = ["nexus-desktop-services/test-support"]
@@ -20,6 +23,8 @@ test-support = ["nexus-desktop-services/test-support"]
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# The Code session data the sidebar reads (`code_sessions`), at its old path here.
+nexus-session-types = { workspace = true }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }

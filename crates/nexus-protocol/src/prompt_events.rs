@@ -2,7 +2,8 @@
 //!
 //! Every server and client builds its prompts here, so an app shows the same prompt whichever of them it asks.
 //!
-//! note: `allowAlways` is not offered. An engine keeps a rule for the session only.
+//! `allowAlways` is the server's to add ([`OpenPrompt::offer_always`]): the agent itself saves that rule, so it is there
+//! only where the server hands the agent its rule unchanged.
 
 use nexus_session_types::event::{PermissionSuggestion, QUESTION_TOOL, WbEvent};
 use serde_json::Value;
@@ -32,6 +33,40 @@ pub fn session_suggestion(suggestions: &[PermissionSuggestion]) -> Option<usize>
                     }
             })
         })
+}
+
+/// The rule "Always allow" adds, as an index into an approval's suggestions: one the agent saves in its settings, for
+/// the narrowest place it names. With none, the answer is not offered.
+pub fn always_suggestion(suggestions: &[PermissionSuggestion]) -> Option<usize> {
+    SAVED.iter().find_map(|(destination, _)| {
+        suggestions.iter().position(|suggestion| {
+            let field = |key: &str| suggestion.raw.get(key).and_then(Value::as_str);
+            field("type") == Some("addRules")
+                && field("behavior") == Some("allow")
+                && field("destination") == Some(destination)
+                && rules(&suggestion.raw).is_some()
+        })
+    })
+}
+
+/// Where an agent saves a rule, and what the answer says of it. The narrowest place is first.
+const SAVED: [(&str, &str); 3] = [
+    ("localSettings", "Always allow in this project"),
+    ("projectSettings", "Always allow in this project, for everyone"),
+    ("userSettings", "Always allow in every project"),
+];
+
+/// The rules of a suggestion as its agent writes them, such as `Bash(npm test:*)`. None: it has none to show.
+fn rules(raw: &Value) -> Option<String> {
+    let one = |rule: &Value| {
+        let tool = rule.get("toolName")?.as_str()?;
+        match rule.get("ruleContent").and_then(Value::as_str) {
+            Some(content) if !content.is_empty() => Some(format!("{tool}({content})")),
+            _ => Some(tool.to_owned()),
+        }
+    };
+    let rules: Vec<String> = raw.get("rules")?.as_array()?.iter().map(one).collect::<Option<_>>()?;
+    (!rules.is_empty()).then(|| rules.join(", "))
 }
 
 /// One line for the person: the question, the agent's own words, the command or file, or the tool's name.
@@ -70,18 +105,19 @@ impl OpenPrompt {
             input,
             description,
             suggestions,
+            feature,
             ..
         } = event
         else {
             return None;
         };
-        Some(Self::of_approval(
-            request_id,
-            tool,
-            input,
-            description.as_deref(),
-            suggestions,
-        ))
+        let mut prompt = Self::of_approval(request_id, tool, input, description.as_deref(), suggestions);
+        if let Some(feature) = feature {
+            prompt.kind = PromptKind::Ui;
+            prompt.feature = Some(feature.as_str().into());
+            prompt.options.retain(|option| option.decision == Decision::Deny);
+        }
+        Some(prompt)
     }
 
     /// The prompt of an approval's parts. It always has a summary, and a plain yes or no: a server that lost the event
@@ -115,6 +151,25 @@ impl OpenPrompt {
             options,
             feature: None,
         }
+    }
+
+    /// Adds "Always allow", with the rule it saves, when the agent offers one.
+    pub fn offer_always(&mut self, suggestions: &[PermissionSuggestion]) {
+        let Some(raw) = always_suggestion(suggestions).map(|index| &suggestions[index].raw) else {
+            return;
+        };
+        let place = raw.get("destination").and_then(Value::as_str);
+        let Some((_, label)) = SAVED.iter().find(|(name, _)| Some(*name) == place) else {
+            return;
+        };
+        // "Deny" stays last.
+        let at = self.options.len().saturating_sub(1);
+        let always = PromptOption {
+            decision: Decision::AllowAlways,
+            label: (*label).to_owned(),
+            rule: rules(raw),
+        };
+        self.options.insert(at, always);
     }
 }
 

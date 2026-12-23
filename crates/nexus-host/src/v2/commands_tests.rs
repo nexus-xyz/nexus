@@ -1,0 +1,207 @@
+//! Commands beyond the shared scenarios: the queue, files and questions.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use futures::FutureExt;
+use nexus_protocol::conformance::AsyncTarget;
+use serde_json::{Value, json};
+
+use super::commands::Lanes;
+use super::conformance_tests::{Host, on_a_still_clock};
+use super::watch_tests::{call, frame, host};
+
+async fn command(host: &mut Host, name: &str, mut args: Value) -> Value {
+    static KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    args["idempotencyKey"] = KEYS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .to_string()
+        .into();
+    call(host, name, args).await
+}
+
+/// The session's events after its first two, of one kind.
+async fn events(host: &mut Host, kind: &str) -> Vec<Value> {
+    let page = call(host, "listSessionEvents", json!({"session": "a", "after": 2})).await;
+    let events = page["ok"]["events"].as_array().expect("events");
+    let events = events.iter().map(|stored| stored["event"].clone());
+    events.filter(|event| event["kind"] == kind).collect()
+}
+
+async fn asks(host: &mut Host, approval: Value) {
+    let event = serde_json::from_value(approval).expect("an approval");
+    host.sessions["a"].does(event).expect("stored");
+}
+
+#[test]
+fn queued_messages_change_by_their_turn() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let mut turns = Vec::new();
+        for (index, text) in ["one", "two", "three"].into_iter().enumerate() {
+            let sent = command(&mut host, "sendSessionMessage", json!({"session": "a", "text": text})).await;
+            assert_eq!(sent["ok"]["position"], index + 1, "{sent}");
+            turns.push(sent["ok"]["turn"].clone());
+        }
+        let mut change = async |turn: &Value, change: Value| {
+            let args = json!({"session": "a", "message": turn, "change": change});
+            command(&mut host, "changeQueuedMessage", args).await
+        };
+        let first = change(&turns[2], json!({"kind": "move", "position": 1})).await;
+        assert_eq!(first["ok"], json!({}), "{first}");
+        assert_eq!(
+            change(&turns[0], json!({"kind": "edit", "text": "uno"})).await["ok"],
+            json!({})
+        );
+        assert_eq!(change(&turns[1], json!({"kind": "cancel"})).await["ok"], json!({}));
+        let unknown = change(&json!("turn_none"), json!({"kind": "cancel"})).await;
+        assert_eq!(unknown["error"]["code"], "turn_not_found");
+        assert_eq!(unknown["error"]["param"], "message");
+
+        let seqs: Vec<Value> = {
+            let page = call(&mut host, "listSessionEvents", json!({"session": "a", "after": 2})).await;
+            let all = page["ok"]["events"].as_array().expect("events").clone();
+            let users = all.into_iter().filter(|stored| stored["event"]["kind"] == "user");
+            users.map(|stored| stored["seq"].clone()).collect()
+        };
+        let moved = events(&mut host, "queueMove").await;
+        assert_eq!((&moved[0]["seq"], &moved[0]["before"]), (&seqs[2], &seqs[0]));
+        assert_eq!(events(&mut host, "queueEdit").await[0]["text"], "uno");
+        assert_eq!(events(&mut host, "queueCancel").await[0]["seq"], seqs[1]);
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["row"]["queued"], 2);
+    });
+}
+
+/// A file goes in chunks, and a message names it by its id. An image goes to the agent as an image.
+#[test]
+fn a_message_takes_the_uploads_it_names() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let mut upload = async |name: &str, media: &str, chunk: &str, done: bool| {
+            let args = json!({"session": "a", "upload": format!("the app's {name}"), "name": name,
+                "mediaType": media, "data": STANDARD.encode(chunk), "done": done});
+            command(&mut host, "uploadAttachment", args).await["ok"]["attachment"].take()
+        };
+        assert_eq!(upload("notes.txt", "text/plain", "first, ", false).await, Value::Null);
+        let notes = upload("notes.txt", "text/plain", "then", true).await;
+        let image = upload("a.png", "image/png", "png", true).await;
+        let args = json!({"session": "a", "text": "Read", "attachments": [notes, image]});
+        let sent = command(&mut host, "sendSessionMessage", args).await;
+        assert!(sent["ok"]["turn"].is_string(), "{sent}");
+
+        let message = events(&mut host, "user").await.remove(0);
+        assert_eq!(message["images"][0]["mediaType"], "image/png");
+        let text = message["text"].as_str().expect("a text");
+        let (_, path) = text.rsplit_once("\"notes.txt\": ").expect("the file's place");
+        let path: String = serde_json::from_str(path).expect("a path");
+        assert_eq!(std::fs::read_to_string(path).expect("the file"), "first, then");
+
+        let args = json!({"session": "a", "text": "Read", "attachments": ["none"]});
+        let missing = command(&mut host, "sendSessionMessage", args).await;
+        assert_eq!(missing["error"]["param"], "attachments");
+    });
+}
+
+#[test]
+fn a_question_takes_its_answer_as_text() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let question = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "AskUserQuestion",
+            "input": {"questions": [{"question": "Which one?"}]}, "description": null, "suggestions": []});
+        asks(&mut host, question).await;
+        let mut answer = async |more: Value| {
+            let mut args = json!({"session": "a", "requestId": "rq", "decision": "allow"});
+            args.as_object_mut()
+                .expect("args")
+                .extend(more.as_object().expect("fields").clone());
+            command(&mut host, "answerSessionPrompt", args).await
+        };
+        assert_eq!(answer(json!({})).await["error"]["param"], "message");
+        assert_eq!(
+            answer(json!({"decision": "allowSession"})).await["error"]["param"],
+            "decision"
+        );
+        let answered = answer(json!({"message": "The second"})).await;
+        assert_eq!(answered["ok"], json!({}), "{answered}");
+        host.settle().await;
+        let told = host.sessions.get_mut("a").expect("the session").told().join("\n");
+        assert!(told.contains(r#""Which one?":"The second""#), "{told}");
+    });
+}
+
+/// The agent gets its own rule back unchanged, so it saves it where it said.
+#[test]
+fn always_allow_hands_the_agent_its_saved_rule() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let rule = json!({"type": "addRules", "destination": "localSettings", "behavior": "allow",
+            "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}]});
+        let approval = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "Bash",
+            "input": {"command": "npm test"}, "description": null,
+            "suggestions": [{"type": "addRules", "label": "Always", "raw": rule}]});
+        asks(&mut host, approval).await;
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        let offered = &now["ok"]["prompts"][0]["options"][1];
+        assert_eq!(
+            (&offered["decision"], &offered["rule"]),
+            (&json!("allowAlways"), &json!("Bash(npm test:*)"))
+        );
+        let args = json!({"session": "a", "requestId": "rq", "decision": "allowAlways"});
+        let answered = command(&mut host, "answerSessionPrompt", args).await;
+        assert_eq!(answered["ok"], json!({}), "{answered}");
+        host.settle().await;
+        let told = host.sessions.get_mut("a").expect("the session").told();
+        let line: Value = serde_json::from_str(told.last().expect("an answer")).expect("a line");
+        assert_eq!(
+            line.pointer("/response/response/updatedPermissions/0"),
+            Some(&rule),
+            "{line}"
+        );
+    });
+}
+
+/// The app did not get the answer, so it sends the same call again on a new connection.
+#[test]
+fn a_retry_after_a_reconnect_gets_the_first_answer() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let args = |text: &str| json!({"session": "a", "text": text, "idempotencyKey": "k"});
+        let first = call(&mut host, "sendSessionMessage", args("Hi")).await;
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+        frame(&mut host).await;
+        let again = call(&mut host, "sendSessionMessage", args("Hi")).await;
+        assert!(first["ok"]["turn"].is_string(), "{first}");
+        assert_eq!(again, first);
+        assert_eq!(events(&mut host, "user").await.len(), 1);
+        let other = call(&mut host, "sendSessionMessage", args("Bye")).await;
+        assert_eq!(other["error"]["code"], "idempotency_key_reused");
+    });
+}
+
+#[test]
+fn an_interrupt_does_not_wait_behind_a_pull() {
+    let mut lanes = Lanes::default();
+    let mut line_up = |name: &str| {
+        let call = json!({"id": 1, "call": name, "args": {"session": "a"}});
+        lanes.line_up(&serde_json::from_value(call).expect("a call"))
+    };
+    let pull = line_up("runSessionGit");
+    let mut write = line_up("writeSessionFile");
+    assert!(line_up("interruptSession").comes().now_or_never().is_some());
+    assert!(write.comes().now_or_never().is_none(), "one folder has one order");
+    drop(pull);
+}
+
+#[test]
+fn a_setting_that_no_row_shows_is_refused() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let fast = command(&mut host, "configureSession", json!({"session": "a", "fast": true})).await;
+        assert_eq!(fast["error"]["code"], "invalid_request", "{fast}");
+        assert_eq!(fast["error"]["param"], "fast");
+        let later = json!({"session": "a", "continueAtReset": true});
+        let later = command(&mut host, "updateSession", later).await;
+        assert_eq!(later["error"]["param"], "continueAtReset", "{later}");
+    });
+}

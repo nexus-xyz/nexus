@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::args::Args;
 use crate::error::{CliError, Result, hint_text, to_cli_error, usage};
 use crate::safe_text::safe_text;
-use crate::sessions::{CLIENT, Desktop, app_unavailable, ends_wait, session_of};
+use crate::sessions::{CLIENT, Cloud, Desktop, app_unavailable, ends_wait, session_of};
 use crate::style::Style;
 use crate::{Context, Io};
 
@@ -174,6 +174,36 @@ pub(crate) fn command(ctx: &Context, style: &Style, word: String, args: &Args) -
         || start.elapsed(),
     );
     Ok(outcome.report(ctx.io.as_ref(), style, session.as_deref().unwrap_or(&word), timeout))
+}
+
+/// `nexus sessions wait` for a cloud session: the same outcomes. Between two reads it follows the session's events, so
+/// it sees the end of a turn when it happens. A Gateway without the core protocol is read every [`POLL_INTERVAL`].
+pub(crate) fn cloud_command(ctx: &Context, style: &Style, id: &str, args: &Args, cloud: Cloud) -> Result<i32> {
+    let timeout = timeout_of(args)?;
+    let start = Instant::now();
+    let cloud = std::cell::RefCell::new(cloud.until(start + timeout));
+    let outcome = wait(
+        timeout,
+        ctx.poll_ms.map_or(POLL_INTERVAL, Duration::from_millis),
+        |_| {
+            let shown = cloud.borrow_mut().show(id, 1);
+            shown.map(as_waited).map_err(|error| to_cli_error(&error, ""))
+        },
+        |pause| cloud.borrow_mut().pause(id, pause),
+        || start.elapsed(),
+    );
+    Ok(outcome.report(ctx.io.as_ref(), style, id, timeout))
+}
+
+/// A cloud session can end for good (`stopped`), as when its machine goes away. Its last turn then says how the work
+/// ended, and work that was cut counts as stopped.
+fn as_waited(mut shown: Value) -> Value {
+    if shown["status"] == "stopped" {
+        let last = shown["turns"].as_array().and_then(|turns| turns.last());
+        let ended = last.is_some_and(|turn| turn["status"] == "completed" || turn["status"] == "error");
+        shown["status"] = json!(if ended { "idle" } else { "interrupted" });
+    }
+    shown
 }
 
 #[cfg(test)]

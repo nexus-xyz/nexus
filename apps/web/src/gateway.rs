@@ -1,12 +1,12 @@
-//! Gateway from the browser: `nexus-client-core`'s calls over the browser's `fetch` ([`Fetch`]). The page's own origin
-//! answers every call: nexus.inc rewrites `/v1/...` to Gateway and mints the person's token at `POST /app/api/session`
-//! from their nexus.inc sign-in. Gateway sends no CORS headers, so the app must be served from that origin (README.md).
+//! What the app asks nexus.inc and Gateway with plain HTTP: a token for the signed-in person, who they are, and a new
+//! chat. Everything else goes over the core protocol ([`crate::cloud`]).
 //!
-//! Paths, answer types, errors and the chat stream are Desktop's own (`nexus_client_core::chat`). Only the transport
-//! and nexus.inc's session are here.
+//! The page's own origin answers every call: nexus.inc rewrites `/v1/...` to Gateway and mints the person's token at
+//! `POST /app/api/session` from their nexus.inc sign-in. Gateway sends no CORS headers, so the app must be served from
+//! that origin (README.md). Paths, answer types and errors are Desktop's own (`nexus_client_core`).
 
 use nexus_client_core::Error;
-pub use nexus_client_core::chat::{ChatDetail, ChatMessage as Message, ChatSummary};
+pub use nexus_client_core::account::Account;
 use serde::Deserialize;
 
 /// `x-nexus-client`, as Desktop sends `desktop/<version>`.
@@ -17,6 +17,9 @@ pub const CLIENT: &str = concat!("web-gpui/", env!("CARGO_PKG_VERSION"));
 pub struct Session {
     pub token: String,
     pub tenant: Tenant,
+    /// Who this is, once Gateway has said (`GET /v1/tenants/me`).
+    #[serde(skip)]
+    pub account: Option<Account>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -36,10 +39,6 @@ pub enum Failure {
     NoAccess,
     /// A new person Gateway lets in only with an invitation (nexus.inc's `invite_required`).
     InviteRequired,
-    /// No chat with that id: deleted, or a wrong link.
-    Missing,
-    /// The connection broke while an answer streamed in. The part that came stays.
-    Dropped,
     /// Anything else, as a sentence.
     Other(String),
 }
@@ -50,8 +49,6 @@ impl std::fmt::Display for Failure {
             Failure::SignedOut => f.write_str("Not signed in"),
             Failure::NoAccess => f.write_str("Not a member of this organization"),
             Failure::InviteRequired => f.write_str("An invitation is needed"),
-            Failure::Missing => f.write_str("No chat with that id"),
-            Failure::Dropped => f.write_str("The answer stopped before its end"),
             Failure::Other(message) => f.write_str(message),
         }
     }
@@ -114,28 +111,24 @@ fn session_failure(status: u16, body: &[u8]) -> Failure {
     Failure::from(Error::from(error))
 }
 
-/// A failed chat read: 404 is a chat that is not there; anything else as [`Failure::from`] words it.
-pub fn chat_failure(error: Error) -> Failure {
-    match &error {
-        Error::Core(core) if core.status == 404 => Failure::Missing,
-        _ => error.into(),
-    }
-}
-
 #[cfg(target_family = "wasm")]
 pub use browser::*;
 
 #[cfg(target_family = "wasm")]
 mod browser {
-    use std::pin::Pin;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    use futures::Stream;
-    use js_sys::{Reflect, Uint8Array};
+    use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+    use js_sys::Uint8Array;
     use nexus_client_core::http::Bytes;
     use nexus_client_core::{Exchange, Http, Method, Result, Streamed, Transport, chat};
+    use nexus_protocol_client::{BoxFuture, Tokens};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
-    use web_sys::{Headers, ReadableStreamDefaultReader, Request, RequestCredentials, RequestInit, Response};
+    use web_sys::{Headers, Request, RequestCredentials, RequestInit, Response};
+
+    use crate::cloud::MakeChat;
 
     use super::*;
 
@@ -208,11 +201,8 @@ mod browser {
             .collect()
     }
 
-    /// An answer's body as its bytes arrive.
-    pub type Body = Pin<Box<dyn Stream<Item = Result<Bytes>>>>;
-
     impl Http for Fetch {
-        type Body = Body;
+        type Body = futures::stream::Empty<Result<Bytes>>;
 
         async fn exchange(
             &self,
@@ -232,44 +222,15 @@ mod browser {
             })
         }
 
+        /// Text that streams comes over the core protocol, so nothing reads a body as it arrives.
         async fn stream(
             &self,
-            method: Method,
-            path: &str,
-            extra: &[(String, String)],
-            body: Option<Bytes>,
-        ) -> Result<Streamed<Body>> {
-            let response = self.send(method, path, extra, body).await?;
-            let headers = header_pairs(&response);
-            let reader = match response.body() {
-                Some(body) => Some(
-                    body.get_reader()
-                        .dyn_into::<ReadableStreamDefaultReader>()
-                        .map_err(|error| js_error(error.into()))?,
-                ),
-                None => None,
-            };
-            let chunks = futures::stream::unfold(reader, |reader| async move {
-                let reader = reader?;
-                let read = match JsFuture::from(reader.read()).await {
-                    Ok(read) => read,
-                    Err(error) => return Some((Err(js_error(error)), None)),
-                };
-                let done = Reflect::get(&read, &JsValue::from_str("done"))
-                    .ok()
-                    .and_then(|done| done.as_bool())
-                    .unwrap_or(true);
-                if done {
-                    return None;
-                }
-                let value = Reflect::get(&read, &JsValue::from_str("value")).ok()?;
-                Some((Ok(Bytes::from(Uint8Array::new(&value).to_vec())), Some(reader)))
-            });
-            Ok(Streamed {
-                status: response.status(),
-                headers,
-                body: Box::pin(chunks),
-            })
+            _: Method,
+            _: &str,
+            _: &[(String, String)],
+            _: Option<Bytes>,
+        ) -> Result<Streamed<Self::Body>> {
+            Err(Error::Transport(Transport::Other("no streamed answers here".into())))
         }
     }
 
@@ -300,39 +261,90 @@ mod browser {
         serde_json::from_slice(&answer.body).map_err(|error| Failure::Other(format!("unreadable answer ({error})")))
     }
 
-    pub async fn chats(token: &str) -> std::result::Result<Vec<ChatSummary>, Failure> {
-        Ok(chat::chats(&Fetch::signed_in(token)).await?)
+    /// Who `token` is signed in as.
+    pub async fn account(token: &str) -> std::result::Result<Account, Failure> {
+        Ok(nexus_client_core::account::read(&Fetch::signed_in(token)).await?)
     }
 
-    pub async fn chat(token: &str, id: &str) -> std::result::Result<ChatDetail, Failure> {
-        chat::open(&Fetch::signed_in(token), id).await.map_err(chat_failure)
+    /// Whether the server at `socket`, the core protocol's address, has no core protocol. A browser does not say why a
+    /// WebSocket did not open, so this asks with a plain GET. A server that does not answer tells nothing.
+    pub async fn lacks_protocol(socket: &str) -> bool {
+        // `ws` to `http`, and `wss` to `https`.
+        let url = socket.replacen("ws", "http", 1);
+        let answer = Fetch::default().exchange(Method::GET, &url, &[], None).await;
+        answer.is_ok_and(|answer| crate::health::is_unsupported(answer.status, &answer.body))
     }
 
-    pub async fn new_chat(token: &str) -> std::result::Result<ChatSummary, Failure> {
-        Ok(chat::start(&Fetch::signed_in(token)).await?)
+    /// The person's nexus.inc sign-in as the protocol client's tokens. It keeps the last token, and asks nexus.inc for
+    /// a new one when the client says that the last one ended.
+    #[derive(Clone)]
+    pub struct SignIn(Rc<Inner>);
+
+    struct Inner {
+        route: String,
+        org: RefCell<Option<String>>,
+        token: RefCell<Option<String>>,
+        told: UnboundedSender<std::result::Result<Session, Failure>>,
     }
 
-    /// Send `content` to chat `id`. `on_chunk` gets each event of the answer as it streams
-    /// (`nexus_client_core::sse::delta` reads its text); the end is the stored question and answer.
-    pub async fn send_message(
-        token: &str,
-        id: &str,
-        content: &str,
-        on_chunk: impl FnMut(&serde_json::Value),
-    ) -> std::result::Result<nexus_client_core::ChatOutcome, Failure> {
-        let body = serde_json::json!({ "content": content });
-        let mut on_chunk = on_chunk;
-        let mut streaming = false;
-        let sent = chat::send_message(&Fetch::signed_in(token), id, body, None, |chunk| {
-            streaming = true;
-            on_chunk(chunk);
-        })
-        .await;
-        // The shared reader stops at a broken stream's first error (a broken stream may never end).
-        sent.map_err(|error| match error {
-            Error::Transport(_) if streaming => Failure::Dropped,
-            error => error.into(),
-        })
+    impl SignIn {
+        /// `route`: nexus.inc's session route. The receiver hears each answer of it.
+        pub fn new(
+            route: &str,
+            org: Option<String>,
+        ) -> (SignIn, UnboundedReceiver<std::result::Result<Session, Failure>>) {
+            let (told, answers) = unbounded();
+            let inner = Inner {
+                route: route.to_string(),
+                org: RefCell::new(org),
+                token: RefCell::default(),
+                told,
+            };
+            (SignIn(Rc::new(inner)), answers)
+        }
+
+        async fn token(&self, fresh: bool) -> std::result::Result<String, Failure> {
+            let kept = self.0.token.borrow().clone();
+            if let Some(token) = kept.filter(|_| !fresh) {
+                return Ok(token);
+            }
+            let org = self.0.org.borrow().clone();
+            let answer = sign_in(&self.0.route, org.as_deref()).await;
+            if let Ok(session) = &answer {
+                *self.0.token.borrow_mut() = Some(session.token.clone());
+                // The next token is for the same organization, whatever nexus.inc's choice is then.
+                if let Some(slug) = &session.tenant.slug {
+                    *self.0.org.borrow_mut() = Some(slug.clone());
+                }
+            }
+            let _ = self.0.told.unbounded_send(answer.clone());
+            answer.map(|session| session.token)
+        }
+
+        /// Makes a chat, with a new token when the last one ended.
+        pub fn make_chat(&self) -> MakeChat {
+            let sign_in = self.clone();
+            Rc::new(move || {
+                let sign_in = sign_in.clone();
+                Box::pin(async move {
+                    match new_chat(&sign_in.token(false).await?).await {
+                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?).await,
+                        made => made,
+                    }
+                })
+            })
+        }
+    }
+
+    impl Tokens for SignIn {
+        fn token(&self, fresh: bool) -> BoxFuture<std::result::Result<String, String>> {
+            let sign_in = self.clone();
+            Box::pin(async move { sign_in.token(fresh).await.map_err(|failure| failure.to_string()) })
+        }
+    }
+
+    async fn new_chat(token: &str) -> std::result::Result<String, Failure> {
+        Ok(chat::start(&Fetch::signed_in(token)).await?.id)
     }
 
     /// The query parameter `name` of this page's address.
@@ -398,17 +410,6 @@ mod tests {
             refusal(502, r#"{"error":{"message":"Gateway is down"}}"#),
             Some(Failure::Other("Gateway is down".into()))
         );
-    }
-
-    #[test]
-    fn a_chat_that_is_not_there_is_missing() {
-        let error =
-            |status, body: &str| chat_failure(Error::from(nexus_client_core::error::failed_answer(status, body)));
-        assert_eq!(
-            error(404, r#"{"error":{"message":"no chat session with that id"}}"#),
-            Failure::Missing
-        );
-        assert_eq!(error(401, r#"{"error":{"message":"expired"}}"#), Failure::SignedOut);
     }
 
     #[test]

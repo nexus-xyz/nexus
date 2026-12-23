@@ -456,8 +456,8 @@ fn every_runner_refuses_more_than_the_cap() {
             capped += 1;
         }
     }
-    // session archive, restore, pin, snooze; project create (repos), pin, archive, restore, fold.
-    assert_eq!(capped, 9);
+    // session archive, restore, pin, snooze; project create (repos), pin, archive, restore, fold; schedule pause.
+    assert_eq!(capped, 10);
 }
 
 #[test]
@@ -477,5 +477,223 @@ fn a_snooze_ends_after_minutes_or_at_a_time_and_zero_wakes() {
         json!({"minutes": 30 * 24 * 60 + 1}),
     ] {
         assert!(until(args.clone()).is_err(), "{args}");
+    }
+}
+
+impl Bench {
+    /// A schedule on the bench's project: on, added by the person (`by` None) or by an agent's session.
+    fn schedule(&self, by: Option<&str>) -> String {
+        self.workbench
+            .save_schedule(None, self.schedule_input(&self.project.id), by.map(String::from))
+            .expect("saved")
+            .schedule
+            .id
+    }
+
+    fn schedule_input(&self, project_id: &str) -> crate::schedules::ScheduleInput {
+        crate::schedules::ScheduleInput {
+            project_id: project_id.to_string(),
+            title: None,
+            prompt: "Triage the new issues.".into(),
+            agent: crate::event::SessionAgent::Claude,
+            model: None,
+            permission_mode: crate::event::PermissionMode::Default,
+            effort: None,
+            via: crate::event::Via::Subscription,
+            worktree: true,
+            when: crate::schedules::When::Interval { minutes: 60 },
+            enabled: true,
+            max_runs_per_day: None,
+            catch_up: true,
+        }
+    }
+
+    /// Moves schedule `id` to project `project_id` in the store, turned on, as if that project closed later.
+    fn move_on(&self, id: &str, project_id: &str) {
+        let mut schedule = self
+            .workbench
+            .schedules()
+            .expect("read")
+            .into_iter()
+            .map(|view| view.schedule)
+            .find(|schedule| schedule.id == id)
+            .expect("listed");
+        schedule.project_id = project_id.to_string();
+        schedule.enabled = true;
+        self.workbench.store().save_schedule(SCOPE, &schedule).expect("moved");
+    }
+
+    fn enabled(&self, id: &str) -> Option<bool> {
+        let schedules = self.workbench.schedules().expect("read");
+        schedules
+            .iter()
+            .find(|view| view.schedule.id == id)
+            .map(|view| view.schedule.enabled)
+    }
+}
+
+#[test]
+fn schedule_list_shows_the_persons_and_the_agents_with_their_state() {
+    let bench = bench();
+    let person = bench.schedule(None);
+    let agent = bench.schedule(Some("a"));
+    let listed = bench.run("schedule.list", json!({})).expect("listed").result;
+    let rows = listed["schedules"].as_array().expect("rows");
+    let by = |id: &str| rows.iter().find(|row| row["id"] == id).expect("listed").clone();
+    assert_eq!(by(&person)["added_by"], "person");
+    assert_eq!(by(&agent)["added_by"], "agent");
+    assert_eq!(by(&person)["enabled"], true);
+    assert!(by(&person)["next_run_at"].is_i64());
+    // A project the caller may not touch lists none of its schedules.
+    let project = bench.project.id.clone();
+    let mut targets = bench.targets();
+    targets.denied.insert(Box::leak(project.into_boxed_str()));
+    let hidden = run_store(
+        &bench.workbench,
+        &targets,
+        action("schedule.list").expect("list"),
+        &json!({}),
+    );
+    assert_eq!(hidden.expect("listed").result["schedules"], json!([]));
+}
+
+#[test]
+fn schedule_pause_turns_off_and_has_no_undo_that_would_turn_it_on() {
+    let bench = bench();
+    let id = bench.schedule(None);
+    let paused = bench
+        .run("schedule.pause", json!({"schedule_ids": [id]}))
+        .expect("paused");
+    assert_eq!(paused.result["changed"], json!([id]));
+    assert!(paused.undo.is_empty());
+    assert_eq!(bench.enabled(&id), Some(false));
+    let again = bench
+        .run("schedule.pause", json!({"schedule_ids": [id]}))
+        .expect("off already");
+    assert_eq!(again.result["changed"], json!([]));
+    let unknown = bench.run("schedule.pause", json!({"schedule_ids": ["s_none"]}));
+    assert_eq!(unknown.map_err(|error| error.code).err(), Some(OrchCode::BadInput));
+}
+
+/// Turning off flips only `enabled`, so a schedule whose project closed or went away still turns off: by the
+/// workbench call Settings and `wb_schedule_pause` use, and by `schedule.pause`. A full save is refused there.
+#[test]
+fn a_schedule_on_a_project_that_is_gone_still_turns_off() {
+    let bench = bench();
+    let id = bench.schedule(None);
+    bench.move_on(&id, "p_gone");
+    let save = bench
+        .workbench
+        .save_schedule(Some(&id), bench.schedule_input("p_gone"), None);
+    assert!(save.is_err(), "a full save needs an open project");
+    let before = bench.workbench.pause_schedule(&id).expect("turned off");
+    assert!(before.enabled);
+    assert_eq!(bench.enabled(&id), Some(false));
+    let view = bench.workbench.schedule_view_of(&id).expect("listed");
+    assert_eq!(view.schedule.next_run_at, None);
+    bench.move_on(&id, "p_gone");
+    let paused = bench
+        .run("schedule.pause", json!({"schedule_ids": [id]}))
+        .expect("turned off");
+    assert_eq!(paused.result["changed"], json!([id]));
+    assert_eq!(bench.enabled(&id), Some(false));
+}
+
+#[test]
+fn schedule_delete_undoes_once_and_brings_it_back_turned_off() {
+    let bench = bench();
+    let id = bench.schedule(Some("a"));
+    let deleted = bench
+        .run("schedule.delete", json!({"schedule_id": id}))
+        .expect("deleted");
+    assert_eq!(bench.enabled(&id), None);
+    assert_eq!(deleted.undo.len(), 1);
+    assert_eq!(deleted.undo[0].id, "schedule.restore");
+    bench.undo(&deleted);
+    assert_eq!(bench.enabled(&id), Some(false), "an undo never turns a schedule on");
+    let twice = bench.run(deleted.undo[0].id, deleted.undo[0].args.clone());
+    assert_eq!(twice.map_err(|error| error.code).err(), Some(OrchCode::BadInput));
+    let forged = bench.run("schedule.restore", json!({"undo_token": "sd_made_up"}));
+    assert_eq!(forged.map_err(|error| error.code).err(), Some(OrchCode::BadInput));
+}
+
+/// An agent deletes its own kind of schedule at once; the person's own only through the action that asks them, as
+/// `cancel_schedule` leaves the person's schedules to them. Turning off stays open for every schedule.
+#[test]
+fn deleting_the_persons_schedule_asks_the_person_first() {
+    let bench = bench();
+    let id = bench.schedule(None);
+    let refused = bench.run("schedule.delete", json!({"schedule_id": id}));
+    assert_eq!(
+        refused.map_err(|error| error.code).err(),
+        Some(OrchCode::NotYourSession)
+    );
+    assert_eq!(bench.enabled(&id), Some(true), "still there");
+    assert_eq!(
+        action("schedule.delete").map(|action| action.tier),
+        Some(Tier::Reversible)
+    );
+    assert_eq!(
+        action("schedule.delete_person").map(|action| action.tier),
+        Some(Tier::Confirm)
+    );
+    assert_eq!(
+        action("schedule.pause").map(|action| action.tier),
+        Some(Tier::Reversible)
+    );
+    // The card names it; once the person said yes, it goes, and its undo brings it back turned off.
+    let card = schedules::delete_card(
+        &bench.workbench,
+        &bench.targets(),
+        json!({"schedule_id": id}).as_object().expect("an object"),
+    )
+    .expect("a card");
+    assert!(card.0.contains("Triage the new issues"), "{}", card.0);
+    let deleted = bench
+        .run("schedule.delete_person", json!({"schedule_id": id}))
+        .expect("deleted");
+    assert_eq!(bench.enabled(&id), None);
+    bench.undo(&deleted);
+    assert_eq!(bench.enabled(&id), Some(false));
+}
+
+/// A schedule that moved to a local bot is not deleted here: its bot would run on, listed nowhere.
+#[test]
+fn a_schedule_that_moved_to_a_local_bot_is_not_deleted_here() {
+    let bench = bench();
+    let id = bench.schedule(Some("a"));
+    let mut schedule = bench.workbench.schedule_view_of(&id).expect("listed").schedule;
+    schedule.moved = Some(crate::schedules::to_bots::Moved {
+        bot_id: "bot_1".into(),
+        trigger_id: "tr_1".into(),
+        at: 0,
+    });
+    bench.workbench.store().save_schedule(SCOPE, &schedule).expect("moved");
+    for id_ in ["schedule.delete", "schedule.delete_person"] {
+        let refused = bench.run(id_, json!({"schedule_id": id})).expect_err("refused");
+        assert!(refused.message.contains("local bot"), "{id_}: {}", refused.message);
+    }
+    assert!(bench.workbench.delete_schedule(&id).is_err());
+    assert!(bench.enabled(&id).is_some(), "still listed");
+}
+
+#[test]
+fn schedule_open_names_the_schedule_on_the_schedules_page() {
+    let open = |args: Value| match action("schedule.open").expect("open").runs {
+        Runs::Window(run) => run(&bench().targets(), args.as_object().expect("an object")),
+        _ => unreachable!("a window action"),
+    };
+    assert_eq!(
+        open(json!({"schedule_id": " s_1 "})),
+        Ok(WindowCommand::OpenSettings {
+            section: "schedules#s_1".into()
+        })
+    );
+    for odd in [json!({"schedule_id": ""}), json!({"schedule_id": "a#b"}), json!({})] {
+        assert_eq!(
+            open(odd.clone()).map_err(|error| error.code),
+            Err(OrchCode::BadInput),
+            "{odd}"
+        );
     }
 }

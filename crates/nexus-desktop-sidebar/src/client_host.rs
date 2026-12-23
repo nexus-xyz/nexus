@@ -69,9 +69,9 @@ mod tests {
 
     use futures::{FutureExt as _, StreamExt as _};
     use gpui_kit::{AppContext as _, TestAppContext};
-    use nexus_desktop_composer::status_marks::Marks;
     use nexus_desktop_protocol::GpuiRuntime;
     use nexus_desktop_services::paths::IsolatedAppSettings;
+    use nexus_desktop_ui::status_marks::Marks;
     use nexus_protocol::args::WatchSessionsArgs;
     use nexus_protocol_client::transport::{Incoming, ServerSide, pair};
     use nexus_protocol_client::{Client, Config};

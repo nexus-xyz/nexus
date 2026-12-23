@@ -4085,7 +4085,7 @@ async fn a_paused_queue_sends_a_message_sent_now_and_holds_again_after_it() {
 #[tokio::test]
 async fn interrupt_escalation_leaves_queued_messages_unread() {
     let s = setup_with_interrupt_grace("queue-escalation", Duration::ZERO);
-    let (id, seqs) = start_with_queue(&s, "slow deaf", &["first recall", "second recall"]).await;
+    let (id, seqs) = start_with_queue(&s, "slow stubborn", &["first recall", "second recall"]).await;
     // The stand-in ignores Interrupt and returns a result when escalation closes stdin.
     s.workbench.interrupt(&id).expect("interrupt the running turn");
     until_stopped(&s.workbench, &id).await;
@@ -6164,6 +6164,8 @@ async fn a_session_its_plan_stopped_continues_once_at_the_reset_even_after_a_res
             scheduled: true
         })
     );
+    // The app's own service stays up for it.
+    assert!(s.workbench.awaits_a_time());
 
     // Turned off, then on again: saved without moving the session among the others.
     let off = s
@@ -6171,6 +6173,7 @@ async fn a_session_its_plan_stopped_continues_once_at_the_reset_even_after_a_res
         .update(&id, continue_at_reset(false))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(off.limited.map(|stop| stop.scheduled), Some(false));
+    assert!(!s.workbench.awaits_a_time());
     s.workbench.continue_at_resets(RESET + 3_600_000).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(continues(&s.workbench.events(&id, 0).unwrap_or_default()), 0);

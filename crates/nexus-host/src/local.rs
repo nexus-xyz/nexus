@@ -1,21 +1,27 @@
 //! The desktop app's own background service: the same host as on a server, run on this computer so Code
 //! sessions keep running when the app quits or crashes. The app starts it detached (`nexus-desktop service …`, or
 //! `nexus-host local …` in the tests) and reaches it as it reaches a server's host, through nexus-remote's `local`
-//! module, over a Unix socket only this person can open, with the token in the service's folder.
+//! module, over a Unix socket only this person can open (a loopback port on Windows), with the token in the
+//! service's folder.
 //!
 //! What differs from a server:
 //!
 //! - Its folder is the app's data folder, so it opens the app's own event log (`workbench.sqlite3`), plan accounts
 //!   and attachments. The app opens none of them while the service runs its sessions.
-//! - It has no sign-in of its own. The app hands it the app's Gateway sign-in in each hello, and again when the
-//!   person signs in to another organization (`host_sign_in`); the token stays in memory.
-//! - It stops by itself once no app has been connected and no session has been busy for [`Options::idle_exit`], so a
-//!   service whose app is gone (uninstalled, or the switch turned off while it was away) does not stay forever.
+//! - The app hands it the app's Gateway sign-in in each hello, and again when the person signs in to another
+//!   organization (`host_sign_in`); the token stays in memory. With no app connected, the service reads the sign-in the
+//!   app saved ([`crate::own_account`]).
+//! - It stops by itself once no app has been connected and no session has been busy for a while, so a service whose app
+//!   is gone (uninstalled, or the switch turned off while it was away) does not stay forever ([`crate::lifetime`]).
 //! - Its agents get the built-in Nexus server, as the app's own do: the app's binary ([`Options::app_program`]) and
 //!   the app's socket, which the service serves and passes on to the app ([`crate::app_relay`]).
 //!
-//! On stop (SIGTERM from the app, or the idle exit) it stops every agent as quitting the app does: their whole process
-//! groups, so their MCP servers and shells end with them. A hangup is ignored: the service has no terminal.
+//! On Windows, which has no Unix socket here and no signals, it listens on a free loopback port written to
+//! `run/host.port` (every connection still needs the token), and the app stops it with a `host_stop` request.
+//!
+//! On stop (SIGTERM or `host_stop` from the app, or the idle exit) it stops every agent as quitting the app does: their
+//! whole process groups, so their MCP servers and shells end with them. A hangup is ignored: the service has no
+//! terminal.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -78,6 +84,27 @@ pub fn set_desktop_secrets(source: fn(&std::path::Path) -> PathBuf) {
 
 pub(crate) fn desktop_secrets(data: &std::path::Path) -> Option<PathBuf> {
     DESKTOP_SECRETS.get().map(|read| read(data))
+}
+
+#[cfg(unix)]
+type CredentialsDirectory = fn(&std::path::Path) -> Result<Option<nexus_workbench::desktop_service::Prepared>, String>;
+#[cfg(unix)]
+static DESKTOP_CREDENTIALS: std::sync::OnceLock<CredentialsDirectory> = std::sync::OnceLock::new();
+
+/// The Desktop binary selects its service credentials and listener.
+#[cfg(unix)]
+pub fn set_desktop_credentials(source: CredentialsDirectory) {
+    let _ = DESKTOP_CREDENTIALS.set(source);
+}
+
+#[cfg(unix)]
+pub(crate) fn desktop_credentials(
+    data: &std::path::Path,
+) -> Result<Option<nexus_workbench::desktop_service::Prepared>, String> {
+    match DESKTOP_CREDENTIALS.get() {
+        Some(source) => source(data),
+        None => Ok(None),
+    }
 }
 
 /// How long the service waits with no app and nothing busy before it stops, unless the app says otherwise.
@@ -159,21 +186,31 @@ impl Options {
 /// Whether work holds the machine ([`nexus_workbench::lease`]): a turn, one that waits for the person too, or work
 /// left past it. The service's stop would end it.
 fn busy(server: &Server) -> bool {
-    server.api.workbench().lease().held()
+    server.api.workbench().lease().held() || crate::lifetime::stays(server)
 }
 
-/// Sends `quit` once no client has been connected and no session busy for `limit`.
+/// Sends `quit` once no client has been connected and no session busy for `limit`, or at once when the app asks
+/// (`host_stop`, [`crate::server::Hub::ask_stop`]).
 pub async fn exit_when_idle(server: Arc<Server>, limit: Duration, quit: watch::Sender<bool>) {
     let tick = (limit / 4).clamp(Duration::from_millis(100), Duration::from_secs(15));
     let mut idle_since = tokio::time::Instant::now();
     loop {
-        tokio::time::sleep(tick).await;
-        if server.hub.clients() > 0 || busy(&server) {
+        tokio::select! {
+            _ = tokio::time::sleep(tick) => {}
+            // The app's own stop, as SIGTERM on Unix: it ends the service whatever the rules below say, through the
+            // same `quit` as the idle exit, so its agents stop as on any stop.
+            _ = server.hub.stop_asked() => {
+                eprintln!("nexus-host: the app asked the service to stop.");
+                let _ = quit.send(true);
+                return;
+            }
+        }
+        if server.hub.clients() + server.hub.v2.connected() > 0 || busy(&server) {
             idle_since = tokio::time::Instant::now();
-        } else if idle_since.elapsed() >= limit {
+        } else if idle_since.elapsed() >= crate::lifetime::wait(&server, limit) && crate::lifetime::close(&server) {
             eprintln!(
                 "nexus-host: no app and nothing running for {}s; stopping.",
-                limit.as_secs()
+                idle_since.elapsed().as_secs()
             );
             let _ = quit.send(true);
             return;
@@ -181,7 +218,7 @@ pub async fn exit_when_idle(server: Arc<Server>, limit: Duration, quit: watch::S
     }
 }
 
-/// The service, until SIGTERM or SIGINT (or its idle exit): `nexus-desktop service <flags>`, `nexus-host local
+/// The service, until SIGTERM or SIGINT (Ctrl+C on Windows), `host_stop` or its idle exit: `nexus-desktop service <flags>`, `nexus-host local
 /// <flags>`. Returns the process's exit code.
 pub fn main(args: &[String]) -> i32 {
     let options = match Options::from_args(args) {
@@ -234,10 +271,11 @@ pub fn main(args: &[String]) -> i32 {
             Listen::Socket,
             stopped,
             Shell::Login,
-            |listening| {
-                if let crate::Listening::Socket(path) = listening {
-                    eprintln!("nexus-host: the app's service listens on {}", path.display());
+            |listening| match listening {
+                crate::Listening::Socket(path) => {
+                    eprintln!("nexus-host: the app's service listens on {}", path.display())
                 }
+                crate::Listening::Port(port) => eprintln!("nexus-host: the app's service listens on 127.0.0.1:{port}"),
             },
         )
         .await
@@ -249,6 +287,31 @@ pub fn main(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// How the service signs in with no app connected: the app's binary sets it before [`main`]. A server's host sets none.
+static OWN_ACCOUNT: std::sync::OnceLock<Arc<dyn crate::own_account::Source>> = std::sync::OnceLock::new();
+
+/// Sets the source of the service's own sign-in, once, before [`main`].
+pub fn set_own_account(source: Arc<dyn crate::own_account::Source>) {
+    let _ = OWN_ACCOUNT.set(source);
+}
+
+pub(crate) fn own_account() -> Option<Arc<dyn crate::own_account::Source>> {
+    OWN_ACCOUNT.get().cloned()
+}
+
+/// The app's settings for the pull request watch: the app's binary sets them before [`main`]. Without them the service
+/// watches none.
+static WATCH_SETTINGS: std::sync::OnceLock<Arc<dyn crate::pull_watch::WatchSettings>> = std::sync::OnceLock::new();
+
+/// Sets how the service reads and changes the pull request watch's settings, once, before [`main`].
+pub fn set_watch_settings(settings: Arc<dyn crate::pull_watch::WatchSettings>) {
+    let _ = WATCH_SETTINGS.set(settings);
+}
+
+pub(crate) fn watch_settings() -> Option<Arc<dyn crate::pull_watch::WatchSettings>> {
+    WATCH_SETTINGS.get().cloned()
 }
 
 /// Settings › Agents › Antigravity's Sandbox switch, as the app's binary reads it before [`main`] (its settings.json).
