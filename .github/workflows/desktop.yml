@@ -72,7 +72,7 @@ jobs:
             # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
             # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
             # ubuntu-latest. This picks a machine; it is not a security boundary.
-            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (contains(fromJSON('["1","3","5"]'), format('{0}', github.run_attempt)) && 'boat' || 'boat-large') || 'ubuntu-latest' }}
+            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (contains(fromJSON('["1","2","3","4","5","6"]'), format('{0}', github.run_attempt)) && 'boat' || 'boat-large') || 'ubuntu-latest' }}
             # Trial only (ENG-33639): the macOS and Windows entries are removed, so each attempt runs Linux alone.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -136,6 +136,8 @@ jobs:
         run: cargo clippy --locked $DESKTOP_CRATES --all-targets
       - name: cargo nextest
         shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
+        env:
+          NEXTEST_TEST_THREADS: 8 # Trial only (ENG-33639): twice the boat's 4 vCPU. Every attempt of this commit is on boat.
         run: cargo nextest run --locked $DESKTOP_CRATES
       - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
