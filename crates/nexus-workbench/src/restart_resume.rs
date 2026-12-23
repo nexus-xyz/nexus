@@ -220,20 +220,22 @@ impl Workbench {
     /// no sign-in, so its host calls this again when the app hands one over. No session of a scope can start before that,
     /// so every turn it finds cut there was cut by the restart.
     pub fn resume_cut_turns(&self) {
-        // A Gateway-owned session's cut turn that this start does not resume gets its input's last end
-        // (`bot_turns`); one that resumes is taken over by the resumed turn.
-        let mut unresumed: HashSet<String> = self.threads_with_cut_turns().into_iter().collect();
-        self.resume_cut_turns_but(&mut unresumed);
-        for id in unresumed {
+        // A Gateway-owned session's cut turn that this pass does not resume gets its input's last end
+        // (`bot_turns`); one that resumes is taken over by the resumed turn. Only this scope's sessions, and only on
+        // its first pass: another scope's cut turns wait for that scope's pass, and a later pass of this scope must
+        // not end a turn the first one resumed.
+        let cut: HashSet<String> = self.threads_with_cut_turns().into_iter().collect();
+        for id in self.resume_cut_turns_in_scope(&cut) {
             self.settle_cut(&id, NOT_RESUMED);
         }
     }
 
-    /// [`Workbench::resume_cut_turns`], taking each session whose cut turn resumes out of `unresumed`.
-    fn resume_cut_turns_but(&self, unresumed: &mut HashSet<String>) {
+    /// [`Workbench::resume_cut_turns`] for the current scope: the sessions of `cut` in this scope whose cut turn does
+    /// not resume. Empty on a later pass of the scope.
+    fn resume_cut_turns_in_scope(&self, cut: &HashSet<String>) -> HashSet<String> {
         let config = self.config();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
+            return HashSet::new();
         };
         let first = self
             .inner
@@ -242,7 +244,7 @@ impl Workbench {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(config.scope.clone());
         if !first {
-            return;
+            return HashSet::new();
         }
         let now = now_ms();
         let mut owed: HashMap<String, Vec<(i64, i64)>> = match self.store().owed_turns() {
@@ -252,16 +254,21 @@ impl Workbench {
                 HashMap::new()
             }
         };
-        if !config.resume_cut_turns && owed.is_empty() {
-            return;
-        }
         let threads = match self.reader().threads(&config.scope) {
             Ok(threads) => threads,
             Err(error) => {
                 eprintln!("nexus-workbench: could not read sessions to resume: {error}");
-                return;
+                return HashSet::new();
             }
         };
+        let mut unresumed: HashSet<String> = threads
+            .iter()
+            .map(|record| record.summary.id.clone())
+            .filter(|id| cut.contains(id))
+            .collect();
+        if !config.resume_cut_turns && owed.is_empty() {
+            return unresumed;
+        }
         for record in threads {
             let summary = &record.summary;
             let id = summary.id.clone();
@@ -349,6 +356,7 @@ impl Workbench {
                 drop(starting);
             });
         }
+        unresumed
     }
 
     /// Whether the top-level session whose agent just crashed mid-turn resumes by itself ([`should_resume_crash`]).
