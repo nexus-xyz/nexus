@@ -129,7 +129,7 @@ pub struct NexusWeb {
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) links: Links,
     /// The org slug in the address. None until nexus.inc names it.
-    org: Option<String>,
+    pub(crate) org: Option<String>,
     /// The tab's title as last set.
     shown_title: String,
     /// In a narrow window, whether the chat list fills it (else the open chat does). It starts true on a home
