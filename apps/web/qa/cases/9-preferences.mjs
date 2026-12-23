@@ -13,7 +13,7 @@ const looks = Object.fromEntries(["light", "dark"].map((scheme) => [`the page, $
   await app.quiet(); await t.shot("chat");
   await gear(app);
   t.check(app.url === SETTINGS, `the gear opens Settings, got ${app.url}`);
-  t.check((await app.text()).title === "Settings", "a screen reader hears where it is");
+  t.check((await app.until((x) => x.title === "Settings")).title === "Settings", "a screen reader hears where it is");
   await t.shot("preferences");
 }]));
 
