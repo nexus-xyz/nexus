@@ -176,6 +176,12 @@ impl SessionLogs {
         self.reach(engine, Box::new(connect));
     }
 
+    /// The connection to this computer's engine, for a call. None: it is not up now, or the runner is going, so the
+    /// call goes the older way. The first one opens it.
+    pub fn client(&self) -> Option<Client> {
+        self.state().client().filter(|client| client.status() == Status::Up)
+    }
+
     fn reach(&self, engine: Engine, connect: Box<dyn FnOnce() -> Client + Send>) {
         assert!(self.engine.set(engine).is_ok(), "one engine for one runner");
         self.state().connect = Some(connect);

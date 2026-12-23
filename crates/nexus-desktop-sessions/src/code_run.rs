@@ -1228,6 +1228,12 @@ impl CodeRunner {
         self.host.session_logs.clone()
     }
 
+    /// This computer's engine over the core protocol, in both modes: this app's own or the background service. None:
+    /// it is not up now, so the call goes the older way. Never waits.
+    pub fn core(&self) -> Option<nexus_protocol_client::Client> {
+        self.host.session_logs.client()
+    }
+
     /// The connection to the background service, while it runs the sessions.
     pub fn service_status(&self) -> Option<nexus_remote::machine::Status> {
         self.service_status
