@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import architecture_check as ac
+import web_guard
 
 STRUCT = """
 // pub struct Workspace { not_this: u8 }
@@ -113,7 +114,7 @@ class Tests(unittest.TestCase):
         old = {k: [] for k in counts}
         old["workspace_fields"] = [("a", "apps/desktop/src/workspace/mod.rs", 5), ("b", "apps/desktop/src/workspace/mod.rs", 8)]
         orig = ac.base_items
-        ac.base_items = lambda desktop: old
+        ac.base_items = lambda desktop, build: (old, {})
         try:
             code, out = run(root, {**counts, "workspace_fields": 2})
         finally:
@@ -215,6 +216,145 @@ class Tests(unittest.TestCase):
         self.assertIn("src/ui: ready to move", out)
         self.assertIn("src/services: not ready", out)
         self.assertIn("code_run (1)", out)
+
+
+WEB_YML = """on:
+  push:
+    paths: [{push}]
+env:
+  # A comment.
+  CI_PATHS: >-
+    {ci}
+  OTHER: 1
+"""
+CRATES = ["apps/web", "crates/nexus-desktop-ui", "crates/nexus-rules", "crates/nexus-fake"]
+
+
+def make_web(files=(), push=CRATES, ci=CRATES):
+    """A repository with a browser app that draws one shared crate, which has a native half for Desktop."""
+    root = Path(tempfile.mkdtemp())
+    tree = {
+        "Cargo.toml": '[workspace.dependencies]\nnexus-rules = { path = "crates/nexus-rules" }\n',
+        "apps/web/Cargo.toml": """
+[dependencies]
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", default-features = false }
+serde = "1"
+[dev-dependencies]
+nexus-fake = { path = "../../crates/nexus-fake" }
+""",
+        "apps/web/src/lib.rs": "fn start() {}\n",
+        "apps/web/src/chat.rs": "// A comment.\n\nfn chat() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n",
+        "apps/web/src/chat_tests.rs": "fn t() {}\n",
+        "crates/nexus-desktop-ui/Cargo.toml": """
+[features]
+default = ["native"]
+native = ["dep:nexus-workbench"]
+[dependencies]
+nexus-rules.workspace = true
+nexus-workbench = { path = "../nexus-workbench", optional = true }
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nexus-host = { path = "../nexus-host" }
+""",
+        "crates/nexus-desktop-ui/src/lib.rs": "fn draw() {}\n",
+        "crates/nexus-desktop-ui/src/platform.rs": '#[cfg(target_family = "wasm")]\nfn open() {}\n',
+        ".github/workflows/web.yml": WEB_YML.format(
+            push=", ".join(f'"{c}/**"' for c in push), ci=" ".join(f"{c}/**" for c in ci)
+        ),
+    }
+    tree |= {f"crates/{c}/Cargo.toml": "" for c in ["nexus-rules", "nexus-fake", "nexus-workbench", "nexus-host"]}
+    for rel, text in (tree | dict(files)).items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return root
+
+
+def run_web(root, screen=1, branches=0):
+    old, ac.base_items = ac.base_items, lambda desktop, build: None
+    try:
+        return run(root, BASELINE | {"web_screen_lines": screen, "screen_platform_branches": branches})
+    finally:
+        ac.base_items = old
+
+
+BASELINE = dict.fromkeys([k for k in ac.ADVICE if k not in web_guard.ADVICE], 0)
+
+
+@unittest.skipUnless(web_guard.tomllib, "needs Python 3.11 or newer")
+class WebTests(unittest.TestCase):
+    def test_a_shared_screen_passes(self):
+        code, out = run_web(make_web())
+        self.assertEqual((code, "FAIL" in out), (0, False), out)
+
+    def test_a_new_web_screen_fails(self):
+        code, out = run_web(make_web({"apps/web/src/inbox.rs": "fn inbox() {}\n"}))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL web_screen_lines: 2, baseline 1", out)
+        self.assertIn("Put the screen in a shared crate", out)
+
+    def test_browser_only_files_are_free_until_they_draw(self):
+        self.assertEqual(run_web(make_web({"apps/web/src/gateway.rs": "fn fetch() {}\n" * 50}))[0], 0)
+        self.assertEqual(run_web(make_web({"apps/web/src/gateway.rs": "fn f() { div() }\n"}))[0], 1)
+        # Only at the top of src: a screen's own `platform.rs` is not the browser's.
+        self.assertEqual(run_web(make_web({"apps/web/src/chat/platform.rs": "fn f() {}\n"}))[0], 1)
+
+    def test_a_native_crate_in_the_browser_build_fails_with_the_way_in(self):
+        for name, files in {
+            "direct": {"crates/nexus-rules/Cargo.toml": '[dependencies]\nnexus-workbench = { path = "../nexus-workbench" }\n'},
+            "wasm table": {
+                "crates/nexus-rules/Cargo.toml": "[target.'cfg(any(unix, all(target_arch = \"wasm32\", not(windows))))'.dependencies]\n"
+                'nexus-workbench = { path = "../nexus-workbench" }\n'
+            },
+        }.items():
+            with self.subTest(name):
+                code, out = run_web(make_web(files))
+                self.assertEqual(code, 1)
+                self.assertIn("nexus-workbench < nexus-rules < nexus-desktop-ui < apps/web", out)
+                self.assertIn("builds for the browser", out)
+                self.assertNotIn("FAIL web.yml", out)  # the way out is to move code, not to list the crate
+
+    def test_a_feature_that_brings_a_native_crate_fails(self):
+        web = '[dependencies]\nnexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }\n'
+        self.assertIn("nexus-workbench < nexus-desktop-ui < apps/web", run_web(make_web({"apps/web/Cargo.toml": web}))[1])
+
+    def test_a_feature_passed_on_later_is_followed(self):
+        root = make_web({
+            "apps/web/Cargo.toml": """
+[features]
+default = ["more"]
+more = ["nexus-desktop-ui/native"]
+[dependencies]
+nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", default-features = false }
+"""
+        })
+        self.assertIn("crates/nexus-workbench", web_guard.browser_build(root))
+
+    def test_a_target_branch_in_a_shared_screen_fails(self):
+        for line in ['#[cfg(target_arch = "wasm32")]', 'if cfg!(not(target_family = "wasm")) {}']:
+            with self.subTest(line):
+                code, out = run_web(make_web({"crates/nexus-desktop-ui/src/list.rs": f"fn a() {{}}\n{line}\n"}))
+                self.assertEqual(code, 1)
+                self.assertIn("FAIL screen_platform_branches: 1, baseline 0", out)
+                self.assertIn("src/platform.rs", out)
+
+    def test_a_crate_missing_from_either_list_fails(self):
+        less = [c for c in CRATES if c != "crates/nexus-rules"]
+        code, out = run_web(make_web(push=less))
+        self.assertEqual(code, 1)
+        self.assertIn('"crates/nexus-rules/**"', out)
+        self.assertNotIn("`CI_PATHS` misses", out)
+        code, out = run_web(make_web(ci=less))
+        self.assertEqual(code, 1)
+        self.assertIn("`CI_PATHS` misses 1 crate(s)", out)
+        self.assertNotIn("`push` misses", out)
+
+    def test_lists_that_cannot_be_read_fail(self):
+        code, out = run_web(make_web({".github/workflows/web.yml": "on: push\n"}))
+        self.assertEqual((code, out.count("misses 4 crate(s)")), (1, 2))
+
+    def test_update_never_raises_the_web_limit(self):
+        self.assertEqual(ac.lowered({"web_screen_lines": 5}, {"web_screen_lines": 9})["web_screen_lines"], 9)
+        self.assertEqual(ac.lowered({"web_screen_lines": 5}, {})["web_screen_lines"], 5 + web_guard.ROOM["web_screen_lines"])
 
 
 if __name__ == "__main__":

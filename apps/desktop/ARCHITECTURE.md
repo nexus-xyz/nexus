@@ -303,3 +303,12 @@ A count may go down. It may never go up.
 When one grows, the check prints what is new and where it belongs.
 It runs in its own CI job, `architecture`, and takes seconds.
 Run it before you push. See `scripts/architecture_check.py`.
+
+It also keeps Desktop and the browser app (`apps/web`) one app (`scripts/web_guard.py`):
+
+- The browser app's own screen code may only shrink. A screen belongs in a shared crate that both apps draw.
+  Only start-up, addresses, `fetch`, the page's storage and the text copy for screen readers stay in `apps/web`.
+- A shared screen may not bring in a crate that needs a real computer, such as `nexus-workbench`.
+- A shared screen does not ask where it runs. The app that starts it gives it a value that says what this place can do.
+  Code that differs by target goes in the crate's `src/platform.rs`.
+- `web.yml` must run when a crate the browser app is built from changes.

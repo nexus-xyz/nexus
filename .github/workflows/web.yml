@@ -8,7 +8,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/web/**", "crates/nexus-client-core/**", "crates/nexus-desktop-ui/**", "crates/nexus-desktop-values/**", "crates/nexus-session-types/**", "crates/nexus-protocol/**", "crates/nexus-session-store/**", "crates/nexus-protocol-client/**", "crates/nexus-protocol-fake/**", "crates/nexus-desktop-protocol/**", "crates/nexus-desktop-sidebar/**", "crates/nexus-desktop-transcript/**", "crates/nexus-board-client/**", "crates/nexus-desktop-channels/**", "crates/nexus-desktop-command-tray/**", "crates/nexus-desktop-new-session/**", "crates/nexus-desktop-settings/**", "crates/nexus-view-models/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py"]
+    paths: ["apps/web/**", "crates/nexus-client-core/**", "crates/nexus-desktop-ui/**", "crates/nexus-desktop-values/**", "crates/nexus-session-types/**", "crates/nexus-protocol/**", "crates/nexus-session-store/**", "crates/nexus-protocol-client/**", "crates/nexus-protocol-fake/**", "crates/nexus-desktop-protocol/**", "crates/nexus-desktop-sidebar/**", "crates/nexus-desktop-transcript/**", "crates/nexus-board-client/**", "crates/nexus-desktop-channels/**", "crates/nexus-desktop-command-tray/**", "crates/nexus-desktop-new-session/**", "crates/nexus-desktop-settings/**", "crates/nexus-view-models/**", "crates/nexus-agents/**", "crates/nexus-providers/**", "crates/nexus-theme-rules/**", "crates/nexus-assistant/**", "crates/nexus-desktop-assistant/**", "crates/nexus-desktop-inbox/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py"]
 
 permissions:
   contents: read
@@ -19,8 +19,9 @@ concurrency:
 
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
+  # Every crate apps/web is built from belongs in both lists: architecture_check.py (architecture.yml) fails without.
   CI_PATHS: >-
-    apps/web/** crates/nexus-client-core/** crates/nexus-desktop-ui/** crates/nexus-desktop-values/** crates/nexus-session-types/** crates/nexus-protocol/** crates/nexus-session-store/** crates/nexus-protocol-client/** crates/nexus-protocol-fake/** crates/nexus-desktop-protocol/** crates/nexus-desktop-sidebar/** crates/nexus-desktop-transcript/** crates/nexus-board-client/** crates/nexus-desktop-channels/** crates/nexus-desktop-command-tray/** crates/nexus-desktop-new-session/** crates/nexus-desktop-settings/** crates/nexus-view-models/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py
+    apps/web/** crates/nexus-client-core/** crates/nexus-desktop-ui/** crates/nexus-desktop-values/** crates/nexus-session-types/** crates/nexus-protocol/** crates/nexus-session-store/** crates/nexus-protocol-client/** crates/nexus-protocol-fake/** crates/nexus-desktop-protocol/** crates/nexus-desktop-sidebar/** crates/nexus-desktop-transcript/** crates/nexus-board-client/** crates/nexus-desktop-channels/** crates/nexus-desktop-command-tray/** crates/nexus-desktop-new-session/** crates/nexus-desktop-settings/** crates/nexus-view-models/** crates/nexus-agents/** crates/nexus-providers/** crates/nexus-theme-rules/** crates/nexus-assistant/** crates/nexus-desktop-assistant/** crates/nexus-desktop-inbox/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: 0
 

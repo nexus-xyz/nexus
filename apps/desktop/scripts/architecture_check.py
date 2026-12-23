@@ -25,6 +25,14 @@ Counts of the session engine, taken from `crates/nexus-workbench/src` outside te
 Many pull requests change the engine at once, so its baselines are limits with a little room (ENGINE_ROOM). `--update`
 lowers them to today's count plus that room, and never raises them. Raise one by hand, and say why in the PR body.
 
+What keeps the browser app and Desktop one app (web_guard.py says how each is read; a limit with room too):
+
+  web_screen_lines         lines of screen code in apps/web/src, which only the web app would have
+  screen_platform_branches lines in the shared screen crates that ask for the target
+
+It also fails when the browser app's build holds a crate that needs a real computer, and when web.yml's path lists miss
+a crate of that build.
+
 A count above its baseline fails the check. A count below it only prints a note: the ratchet blocks growth, never
 cleanup. Layer rules apply to the folders that exist (`src/ui`, `src/services`, `src/models`) and print `path:line`.
 
@@ -38,6 +46,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -45,6 +54,9 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import web_guard  # noqa: E402
 
 DESKTOP = Path(__file__).resolve().parent.parent
 ENGINE_SRC = "crates/nexus-workbench/src"
@@ -63,7 +75,7 @@ ADVICE = {
     "engine_inner_fields": "Group a feature's shared state in its own struct, and hold that struct as one field.",
     "engine_impl_files": "Write a plain function or a method on the feature's own type. Call it from a file that already has an `impl Workbench`.",
     "engine_lib_lines": "Put new code in the module of its feature, not in crates/nexus-workbench/src/lib.rs.",
-}
+} | web_guard.ADVICE
 
 # How far above today's count `--update` sets an engine limit. A count further below its limit than this gets the note
 # that asks for a lower one.
@@ -73,6 +85,8 @@ ENGINE_ROOM = {
     "engine_impl_files": 10,
     "engine_lib_lines": 250,
 }
+# Every limit with room.
+ROOM = ENGINE_ROOM | web_guard.ROOM
 
 # One line per new item: what to do about it. `{name}` is the item's name.
 FIX = {
@@ -89,6 +103,7 @@ FIX = {
     "engine_inner_fields": "new field `{name}` in Inner: put it in its feature's own state struct, "
     "e.g. Terminals in terminal/mod.rs, and hold that struct as one field.",
     "engine_impl_files": "new `impl Workbench` file: write plain functions, or methods on the feature's own type.",
+    "screen_platform_branches": "new `{name}` in a shared screen.",
 }
 
 # folder under src/ -> `crate::` paths its files must not reach into.
@@ -176,30 +191,33 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
     lines = {p: code_lines(p) for p in files}
     workspace_impl = {p: any(re.search(r"\bimpl\s+Workspace\b", line) for line in lines[p]) for p in files}
     shown = lambda p: "apps/desktop/src/" + p.relative_to(src).as_posix()
-    items: dict[str, list[Item]] = {k: [] for k in ADVICE if k not in ENGINE_ROOM}
+    items: dict[str, list[Item]] = {k: [] for k in ADVICE if k not in ROOM}
     mod = src / "workspace" / "mod.rs"
     items["workspace_fields"] = [(n, shown(mod), ln) for n, ln in struct_fields(lines.get(mod, []), "Workspace")]
     seen_env: set[str] = set()
     for p in files:
-        rel = p.relative_to(src)
+        rel, here = p.relative_to(src), shown(p)
+        reads_env = rel.as_posix() != "services/config.rs" and not is_test_file(rel)
+        impl_seen = False
         if p.parent == src:
-            items["top_level_modules"].append((rel.name, shown(p), 1))
+            items["top_level_modules"].append((rel.name, here, 1))
         for n, line in enumerate(lines[p], 1):
-            if re.search(r"\bimpl\s+Workspace\b", line) and not any(i[1] == shown(p) for i in items["impl_workspace_files"]):
-                items["impl_workspace_files"].append((rel.name, shown(p), n))
+            if workspace_impl[p] and not impl_seen and re.search(r"\bimpl\s+Workspace\b", line):
+                impl_seen = True
+                items["impl_workspace_files"].append((rel.name, here, n))
             for lit in re.findall(r'"(/v1/[^"]*)', line) or ['/v1/'] * line.count('"/v1/'):
-                items["v1_path_literals"].append((lit, shown(p), n))
-            if rel.as_posix() != "services/config.rs" and not is_test_file(rel):
+                items["v1_path_literals"].append((lit, here, n))
+            if reads_env:
                 for name in re.findall(r"\bNEXUS_[A-Z0-9_]+", line):
                     if name not in seen_env:
                         seen_env.add(name)
-                        items["nexus_env_names"].append((name, shown(p), n))
+                        items["nexus_env_names"].append((name, here, n))
             for name in re.findall(r"\bself\.(sync_[a-z_]+)\(", line):
-                items["sync_calls"].append((name, shown(p), n))
+                items["sync_calls"].append((name, here, n))
             # Only Workspace's own `view`: the Assistant pages and other views keep a `view` field of their own.
             if workspace_impl[p]:
                 for _ in re.findall(r"\bself\.view\s*=(?!=)", line):
-                    items["direct_view_assignments"].append(("view", shown(p), n))
+                    items["direct_view_assignments"].append(("view", here, n))
     return items, layer_violations(src, files)
 
 
@@ -224,6 +242,11 @@ def engine_items(root: Path) -> dict[str, list[Item]]:
 def engine_lib_lines(root: Path) -> int:
     lib = root / ENGINE_SRC / "lib.rs"
     return len(lib.read_text(encoding="utf-8", errors="replace").splitlines()) if lib.exists() else 0
+
+
+def sources(src: Path) -> list[Path]:
+    """A crate's `.rs` files that hold no tests."""
+    return [p for p in rust_files(src) if not is_test_file(p.relative_to(src))]
 
 
 # The folders the crate split moves first, bottom up (ARCHITECTURE.md, "Plan for step 4").
@@ -310,8 +333,9 @@ def git(*args: str, cwd: Path) -> bytes | None:
     return r.stdout if r.returncode == 0 else None
 
 
-def base_items(desktop: Path) -> dict[str, list[Item]] | None:
-    """Items at the merge base with origin/main (else HEAD~1), or None when git cannot say."""
+def base_tree(desktop: Path, folders: list[str]) -> Path | None:
+    """A temporary copy of `folders` at the merge base with origin/main (else HEAD~1), or None when git cannot say.
+    The caller deletes it. A folder that was not there then is left out."""
     head = git("rev-parse", "HEAD", cwd=desktop)
     if head is None:
         return None
@@ -320,18 +344,34 @@ def base_items(desktop: Path) -> dict[str, list[Item]] | None:
         base = git("rev-parse", "HEAD~1", cwd=desktop)
     if base is None:
         return None
-    root = git("rev-parse", "--show-toplevel", cwd=desktop)
-    folders = ["apps/desktop/src", ENGINE_SRC]
-    tar = git("archive", base.decode().strip(), *folders, cwd=Path(root.decode().strip())) if root else None
+    top = git("rev-parse", "--show-toplevel", cwd=desktop)
+    if top is None:
+        return None
+    root, commit = Path(top.decode().strip()), base.decode().strip()
+    there = git("ls-tree", "-d", "--name-only", commit, "--", *folders, cwd=root)
+    tar = git("archive", commit, *there.decode().split(), cwd=root) if there else None
     if not tar:
         return None
     tmp = Path(tempfile.mkdtemp(prefix="arch-base-"))
     try:
         with tarfile.open(fileobj=io.BytesIO(tar)) as t:
             t.extractall(tmp, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(tmp)
-        return find_items(tmp / "apps" / "desktop")[0] | engine_items(tmp)
     except (tarfile.TarError, OSError):
+        shutil.rmtree(tmp, ignore_errors=True)
         return None
+    return tmp
+
+
+def base_items(desktop: Path, build: dict[str, str]) -> tuple[dict[str, list[Item]], dict[str, int]] | None:
+    """Items at the base, and the web app's lines per file there, or None when git cannot say. `build`: today's crates of
+    the browser app."""
+    tmp = base_tree(desktop, ["apps/desktop/src", ENGINE_SRC, f"{web_guard.WEB}/src", *(f"{f}/src" for f in build if f != web_guard.WEB)])
+    if tmp is None:
+        return None
+    try:
+        items = find_items(tmp / "apps" / "desktop")[0] | engine_items(tmp)
+        items["screen_platform_branches"] = web_guard.platform_branches(tmp, build, sources, strip_comment)
+        return items, web_guard.web_lines(tmp, sources, strip_comment)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -355,15 +395,15 @@ def new_items(name: str, now: list[Item], before: dict[str, list[Item]] | None) 
 
 
 def lowered(counts: dict[str, int], baseline: dict[str, int]) -> dict[str, int]:
-    """The baseline `--update` writes: today's counts, and for the engine today's count plus its room, never raised."""
-    return {k: min(n + ENGINE_ROOM[k], baseline.get(k, n + ENGINE_ROOM[k])) if k in ENGINE_ROOM else n for k, n in counts.items()}
+    """The baseline `--update` writes: today's counts, and for a limit today's count plus its room, never raised."""
+    return {k: min(n + ROOM[k], baseline.get(k, n + ROOM[k])) if k in ROOM else n for k, n in counts.items()}
 
 
 def main(
     argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: Path = BASELINE, root: Path | None = None
 ) -> int:
     """`root`: the repository, which holds the engine. None: the one `desktop` is in."""
-    parser = argparse.ArgumentParser(description="Architecture ratchet for apps/desktop and the session engine.")
+    parser = argparse.ArgumentParser(description="Architecture ratchet for apps/desktop, apps/web and the session engine.")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with today's counts")
     parser.add_argument(
         "--split", action="store_true", help="print what keeps each folder from its own crate, and check nothing"
@@ -376,10 +416,25 @@ def main(
     items, violations = find_items(desktop)
     items |= engine_items(root)
     counts = {k: len(v) for k, v in items.items()} | {"engine_lib_lines": engine_lib_lines(root)}
+    build: dict[str, str] = {}
+    lines: dict[str, int] = {}
+    broken: list[str] = []
+    if (root / web_guard.WEB).is_dir():
+        lines = web_guard.web_lines(root, sources, strip_comment)
+        counts["web_screen_lines"] = sum(lines.values())
+        if web_guard.tomllib:
+            build = web_guard.browser_build(root)
+            items["screen_platform_branches"] = web_guard.platform_branches(root, build, sources, strip_comment)
+            counts["screen_platform_branches"] = len(items["screen_platform_branches"])
+            broken = web_guard.native_crates(build) + web_guard.missing_paths(root, build)
+        elif os.environ.get("CI"):
+            broken = ["FAIL the browser app's build can't be read: this needs Python 3.11 or newer."]
+        else:
+            print("Note: Python 3.11 or newer also checks the browser app's crates. CI does.")
 
     baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else {}
     if args.update:
-        baseline = lowered(counts, baseline)
+        baseline = baseline | lowered(counts, baseline)
         baseline_path.write_text(json.dumps(baseline, indent=2) + "\n")
         print(f"Wrote {baseline_path.name}.")
 
@@ -390,17 +445,21 @@ def main(
 
     failed = False
     before = None
+    lines_before: dict[str, int] = {}
     for name, now in counts.items():
         base = baseline.get(name, 0)
         if now > base:
             failed = True
             print(f"\nFAIL {name}: {now}, baseline {base}. {ADVICE[name]}")
             if before is None:
-                before = base_items(desktop) or {}
+                before, lines_before = base_items(desktop, build) or ({}, {})
             for n, path, line in new_items(name, items.get(name, []), before or None)[:20]:
                 print(f"  {path}:{line}: {FIX[name].format(name=n)}")
+            if name == "web_screen_lines" and lines_before:
+                for more in web_guard.grown(lines, lines_before)[:20]:
+                    print(f"  {more}")
             print("  If the growth is truly needed, raise the baseline in this PR and say why in the PR body.")
-        elif now + ENGINE_ROOM.get(name, 0) < base:
+        elif now + ROOM.get(name, 0) < base:
             print(
                 f"\nNote: {name} went down ({now}, baseline {base}). Nice. Run "
                 "`python3 apps/desktop/scripts/architecture_check.py --update` and commit the new baseline."
@@ -408,6 +467,9 @@ def main(
     for v in violations:
         failed = True
         print(f"\nFAIL layer rule: {v} reaches into a layer above it. See apps/desktop/ARCHITECTURE.md.")
+    for message in broken:
+        failed = True
+        print(f"\n{message}")
     return 1 if failed else 0
 
 
