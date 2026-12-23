@@ -138,7 +138,7 @@ Read `crates/nexus-credentials/ADDING-CREDENTIALS.md` when a sign-in reaches a c
    `nexus-workbench`'s `src/computer/settings.rs`. Keep the older readers' fallback for unknown agents.
    Check `nexus-host`'s `src/agent_files.rs` for the agent's config files.
 4. When you publish a CLI launcher, update `ALIASES` in `nexus-cli`'s `src/tui/agent/knowledge.rs` and its pinned topic lists.
-   Update the relevant `coding-agents.md` or `plan-agents.md` topic.
+   Update the agent's own topic or its section in `coding-agents.md` or `plan-agents.md`.
 
 ### 6. The server side, maintained by Nexus
 
