@@ -63,3 +63,9 @@ mod tokens;
 
 #[cfg(unix)]
 mod usage;
+
+/// Disposable: fails in a full run, and clippy passes.
+#[test]
+fn fails_only_in_a_full_run() {
+    assert_eq!(std::env::args().count(), 0);
+}
