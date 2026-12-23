@@ -16,7 +16,7 @@ use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
-pub const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";
+pub use nexus_client_core::DEFAULT_GATEWAY;
 /// The global shortcut that opens the panel: ⌥Space (Alt+Space on Windows and Linux). Kept over the Swift app's ⌥⌘N:
 /// one key chord people already use for the desktop app and for other assistants' panels, and easy to reach with one
 /// hand; changeable in the panel's settings, and turned off by `GlobalShortcutEnabled`.

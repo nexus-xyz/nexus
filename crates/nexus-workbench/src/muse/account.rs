@@ -31,7 +31,7 @@ impl fmt::Display for Account {
             }
             Self::ApiKey(ApiKey::Saved) => f.write_str("Muse Code has a saved API key and bills runs to that key."),
             Self::CloudProvider => f.write_str("Muse Code uses a cloud endpoint and bills runs through that provider."),
-            Self::SignedOut => f.write_str("Muse Code is signed out. Run `muse login` in a terminal."),
+            Self::SignedOut => f.write_str("Muse Code is not signed in. Run `muse login` in a terminal."),
             Self::NotChecked(reason) => write!(f, "Nexus could not check the Muse Code account. {reason}"),
         }
     }

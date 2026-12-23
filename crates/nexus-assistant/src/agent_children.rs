@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use nexus_client::agent_routes;
+use nexus_client_core::agent_sessions as agent_routes;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,8 +188,8 @@ pub fn payer_line(payer: &str) -> &'static str {
     }
 }
 
-/// A session's id ([`nexus_client::sessions::valid_id`]). Nothing else gets an action.
-pub use nexus_client::sessions::valid_id;
+/// A session's id ([`nexus_client_core::url::valid_session_id`]). Nothing else gets an action.
+pub use nexus_client_core::url::valid_session_id as valid_id;
 
 fn text(row: &Value, key: &str) -> Option<String> {
     row.get(key)
