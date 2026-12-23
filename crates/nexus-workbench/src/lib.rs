@@ -9807,6 +9807,17 @@ impl Workbench {
         // A running agent gets the change first; the session saves it once the agent accepts it (see `Out::Ack`), or
         // when the agent ends without answering (`finish`). An agent on its way out gets nothing: saved now.
         let live = self.live(thread_id);
+        #[cfg(feature = "vibe")]
+        if patch
+            .model
+            .as_ref()
+            .is_some_and(|model| model.as_deref().is_none_or(str::is_empty))
+            && live
+                .as_ref()
+                .is_some_and(|live| live.agent == SessionAgent::Vibe && live.state().can_send_input())
+        {
+            return Err(acp::LIVE_DEFAULT_MODEL_REFUSAL.into());
+        }
         if let Some(live) = &live {
             if let Some(mode) = patch.permission_mode
                 && self.tell_change(thread_id, live, Change::Mode(mode), |request| Say::Mode {

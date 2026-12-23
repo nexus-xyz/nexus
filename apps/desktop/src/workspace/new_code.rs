@@ -2742,16 +2742,19 @@ impl Workspace {
             })
             .collect();
 
-        let configured = row.model.is_none().then(|| self.configured_model_note(row.agent));
-
         DetailLook {
             mark: maker_mark(harness_mark(row.agent), 16., palette),
             name: self.row_name(row),
             pin: (!in_session).then(|| self.pin_button(row.clone(), palette, cx).into_any_element()),
-            configured: [configured, forced]
-                .into_iter()
-                .flatten()
-                .reduce(|first, second| format!("{first} {second}")),
+            configured: [
+                row.model
+                    .is_none()
+                    .then(|| format!("Uses {}'s configured model.", label(row.agent))),
+                forced,
+            ]
+            .into_iter()
+            .flatten()
+            .reduce(|first, second| format!("{first} {second}")),
             providers,
             plan,
             who_pays: None,
@@ -2764,22 +2767,6 @@ impl Workspace {
             in_use: picked,
             using: (!picked).then(|| self.in_use_name()).flatten(),
         }
-    }
-
-    fn configured_model_note(&self, agent: SessionAgent) -> String {
-        #[cfg(feature = "vibe")]
-        if agent == SessionAgent::Vibe
-            && let Some(info) = self.picker_harness_info(agent)
-            && let Some(path) = &info.path
-        {
-            let installed = super::harness::readiness(Some(info), "this computer");
-            let note = info
-                .problem
-                .as_deref()
-                .unwrap_or("Uses Mistral Vibe's configured model.");
-            return format!("{installed} at {path}. {note}");
-        }
-        format!("Uses {}'s configured model.", label(agent))
     }
 
     /// The name of the model in use, for a pane that previews another one.

@@ -1,23 +1,20 @@
 use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
-use nexus_agents::Agent;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout};
 
 use crate::probe::{self, End};
 
-pub(super) async fn spawn(
-    agent: Agent,
-    command: Command,
+pub(super) fn spawn(
+    mut command: tokio::process::Command,
     deadline: Instant,
 ) -> io::Result<(probe::Child, Peer<ChildStdin, BufReader<ChildStdout>>)> {
-    let command = probe::command_async(agent, command, false, deadline, End::Immediate).await?;
     let mut child = probe::spawn(
-        tokio::process::Command::from(command)
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
@@ -34,7 +31,12 @@ pub(super) struct Reply(Option<Value>);
 
 impl Reply {
     pub(super) fn result(self) -> Option<Value> {
-        self.0?.as_object_mut()?.remove("result")
+        let mut reply = self.0?;
+        let fields = reply.as_object_mut()?;
+        if fields.contains_key("error") {
+            return None;
+        }
+        fields.remove("result")
     }
 
     #[cfg(feature = "vibe")]

@@ -13,7 +13,7 @@ use crate::launch::{CredentialEnv, LaunchOptions};
 #[path = "vibe_models.rs"]
 mod models;
 #[cfg(feature = "vibe")]
-pub use models::vibe_current_thinking;
+pub use models::vibe_effort;
 
 /// Resolve the ACP companion of the installed Vibe executable.
 #[cfg(feature = "vibe")]

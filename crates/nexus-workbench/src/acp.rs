@@ -190,12 +190,12 @@ pub struct ToolPresentation {
     pub output: fn(&Value) -> Option<Vec<String>>,
 }
 
-type ReportedEfforts = fn(&Value) -> Option<(&str, Vec<Effort>)>;
+pub(crate) const LIVE_DEFAULT_MODEL_REFUSAL: &str = "This session cannot switch to the default model.";
 
 pub struct ThinkingLevels {
     pub option: &'static str,
     pub listed_only: bool,
-    pub observed: Option<ReportedEfforts>,
+    pub observed: Option<fn(&str) -> Option<Effort>>,
     pub value: fn(Effort) -> Option<&'static str>,
     pub unsupported: Cow<'static, str>,
 }
@@ -2332,10 +2332,12 @@ impl Protocol for Driver {
                 }]
             }
             // Back to the default: the agent's own default, once it named it; a conversation not open yet opens on it.
-            Say::Model { request, model: None } if self.session.is_some() && !self.live_default_model => {
+            Say::Model { request, model: None }
+                if (self.session.is_some() || self.resume) && !self.live_default_model =>
+            {
                 vec![Out::Ack {
                     request_id: request,
-                    error: Some("This session cannot switch to the default model.".into()),
+                    error: Some(LIVE_DEFAULT_MODEL_REFUSAL.into()),
                 }]
             }
             Say::Model { request, model: None } => {

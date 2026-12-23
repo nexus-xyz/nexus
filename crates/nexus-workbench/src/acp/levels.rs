@@ -114,7 +114,10 @@ impl Driver {
     /// Apply a complete config snapshot. An omitted snapshot leaves the last known settings in place.
     pub(super) fn refresh_levels(&mut self, snapshot: &Value, source: DefaultSource) -> Option<Out> {
         let profile = self.profile.levels.as_ref()?;
-        if !has_config(snapshot) {
+        if !has_config(snapshot)
+            || (profile.observed.is_some()
+                && reported_model(snapshot).is_some_and(|model| Some(model) != self.model.as_deref()))
+        {
             return None;
         }
         let previous_default = self.levels.availability.default_value();
@@ -130,9 +133,20 @@ impl Driver {
             None => Availability::Unavailable,
         };
         self.levels.awaiting_model = None;
-        let (model, levels) = (profile.observed?)(snapshot)?;
-        (Some(model) == self.model.as_deref())
-            .then(|| Out::Observe(json!({"modelEfforts": {"model": model, "levels": levels}})))
+        let parse = profile.observed?;
+        let model = self.model.as_deref()?;
+        let levels = match &self.levels.availability {
+            Availability::Reported(options) => options
+                .values
+                .iter()
+                .flatten()
+                .filter_map(|value| parse(value))
+                .collect::<Vec<_>>(),
+            Availability::Unknown | Availability::Unavailable => Vec::new(),
+        };
+        Some(Out::Observe(
+            json!({"modelEfforts": {"model": model, "levels": levels}}),
+        ))
     }
 
     /// Hold a model's first snapshot until its request succeeds. Unnamed updates cannot establish a model's default.

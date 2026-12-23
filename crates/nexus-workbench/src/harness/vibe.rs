@@ -88,7 +88,7 @@ pub(crate) fn profile() -> Profile {
         levels: Some(ThinkingLevels {
             option: "thinking",
             listed_only: true,
-            observed: Some(nexus_local_agents::agents::vibe_current_thinking),
+            observed: Some(nexus_local_agents::agents::vibe_effort),
             value: |effort| {
                 Some(if effort == Effort::Disabled {
                     "off"

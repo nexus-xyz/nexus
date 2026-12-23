@@ -33,7 +33,7 @@ pub use codex::{CODEX_KEY_ENV, codex_conversation, read_codex_status};
 pub use grok::grok_login;
 pub use opencode::{OPENCODE_KEY_ENV, OPENCODE_SERVER_MODEL, opencode_server_provider};
 #[cfg(feature = "vibe")]
-pub use vibe::{vibe_acp_program, vibe_current_thinking};
+pub use vibe::{vibe_acp_program, vibe_effort};
 
 /// How far a file's timestamp may lag the run's start and still count as written after it. A file's time comes from the
 /// kernel's coarse clock, which can read a few milliseconds behind `SystemTime::now()`.

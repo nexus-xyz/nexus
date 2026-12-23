@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 use super::{prepare_copilot_probe, prepare_copilot_run};
 use crate::agents::acp_probe::{self, Peer, setting};
 use crate::models::{Effort, Model};
+use crate::probe::{self, End};
 
 pub(super) async fn discover(
     program: &Path,
@@ -23,7 +24,8 @@ pub(super) async fn discover(
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut command = crate::command(program);
     command.args(["--acp"]).env_clear().envs(env).current_dir(files.path());
-    let (mut child, mut peer) = acp_probe::spawn(Agent::Copilot, command, deadline).await?;
+    let command = probe::command_async(Agent::Copilot, command, false, deadline, End::Immediate).await?;
+    let (mut child, mut peer) = acp_probe::spawn(command.into(), deadline)?;
     let mut models = None;
     let discovered = tokio::time::timeout_at(deadline.into(), models_on(&mut peer, files.path(), &mut models)).await;
     let _ = child.kill().await;
