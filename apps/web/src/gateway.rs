@@ -8,8 +8,9 @@
 use std::rc::Rc;
 
 use futures::future::LocalBoxFuture;
-use nexus_client_core::Error;
 pub use nexus_client_core::account::Account;
+use nexus_client_core::http::Bytes;
+use nexus_client_core::{Error, Exchange, Http, Method, Streamed, Transport};
 use serde::Deserialize;
 
 /// `x-nexus-client`, as Desktop sends `desktop/<version>`.
@@ -35,6 +36,43 @@ pub struct Tenant {
 
 /// Reads the person's accounts (`GET /v1/orgs`).
 pub type ReadOrgs = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<serde_json::Value, Failure>>>;
+
+type Answer = LocalBoxFuture<'static, nexus_client_core::Result<Exchange>>;
+
+/// Plain calls to Gateway as the signed-in person: the method, the path and a JSON body.
+#[derive(Clone)]
+pub struct Caller(Rc<dyn Fn(Method, String, Option<Bytes>) -> Answer>);
+
+impl Caller {
+    pub fn new(send: impl Fn(Method, String, Option<Bytes>) -> Answer + 'static) -> Caller {
+        Caller(Rc::new(send))
+    }
+}
+
+impl Http for Caller {
+    type Body = futures::stream::Empty<nexus_client_core::Result<Bytes>>;
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        _: &[(String, String)],
+        body: Option<Bytes>,
+    ) -> nexus_client_core::Result<Exchange> {
+        (self.0)(method, path.to_string(), body).await
+    }
+
+    /// Text that streams comes over the core protocol, so nothing reads a body as it arrives.
+    async fn stream(
+        &self,
+        _: Method,
+        _: &str,
+        _: &[(String, String)],
+        _: Option<Bytes>,
+    ) -> nexus_client_core::Result<Streamed<Self::Body>> {
+        Err(Error::Transport(Transport::Other("no streamed answers here".into())))
+    }
+}
 
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq)]
@@ -385,6 +423,27 @@ mod browser {
                         Err(Failure::SignedOut) => orgs(&sign_in.token(true).await?).await,
                         read => read,
                     }
+                })
+            })
+        }
+
+        /// Plain calls to Gateway, with a new token when the last one ended.
+        pub fn caller(&self) -> Caller {
+            let sign_in = self.clone();
+            Caller::new(move |method, path, body| {
+                let sign_in = sign_in.clone();
+                Box::pin(async move {
+                    let refused = |failure: Failure| Error::Transport(Transport::Other(failure.to_string()));
+                    let token = sign_in.token(false).await.map_err(refused)?;
+                    let send = async |token: &str| {
+                        let fetch = Fetch::signed_in(token);
+                        fetch.exchange(method.clone(), &path, &[], body.clone()).await
+                    };
+                    let answer = send(&token).await?;
+                    if answer.status != 401 {
+                        return Ok(answer);
+                    }
+                    send(&sign_in.token(true).await.map_err(refused)?).await
                 })
             })
         }

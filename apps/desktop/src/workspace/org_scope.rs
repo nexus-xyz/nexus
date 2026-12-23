@@ -830,24 +830,49 @@ impl Workspace {
         let stayed = self.org_scope.still_writes_for(scope.clone());
         let answer = runner.set_project_links(scope.clone(), rows, drops, still);
         cx.spawn(async move |this, cx| {
-            if matches!(answer.await, Ok(Ok(()))) {
-                return;
-            }
+            // A dropped answer (the runner went away) lasts: nothing would take a retry.
+            let passes = match answer.await {
+                Ok(Ok(())) => return,
+                Ok(Err(refusal)) => refusal.passes(),
+                Err(_) => false,
+            };
             let left = !stayed();
             if !left {
-                // Held until the links change: the refusal refreshes the window, which would otherwise send them again
-                // at once, in a loop. A timed retry is a follow-up (#2061).
-                log::warn!("project links: the store didn't take them; written again when they change");
+                // Held: the refusal refreshes the window, which would otherwise send them again at once, in a loop. A
+                // refusal that can clear by itself tries again after a paced wait (`link_retry.rs`).
+                log::warn!("project links: the store didn't take them (passing: {passes})");
             }
-            let _ = this.update(cx, |this, cx| {
+            let armed = this.update(cx, |this, cx| {
                 this.org_scope.projects_mode.update(cx, |mode, _| {
                     if left {
                         // Dropped because the window left: its next links there are written whole.
                         mode.forget_if_sent(&scope, &links);
-                    } else {
-                        mode.mark_unwritten_if_sent(&scope, &links);
+                        return None;
                     }
+                    // Armed only for the links this answer held: a passing answer for older links never arms a retry
+                    // for newer links that a lasting refusal held.
+                    let held = mode.mark_unwritten_if_sent(&scope, &links);
+                    (held && passes)
+                        .then(|| mode.arm_retry(crate::models::link_retry::jitter()))
+                        .flatten()
                 })
+            });
+            let Ok(Some((generation, wait))) = armed else {
+                return;
+            };
+            cx.background_executor().timer(crate::wakeups::pace(wait, cx)).await;
+            // The same account and visit as the write (`still_writes_for`), and the same hold (`release_retry`).
+            if !stayed() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let released = this
+                    .org_scope
+                    .projects_mode
+                    .update(cx, |mode, _| mode.release_retry(generation));
+                if released {
+                    this.send_links(None, Some(runner), cx);
+                }
             });
         })
         .detach();
@@ -1031,7 +1056,7 @@ pub(super) trait LinkSink {
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
         drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>>;
+    ) -> futures::channel::oneshot::Receiver<Result<(), nexus_remote::engine::LinkRefusal>>;
 }
 
 impl LinkSink for crate::code_run::CodeRunner {
@@ -1041,7 +1066,7 @@ impl LinkSink for crate::code_run::CodeRunner {
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
         drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
+    ) -> futures::channel::oneshot::Receiver<Result<(), nexus_remote::engine::LinkRefusal>> {
         crate::code_run::CodeRunner::set_project_links(self, scope, rows, drops, still)
     }
 }
@@ -1049,3 +1074,7 @@ impl LinkSink for crate::code_run::CodeRunner {
 #[cfg(test)]
 #[path = "project_store_tests.rs"]
 mod project_store_tests;
+
+#[cfg(test)]
+#[path = "link_retry_tests.rs"]
+mod link_retry_tests;

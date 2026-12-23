@@ -70,6 +70,7 @@ mod plan_no_reading;
 mod project_place;
 #[cfg(unix)]
 mod pull_request_link;
+mod schedule_overlap;
 mod schedules;
 mod schedules_newer;
 mod session_id;

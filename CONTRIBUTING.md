@@ -89,9 +89,11 @@ cargo nextest run --locked -p nexus-desktop-gpui
 The CLI (`cli.yml`):
 
 ```sh
-cargo clippy --locked -p nexus-cli --no-default-features --all-targets -- -D warnings
-cargo nextest run --locked -p nexus-cli --no-default-features
+cargo clippy --locked -p nexus-cli --all-targets -- -D warnings
+cargo nextest run --locked -p nexus-cli
 ```
+
+The merge queue also runs both commands with `--no-default-features`.
 
 The shared crates (`crates.yml`), and the dependency licenses and sources:
 

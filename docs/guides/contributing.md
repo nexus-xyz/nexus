@@ -104,11 +104,12 @@ Look at a failure outside your change only when CI reports it.
 | One shared crate | `cargo test --locked -p nexus-agents` | `crates.yml` |
 | All shared crates | `cargo test --locked --workspace --exclude nexus-desktop-gpui --exclude nexus-cli` | `crates.yml` |
 | Desktop app | `cargo test --locked -p nexus-desktop-gpui` | `desktop.yml` |
-| CLI | `cargo test --locked -p nexus-cli --no-default-features` | `cli.yml` |
+| CLI | `cargo test --locked -p nexus-cli` | `cli.yml` |
 | Kit and phone app | `npm ci`, then `npm test` | `mobile.yml` |
 | Architecture check | `python3 apps/desktop/scripts/architecture_check.py` | `architecture.yml` |
 
 CI runs the Rust tests with `cargo nextest run`. Either runner works locally.
+The merge queue also runs the CLI suite with `--no-default-features`.
 
 How to write each kind of test:
 

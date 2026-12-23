@@ -239,6 +239,8 @@ fn a_run_due_soon_holds_a_cloud_machine_against_a_sleep_only() {
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     };
     wb.save_schedule(None, input, None).expect("saved");
     assert!(!wb.lease().held(), "a computer's run holds nothing");
