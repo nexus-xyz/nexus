@@ -175,8 +175,6 @@ fn every_agents_mode_settings() {
             SessionAgent::Copilot,
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe,
-            #[cfg(feature = "muse")]
-            SessionAgent::Muse,
         ] {
             for mode in EVERY_MODE {
                 assert_eq!(
@@ -185,6 +183,17 @@ fn every_agents_mode_settings() {
                     "{agent:?} {mode:?}"
                 );
             }
+        }
+        #[cfg(feature = "muse")]
+        for (mode, profile) in [
+            (M::Default, None),
+            (M::Plan, Some(":read-only")),
+            (M::AcceptEdits, Some(":ask-me")),
+            (M::Auto, Some(":auto-review")),
+            (M::BypassPermissions, Some(":unrestricted")),
+        ] {
+            let expected = profile.map_or_else(|| settings(&[]), |profile| settings(&[("permissionProfile", profile)]));
+            assert_eq!(harness(SessionAgent::Muse).mode_settings(mode, &run), expected);
         }
         for mode in EVERY_MODE {
             let (mode_id, permission, forced) = agy(mode, run.auto_offered);
@@ -268,7 +277,7 @@ fn every_agent_has_a_supported_default_mode() {
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => &[M::Default],
             #[cfg(feature = "muse")]
-            SessionAgent::Muse => &[M::Default],
+            SessionAgent::Muse => &[M::Plan, M::AcceptEdits, M::Auto, M::BypassPermissions],
             _ => &EVERY_MODE,
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
@@ -284,7 +293,7 @@ fn every_agent_has_a_supported_default_mode() {
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => Some("Mistral Vibe has no Auto mode in this build."),
             #[cfg(feature = "muse")]
-            SessionAgent::Muse => Some("Muse Code has no Auto mode in this build."),
+            SessionAgent::Muse => None,
             SessionAgent::Claude
             | SessionAgent::Codex
             | SessionAgent::Antigravity

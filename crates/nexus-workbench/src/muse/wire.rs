@@ -49,25 +49,22 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Connection<R, W> {
     pub async fn request(&mut self, method: &str, params: Option<Value>) -> io::Result<Id> {
         let id = Id::Number(self.next_id);
         self.next_id += 1;
-        let mut frame = json!({"jsonrpc": "2.0", "method": method, "id": id});
-        if let Some(params) = params {
-            frame["params"] = params;
-        }
+        let frame = request(&id, method, params);
         self.send(frame).await?;
         Ok(id)
     }
 
     /// MSP commands that change state also carry a UUIDv7 command ID in their parameters.
-    pub async fn command(&mut self, method: &str, mut params: Map<String, Value>) -> io::Result<Id> {
-        params.insert("commandId".into(), json!(uuid::Uuid::now_v7().to_string()));
-        self.request(method, Some(Value::Object(params))).await
+    pub async fn command(&mut self, method: &str, params: Map<String, Value>) -> io::Result<Id> {
+        self.request(
+            method,
+            Some(command_params(Value::Object(params), &uuid::Uuid::now_v7().to_string())),
+        )
+        .await
     }
 
     pub async fn notify(&mut self, method: &str, params: Option<Value>) -> io::Result<()> {
-        let mut frame = json!({"jsonrpc": "2.0", "method": method});
-        if let Some(params) = params {
-            frame["params"] = params;
-        }
+        let frame = notification(method, params);
         self.send(frame).await
     }
 
@@ -86,12 +83,9 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Connection<R, W> {
                 "Muse Code closed its connection.",
             ));
         }
-        let frame = serde_json::from_slice(&self.buffer);
+        let frame = decode(&self.buffer);
         self.buffer.clear();
-        frame
-            .ok()
-            .and_then(decode)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Muse Code sent a malformed MSP message."))
+        frame.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Muse Code sent a malformed MSP message."))
     }
 
     /// Used during setup, before there are any other requests in flight.
@@ -115,7 +109,27 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Connection<R, W> {
     }
 }
 
-fn decode(mut frame: Map<String, Value>) -> Option<Message> {
+pub(super) fn request(id: &Id, method: &str, params: Option<Value>) -> Value {
+    let mut frame = notification(method, params);
+    frame["id"] = json!(id);
+    frame
+}
+
+pub(super) fn notification(method: &str, params: Option<Value>) -> Value {
+    let mut frame = json!({"jsonrpc": "2.0", "method": method});
+    if let Some(params) = params {
+        frame["params"] = params;
+    }
+    frame
+}
+
+pub(super) fn command_params(mut params: Value, command_id: &str) -> Value {
+    params["commandId"] = json!(command_id);
+    params
+}
+
+pub(super) fn decode(line: &[u8]) -> Option<Message> {
+    let mut frame: Map<String, Value> = serde_json::from_slice(line).ok()?;
     if frame.get("jsonrpc")?.as_str()? != "2.0" {
         return None;
     }

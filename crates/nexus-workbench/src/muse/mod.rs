@@ -1,10 +1,12 @@
-//! Connect to Muse Code over its stdio session protocol and check its account before launch.
+//! Muse Code sessions and account checks over MSP.
 
 mod account;
+mod driver;
 mod initialize;
 mod wire;
 
 pub use account::{Account, ApiKey, read_account};
+pub(crate) use driver::Driver;
 pub use initialize::initialize;
 pub use wire::{Connection, Id, Message, RpcError};
 
