@@ -159,14 +159,19 @@ impl Store {
             .map_err(sql)
     }
 
-    /// The sessions with an input whose cut turn waits to resume.
-    pub(crate) fn threads_with_cut_receipts(&self) -> Result<Vec<String>> {
+    /// The sessions with an input whose cut turn waits to resume, each with when its turn was cut.
+    pub(crate) fn cut_receipts(&self) -> Result<Vec<(String, i64)>> {
         let mut statement = self
             .db
-            .prepare_cached("select distinct thread_id from message_receipts where state = 'started' and cut = 1")
+            .prepare_cached(
+                "select thread_id, min(updated_at) from message_receipts where state = 'started' and cut = 1 \
+                 group by thread_id",
+            )
             .map_err(sql)?;
-        let rows = statement.query_map([], |row| row.get(0)).map_err(sql)?;
-        rows.collect::<rusqlite::Result<Vec<String>>>().map_err(sql)
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<Vec<(String, i64)>>>().map_err(sql)
     }
 
     /// Input `message_id` is logged at `seq` and waits for its turn. Receipts older than [`KEEP_MS`] are forgotten
