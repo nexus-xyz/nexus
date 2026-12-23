@@ -45,6 +45,8 @@ env:
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
+  MALLOC_CONF: "dirty_decay_ms:0,muzzy_decay_ms:0"
+  _RJEM_MALLOC_CONF: "dirty_decay_ms:0,muzzy_decay_ms:0"
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_CODEGEN_UNITS: 256
 
