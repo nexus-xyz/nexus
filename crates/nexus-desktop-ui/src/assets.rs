@@ -203,6 +203,14 @@ const CONNECTORS: &[(&str, &str, &[u8], Option<u32>)] = &[
     ),
     ("Zendesk", "zendesk", held!("connectors/zendesk.svg"), None),
     ("Zoom", "zoom", held!("connectors/zoom.svg"), Some(0x0B5CFF)),
+    // The Gateway catalog's own marks for these two, so both apps draw the same one.
+    ("Context7", "context7", held!("connectors/context7.svg"), Some(0x059669)),
+    (
+        "Firecrawl",
+        "firecrawl",
+        held!("connectors/firecrawl.svg"),
+        Some(0xFA5D19),
+    ),
 ];
 
 pub fn connector(name: &str) -> Option<(SharedString, Option<gpui_kit::Hsla>)> {
