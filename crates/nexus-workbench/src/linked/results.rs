@@ -21,8 +21,8 @@ mod read;
 pub(crate) mod stalls;
 mod watch_results;
 
-pub use read::{MAX_PAGE_JSON, MAX_RESULT_PAGE_BYTES, ResultTurnEnd, SessionResultPage};
-pub(crate) use read::{preview_prefix, report_head};
+pub(crate) use read::report_head;
+pub use read::{MAX_PAGE_JSON, MAX_RESULT_PAGE_BYTES, SessionResultPage};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard, Weak};
@@ -42,6 +42,8 @@ use crate::session_results::ResultAvailability;
 use crate::store::ThreadRecord;
 use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id};
 
+use nexus_session_types::result_text::{CUT_MARK, escaped_len};
+pub use nexus_session_types::result_text::{MAX_MESSAGE, ResultStatus, ResultTurnEnd};
 pub use nexus_session_types::session_lines::RESULTS_HEADER;
 /// Why a prompt or message that starts with [`RESULTS_HEADER`] is refused: its row would read as its children's results.
 pub(crate) const FORGED: &str = "A prompt or message can't start with the line that opens a batch of results.";
@@ -49,14 +51,10 @@ pub(crate) const FORGED: &str = "A prompt or message can't start with the line t
 /// fewer words it took the result for a stranger's and warned the person about it.
 pub const STARTED_BY_PERSON: &str = "the person. They pressed Run in a subsession on a message here, which you cannot \
                                      see. They wanted this run; just tell them how it ended.";
-/// The most a result's last message takes in its frame, escaped; then it is cut with [`CUT_MARK`].
-pub const MAX_MESSAGE: usize = 8 * 1024;
 /// The most a wait's answer, or a batch of results in a message, holds: under the 64 KiB a tool's output is logged at.
 pub const MAX_ANSWER: usize = 48 * 1024;
 /// Room an answer keeps for its receipts and its running and blocked lines.
 const ANSWER_ROOM: usize = 4 * 1024;
-/// What follows a last message that was cut.
-const CUT_MARK: &str = "\n[Cut here: the rest is in that session's log.]";
 /// How often an open wait looks again even when nothing woke it: a child that became blocked tells no one.
 const TICK: Duration = Duration::from_secs(1);
 /// How long a Claude Code session owes the turn it runs on its own after a background sub-agent ended. Past it, with
@@ -66,42 +64,6 @@ pub(crate) const OWED_GRACE: Duration = Duration::from_secs(60);
 const CLOSED_BEFORE_START: &str = "Nexus closed before the session started.";
 const CLOSED_BEFORE_MESSAGE: &str = "Nexus closed before this message reached the agent.";
 const WAIT_TOOL: &str = "wait_sessions";
-
-/// How a linked session's last turn ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResultStatus {
-    Completed,
-    /// Interrupted, or stopped.
-    Stopped,
-    /// An error, a crash, or a start that failed before the agent ran.
-    Failed,
-    /// It ended a turn while a watched command held it, and no notice woke it again: it did not finish its work, and
-    /// will do nothing more by itself ([`stalls`]).
-    Stalled,
-    /// A report it sent while a watched command or a background sub-agent still holds it: more is to come.
-    Waiting,
-}
-
-impl ResultStatus {
-    pub(crate) fn of(status: TurnStatus) -> ResultStatus {
-        match status {
-            TurnStatus::Completed => ResultStatus::Completed,
-            TurnStatus::Interrupted => ResultStatus::Stopped,
-            TurnStatus::Error => ResultStatus::Failed,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ResultStatus::Completed => "completed",
-            ResultStatus::Stopped => "stopped",
-            ResultStatus::Failed => "failed",
-            ResultStatus::Stalled => "stalled",
-            ResultStatus::Waiting => "waiting",
-        }
-    }
-}
 
 /// A failed turn reports its error before any earlier progress text.
 pub(super) fn turn_result_text(
@@ -647,15 +609,6 @@ pub fn escape(text: &str) -> String {
         }
     }
     out
-}
-
-fn escaped_len(ch: char) -> usize {
-    match ch {
-        '&' => 5,
-        '<' | '>' => 4,
-        '"' => 6,
-        ch => ch.len_utf8(),
-    }
 }
 
 pub(super) fn fits_result_message(text: &str) -> bool {

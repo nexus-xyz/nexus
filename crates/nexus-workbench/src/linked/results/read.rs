@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use nexus_session_types::result_text::retrieval_marker;
+
 use super::prompt_queue::PromptQueue;
 use super::{
     CUT_MARK, End, FILES_TAG, MAX_MESSAGE, OrchCode, OrchError, ResultStatus, Way, Workbench, cut_preview, escape,
@@ -11,7 +13,7 @@ use crate::TurnPhase;
 use crate::app_actions::setup_rights::Evidence;
 use crate::event::{StoredEvent, WbEvent};
 use crate::linked::Halt;
-use crate::orchestra::{ResultPageAccess, tools::READ_SESSION_RESULT};
+use crate::orchestra::ResultPageAccess;
 use crate::session_results::ResultAvailability;
 use crate::store::{Reader, ThreadRecord};
 
@@ -21,60 +23,11 @@ pub const MAX_RESULT_PAGE_BYTES: usize = 32 * 1024;
 /// KiB a tool's output is logged at, with room for the rest of the answer.
 pub const MAX_PAGE_JSON: usize = 48 * 1024;
 
-/// The original positive sequence of a child's TurnEnd.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "i64", into = "i64")]
-pub struct ResultTurnEnd(i64);
-
-impl TryFrom<i64> for ResultTurnEnd {
-    type Error = &'static str;
-
-    fn try_from(seq: i64) -> Result<Self, Self::Error> {
-        if seq <= 0 {
-            return Err("Use a positive child turn-end sequence.");
-        }
-        Ok(Self(seq))
-    }
-}
-
-impl From<ResultTurnEnd> for i64 {
-    fn from(seq: ResultTurnEnd) -> Self {
-        seq.0
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionResultPage {
     pub text: String,
     /// Byte offset for the next page. None at the end of the stored answer.
     pub next_offset: Option<usize>,
-}
-
-fn retrieval_marker(access: ResultPageAccess) -> String {
-    let instruction = match access {
-        ResultPageAccess::Unavailable => return CUT_MARK.to_owned(),
-        ResultPageAccess::Granted => format!("use {READ_SESSION_RESULT}"),
-        ResultPageAccess::AwaitingLaunch => format!("If {READ_SESSION_RESULT} is available, use it"),
-    };
-    format!("\n[Cut here: {instruction} with this result's session as session_id and seq as turn_end_seq.]")
-}
-
-/// A legacy cut marker is a hint. Only the reader can prove the matching preview was delivered.
-pub(crate) fn preview_prefix(text: &str) -> Option<&str> {
-    let bounded = |prefix: &str, marker: &str| {
-        let len = prefix.chars().map(super::escaped_len).sum::<usize>() + marker.len();
-        (super::MAX_MESSAGE.saturating_sub(5)..=super::MAX_MESSAGE).contains(&len)
-    };
-    [
-        ResultPageAccess::Unavailable,
-        ResultPageAccess::Granted,
-        ResultPageAccess::AwaitingLaunch,
-    ]
-    .into_iter()
-    .find_map(|access| {
-        let marker = retrieval_marker(access);
-        text.strip_suffix(&marker).filter(|prefix| bounded(prefix, &marker))
-    })
 }
 
 /// The longest marker a cut preview ends with.

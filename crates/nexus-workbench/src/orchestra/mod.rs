@@ -164,12 +164,7 @@ impl AppToolAccess {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ResultPageAccess {
-    Unavailable,
-    Granted,
-    AwaitingLaunch,
-}
+pub(crate) use nexus_session_types::result_text::ResultPageAccess;
 
 /// Whether a run gets the app actions: every agent Nexus hands its server to. Claude Code, Codex and the Nexus agent
 /// pre-allow both tools; of the ACP agents ([`AppTools::AcpHttp`]), OpenCode pre-allows them as its rules permit
