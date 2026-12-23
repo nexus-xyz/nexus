@@ -47,10 +47,10 @@ jobs:
   # and every later step runs only when it does. A skipped change passes with its steps skipped, in one runner start.
   # A decision that fails or times out runs the checks: only an explicit run=false skips them.
   cli:
-    # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
-    # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
-    # ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    # Boat (RUNNER_OPEN_M, or RUNNER_OPEN_L while it is unset) for a push to main or a merge group (reviewed code, as on
+    # main), or a pull request whose author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else,
+    # and no such variable: ubuntu-latest. This picks a machine; it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
