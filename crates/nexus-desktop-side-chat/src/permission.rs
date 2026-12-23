@@ -64,7 +64,15 @@ impl SideChat {
         let row = v_flex()
             .w_full()
             .gap(px(6.))
-            .child(cards::request_head(request_id, tool, summary, None, true, busy, p))
+            .child(cards::request_head(
+                request_id,
+                tool,
+                summary,
+                None,
+                cards::RequestHeading::Open,
+                busy,
+                p,
+            ))
             .children(rules::directory(input).map(|cwd| cards::request_folder(request_id, cwd.to_string(), p)))
             .children(
                 description

@@ -17,6 +17,7 @@ use crate::driver::{Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
 
+pub mod admission;
 mod interrupt;
 mod levels;
 mod mode_option;
@@ -244,6 +245,7 @@ pub(crate) const AUTH_REQUIRED: i64 = -32000;
 enum Asked {
     Initialize,
     Authenticate,
+    Admission,
     /// `session/new` or `session/load`.
     Open,
     Prompt,
@@ -353,6 +355,7 @@ struct OpeningContext {
 }
 
 pub struct Driver {
+    admission: admission::Admission,
     profile: Profile,
     opening_commands: Option<(String, Vec<String>)>,
     cwd: String,
@@ -462,6 +465,7 @@ impl Driver {
             steering: profile.steering.before_initialize(),
             accepts_images: !profile.is_generic(),
             profile,
+            admission: admission::Admission::default(),
             opening_commands: None,
             cwd: start.cwd.to_string(),
             native_id: start.native_id.to_string(),
@@ -547,7 +551,11 @@ impl Driver {
     }
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
-    fn open_session(&mut self) -> Out {
+    fn open_session(&mut self) -> Vec<Out> {
+        self.admit_project_settings(admission::Next::Open)
+    }
+
+    fn send_open(&mut self) -> Out {
         let open = if self.resume {
             SessionOpen::Load
         } else {
@@ -906,13 +914,25 @@ impl Driver {
     }
 
     /// The turn that waited for the conversation and its settings, once both are there.
+    fn deferred_ready(&self) -> bool {
+        self.deferred.is_some()
+            && self.session.is_some()
+            && self.settling == 0
+            && !self.changing_mode_option()
+            && (!self.confirming_opening_mode()
+                || (self.in_force.1 == self.mode
+                    && !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))))
+    }
+
     fn send_deferred(&mut self) -> Vec<Out> {
-        if self.session.is_none() || self.settling > 0 || self.changing_mode_option() {
+        if !self.deferred_ready() {
             return Vec::new();
         }
-        if self.confirming_opening_mode()
-            && (self.in_force.1 != self.mode || self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. })))
-        {
+        self.admit_project_settings(admission::Next::Prompt)
+    }
+
+    fn send_checked_deferred(&mut self) -> Vec<Out> {
+        if !self.deferred_ready() {
             return Vec::new();
         }
         let Some(mut prompt) = self.deferred.take() else {
@@ -1264,9 +1284,12 @@ impl Driver {
                 }
                 Driver::fail(format!("{} did not start its protocol: {error}", self.profile.name))
             }
-            (Asked::Authenticate, None) => vec![self.open_session()],
+            (Asked::Authenticate, None) => self.open_session(),
             (Asked::Authenticate, Some(error)) => Driver::fail(self.sign_in(&error)),
-            (Asked::Open, None) => self.opened(&result),
+            (Asked::Admission, error) => {
+                self.admission_reply(id, (error.is_none() && message["jsonrpc"] == "2.0").then_some(result))
+            }
+            (Asked::Open, None) => self.admit_project_settings(admission::Next::Opened(result)),
             (Asked::Open, Some(error)) if self.profile.is_generic() && self.resume => {
                 let error = if signed_out { self.sign_in(&error) } else { error };
                 self.refuse_resume(&error)
@@ -1776,6 +1799,10 @@ impl Driver {
         out
     }
 
+    fn awaiting_open(&self) -> bool {
+        self.admission.opening() || self.asked.values().any(|asked| matches!(asked, Asked::Open))
+    }
+
     fn advertised_commands(&mut self, params: &Value, update: &Value) -> Vec<Out> {
         let Some((id, commands)) = field(params, "sessionId").zip(crate::code_skills::acp_commands(update)) else {
             return Vec::new();
@@ -1784,7 +1811,7 @@ impl Driver {
             return vec![Out::Event(WbEvent::Commands { commands })];
         }
         // Some peers send the update before answering session/new. Publish it only if that answer names this session.
-        if self.session.is_none() && self.asked.values().any(|ask| matches!(ask, Asked::Open)) {
+        if self.session.is_none() && self.awaiting_open() {
             self.opening_commands = Some((id.into(), commands));
         }
         Vec::new()
@@ -1805,7 +1832,7 @@ impl Driver {
             return vec![Out::ContextUsage { used, size }];
         }
         if self.session.is_none()
-            && self.asked.values().any(|asked| matches!(asked, Asked::Open))
+            && self.awaiting_open()
             && let Some(session) = field(params, "sessionId").filter(|id| !id.is_empty())
             && (!self.loading || session == self.native_id)
         {
@@ -2137,6 +2164,15 @@ impl Protocol for Driver {
         }
     }
 
+    fn limit_project_settings(
+        &mut self,
+        project: PathBuf,
+        spawn: &mut crate::process::Spawn,
+        instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        self.admission.limit(project, spawn, instructions)
+    }
+
     fn agent_temp_dir(&mut self, path: PathBuf) {
         self.agent_temp_dir = path;
     }
@@ -2254,6 +2290,10 @@ impl Protocol for Driver {
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
+                if self.admission.interruption_pending() {
+                    return ack(request);
+                }
+                let interrupted_admission = self.interrupt_admission();
                 let mut out = self.cancel();
                 let has_mode_option = self.profile.mode_option.is_some();
                 let stop_own_turn = self.own_turn
@@ -2278,11 +2318,15 @@ impl Protocol for Driver {
                         interrupted: true,
                         context_window: self.context_window,
                     });
-                    if let Some((text, images)) = self.waiting.pop_front() {
+                    if !interrupted_admission && let Some((text, images)) = self.waiting.pop_front() {
                         out.extend(self.prompt(text, images));
                     }
                 }
                 out.extend(ack(request));
+                if interrupted_admission {
+                    self.running = true;
+                    return self.admission.defer_interrupt(out);
+                }
                 out
             }
             Say::Mode { request, mode } => {
@@ -2412,7 +2456,21 @@ impl Protocol for Driver {
         self.own_turn_settled().then_some(self.profile.own_turn_quiet)
     }
 
+    fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.admission
+            .deadline()
+            .into_iter()
+            .chain(self.quiet_after().map(|delay| last_line + delay))
+            .min()
+    }
+
     fn quiet(&mut self) -> Vec<Out> {
+        if let Some(out) = self.finish_interrupted_admission() {
+            return out;
+        }
+        if let Some(out) = self.admission_timeout() {
+            return out;
+        }
         if !self.own_turn_settled() {
             return Vec::new();
         }
