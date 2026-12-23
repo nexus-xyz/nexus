@@ -278,6 +278,7 @@ impl Workspace {
                 // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
                 this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
+                this.just_started_listed();
                 // A subsession that came or went changes its parent's pull requests (`pull_rollup.rs`).
                 this.roll_up_pulls();
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).

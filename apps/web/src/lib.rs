@@ -15,6 +15,7 @@ mod chats;
 pub mod cloud;
 #[cfg(test)]
 mod cloud_tests;
+pub mod code;
 mod composer;
 pub mod conversation;
 mod direction;
@@ -34,6 +35,7 @@ mod reading_order_tests;
 pub mod route;
 mod samples;
 pub mod saved;
+mod session_rows;
 mod shell;
 mod transcript;
 

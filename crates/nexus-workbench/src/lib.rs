@@ -308,14 +308,7 @@ pub(crate) enum ByNexus {
 /// features: the app hides those actions on an older host.
 pub const PROJECT_PIN_ARCHIVE: &str = "project-pin-archive";
 
-/// The refusal of an answer to an approval or question the agent no longer waits on. A client that still shows the
-/// request drops it on this refusal ([`request_gone`]): no answer can reach it.
-pub const REQUEST_GONE: &str = "That request was already answered, or the agent withdrew it.";
-
-/// Whether `error`, as a client got it (a relay may add words around it), is [`REQUEST_GONE`].
-pub fn request_gone(error: &str) -> bool {
-    error.contains(REQUEST_GONE)
-}
+pub use nexus_session_types::event::{REQUEST_GONE, request_gone};
 
 /// How long a request about one task (`Workbench::task_stop` and the others) waits for the agent's answer.
 const TASK_ASK_WAIT: Duration = Duration::from_secs(5);
@@ -5007,6 +5000,19 @@ impl Workbench {
         path: &str,
         footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
+        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        Ok(self.record(thread_id)?.summary)
+    }
+
+    /// As [`Self::open_pull_request`]: the pull request's address.
+    pub(crate) async fn pull_request_url(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        path: &str,
+        footer: Option<&attribution::PrFooter>,
+    ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
             .summary
@@ -5050,7 +5056,8 @@ impl Workbench {
             if let Some(worktree) = record.summary.worktree.as_mut() {
                 worktree.add_pull(&url);
             }
-        })
+        })?;
+        Ok(url)
     }
 
     /// The folder the session's agent works in: its worktree, else its project's folder.
