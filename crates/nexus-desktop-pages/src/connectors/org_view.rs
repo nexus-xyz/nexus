@@ -128,6 +128,7 @@ impl ConnectorsPage {
                             ),
                             palette,
                         )
+                        .max_w_full()
                         .debug_selector(|| "preview-access".into()),
                     );
                     if availability.level != "disabled" {
