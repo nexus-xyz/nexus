@@ -547,7 +547,7 @@ fn strokes_stay_put_through_zoom_and_every_layout_and_the_eraser_finds_them_ther
     let erase_at_middle = |view: &Entity<FileView>, cx: &mut VisualTestContext| {
         drag(view, MarkupTool::Eraser, 0, &[middle], cx);
         assert!(view.update(cx, |view, _| strokes(view, 1)).is_empty(), "rubbed out");
-        view.update(cx, |view, cx| assert!(view.undo_ink(cx)));
+        view.update(cx, |view, cx| assert!(view.undo_notes(cx)));
         assert_eq!(
             view.update(cx, |view, _| strokes(view, 1)),
             std::slice::from_ref(&stroke),
@@ -624,7 +624,7 @@ fn strokes_survive_a_theme_change_and_reopening_the_file(cx: &mut TestAppContext
     let back = again.update(cx, |view, _| strokes(view, 1));
     assert_eq!(back, drawn);
     // And ⌘Z has nothing of the old view's to take back.
-    again.update(cx, |view, cx| assert!(!view.undo_ink(cx)));
+    again.update(cx, |view, cx| assert!(!view.undo_notes(cx)));
 }
 
 #[gpui_kit::test]
@@ -664,9 +664,9 @@ fn escape_cancels_a_stroke_being_drawn_then_puts_the_pen_down(cx: &mut TestAppCo
         assert_eq!(pdf_of(view).notes.tool, MarkupTool::None);
         assert!(!view.escape_note_tools(window, cx));
         // ⌘Z takes back the stroke kept; with nothing left it lets the key go on.
-        assert!(view.undo_ink(cx));
+        assert!(view.undo_notes(cx));
         assert!(strokes(view, 1).is_empty());
-        assert!(!view.undo_ink(cx));
+        assert!(!view.undo_notes(cx));
     });
 }
 
@@ -726,7 +726,7 @@ fn the_pen_draws_on_a_card_typed_in_in_the_cards_own_points_and_the_eraser_rubs_
     });
     // ⌘Z takes it back; drawn again, the Eraser on the card rubs it out.
     view.update(cx, |view, cx| {
-        assert!(view.undo_ink(cx));
+        assert!(view.undo_notes(cx));
         assert!(card_strokes(view).is_empty());
     });
     view.update_in(cx, |view, window, cx| {
@@ -740,7 +740,7 @@ fn the_pen_draws_on_a_card_typed_in_in_the_cards_own_points_and_the_eraser_rubs_
         view.ink_press_on(Target::Card(id.clone()), on, window, cx);
         view.ink_drag(on, false, cx);
         assert!(card_strokes(view).is_empty(), "rubbed out");
-        assert!(view.undo_ink(cx));
+        assert!(view.undo_notes(cx));
         assert_eq!(card_strokes(view).len(), 1, "and back");
     });
 }

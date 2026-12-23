@@ -423,9 +423,11 @@ impl FileView {
         let Some(notes) = pdf_notes.notes.as_mut() else {
             return;
         };
-        if notes.delete(id).is_none() {
+        let Some(gone) = notes.delete(id) else {
             return;
-        }
+        };
+        // ⌘Z brings it back as it was.
+        pdf_notes.undo.push(super::pdf_undo::Change::Deleted(Box::new(gone)));
         if pdf_notes.editing() == Some(id) {
             pdf_notes.cards.editing = None;
         }
