@@ -113,9 +113,11 @@ async fn a_terminal_closes_while_its_program_reads_no_keys() {
     host.send(send(20, "closeTerminal", json!({"terminal": id}))).await;
     let closed = until(&mut host, |frame| frame["id"].as_u64().is_some_and(|id| id >= 4)).await;
     assert_eq!((&closed["id"], &closed["ok"]), (&json!(20), &json!({})), "{closed}");
-    // The close frees the keys that waited: each call has its answer.
+    // The close frees the keys that waited: each call has its answer. The first went to the program's terminal, and no
+    // other goes to one that is closed.
     for _ in 4..12 {
         let answer = until(&mut host, |frame| frame["id"].as_u64().is_some_and(|id| id >= 4)).await;
-        assert!(answer["error"].is_object(), "{answer}");
+        let refused = answer["error"]["code"] == "terminal_not_found";
+        assert!(refused || answer["id"] == 4, "{answer}");
     }
 }

@@ -14,6 +14,9 @@ use crate::process::Shell;
 
 /// How long a reaped shell's last bytes may take to reach its output.
 const LAST_BYTES: Duration = Duration::from_millis(300);
+/// How long keys that wait for an ended shell are read away ([`Pty::free_keys`]).
+#[cfg(unix)]
+const FREES: Duration = Duration::from_secs(2);
 /// How long after a resize the size is kept against a program in the shell that writes the old one back. Bash's line
 /// editor (readline) reads the size and writes the same value back each time it starts to read a line. A resize that
 /// lands between the two is lost until the next one.
@@ -257,12 +260,41 @@ impl Pty {
                 state.exit_code = status.map(|status| status.exit_code());
             }
             reaped.changed.send_modify(|n| *n += 1);
+            #[cfg(unix)]
+            reaped.free_keys();
         });
         Ok(pty)
     }
 
     pub(super) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Ends a [`Pty::write`] that waits for a program that is gone. Linux does not wake it when the terminal's last
+    /// program ends, so it would keep its thread for good. Reading the keys away, as the program would, does.
+    #[cfg(unix)]
+    fn free_keys(&self) {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let waits = || matches!(self.writer.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        if !waits() {
+            return;
+        }
+        let Some(path) = self.master.lock().ok().and_then(|master| master.tty_name()) else {
+            return;
+        };
+        let flags = nix::fcntl::OFlag::O_NONBLOCK | nix::fcntl::OFlag::O_NOCTTY;
+        let terminal = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits())
+            .open(path);
+        let Ok(mut terminal) = terminal else { return };
+        let (since, mut keys) = (Instant::now(), [0u8; 16 * 1024]);
+        while waits() && since.elapsed() < FREES {
+            if !matches!(terminal.read(&mut keys), Ok(1..)) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     /// Types `bytes`. It may wait while the shell reads nothing: call it off the async threads.
