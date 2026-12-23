@@ -39,6 +39,8 @@ pub struct Inbox {
     /// The way to Gateway. None: nobody signed in here, so there is no Inbox.
     caller: Option<Caller>,
     state: InboxState,
+    /// Gateway has answered that it keeps an inbox for the person.
+    kept: bool,
     pub(crate) open: bool,
     /// Marks on their way. A page that was read before them would undo them on screen.
     marking: usize,
@@ -50,6 +52,7 @@ impl Default for Inbox {
         Inbox {
             caller: None,
             state: InboxState::new(String::new()),
+            kept: false,
             open: false,
             marking: 0,
             watch: None,
@@ -74,10 +77,10 @@ impl Inbox {
         };
     }
 
-    /// Whether the sidebar has its row. Gateway may keep no inbox for the person: then only an address opens the page,
-    /// which says so.
+    /// Whether the sidebar has its row: once Gateway said that it keeps an inbox for the person. Where it keeps none,
+    /// only an address opens the page, which says so.
     pub(crate) fn offered(&self) -> bool {
-        self.caller.is_some() && (self.open || !self.state.unavailable)
+        self.caller.is_some() && (self.open || self.kept)
     }
 
     fn entries(&self, filter: Filter) -> Vec<Entry> {
@@ -217,8 +220,12 @@ impl NexusWeb {
             this.update(cx, |this, cx| {
                 match first {
                     _ if this.inbox.marking > 0 => return,
-                    Ok(Some(page)) => this.inbox.state.unread = unread(&page),
+                    Ok(Some(page)) => {
+                        this.inbox.kept = true;
+                        this.inbox.state.unread = unread(&page);
+                    }
                     Ok(None) => {
+                        this.inbox.kept = false;
                         this.inbox.state.unavailable = true;
                         this.inbox.state.unread = 0;
                     }
