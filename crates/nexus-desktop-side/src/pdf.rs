@@ -471,7 +471,7 @@ impl<'a> Device<'a> for TextRuns {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
         use hayro::hayro_interpret::kurbo::Shape;
         if !matches!(mode, DrawMode::Invisible) && !path.elements().is_empty() {
-            self.keep_ink((props.transform * path.clone()).bounding_box());
+            self.keep_ink(props.transform.transform_rect_bbox(path.bounding_box()));
         }
     }
     fn push_clip_path(&mut self, _: &ClipPath) {}
