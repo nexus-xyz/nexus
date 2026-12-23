@@ -44,6 +44,11 @@ export type Against = {
   id: string;
 };
 
+/** One time that the agent typed. It says what the agent sent, not that a command ran. */
+export type AgentInput = {
+  text: string;
+};
+
 /** An agent the person can pick, and its models. */
 export type AgentModels = {
   /** The agent's id, such as `claude`. */
@@ -325,7 +330,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -531,6 +536,18 @@ export type Limits = {
   terminalKeptBytes?: number | null;
 };
 
+/** The last inputs, the oldest first. What the person types is never in it. */
+export type ListAgentInputsAnswer = {
+  inputs: AgentInput[];
+  /** The agent typed more before these. */
+  truncated?: boolean;
+};
+
+export type ListAgentInputsArgs = {
+  session: string;
+  terminal: string;
+};
+
 export type ListAppActionsAnswer = {
   actions: AppAction[];
 };
@@ -640,8 +657,22 @@ export type ListSessionsArgs = {
   limit?: number | null;
 };
 
+/**
+ * The first page has every open terminal, and the shared commands that ended last. Each later page has the commands
+ * that ended and are older. A page starts with its oldest.
+ */
 export type ListTerminalsAnswer = {
   terminals: Terminal[];
+  /** The cursor of the next page. Absent on the last page, and from a server without the `commandHistory` feature. */
+  next?: string | null;
+};
+
+export type ListTerminalsArgs = {
+  session: string;
+  /** The `next` of the page before. Only for a server with the `commandHistory` feature. */
+  cursor?: string | null;
+  /** The most shared commands that ended, at most 200. Only for a server with the `commandHistory` feature. */
+  limit?: number | null;
 };
 
 /** Where people put a session in their lists. It belongs to the session, so every person and device sees the same. */
@@ -1375,6 +1406,13 @@ export type Terminal = {
   record?: boolean;
   /** Why the agent ran it with its own tools and not here. */
   bypass?: string | null;
+  /** The same as a code, such as `agent_own_shell`. Only from a server with the `commandHistory` feature. */
+  bypassCode?: string | null;
+  /**
+   * How many times the agent typed in it. `listAgentInputs` has the text. Only from a server with the
+   * `commandHistory` feature.
+   */
+  agentInputs?: number;
   /** When its process started. */
   startedAt?: Time | null;
   endedAt?: Time | null;
@@ -1732,7 +1770,7 @@ export interface Operations {
 
   openSessionPullRequest: { args: OpenSessionPullRequestArgs; answer: OpenSessionPullRequestAnswer };
 
-  listTerminals: { args: SessionArgs; answer: ListTerminalsAnswer };
+  listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
   openTerminal: { args: OpenTerminalArgs; answer: TerminalAnswer };
 
@@ -1745,6 +1783,8 @@ export interface Operations {
   closeTerminal: { args: CloseTerminalArgs; answer: Empty };
 
   changeTerminal: { args: ChangeTerminalArgs; answer: TerminalAnswer };
+
+  listAgentInputs: { args: ListAgentInputsArgs; answer: ListAgentInputsAnswer };
 
 }
 
@@ -2391,6 +2431,18 @@ export const OPERATIONS = [
     ],
     "feature": "terminals",
     "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listAgentInputs",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "commandHistory",
+    "idempotencyKey": false,
     "pushes": []
   }
 ] as const;

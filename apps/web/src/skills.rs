@@ -89,7 +89,7 @@ impl NexusWeb {
 
     /// The `/` that the caret is in. A Code session's agent has commands of its own, which the server does not list yet.
     fn skill_token(&self, cx: &App) -> Option<Token> {
-        if self.open().code || self.is_preview() || self.open().missing {
+        if self.open().code || self.start_project(cx).is_some() || self.is_preview() || self.open().missing {
             return None;
         }
         let input = self.composer.read(cx);

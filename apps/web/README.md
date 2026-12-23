@@ -107,6 +107,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
 - An answer goes on in Nexus, whoever watches: after another chat, a reload, sleep or a lost network, the app shows
   the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
+- `/` in a chat lists the person's skills and their organization's. Arrows and Enter, Tab or a press pick one, and its
+  name goes into the message (`src/skills.rs`). There is no `@`: a Desktop chat has none either.
 - A message that did not go out returns to the composer. A failed answer offers "Try again".
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
@@ -121,8 +123,11 @@ someone's computer never shows (`Cloud::listed`).
   is none here.
 - The dock says "Starting a machine" while the machine comes up. A machine that sleeps and one that is offline look the
   same to the protocol, so one sentence covers both.
-- A project with no session in the browser does not show. A server that lists no projects gets every session under
-  General.
+- A server that lists no projects gets every session under General.
+- A new session is a chat until the person picks a project under the composer, or presses "+" on one in the sidebar
+  (`src/start.rs`). In a project, the first message goes to Gateway with `createSession`, and starts a Code session on
+  a cloud machine of its own. The project stays picked for the next one. Both show only when Gateway offers Code
+  sessions and the person has a project.
 
 Left out, because what each one needs is not in the browser. A control that could not work is not drawn:
 
@@ -133,7 +138,8 @@ Left out, because what each one needs is not in the browser. A control that coul
   more than one shell, a way to close one other than `exit`, the agent's shared commands, and Add to Chat. The browser
   keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in Changes", opening a file
   from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
-- **Starting work:** a new Code session, a project's "+" and menu, "Implement in a new session", fork, compare and
+- **Starting work:** the agent, model, effort and mode of a new Code session (Gateway picks them), images in its first
+  message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
   handoff.
 - **Changing a session:** the model, effort and mode pickers, Restore, Rewind and Edit, End, and Wake.
 - **In the transcript:** find, the overview at the edge, the prompt pinned at the top, code highlighting, batches of
@@ -189,6 +195,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
 | `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
+| `src/start.rs` | Starting a Code session: the project and the machine under a new chat's composer. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/direction.rs` | Which way a message reads: right-to-left messages align right. |

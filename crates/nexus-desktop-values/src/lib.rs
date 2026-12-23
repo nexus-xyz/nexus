@@ -8,6 +8,13 @@ mod title_bar;
 
 pub use title_bar::DoubleClick;
 
+/// The computer the app runs on, in a session's place and in the lists of places.
+pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This computer"
+};
+
 /// A maker's name on the rail and in search (`makerName`).
 pub fn maker_name(maker: &str) -> String {
     match maker {

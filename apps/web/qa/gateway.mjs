@@ -51,6 +51,8 @@ export class Gateway {
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
     /** The person's projects, `{ id, name, org }`, for Code sessions to be in. */
     this.projects = [];
+    /** What a new Code session may start with, as the fake server's `setup` takes it. */
+    this.start = undefined;
     this.sockets = new Set();
     this.core = new Core(this);
   }
@@ -116,6 +118,8 @@ export class Gateway {
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
+    if (route === "/v1/skills") return json(200, { skills: [{ name: "review", description: "Reads a change and says what could go wrong." }, { name: "tone", description: "Writes the way you do." }] });
+    if (route === "/v1/skill-library") return json(200, { skills: [{ name: "release-notes", description: "Turns merged changes into release notes.", scope: "org" }] });
     if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };

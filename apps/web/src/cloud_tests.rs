@@ -19,11 +19,17 @@ use crate::app::{NexusWeb, Phase};
 use crate::gateway::{Failure, Session};
 use crate::route::Route;
 
+#[path = "skill_tests.rs"]
+mod skill;
+
 #[path = "image_tests.rs"]
 mod image;
 
 #[path = "code_tests.rs"]
 mod code;
+
+#[path = "start_tests.rs"]
+mod start;
 
 /// The fake server at the other end of the app's connection.
 struct Server {
