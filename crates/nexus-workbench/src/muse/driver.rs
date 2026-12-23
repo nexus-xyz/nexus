@@ -9,6 +9,7 @@ use crate::driver::{InputOrigin, Out, Protocol, QueuedTurn, Say, Start, check_mo
 use crate::event::{PermissionMode, SessionAgent, WbEvent};
 use crate::harness::muse::permission_profile;
 
+mod cards;
 mod items;
 mod turns;
 
@@ -31,6 +32,8 @@ pub(crate) struct Driver {
     queue: VecDeque<Prompt>,
     receipts: HashMap<String, InputOrigin>,
     items: items::Items,
+    interrupts: HashMap<String, turns::Interrupt>,
+    cards: cards::Cards,
 }
 
 enum Request {
@@ -38,7 +41,8 @@ enum Request {
     Session(String, &'static str),
     Start(String),
     Mode { request: String, profile: &'static str },
-    Ignore,
+    Card(cards::CardReply),
+    Interrupt(String),
     Unqueue(String),
     Steer { turn: String, command: String },
 }
@@ -62,6 +66,8 @@ impl Driver {
             queue: VecDeque::new(),
             receipts: HashMap::new(),
             items: items::Items::default(),
+            interrupts: HashMap::new(),
+            cards: cards::Cards::default(),
         }
     }
 
@@ -156,8 +162,10 @@ impl Driver {
                     }
                 }
             }
-            (Request::Ignore, _) | (Request::Unqueue(_), Ok(_)) => Ok(vec![]),
-            (Request::Unqueue(turn), Err(_)) => Ok(self.interrupt_turn(&turn).into_iter().collect()),
+            (Request::Card(reply), result) => Ok(self.card_result(reply, result)),
+            (Request::Interrupt(turn), result) => Ok(self.interrupt_result(&turn, result)),
+            (Request::Unqueue(_), Ok(_)) => Ok(vec![]),
+            (Request::Unqueue(turn), Err(_)) => Ok(self.unqueue_failed(&turn)),
             (Request::Steer { turn, command }, result) => Ok(self.steer_result(&turn, &command, result)),
         };
         result.unwrap_or_else(|error| self.close(error))
@@ -201,7 +209,7 @@ impl Driver {
                 self.items.item(method, item)
             }
             "item/delta" => self.items.delta(params),
-            _ => vec![],
+            _ => self.cards.notified(method, params),
         }
     }
 
@@ -212,6 +220,7 @@ impl Driver {
             .drain(..)
             .map(|(request, _)| ack(request, Some(error.clone())))
             .collect();
+        out.extend(self.cards.close());
         out.extend([
             Out::Event(WbEvent::Error {
                 text: error,
@@ -289,7 +298,14 @@ impl Protocol for Driver {
                 request,
                 Some("Start a new Muse Code session to change this setting.".into()),
             )],
-            Say::Rename { .. } | Say::ForgetInspection { .. } | Say::Allow { .. } | Say::Deny { .. } => vec![],
+            Say::Allow {
+                request_id,
+                remember,
+                answers,
+                ..
+            } => self.answer_card(&request_id, Ok((remember, answers))),
+            Say::Deny { request_id, message } => self.answer_card(&request_id, Err(message)),
+            Say::Rename { .. } | Say::ForgetInspection { .. } => vec![],
         }
     }
 
@@ -302,18 +318,7 @@ impl Protocol for Driver {
                 id: Id::Number(id),
                 result,
             }) => self.response(id, result),
-            Some(Message::Request { id, .. }) => {
-                let reason = "Nexus cannot show this Muse Code request yet.";
-                let error = json!({"code": -32601, "message": reason});
-                let mut out = vec![
-                    send(json!({"jsonrpc": "2.0", "id": id, "error": error})),
-                    notice(reason),
-                ];
-                if let Some(id) = self.turn.as_ref().map(|turn| turn.id.clone()) {
-                    out.extend(self.interrupt_turn(&id));
-                }
-                out
-            }
+            Some(Message::Request { id, method, params }) => self.server_request(id, &method, params),
             Some(Message::Notification { method, params }) => self.notify(&method, &params),
             None if self.session.is_none() && !line.trim().is_empty() => {
                 self.close("Muse Code sent an invalid MSP message during setup. Restart the session.".into())

@@ -152,7 +152,7 @@ impl Api {
     }
 
     /// The uploads `ids` as a message takes them: an image the agent can see, else a file on the session's computer.
-    fn attached(&self, session: &str, ids: &[String]) -> Done<(Vec<Image>, Vec<FileInput>)> {
+    pub(crate) fn attached(&self, session: &str, ids: &[String]) -> Done<(Vec<Image>, Vec<FileInput>)> {
         let (mut images, mut files) = (Vec::new(), Vec::new());
         if ids.is_empty() {
             return Ok((images, files));
@@ -182,12 +182,22 @@ impl Api {
         Ok((images, files))
     }
 
+    /// Gives new session `session` the uploads `ids`, which were sent before it had an id.
+    pub(crate) fn take_uploads(&self, session: &str, ids: &[String]) -> Done {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let root = self.attachments_root()?;
+        for id in ids {
+            attachments::take_unowned(&root, session, id)
+                .map_err(|_| Refusal::Argument("attachments", format!("There is no upload {id}.")))?;
+        }
+        Ok(())
+    }
+
     /// `uploadAttachment`: adds a chunk. After the last one, the id a message names the file by.
     pub async fn upload_attachment(&self, args: UploadAttachmentArgs) -> Done<Option<String>> {
-        let Some(session) = args.session else {
-            let reason = "This Nexus host takes uploads for a session that exists.".to_owned();
-            return Err(Refusal::Argument("session", reason));
-        };
+        let session = args.session.unwrap_or_else(|| attachments::NO_SESSION.to_owned());
         let root = self.attachments_root()?;
         let id = plain_name(&args.upload);
         let about = About {

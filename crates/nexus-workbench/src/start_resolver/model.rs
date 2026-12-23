@@ -5,6 +5,7 @@ use nexus_protocol::start::{Choice, StartIntent, StartSource, StartText};
 
 use super::facts::StartFacts;
 use super::payer::Payer;
+use super::rules::{SavedModel, drops_model, saved_model};
 use super::{refused, text};
 use crate::agent_models::{Model, levels};
 #[cfg(feature = "opencode")]
@@ -110,11 +111,12 @@ pub(super) fn resolve(
     any_agent: bool,
     catalog: &Catalog,
 ) -> Result<(StartText, StartText), ErrorObject> {
-    use StartSource::{Asked, Default, Person, Project};
-    let defaults = &facts.project.defaults;
-    let pair = |field| facts.pick(&["models", agent.as_str(), field]);
-    let (saved, keeps_effort) = defaults.model_for(agent, pair("model").map(String::from));
-    let mut effort = pair("effort").and_then(Effort::parse).filter(|_| keeps_effort);
+    use StartSource::{Asked, Default, Person};
+    let SavedModel {
+        model: saved,
+        mut effort,
+        from: saved_from,
+    } = saved_model(&facts.picks, &facts.project.defaults, agent);
     let model = if let Some(asked) = &intent.model {
         if !catalog.may(asked) {
             return Err(refused(
@@ -136,14 +138,13 @@ pub(super) fn resolve(
         // OpenCode's saved model may be of its other route: it runs OpenCode's default then.
         let drops = saved
             .as_deref()
-            .is_some_and(|id| agent.as_str() == "opencode" && !levels::is_auto(id) && !catalog.may(id));
+            .is_some_and(|id| drops_model(agent, id, &catalog.models));
         if drops {
             effort = None;
         }
-        let from = match (&saved, keeps_effort) {
-            (_, false) => Project,
-            (Some(_), true) if !drops => Person,
-            _ => Default,
+        let from = match saved_from {
+            Person if drops => Default,
+            from => from,
         };
         text(saved.filter(|_| !drops), from)
     };

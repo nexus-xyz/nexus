@@ -4235,9 +4235,19 @@
             {
               "name": "--json",
               "description": "Print only JSON on stdout"
+            },
+            {
+              "name": "--cloud",
+              "description": "Your cloud sessions through Gateway, signed in, not those in Nexus for desktop"
             }
           ],
-          "examples": []
+          "examples": [],
+          "variants": [
+            {
+              "usage": "nexus sessions list --cloud [--archived] [--limit N] [--json]",
+              "description": "Your cloud sessions through Gateway, signed in, newest first: id, status and title. show, wait, send and stop take their ids (cs_…) too"
+            }
+          ]
         },
         {
           "name": "sessions show",
