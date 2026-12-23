@@ -3136,7 +3136,13 @@ impl Workspace {
         // The head starts and ends `frost::INSET` further in inside the sidebar card (`window_head::head`).
         let ide = self.ide_active();
         let open = self.sidebar.open && !ide && !compact_settings;
-        let head = window_head::head(open, show_navigation, self.sidebar_width()).when(show_navigation, |head| {
+        let head = window_head::head(open, show_navigation, self.sidebar_width());
+        // With no traffic lights, the first icon is the head's: over the rail's, whose hairline sets them 1.5 further in.
+        let head = head.when(
+            open && show_navigation && cfg!(not(target_os = "macos")) && crate::paths::new_design(),
+            |head| head.pl(px(window_head::lead(true) + 1.5)),
+        );
+        let head = head.when(show_navigation, |head| {
             head.children(self.render_ide_explorer_toggle(palette, cx))
                 .when(!ide, |head| {
                     let name = if open || self.settings.shell.nav_overlay {

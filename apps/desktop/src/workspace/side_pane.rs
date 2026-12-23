@@ -2868,6 +2868,7 @@ impl Workspace {
         } else {
             self.side_width(window).min(full)
         };
+        let covers = drawer_layout && width >= full;
         let side_chat = self.side.side_chat_visible.then(|| self.open_side_chat()).flatten();
         let in_side_chat = side_chat.is_some() || self.side.side_chat_visible && self.waiting_side_chat().is_some();
         let tools = if self.side.home.home {
@@ -3217,8 +3218,21 @@ impl Workspace {
                     .capture_key_down(cx.listener(|this, _, _, _| this.manual_workbench()))
                     .child(self.side_body_switch(connection_body.unwrap_or(body), in_side_chat, frame.moving)),
             )
-            // One hairline on its left edge, except where it fills the whole area at rest.
-            .when(!settled_full, |pane| pane.child(super::hairline(palette).left_0()))
+            // One hairline on its left edge, except where it fills the whole area. A drawer starts under the window's head,
+            // so where it lies over part of the session its top edge has one too: the left one would end in nothing.
+            .when(!settled_full && !covers, |pane| {
+                pane.child(super::hairline(palette).left_0()).when(drawer_layout, |pane| {
+                    pane.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(crate::tokens::HAIRLINE))
+                            .bg(palette.border),
+                    )
+                })
+            })
             .when(frame.kind == Kind::Docked && !growing, |pane| pane.child(edge))
             .into_any_element();
         // The head in the title bar keeps the pane's width and moves with it: it slides in and out, and grows and
