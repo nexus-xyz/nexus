@@ -105,32 +105,95 @@ fn agents_round_trip_through_gateway_names() {
     assert_eq!(agent_of("nope"), None);
 }
 
-#[test]
-fn the_first_turn_end_says_done_and_the_last_message() {
-    let text = |text: &str| WbEvent::Text {
+fn text(text: &str) -> WbEvent {
+    WbEvent::Text {
         id: "t".into(),
         text: text.into(),
         parent: None,
-    };
-    let end = |status| WbEvent::TurnEnd {
+    }
+}
+
+fn end(status: TurnStatus, error: Option<&str>) -> WbEvent {
+    WbEvent::TurnEnd {
         turn_id: "1".into(),
         status,
         cost_usd: None,
         duration_ms: 1,
-        error: None,
+        error: error.map(str::to_string),
         cursor: None,
-    };
+    }
+}
+
+#[test]
+fn the_first_turn_end_says_done_and_the_last_message() {
     assert_eq!(first_turn(&[text("working")]), None);
     assert_eq!(
         first_turn(&[
             text("a"),
             text("done\nOUTCOME: all green"),
-            end(TurnStatus::Completed),
+            end(TurnStatus::Completed, None),
             text("later")
         ]),
-        Some((true, Some("done\nOUTCOME: all green".into())))
+        Some(TurnEnded {
+            done: true,
+            last: Some("done\nOUTCOME: all green".into()),
+            failure: None,
+        })
     );
-    assert_eq!(first_turn(&[end(TurnStatus::Error)]), Some((false, None)));
+}
+
+/// How a run that began finishes once its session's first turn is `events`.
+fn finished(events: &[WbEvent]) -> Step {
+    next_step(&held(true, Some("t_1")), first_turn(events), false, 500)
+}
+
+fn failed(outcome: &str) -> Step {
+    Step::Finish {
+        done: false,
+        outcome: Some(outcome.into()),
+        reply: None,
+    }
+}
+
+#[test]
+fn a_failed_turn_says_why_in_a_fixed_line_and_never_in_the_agents_words() {
+    // Claude Code says an expired sign-in in its answer; the turn's error may say it instead.
+    let said = "Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\
+                \"message\":\"OAuth token has expired.\"}}";
+    assert_eq!(
+        finished(&[text(said), end(TurnStatus::Error, None)]),
+        failed(run_failure::SIGNED_OUT)
+    );
+    let error = "Failed to authenticate: OAuth session expired";
+    assert_eq!(
+        finished(&[end(TurnStatus::Error, Some(error))]),
+        failed(run_failure::SIGNED_OUT)
+    );
+    // An error event says a limit; the provider was busy; anything else.
+    let limit = WbEvent::Error {
+        text: "API Error: 402".into(),
+        detail: Some("billing_error".into()),
+    };
+    assert_eq!(
+        finished(&[limit, end(TurnStatus::Error, None)]),
+        failed(run_failure::AT_LIMIT)
+    );
+    let busy = "API Error: 529 Overloaded";
+    assert_eq!(
+        finished(&[end(TurnStatus::Error, Some(busy))]),
+        failed(run_failure::BUSY)
+    );
+    let other = "half done, then: /home/me/acme/.env not found";
+    assert_eq!(
+        finished(&[text(other), end(TurnStatus::Error, None)]),
+        failed(run_failure::FAILED)
+    );
+    // The agent's own outcome line still wins.
+    let own = "OUTCOME: stopped: the tests need a database";
+    assert_eq!(
+        finished(&[text(own), end(TurnStatus::Error, None)]),
+        failed("stopped: the tests need a database")
+    );
 }
 
 #[test]
@@ -155,14 +218,8 @@ fn held(began: bool, thread_id: Option<&str>) -> HeldRun {
 #[test]
 fn a_held_run_picks_up_where_it_stood() {
     // Its session's first turn ended: finished, done as the turn says, with the outcome line.
-    let ended = next_step(
-        &held(true, Some("t_1")),
-        Some((true, Some("did it\nOUTCOME: all green".into()))),
-        false,
-        500,
-    );
     assert_eq!(
-        ended,
+        finished(&[text("did it\nOUTCOME: all green"), end(TurnStatus::Completed, None)]),
         Step::Finish {
             done: true,
             outcome: Some("all green".into()),

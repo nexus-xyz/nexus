@@ -16,6 +16,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::run_failure;
 use super::to_bots::agent_id;
 use crate::event::{Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::project_links::ProjectLink;
@@ -92,12 +93,22 @@ pub const NEVER_STARTED: &str = "the app stopped as the run's session was starti
 
 /// The step for `run` at `now`: `turn` is its session's first turn's end ([`first_turn`]) and `live` whether its agent
 /// still runs in this app.
-pub fn next_step(run: &HeldRun, turn: Option<(bool, Option<String>)>, live: bool, now: i64) -> Step {
+pub fn next_step(run: &HeldRun, turn: Option<TurnEnded>, live: bool, now: i64) -> Step {
     match (&run.thread_id, turn) {
-        (Some(_), Some((done, last))) => Step::Finish {
-            done,
+        (Some(_), Some(TurnEnded { done: true, last, .. })) => Step::Finish {
+            done: true,
             outcome: last.as_deref().and_then(outcome_of),
             reply: last.map(|last| clip(&last, MAX_REPLY)),
+        },
+        // A failed turn says why in a fixed line, unless the agent wrote its own outcome line. Its last message is
+        // often the error itself, so it is not posted as the bot's reply.
+        (Some(_), Some(TurnEnded { last, failure, .. })) => Step::Finish {
+            done: false,
+            outcome: last
+                .as_deref()
+                .and_then(marked_outcome)
+                .or_else(|| failure.map(str::to_string)),
+            reply: None,
         },
         (Some(_), None) if live => Step::Renew,
         (Some(_), None) => Step::Finish {
@@ -222,13 +233,28 @@ pub fn new_thread(claim: &Value, orchestration: bool, links: &[ProjectLink]) -> 
     })
 }
 
-/// The first turn's end in `events`: whether it completed, and the agent's last message before it.
-pub fn first_turn(events: &[WbEvent]) -> Option<(bool, Option<String>)> {
-    let mut last_text = None;
-    for event in events {
+/// How a run's session's first turn ended ([`first_turn`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnded {
+    /// It completed.
+    pub done: bool,
+    /// The agent's last message before the end.
+    pub last: Option<String>,
+    /// Why a failed turn failed, as a fixed line ([`run_failure::failure_line`]). None for a completed turn.
+    pub failure: Option<&'static str>,
+}
+
+/// The first turn's end in `events`.
+pub fn first_turn(events: &[WbEvent]) -> Option<TurnEnded> {
+    let mut last = None;
+    for (at, event) in events.iter().enumerate() {
         match event {
-            WbEvent::Text { text, .. } if !text.trim().is_empty() => last_text = Some(text.clone()),
-            WbEvent::TurnEnd { status, .. } => return Some((*status == TurnStatus::Completed, last_text)),
+            WbEvent::Text { text, .. } if !text.trim().is_empty() => last = Some(text.clone()),
+            WbEvent::TurnEnd { status, .. } => {
+                let done = *status == TurnStatus::Completed;
+                let failure = (!done).then(|| run_failure::failure_line(&events[..=at]));
+                return Some(TurnEnded { done, last, failure });
+            }
             _ => {}
         }
     }
@@ -247,6 +273,15 @@ pub fn outcome_of(text: &str) -> Option<String> {
         .rev()
         .find_map(|line| line.strip_prefix(OUTCOME).map(str::trim))
         .or_else(|| lines.last().copied())?;
+    (!line.is_empty()).then(|| clip(line, MAX_OUTCOME))
+}
+
+/// The agent's own outcome line in `text`: its last non-empty `OUTCOME:` line, without the marker.
+fn marked_outcome(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix(OUTCOME).map(str::trim))?;
     (!line.is_empty()).then(|| clip(line, MAX_OUTCOME))
 }
 
