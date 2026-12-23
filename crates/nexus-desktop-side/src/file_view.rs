@@ -44,6 +44,7 @@ mod pdf_canvas;
 mod pdf_contents;
 mod pdf_find;
 mod pdf_marks;
+mod pdf_memory;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
@@ -1825,11 +1826,20 @@ impl FileView {
         else {
             return;
         };
-        // Continuous and Book draw on the canvas, through its render thread.
+        // Continuous and Book draw on the canvas, through its render thread. In any layout every page image held is
+        // counted, and kept under the reader's cap (`pdf_memory.rs`).
         if pdf.mode != ReadMode::OnePage {
             self.prepare_canvas(window, cx);
+            self.hold_pdf_images(window, cx);
             return;
         }
+        self.hold_pdf_images(window, cx);
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
         // The preview's width less its padding, as the Nexus app's box less 24, and less the contents beside it.
         let width = (self.width - pdf.contents.pushes(self.width) - 2. * INSET)
             .floor()
@@ -2048,6 +2058,22 @@ impl FileView {
         cx.notify();
     }
 
+    /// Escape in the go-to-page field: close it without jumping, and give the page the keys back. Answers whether the
+    /// field was open.
+    pub(super) fn close_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pdf) = self.pdf_mut() else {
+            return false;
+        };
+        if pdf.goto.take().is_none() {
+            return false;
+        }
+        if let Some(focus) = &pdf.focus {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// Enter follows a printed label or page number. Leaving the field cancels the jump.
     fn start_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready {
@@ -2199,8 +2225,9 @@ impl FileView {
     }
 
     /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
-    /// field, the find bar; from the contents' filter, text to clear or a sidebar over the pages to close. The window's
-    /// own Escape (leaving focus reading, putting a maximized Workbench back) waits for these.
+    /// field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
+    /// sidebar over the pages to close. The window's own Escape (leaving focus reading, putting a maximized Workbench
+    /// back) waits for these.
     pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -2219,6 +2246,7 @@ impl FileView {
         let contents = &pdf.contents;
         (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
             || (pdf.find.open && (page || find))
+            || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
                 && (contents.filtering() || contents.overlays(self.width)))
     }

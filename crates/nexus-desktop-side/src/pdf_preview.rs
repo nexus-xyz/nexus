@@ -11,8 +11,17 @@ use crate::pdf::PageGlyph;
 const BAND: f32 = 0.4;
 const FIGURE_BAND: f32 = 0.6;
 
-/// How far down a figure's band its caption starts: the figure fills the rest above it.
+/// How far down a figure's band its caption starts, when no drawing was found above it: the figure fills the rest.
 const CAPTION_AT: f32 = 0.7;
+
+/// The most white space, in points, between two parts of one figure (a row of plots and the next).
+const FIGURE_GAP: f32 = 24.;
+
+/// The most white space, in points, between a figure's drawing and its caption.
+const CAPTION_GAP: f32 = 40.;
+
+/// The most lines of a caption a band shows.
+const CAPTION_LINES: usize = 6;
 
 /// Points shown above where a link lands, so the line it lands on is not cut by the popover's top edge, and around
 /// the page's text.
@@ -28,9 +37,10 @@ const MARGIN: f32 = 8.;
 
 /// The band of a page of `size` points a preview shows, `[left, top, right, bottom]` in points from its top left. It
 /// spans the page's text across (`glyphs`, once read; the whole page when its text is narrow or not read yet), starts
-/// just above where the link lands (the text's top when it gives none), or well above a figure's caption, and moves
-/// up to end at the text's bottom when it would run past it.
-pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph]) -> [f32; 4] {
+/// just above where the link lands (the text's top when it gives none), and moves up to end at the text's bottom when
+/// it would run past it. For a figure's caption it starts at the top of the figure drawn above it (`ink`, the boxes of
+/// the page's paths and images) and ends under the caption; with no drawing found it starts well above the caption.
+pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph], ink: &[[f32; 4]]) -> [f32; 4] {
     let (wide, high) = size;
     let mut text = [0., 0., wide, high];
     if let Some(first) = glyphs.first() {
@@ -53,11 +63,19 @@ pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph]) -> [f32;
             (text[0], text[2]) = (0., wide);
         }
     }
-    let caption = lands.is_some_and(|lands| opens_caption(glyphs, lands));
-    let share = if caption { FIGURE_BAND } else { BAND };
+    let caption = lands.and_then(|lands| caption_line(glyphs, lands));
+    // A figure drawn above its caption: the band is the drawing from its top, and the caption under it.
+    if let Some(caption) = caption
+        && let Some(figure) = figure_top(ink, caption, size)
+    {
+        let top = (figure - AROUND).max(0.);
+        let bottom = (caption_end(glyphs, caption) + AROUND).min(high);
+        return [text[0], top, text[2], bottom.max(top + 1.)];
+    }
+    let share = if caption.is_some() { FIGURE_BAND } else { BAND };
     let tall = (high * share * (text[2] - text[0]) / wide).min(text[3] - text[1]);
     let top = match lands {
-        Some(lands) if caption => lands - tall * CAPTION_AT,
+        Some(lands) if caption.is_some() => lands - tall * CAPTION_AT,
         Some(lands) => lands - ABOVE,
         None => text[1],
     };
@@ -65,17 +83,70 @@ pub fn band(size: (f32, f32), lands: Option<f32>, glyphs: &[PageGlyph]) -> [f32;
     [text[0], top, text[2], top + tall]
 }
 
-/// Whether the line at `lands`, or just below it, starts with "Fig" (Figure, Fig.): a figure's caption.
-fn opens_caption(glyphs: &[PageGlyph], lands: f32) -> bool {
+/// The top of the drawing above a caption that starts at `caption` down the page: the highest path or image in the
+/// run of them that reaches up from the caption (the first within `CAPTION_GAP` of it), each within `FIGURE_GAP` of the next. Marks that cover the page
+/// (a background) and any not above the caption are no part of it. None when nothing is drawn right above it.
+fn figure_top(ink: &[[f32; 4]], caption: f32, (wide, high): (f32, f32)) -> Option<f32> {
+    let mut marks: Vec<&[f32; 4]> = ink
+        .iter()
+        .filter(|mark| mark[3] <= caption + 2. && mark[3] > mark[1] && mark[2] > mark[0])
+        .filter(|mark| !(mark[2] - mark[0] > wide * 0.9 && mark[3] - mark[1] > high * 0.9))
+        .collect();
+    marks.sort_by(|a, b| b[3].total_cmp(&a[3]));
+    let mut top = caption;
+    let mut found = false;
+    for mark in marks {
+        // The white space between a figure and its caption is wider than the one inside it.
+        if top - mark[3] > if found { FIGURE_GAP } else { CAPTION_GAP } {
+            break;
+        }
+        found = true;
+        top = top.min(mark[1]);
+    }
+    found.then_some(top)
+}
+
+/// How far down the page a caption starting at `caption` ends: its lines, in the caption's font size, up to
+/// `CAPTION_LINES` of them, each starting soon after the last ends.
+fn caption_end(glyphs: &[PageGlyph], caption: f32) -> f32 {
+    let em = glyphs
+        .iter()
+        .find(|glyph| (glyph.rect[1] - caption).abs() < 3.)
+        .map_or(10., |glyph| glyph.em);
+    let mut rows: Vec<(f32, f32)> = glyphs
+        .iter()
+        .filter(|glyph| glyph.rect[1] >= caption - 3. && (glyph.em - em).abs() <= em * 0.05)
+        .map(|glyph| (glyph.rect[1], glyph.rect[3]))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut line, mut end, mut lines) = (caption, caption, 0);
+    for (top, bottom) in rows {
+        if (top - line).abs() < 3. {
+            end = end.max(bottom);
+            continue;
+        }
+        if top - end > em * 0.8 || lines + 1 >= CAPTION_LINES {
+            break;
+        }
+        (line, end, lines) = (top, bottom, lines + 1);
+    }
+    end
+}
+
+/// The top of the line at `lands`, or just below it, when it starts with "Fig" (Figure, Fig.): a figure's caption.
+fn caption_line(glyphs: &[PageGlyph], lands: f32) -> Option<f32> {
     let below = |glyph: &&PageGlyph| glyph.rect[1] >= lands - 4.;
     let line = glyphs
         .iter()
         .filter(below)
         .map(|glyph| glyph.rect[1])
         .min_by(f32::total_cmp);
-    let Some(line) = line.filter(|line| *line <= lands + 24.) else {
-        return false;
-    };
+    let line = line.filter(|line| *line <= lands + 24.)?;
+    opens_caption(glyphs, line).then_some(line)
+}
+
+/// Whether the line at `line` starts with "Fig".
+fn opens_caption(glyphs: &[PageGlyph], line: f32) -> bool {
     // Its runs may start a little apart (a bold "Figure 5.1", then the caption): its leftmost glyph starts it.
     let on_line = |glyph: &PageGlyph| (glyph.rect[1] - line).abs() < 3.;
     let start = glyphs
@@ -179,14 +250,14 @@ mod tests {
     #[test]
     fn the_band_starts_just_above_where_the_link_lands_and_a_fit_link_shows_the_pages_top() {
         let tall = 792. * BAND;
-        assert_eq!(band(LETTER, Some(300.), &[]), [0., 294., 612., 294. + tall]);
+        assert_eq!(band(LETTER, Some(300.), &[], &[]), [0., 294., 612., 294. + tall]);
         assert_eq!(
-            band(LETTER, None, &[]),
+            band(LETTER, None, &[], &[]),
             [0., 0., 612., tall],
             "a /Fit link lands at the top"
         );
         assert_eq!(
-            band(LETTER, Some(2.), &[]),
+            band(LETTER, Some(2.), &[], &[]),
             [0., 0., 612., tall],
             "never above the page"
         );
@@ -194,7 +265,7 @@ mod tests {
 
     #[test]
     fn a_band_near_the_pages_bottom_moves_up_to_end_there() {
-        let [_, top, _, bottom] = band(LETTER, Some(760.), &[]);
+        let [_, top, _, bottom] = band(LETTER, Some(760.), &[], &[]);
         assert_eq!(bottom, 792.);
         assert!((bottom - top - 792. * BAND).abs() < 1e-3, "still as tall: {top}");
     }
@@ -202,15 +273,15 @@ mod tests {
     #[test]
     fn once_the_page_is_read_the_band_spans_its_text_and_ends_at_its_bottom() {
         let text = page_text();
-        let [left, top, right, bottom] = band(LETTER, None, &text);
+        let [left, top, right, bottom] = band(LETTER, None, &text, &[]);
         assert_eq!((left, top, right), (64., 64., 548.), "the text and 8 points around");
         // As wide a popover shows the narrower band larger, so it is less tall, in the same shape.
         assert!((bottom - top - 792. * BAND * 484. / 612.).abs() < 1e-3);
-        let [_, _, _, bottom] = band(LETTER, Some(700.), &text);
+        let [_, _, _, bottom] = band(LETTER, Some(700.), &text, &[]);
         assert_eq!(bottom, 728., "moved up to end at the text's bottom");
         let narrow = [glyph("Notes", [72., 72., 120., 84.])];
         assert_eq!(
-            band(LETTER, None, &narrow)[..3],
+            band(LETTER, None, &narrow, &[])[..3],
             [0., 64., 612.],
             "a few words: shown across"
         );
@@ -219,7 +290,7 @@ mod tests {
     #[test]
     fn a_link_to_a_figures_caption_shows_the_figure_above_it() {
         let text = page_text();
-        let [_, top, _, bottom] = band(LETTER, Some(497.), &text);
+        let [_, top, _, bottom] = band(LETTER, Some(497.), &text, &[]);
         let tall = 792. * FIGURE_BAND * 484. / 612.;
         assert!((bottom - top - tall).abs() < 1e-3, "taller than an equation's band");
         assert!(
@@ -227,7 +298,44 @@ mod tests {
             "the caption 70% down: {top}"
         );
         // Landing on a line that is no caption starts the band there.
-        assert_eq!(band(LETTER, Some(80.), &text)[1], 74.);
+        assert_eq!(band(LETTER, Some(80.), &text, &[])[1], 74.);
+    }
+
+    #[test]
+    fn a_figures_band_starts_at_the_top_of_its_drawing_however_tall_it_is() {
+        let text = page_text();
+        // Three rows of plots from 100 down to 480, then a caption at 500: more than 70% of the old band above it.
+        let ink = [
+            [100., 100., 500., 200.],
+            [100., 210., 500., 310.],
+            [100., 320., 500., 420.],
+            [100., 440., 500., 480.],
+            [0., 0., 612., 792.],
+        ];
+        let [_, top, _, bottom] = band(LETTER, Some(497.), &text, &ink);
+        assert_eq!(top, 92., "8 points above the first row");
+        assert!(
+            bottom > 509. && bottom < 560.,
+            "the caption's line and a little more: {bottom}"
+        );
+        assert!(
+            band(LETTER, Some(497.), &text, &[])[1] > 100.,
+            "the fixed share cuts the first row"
+        );
+    }
+
+    #[test]
+    fn a_figure_stops_at_a_gap_and_a_caption_with_no_drawing_above_keeps_the_fixed_share() {
+        let text = page_text();
+        // A rule far above (a header's) is no part of the figure.
+        let ink = [[72., 60., 540., 61.], [100., 300., 500., 480.]];
+        assert_eq!(band(LETTER, Some(497.), &text, &ink)[1], 292.);
+        // Drawings below the caption are none of it: the band is the one with no drawing.
+        let below = [[100., 520., 500., 600.]];
+        assert_eq!(
+            band(LETTER, Some(497.), &text, &below),
+            band(LETTER, Some(497.), &text, &[])
+        );
     }
 
     #[test]

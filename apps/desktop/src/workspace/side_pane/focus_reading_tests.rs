@@ -236,6 +236,36 @@ fn escape_closes_the_pdfs_find_bar_before_it_leaves_focus_reading(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn escape_in_the_page_field_closes_only_the_field_and_a_second_one_leaves_focus_reading(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let folder = tempfile::tempdir().expect("a session folder");
+    let (workspace, files, cx) = reading(cx, folder.path());
+    files.update_in(cx, |files, window, cx| files.focus_pdf(window, cx));
+    cx.simulate_keystrokes(FOCUS_READING_KEYS);
+    draw(cx);
+    assert_eq!(layout(&workspace, cx), (true, false, true));
+    // Pressing the page number turns it into the go-to-page field.
+    let number = cx.debug_bounds("pdf-page-number").expect("the page number");
+    cx.simulate_click(number.center(), Default::default());
+    draw(cx);
+    assert!(
+        cx.debug_bounds("pdf-page-number").is_none(),
+        "the field replaced the label"
+    );
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("pdf-page-number").is_some(),
+        "the first Escape closed the field"
+    );
+    assert_eq!(layout(&workspace, cx), (true, false, true), "focus reading stays on");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(layout(&workspace, cx), (false, true, false), "the second one leaves");
+}
+
+#[gpui_kit::test]
 fn leaving_the_pdf_or_the_workbench_ends_focus_reading_and_puts_the_window_back(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let _settings = crate::paths::IsolatedAppSettings::new();
