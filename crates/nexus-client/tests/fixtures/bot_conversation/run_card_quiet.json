@@ -1,0 +1,45 @@
+{
+  "id": "brun_9",
+  "botId": "bot_shepherd",
+  "triggerId": "trg_github",
+  "status": "done",
+  "attempt": 1,
+  "readOnly": false,
+  "sessionIds": [
+    "cs_conv_4"
+  ],
+  "spendMicros": 1200,
+  "queuedAt": "2026-12-21T11:00:00Z",
+  "startedAt": "2026-12-21T11:00:02Z",
+  "endedAt": "2026-12-21T11:00:20Z",
+  "source": "github",
+  "botSessionId": "bss_shepherd",
+  "sessions": [
+    {
+      "id": "cs_conv_4",
+      "role": "run",
+      "attempt": 1
+    }
+  ],
+  "turn": {
+    "kind": "event",
+    "sessionId": "cs_conv_4",
+    "generation": 4,
+    "startEvent": 52,
+    "endEvent": 58,
+    "quiet": true,
+    "quietReason": "Nothing to do: CI is still running.",
+    "members": [
+      {
+        "runId": "brun_9",
+        "eventId": "evt_gh_3",
+        "event": {
+          "source": "github",
+          "kind": "check_suite.requested",
+          "title": "CI started on #2241"
+        }
+      }
+    ],
+    "state": "done"
+  }
+}
