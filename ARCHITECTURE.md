@@ -56,6 +56,7 @@ flowchart LR
   Commands and events cross as JSON lines, and frames cross through shared memory.
   A page crash does not stop the app.
 - **The CLI.** `nexus-cli` uses `nexus-client`, with its blocking client.
+  `nexus sessions` reads cloud sessions with `nexus-protocol-client`, and over REST when Gateway has no core protocol.
   It discovers product commands from Gateway at run time (`apps/cli/src/lib.rs`).
 - **The phone app.** Every Gateway call goes through `@nexus/kit`.
   The kit is not an npm dependency: `apps/mobile/tsconfig.json` maps the import.
@@ -110,7 +111,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-desktop-protocol` | The core protocol in GPUI: the client on GPUI's executor, and entities for its subscriptions. Builds for wasm. | `nexus-protocol`, `nexus-protocol-client`, `nexus-session-store`, `nexus-task` |
 | `nexus-view-models` | What the apps show, from the protocol's rows: grouping, order, labels, marks and streamed replies, with fixtures for other languages. No UI, no I/O; builds for wasm. | `nexus-protocol`, `nexus-session-types`, `nexus-session-store` |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
-| `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory` |
+| `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory`, `nexus-protocol-client` |
 
 To print the current graph, run `cargo metadata --no-deps --format-version 1` and read each package's `dependencies`.
 
