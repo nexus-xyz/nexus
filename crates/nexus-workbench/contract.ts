@@ -171,7 +171,14 @@ export interface ScheduleInput {
   maxRunsPerDay?: number | null;
   /** A run Nexus missed (closed, asleep) runs once when it is back; false skips it. Default: true. */
   catchUp?: boolean;
+  /** A timed run while the last run still works: skipped, one queued, or started beside it. Default: "skip" for a
+   * new schedule. */
+  overlap?: ScheduleOverlap;
+  /** 1 to 1440: a run still working this many minutes after it started is stopped and failed. Default: no limit. */
+  timeoutMinutes?: number | null;
 }
+
+export type ScheduleOverlap = "skip" | "queue" | "allow";
 
 /** One run of a schedule, newest first in its `runs`: the session it started, or why it did not. */
 export interface ScheduleRun {
@@ -216,6 +223,16 @@ export interface Schedule {
   webhookUrl?: string;
   /** When the person last turned it on: in Settings, or with Turn on on an agent's card (`session`). Absent: never. */
   turnedOn?: { at: number; from: "settings" | "card"; session?: string };
+  /** Absent in a row saved before it existed, which reads as "allow". */
+  overlap: ScheduleOverlap;
+  /** Absent: no time limit. */
+  timeoutMinutes?: number;
+  /** The one run `queue` holds until the last run ends, and the app process that held it. */
+  queued?: { slot: number; boot: string };
+  /** The runs it started whose first turn has not ended. Absent: none. */
+  active?: { threadId: string; at: number }[];
+  /** When it last notified the person of a run that did not run as expected. */
+  alertedAt?: number;
 }
 
 /**
@@ -237,6 +254,8 @@ export interface ScheduleCard {
   maxRunsPerDay: number;
   catchUp: boolean;
   webhook: boolean;
+  overlap: ScheduleOverlap;
+  timeoutMinutes: number | null;
 }
 
 /** A webhook's address and token, shown once when it is turned on or its token replaced. */
@@ -1523,8 +1542,17 @@ export interface Commands {
    */
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
   wb_project_rename: { args: { projectId: string; name: string }; result: Project };
-  /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
-  wb_project_links_set: { args: { gateway: string; links: ProjectLink[]; drops?: LinkDrop[] }; result: null };
+  /**
+   * Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved.
+   * `token`: the window's, revoked with `wb_project_links_revoke` when it leaves the account; the write asks for it under
+   * the store's lock and writes nothing once it is revoked.
+   */
+  wb_project_links_set: {
+    args: { gateway: string; links: ProjectLink[]; drops?: LinkDrop[]; token?: string };
+    result: null;
+  };
+  /** The window behind `token` left the account: its write, if it has not run yet, writes nothing. */
+  wb_project_links_revoke: { args: { token: string }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */

@@ -248,6 +248,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_update",
     "wb_project_rename",
     "wb_project_links_set",
+    "wb_project_links_revoke",
     "wb_project_setup",
     "wb_session_start_preference",
     "wb_session_start_overrides",
@@ -428,6 +429,8 @@ pub struct Api {
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
     /// A cloud machine's own setup at boot, and where it stands ([`cloud_setup`]).
     setup: cloud_setup::Setup,
+    /// Project links writes their windows called back ([`crate::link_revokes`]).
+    link_revokes: Arc<crate::link_revokes::LinkRevokes>,
 }
 
 fn parse<T>(value: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<T> {
@@ -538,6 +541,16 @@ struct ProjectLinksSetArgs {
     /// The folders taken out of a project, at their revisions. An older caller sends none.
     #[serde(default)]
     drops: Vec<crate::project_links::LinkDrop>,
+    /// The window's token for this write, which it revokes when it leaves the account ([`crate::link_revokes`]). An
+    /// older caller sends none.
+    #[serde(default)]
+    token: Option<String>,
+}
+
+/// `wb_project_links_revoke`'s argument: the token of a write whose window left.
+#[derive(Deserialize)]
+struct LinkTokenArg {
+    token: String,
 }
 
 #[derive(Deserialize)]
@@ -900,6 +913,7 @@ impl Api {
             models,
             clones: Default::default(),
             setup: Default::default(),
+            link_revokes: Default::default(),
         }
     }
 
@@ -1163,7 +1177,20 @@ impl Api {
             }
             "wb_project_links_set" => {
                 let a: ProjectLinksSetArgs = args_of(name, args)?;
-                json(self.project_links_set(a.gateway, a.links, a.drops).await)
+                match a.token {
+                    // Asked under the store's lock: the window may leave while the write waits for it.
+                    Some(token) => {
+                        let revokes = self.link_revokes.clone();
+                        let still = Arc::new(move || !revokes.revoked(&token));
+                        json(self.project_links_set_while(a.gateway, a.links, a.drops, still).await)
+                    }
+                    None => json(self.project_links_set(a.gateway, a.links, a.drops).await),
+                }
+            }
+            "wb_project_links_revoke" => {
+                let a: LinkTokenArg = args_of(name, args)?;
+                self.link_revokes.revoke(a.token);
+                json(Ok(()))
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;

@@ -57,6 +57,8 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   Single-threaded builds on the repo's pinned Rust and needs neither.
 - **One account per address.** The switcher at the top of the sidebar reads the person's accounts (`GET /v1/orgs`). A
   pick goes to the other account's address, and the page loads for it (`src/accounts.rs`).
+- **The app asks for notifications.** Gateway pushes none to an open browser. The app reads the unread count each minute
+  and an open Inbox each five seconds, and nothing while the tab is out of sight (`src/inbox.rs`).
 - **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
   crate depends on gpui-kit without it.
 
@@ -84,9 +86,9 @@ nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and 
 ## Addresses
 
 Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
-a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/settings/preferences` for Settings, and
-`<base>/<org>/agent` for the Assistant, with `?c=<id>` for one conversation (`src/route.rs`). Opening a chat adds its
-address to the tab's history; Back, Forward and reload reopen it, and
+a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/notifications` for the Inbox,
+`<base>/<org>/settings/preferences` for Settings, and `<base>/<org>/agent` for the Assistant, with `?c=<id>` for one
+conversation (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
@@ -106,7 +108,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
   end shows.
 - The gear at the sidebar's foot opens Settings, drawn with Desktop's pieces (`src/settings.rs`). The app draws one page
-  so far, Preferences: "Reduce motion" and "Show replies", kept in this browser. The list has every other page of
+  so far, Preferences: the theme, "Reduce motion" and "Show replies", kept in this browser. nexus.inc's React pages
+  keep the theme in the same place, so a pick there holds here, and the other way round. The list has every other page of
   Settings the person may see (`src/settings_pages.rs`), and those open nexus.inc's. At nexus.inc's root the gear opens
   nexus.inc's own Settings until nexus.inc hands `/settings/preferences` over in its boot data (`owns`), so no setting
   goes missing. The copy for screen readers names the page and the way in; it does not have the switches yet.
@@ -158,10 +161,12 @@ conversation and makes its calls. Its row is the first in the sidebar (`src/assi
 - An answer comes word by word. It goes on while the person is in a chat, and Stop ends it on the server too.
 - A question that did not go out can be asked again. While nothing answers, it is asked again by itself.
 - A change that waits for the person can be approved, declined or edited in the thread.
+- The model's picker, `/` for skills and `@` for context are Desktop's (`thread_composer`).
+- The morning brief opens the thread, and a watch that Nexus proposes can be kept.
 - Starters, quick replies, the first open, and the cards for connecting an account and for coding sessions work.
 
-Left out so far: the model's chip, `@` and `/` in the composer, reactions, the brief, watches, text cards and voice.
-What the Assistant remembers, the vault and the rest of its settings are on nexus.inc's own pages.
+Left out so far: reactions, the list of watches, text cards and voice.
+The list of watches, what the Assistant remembers, the vault and the rest of its settings are on nexus.inc's own pages.
 
 ## Code sessions
 
@@ -252,6 +257,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
 | `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
+| `src/inbox.rs` | The Inbox: its row and count, when it reads, marks, and the page a row opens. |
 | `src/channels.rs` | Channels: when they are offered, how they open and close, and who is signed in to them. |
 | `src/assistant.rs` | The conversation with the Assistant: what it holds, its calls, its composer. |
 | `src/assistant_place.rs` | The Assistant in the window: its row, its address, New conversation. |

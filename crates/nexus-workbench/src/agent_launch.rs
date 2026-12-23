@@ -308,12 +308,9 @@ pub async fn prepare_with_auto(
     let agent = request.agent;
     let entry = agent.coding().map(|coding| coding.entry());
     let through_gateway = entry.is_none_or(|entry| entry.billing.gateway.is_some());
-    #[cfg(feature = "muse")]
-    if agent == SessionAgent::Muse {
-        crate::muse::launch_refusal(request.via, request.provider.is_some())?;
-        crate::muse::check_payer(request.required_payer)?;
-    }
-    crate::harness::harness(agent).launch_refusal(request.via, home)?;
+    let behavior = crate::harness::harness(agent);
+    behavior.refuse_request(request)?;
+    behavior.launch_refusal(request.via, home)?;
     if request.via == Via::Subscription && !nexus_client::agent_setup::subscriptions_allowed(client).await? {
         return Err(if through_gateway {
             "Your organization does not allow sessions on a personal subscription. Start a new session \
@@ -334,8 +331,7 @@ pub async fn prepare_with_auto(
     }
     let path_env = env.get("PATH").cloned().unwrap_or_default();
     let mut routed_effort = None;
-    // Muse checks the effective login on the prepared spawn in Workbench.
-    if agent.coding() != Some(nexus_agents::Agent::Muse) {
+    if behavior.payer_check() == crate::harness::PayerCheck::Shared {
         crate::computer::settings::check_launch_payer(request, program.to_path_buf(), env).await?;
     }
     // agy's model is its own id, as `agy models` lists it. The session sets it as it opens
@@ -1443,49 +1439,49 @@ pub(crate) mod tests {
         })
         .await;
         let client = Client::new(nexus_client::ClientOptions::new(&url));
-        for (agent, refuses_plan) in [
+        for agent in [
             #[cfg(feature = "copilot")]
-            (SessionAgent::Copilot, true),
+            SessionAgent::Copilot,
             #[cfg(feature = "muse")]
-            (SessionAgent::Muse, false),
+            SessionAgent::Muse,
         ] {
             let entry = agent.coding().expect("coding agent").entry();
-            let plan_refusal =
-                refuses_plan.then(|| format!("{} sessions are not available in this build.", entry.identity.name));
-            let routes = [(Via::Nexus, entry.route_unsupported())]
-                .into_iter()
-                .chain(plan_refusal.clone().map(|text| (Via::Subscription, text)));
-            for (via, expected) in routes {
-                let request = crate::LaunchRequest {
-                    agent,
-                    ..auto_request(via)
-                };
-                let result = open_session(
-                    &client,
-                    &request,
-                    &program,
-                    env.clone(),
-                    None,
-                    None,
-                    &crate::provider::SessionFacts {
-                        usage_data: false,
-                        session_key_policy: SessionKeyPolicy::Local,
-                    },
-                )
-                .await;
-                assert_eq!(result.err().expect("launch refused"), expected);
-            }
-            if let Some(plan_refusal) = plan_refusal {
-                let result = local_subscription(
-                    SubscriptionAdmission(()),
-                    &local_request(agent),
-                    program.clone(),
-                    env.clone(),
-                    |_| panic!("refused launch reached process setup"),
-                )
-                .await;
-                assert_eq!(result.expect_err("local plan launch refused"), plan_refusal);
-            }
+            let request = crate::LaunchRequest {
+                agent,
+                ..auto_request(Via::Nexus)
+            };
+            let result = open_session(
+                &client,
+                &request,
+                &program,
+                env.clone(),
+                None,
+                None,
+                &crate::provider::SessionFacts {
+                    usage_data: false,
+                    session_key_policy: SessionKeyPolicy::Local,
+                },
+            )
+            .await;
+            assert_eq!(result.err().expect("launch refused"), entry.route_unsupported());
+        }
+        #[cfg(feature = "copilot")]
+        {
+            let request = crate::LaunchRequest {
+                args: vec!["--acp".into()],
+                ..local_request(SessionAgent::Copilot)
+            };
+            let launch = local_subscription(
+                SubscriptionAdmission(()),
+                &request,
+                program.clone(),
+                env.clone(),
+                |_| {},
+            )
+            .await
+            .expect("Copilot accepts a local subscription");
+            assert_eq!(launch.spawn.args, ["--acp"]);
+            assert!(launch.nexus_session.is_none());
         }
         server.abort();
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);

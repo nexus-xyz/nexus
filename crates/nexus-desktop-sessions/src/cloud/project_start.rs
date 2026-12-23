@@ -295,6 +295,12 @@ impl ProjectRun {
         self.with(|state| state.note = Some(text.into()));
     }
 
+    /// This start's machine is `machine`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on_machine(&self, machine: &str) {
+        self.with(|state| state.machine = Some(machine.into()));
+    }
+
     /// Gateway's start deadline ended this start's session, as `reason` says.
     #[cfg(any(test, feature = "test-support"))]
     pub fn ended_at_deadline(&self, reason: &str) {
@@ -342,6 +348,11 @@ impl ProjectRun {
     /// The start's files that did not go when its session opened ([`CloudStart::take_unsent`]).
     pub(super) fn take_unsent_files(&self) -> Unsent {
         self.with(|state| state.files.as_ref().map(Waiting::take_unsent).unwrap_or_default())
+    }
+
+    /// How many sessions Gateway ended for this start ([`Self::next_session`]).
+    fn attempt(&self) -> u32 {
+        self.attempt.load(Ordering::SeqCst)
     }
 
     /// The start's idempotency key: the same on a retry, a new one after Gateway's session ended.
@@ -398,10 +409,23 @@ pub async fn start(
     settings: &(dyn Fn() -> Settings + Sync),
     start: &CloudStart,
 ) -> Result<String, String> {
+    let attempt = start.run.attempt();
     let made = start_run(machines, cloud, settings, start).await;
     // However it ended: a try after this one asks Gateway.
     start.run.with(|state| state.reconnecting = false);
+    forget_ended_codex(machines, &start.run, attempt);
     made
+}
+
+/// Gateway ended the run's session since `attempt` ([`ProjectRun::next_session`]): the next start makes a new machine,
+/// and the code Codex showed on the old one signs nothing in. It goes, so Start again shows no card for it while the
+/// new machine is not named yet.
+fn forget_ended_codex(machines: &Machines, run: &ProjectRun, attempt: u32) {
+    if run.attempt() != attempt
+        && let Some(machine) = run.machine()
+    {
+        machines.forget_codex_login(&machine);
+    }
 }
 
 async fn start_run(

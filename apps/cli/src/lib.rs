@@ -11,13 +11,11 @@ pub mod account;
 pub mod after_the_fact;
 pub mod agent_capabilities;
 pub mod agent_chat;
-#[cfg(unix)]
 pub mod agent_pty;
 pub mod agent_routes;
 pub mod agent_share;
 pub mod agent_trust;
 pub mod agents;
-#[cfg(unix)]
 pub mod antigravity_remote;
 pub mod antigravity_usage;
 pub mod app_actions;
@@ -31,13 +29,11 @@ pub mod budgets;
 pub mod byo;
 pub mod catalog;
 pub mod chat;
-#[cfg(unix)]
 pub mod claude_remote;
 pub mod claude_transcript;
 pub mod cli;
 pub mod client;
 pub mod client_notices;
-#[cfg(unix)]
 pub mod codex_remote;
 pub mod completion;
 pub mod connections;
@@ -48,7 +44,6 @@ pub mod devices_reset;
 pub mod devices_serve;
 pub mod error;
 pub mod exports;
-#[cfg(unix)]
 pub mod grok_remote;
 pub mod host_redaction;
 pub mod images;

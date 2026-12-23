@@ -6,6 +6,7 @@
 //! - `<base>/<org>`: the workspace, with a new chat open.
 //! - `<base>/<org>/sessions/<id>`: chat `<id>`.
 //! - `<base>/<org>/board`: Channels, as they were last open.
+//! - `<base>/<org>/notifications`: the Inbox.
 //! - `<base>/<org>/agent`: the Assistant, and `?c=<id>` one conversation with it.
 //! - `<base>/<org>/settings/preferences`: Settings.
 //!
@@ -21,6 +22,8 @@ pub const PREVIEW_ORG: &str = "preview";
 
 /// The page of Channels, at nexus.inc's own address for them.
 const BOARD: &str = "board";
+/// The page of the Inbox, at nexus.inc's own address for it.
+const INBOX: &str = "notifications";
 /// Settings' address, and the one page they have here. Any other page of nexus.inc's Settings opens this one.
 const SETTINGS: &str = "settings";
 const PREFERENCES: &str = "preferences";
@@ -38,6 +41,8 @@ pub struct Route {
     pub chat: Option<String>,
     /// Channels are open, over whatever chat.
     pub board: bool,
+    /// The Inbox is open, over whatever chat.
+    pub inbox: bool,
     /// The Assistant is open, over whatever chat, at this conversation. None in it: a new one.
     pub agent: Option<Option<String>>,
     /// Settings are open, over whatever chat or channel.
@@ -75,6 +80,7 @@ impl Route {
             [org, rest @ ..] => Route {
                 org: Some(org.clone()),
                 board: rest.first().is_some_and(|page| page == BOARD),
+                inbox: rest.first().is_some_and(|page| page == INBOX),
                 settings: rest.first().is_some_and(|page| page == SETTINGS),
                 ..Route::default()
             },
@@ -88,6 +94,7 @@ impl Route {
             (None, _) => format!("{base}/"),
             (Some(org), _) if self.settings => format!("{base}/{}/{SETTINGS}/{PREFERENCES}", encode(org)),
             (Some(org), _) if self.board => format!("{base}/{}/{BOARD}", encode(org)),
+            (Some(org), _) if self.inbox => format!("{base}/{}/{INBOX}", encode(org)),
             (Some(org), _) if self.agent.is_some() => {
                 let page = format!("{base}/{}/{AGENT}", encode(org));
                 match self.agent.iter().flatten().next() {
@@ -280,7 +287,7 @@ impl Links {
     }
 
     /// nexus.inc's page at `path`: on this origin when nexus.inc serves the page, else on [`NEXUS_ORIGIN`].
-    fn page(&self, path: &str) -> String {
+    pub(crate) fn page(&self, path: &str) -> String {
         if self.on_nexus {
             path.to_string()
         } else {
@@ -296,6 +303,20 @@ impl Links {
     /// nexus.inc's page at `path` of the organization `org`.
     pub fn workspace(&self, org: &str, path: &str) -> String {
         self.page(&format!("{APP}/{}/{path}", encode(org)))
+    }
+
+    /// The way into the organization `org`. nexus.inc's root address may belong to a page of its own with the same
+    /// name, and only nexus.inc knows which names those are. Its `/app/<org>` opens the organization at either address.
+    pub fn account(&self, org: &str) -> String {
+        if self.on_nexus && (self.base.is_empty() || self.base == APP) {
+            format!("{APP}/{}", encode(org))
+        } else {
+            let route = Route {
+                org: Some(org.to_string()),
+                ..Route::default()
+            };
+            route.path(&self.base)
+        }
     }
 
     /// nexus.inc's account picker, for someone in an organization that is not theirs.
@@ -424,6 +445,21 @@ mod tests {
         );
         // A workspace area GPUI does not have yet still names the org.
         assert_eq!(Route::parse("", "/acme/artifacts"), route(Some("acme"), None));
+    }
+
+    #[test]
+    fn the_inbox_has_the_address_nexus_inc_gives_it() {
+        let inbox = Route {
+            inbox: true,
+            ..route(Some("acme"), None)
+        };
+        assert_eq!(Route::parse("", "/acme/notifications"), inbox);
+        assert_eq!(inbox.path(""), "/acme/notifications");
+        let over = Route {
+            chat: Some("cs_1".into()),
+            ..inbox
+        };
+        assert_eq!(over.path("/app/gpui"), "/app/gpui/acme/notifications");
     }
 
     #[test]
@@ -582,6 +618,16 @@ mod tests {
         assert_eq!(base, "");
         assert_eq!(links.sign_in("/preview"), "https://nexus.inc/app");
         assert_eq!(links.invite(), "https://nexus.inc/app/invite");
+    }
+
+    /// A company may have the name of a page at nexus.inc's root, so the switcher never guesses a root address there.
+    #[test]
+    fn an_account_opens_where_nexus_keeps_it() {
+        let account = |base, on_nexus| Links::new(None, base, on_nexus).account("a b");
+        assert_eq!(account("", true), "/app/a%20b");
+        assert_eq!(account("/app", true), "/app/a%20b");
+        assert_eq!(account("/app/gpui", true), "/app/gpui/a%20b");
+        assert_eq!(account("", false), "/a%20b", "the bundle's own host");
     }
 
     #[test]

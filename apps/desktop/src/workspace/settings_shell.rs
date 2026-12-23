@@ -583,6 +583,20 @@ impl Workspace {
             cx.stop_propagation();
             return true;
         }
+        // Let the focused menu disarm its confirmation and return focus before Escape can leave Settings.
+        if key.key == "escape"
+            && matches!(
+                self.view,
+                View::Settings(SettingsSection::Page(crate::pages::PageId::Teams))
+            )
+            && window.is_window_active()
+            && window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("TeamRowMenu"))
+        {
+            return true;
+        }
         if key.key == "escape" && self.assistant_settings_escape(window, cx) {
             return true;
         }

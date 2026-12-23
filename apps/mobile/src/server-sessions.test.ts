@@ -38,16 +38,28 @@ describe("sessions from the session server", () => {
     const mac = { computerId: "mac", name: "MacBook", online: true };
     const machine = { computerId: "cm_1", name: "", online: true, kind: "cloud" };
     // Not serving (an end-to-end organization, the server off): the cloud list as it is.
-    expect(servedCloud(false, [machine], listed)).toBe(NOTHING_SERVED);
+    expect(servedCloud(false, true, [machine], listed)).toBe(NOTHING_SERVED);
     expect(unservedCloudRows(rows, NOTHING_SERVED)).toBe(rows);
     // Serving computers only: a cloud session it lists shows once, as the served row.
-    const some = servedCloud(true, [mac], listed);
+    const some = servedCloud(true, true, [mac], listed);
     expect(some.all).toBe(false);
     expect(unservedCloudRows(rows, some).map((row) => row.key)).toEqual(["b", "c"]);
     // A cloud machine among the computers: every cloud session is served, and the cloud list shows none.
-    const all = servedCloud(true, [mac, machine], listed);
+    const all = servedCloud(true, true, [mac, machine], listed);
     expect(all.all).toBe(true);
     expect(unservedCloudRows(rows, all)).toEqual([]);
+  });
+
+  it("keeps the cloud list while the server's session list has not been read", () => {
+    const rows = [{ key: "a", sessionId: "cs_1" }, { key: "b", sessionId: "cs_2" }];
+    const machine = { computerId: "cm_1", name: "", online: true, kind: "cloud" };
+    // The hello named a cloud machine, but the list read is on its way or failed: no thread has come.
+    const unread = servedCloud(true, false, [machine], []);
+    expect(unread.all).toBe(false);
+    expect(unservedCloudRows(rows, unread)).toBe(rows);
+    // A thread message came first: that session shows once, as the served row.
+    const one = servedCloud(true, false, [machine], [{ computerId: "cm_1", sessionId: "cs_1", lastSeq: 0 }]);
+    expect(unservedCloudRows(rows, one).map((row) => row.key)).toEqual(["b"]);
   });
 
   it("shows a too-large placeholder as a note with its size, never as an error", () => {
