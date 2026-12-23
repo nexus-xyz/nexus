@@ -1,8 +1,8 @@
 import { CoreError, safeUrl, type Connection, type ModelEntry } from "@nexus/kit";
 import { cloudFileProblem } from "@nexus/kit/cloud-relay";
-import { cloudAgentForModel, defaultCloudModel, groupCloudModels, isValidRepo } from "@nexus/kit/cloud-session-helpers";
+import { isValidRepo } from "@nexus/kit/cloud-session-helpers";
 import { router, Stack, useIsFocused } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, ScrollView, useWindowDimensions } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
@@ -13,7 +13,7 @@ import { CloudPayerRow, useCloudPayer } from "@/cloud-payer-row";
 import { CloudProjectPickerRow, useCloudProjectPicker } from "@/cloud-project-picker-row";
 import { rememberCloudRepo } from "@/cloud-repo-picker";
 import { CloudRepoPickerRow } from "@/cloud-repo-picker-row";
-import { cloudSessionBody, cloudStartAttempt, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, unavailablePayer, type CloudStartAttempt } from "@/cloud-session-start";
+import { cloudSessionBody, cloudStartAttempt, cloudStartModels, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, unavailablePayer, type CloudStartAttempt } from "@/cloud-session-start";
 import { cloudError, sessionMissing } from "@/cloud-sessions";
 import { CloudStartSourceRows, CloudTitleField, useCloudStartSource } from "@/cloud-start-fields";
 import { keepCloudStartFiles } from "@/cloud-start-files";
@@ -63,7 +63,7 @@ function CloudForm() {
   const attachments = useCloudAttachments(handoff?.attachments);
   const fileProblem = cloudFileProblem(attachments.items);
   const [title, setTitle] = useState("");
-  const [selection, setSelection] = useState("");
+  const [selection, setSelection] = useState<string | null>();
   const [picker, setPicker] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -101,10 +101,17 @@ function CloudForm() {
     );
     return () => { current = false; };
   }, [core, ready, catalogAttempt]);
-  const groups = useMemo(() => groupCloudModels(catalog ?? []), [catalog]);
-  const model = groups.flatMap(({ models }) => models).find(({ id }) => id === selection) ?? defaultCloudModel(groups);
-  const agent = model && cloudAgentForModel(model);
+  const { groups, model, agent } = useMemo(() => cloudStartModels(catalog ?? [], cloud.enabledCloudAgents, selection),
+    [catalog, cloud.enabledCloudAgents, selection]);
   const pay = useCloudPayer(ready, agent);
+  const canStart = ready && !cloud.loading && focused;
+  // Keep the first model. A refresh must not move a saved or selected payer to another agent.
+  useEffect(() => {
+    if (canStart && model && selection === undefined) setSelection(model.id);
+  }, [canStart, model, selection]);
+  // A refresh can remove the model while the person reads the provider question.
+  const currentChoice = useRef({ canStart, model, agent, payer: pay.payer });
+  useLayoutEffect(() => { currentChoice.current = { canStart, model, agent, payer: pay.payer }; }, [canStart, model, agent, pay.payer]);
   const projectPicker = useCloudProjectPicker(ready && source === "project");
   const project = projectPicker.selected;
   const target = cloudStartTarget({ source, repo, manual: manualRepo, projectId: project?.id });
@@ -118,14 +125,18 @@ function CloudForm() {
     } catch (error) { if (active.current) setError(cloudError(error)); }
   };
   const submit = async () => {
-    if (pending.current || !ready || !target || !model || !agent || !pay.payer || !prompt.trim() || attachments.preparing || fileProblem) return;
+    if (pending.current || !canStart || !target || !model || !agent || !pay.payer || !prompt.trim() || attachments.preparing || fileProblem) return;
     const body = cloudSessionBody({ target, agent, model: model.id, prompt, title, payer: pay.payer });
     if (body.repo !== undefined && !isValidRepo(body.repo)) { haptic("error"); setError("Enter a GitHub repository as owner/name."); return; }
     // App Review 5.1.2(i): the prompt and files go to the model's provider. A decline keeps the draft and sends nothing.
     pending.current = true;
     Keyboard.dismiss();
     const allowed = await agreeToCloudSend(model.id, catalog ?? [], keptConsent, consent.ask).catch(() => false);
-    if (!allowed || !active.current) { pending.current = false; return; }
+    const latest = currentChoice.current;
+    if (!allowed || !active.current || !latest.canStart || latest.model !== model || latest.agent !== agent || latest.payer !== pay.payer) {
+      pending.current = false;
+      return;
+    }
     const files = cloudRelayFiles(attachments.items);
     const attempt = cloudStartAttempt(body, last.current);
     last.current = attempt;
@@ -133,8 +144,10 @@ function CloudForm() {
     setError("");
     setGithubAction(undefined);
     haptic("send");
+    let created = false;
     try {
       const session = await core.createCloudSession(body, { idempotencyKey: attempt.id, githubAccount });
+      created = true;
       keepCloudStartFiles(core, session.id, files, async (target, text, files, queued) => {
         const steer = createCloudSteer(core);
         try {
@@ -162,15 +175,21 @@ function CloudForm() {
       setError(cloudError(error, source === "project" ? "project" : "list"));
       haptic("error");
       if (error instanceof CoreError) {
-        if (error.code === "github_connection_required" || error.code === "credentials_required" || error.code === "connection_required" || error.code === "connection_expired") {
+        if (error.code === "invalid_agent") {
+          setSelection(null);
+          cloud.refresh();
+        } else if (error.code === "github_connection_required" || error.code === "credentials_required" || error.code === "connection_required" || error.code === "connection_expired") {
           setGithubAction("connect");
         } else if (error.code === "account_required") {
           await chooseGithubAccount();
         }
       }
     } finally {
-      pending.current = false;
-      if (active.current) setSubmitting(false);
+      // A successful start stays locked until navigation removes this screen.
+      if (!created) {
+        pending.current = false;
+        if (active.current) setSubmitting(false);
+      }
     }
   };
   return <Page>
@@ -206,7 +225,9 @@ function CloudForm() {
           disabled={!groups.length || submitting} onPress={() => { haptic("tap"); Keyboard.dismiss(); setPicker(true); }} chevron />
         <CloudPayerRow pay={pay} disabled={submitting} />
       </Section>
-      {catalogError ? <Section footer={catalogError} footerTone="danger">
+      {!cloud.enabledCloudAgents ? <Section footer={cloud.error ?? "Could not check available Cloud agents."} footerTone="danger">
+        <Row label="Retry" disabled={cloud.loading} onPress={cloud.refresh} />
+      </Section> : catalogError ? <Section footer={catalogError} footerTone="danger">
         <Row label="Retry loading models" onPress={() => { setCatalogError(""); setCatalogAttempt((n) => n + 1); }} />
       </Section> : catalog && !groups.length ? <Footnote>No models are available for Cloud sessions in this organization.</Footnote> : null}
       {agent && !pay.loading && !pay.payer ? <Footnote>{pay.unavailable ? unavailablePayer(pay.unavailable, pay.choices.length > 0) : "No payer is available for this model."}</Footnote> : null}
@@ -229,11 +250,11 @@ function CloudForm() {
         {githubAction === "connect" ? <Row label={connecting ? "Opening GitHub…" : "Connect GitHub"} tone="primary" disabled={connecting}
           onPress={() => { haptic("tap"); void connect(); }} /> : null}
         <Row label={submitting ? "Starting…" : "Start in Cloud"} tone="primary"
-          disabled={submitting || connecting || attachments.preparing || !!fileProblem || !target || !prompt.trim() || !model || !pay.payer}
+          disabled={!canStart || submitting || connecting || attachments.preparing || !!fileProblem || !target || !prompt.trim() || !model || !pay.payer}
           onPress={() => void submit()} />
       </Section>
     </> : null}
-    <Sheet visible={picker} onClose={() => setPicker(false)}>
+    <Sheet visible={picker && groups.length > 0} onClose={() => setPicker(false)}>
       <ScrollView style={{ maxHeight: height * 0.62 }} keyboardShouldPersistTaps="handled">
         {groups.map(({ agent, agentLabel, models }) => <Section key={agent} header={<SheetTitle>{agentLabel}</SheetTitle>}>
           {models.map((choice) => <SheetRow key={choice.id} label={choice.name} tone={choice.id === model?.id ? "primary" : "normal"}

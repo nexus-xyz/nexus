@@ -1,0 +1,26 @@
+[
+  {"name": "lagged asks to watch again, and the stored events fill the gap", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "Par"}}}},
+    {"push": {"event": "lagged", "sub": 1, "payload": {"session": "cs_a", "after": 1}}, "applied": "watchAgain", "expect": {"after": 1, "phase": "catchingUp", "seqs": [1]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "tial", "offset": 3}}}, "applied": "unchanged", "expect": {"partials": [["m_1", "Par"]]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "text", "id": "m_1", "text": "Partial.", "parent": null}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "event": {"kind": "user", "text": "b"}}]}}, "applied": "changed", "expect": {"seqs": [1, 2, 3], "partials": []}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 3, "partials": [], "prompts": [], "turn": null}}, "applied": "changed", "expect": {"phase": "live"}}
+  ]},
+  {"name": "the store resumes from its own last event, not from the one lagged names", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "user", "text": "b"}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 2, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "lagged", "sub": 1, "payload": {"session": "cs_a", "after": 1}}, "applied": "watchAgain", "expect": {"after": 2}}
+  ]},
+  {"name": "subscriptionEnded empties the store and keeps the reason", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "turn": "tu_1", "event": {"kind": "turnStart", "turnId": "tu_1"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "turn": "tu_1", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 2, "partials": [{"id": "m_1", "text": "Text"}], "prompts": [{"requestId": "rq_1", "kind": "approval", "summary": "Run npm test", "options": [{"decision": "allow", "label": "Allow"}, {"decision": "deny", "label": "Deny"}]}], "turn": {"id": "tu_1", "state": "running", "startedAt": "2026-12-21T07:00:01Z"}}}},
+    {"push": {"event": "subscriptionEnded", "sub": 1, "payload": {"error": {"type": "permission_error", "code": "access_revoked", "message": "Ended."}}}, "applied": "changed", "expect": {"phase": "access_revoked", "seqs": [], "partials": [], "prompts": [], "turn": null, "turns": []}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}]}}, "applied": "unchanged", "expect": {"seqs": []}}
+  ]},
+  {"name": "an unknown end code ends the subscription in the same way", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}]}}},
+    {"push": {"event": "subscriptionEnded", "sub": 1, "payload": {"error": {"type": "server_error", "code": "something_new", "message": "Ended."}}}, "applied": "changed", "expect": {"phase": "something_new", "seqs": []}}
+  ]}
+]

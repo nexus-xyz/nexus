@@ -1,6 +1,8 @@
 //! Interruptible folder transitions use the shared Nexus durations and ease-out curve.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::{Animation, AnimationExt as _, AnyElement, Div, IntoElement, SharedString};
 

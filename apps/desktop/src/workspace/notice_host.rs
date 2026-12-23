@@ -48,11 +48,22 @@ pub enum NoticeDo {
         session: String,
         dismiss: FocusHandle,
     },
+    /// Open: the page a theme from another device brings (`theme_layout.rs`). Its Dismiss is Not now.
+    ThemePage(nexus_desktop_ui::theme_layout::ThemePage),
 }
 
 impl NoticeDo {
     fn is_delete(&self) -> bool {
         matches!(self, Self::ForceDelete { .. } | Self::ConfirmDelete { .. })
+    }
+}
+
+/// The notice's Dismiss: Not now for a theme's page, which keeps that page closed.
+fn dismiss_label(theme_page: bool) -> SharedString {
+    if theme_page {
+        crate::i18n::tr("Not now")
+    } else {
+        "Dismiss".into()
     }
 }
 
@@ -389,6 +400,10 @@ impl NoticeHost {
         }
         let notice = self.closing.as_ref()?;
         let id = notice.id;
+        let theme_page = match &notice.action {
+            Some((_, NoticeDo::ThemePage(page))) => Some(page.clone()),
+            _ => None,
+        };
         let card = h_flex()
             .id("wb-notice")
             .debug_selector(|| "notice-card".into())
@@ -432,7 +447,7 @@ impl NoticeHost {
                 })
             }))
             .child(
-                ui::button("wb-notice-dismiss", "Dismiss", palette)
+                ui::button("wb-notice-dismiss", dismiss_label(theme_page.is_some()), palette)
                     .when_some(
                         notice.action.as_ref().and_then(|(_, action)| match action {
                             NoticeDo::ConfirmDelete { dismiss, .. } => Some(dismiss),
@@ -447,7 +462,11 @@ impl NoticeHost {
                         },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dismiss(Some(id), cx);
+                        if this.dismiss(Some(id), cx)
+                            && let Some(page) = &theme_page
+                        {
+                            super::theme_layout::not_now(page);
+                        }
                     })),
             );
         Some(
@@ -489,8 +508,6 @@ pub(super) struct Prompts {
     pub(super) update_toast: super::update_toast::UpdateToast,
     /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
     pub(super) revoked_notice: super::revoked_notice::RevokedNotice,
-    /// The card for a device that signed in to the person's account, its own view (`device_notice.rs`).
-    pub(super) device_notice: Entity<super::device_notice::DeviceNotice>,
     /// The one offline strip under the title bar (`offline_strip.rs`).
     pub(super) offline_strip: super::offline_strip::OfflineStrip,
     /// The review of agents an update stopped (`update_restart.rs`).
@@ -504,6 +521,8 @@ pub(super) struct Prompts {
     pub(super) usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
     /// "Enable Remote control on this computer?", asked by the app itself (`remote_control_prompt.rs`).
     pub(super) remote_control_prompt: Entity<super::remote_control_prompt::RemoteControlPrompt>,
+    /// "Allow this device to control this computer?", asked by the app itself (`control_ask_prompt.rs`).
+    pub(super) control_ask_prompt: Entity<super::control_ask_prompt::ControlAskPrompt>,
     /// The prompt for a client that asks for outside access, its own view (`outside_prompt.rs`).
     pub(super) outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
     /// Send Feedback… (`feedback_dialog.rs`).
@@ -515,18 +534,17 @@ impl Prompts {
     pub(super) fn new(
         update_toast: super::update_toast::UpdateToast,
         revoked_notice: super::revoked_notice::RevokedNotice,
-        device_notice: Entity<super::device_notice::DeviceNotice>,
         offline_strip: super::offline_strip::OfflineStrip,
         crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
         usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
         outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
         restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
         remote_control_prompt: Entity<super::remote_control_prompt::RemoteControlPrompt>,
+        control_ask_prompt: Entity<super::control_ask_prompt::ControlAskPrompt>,
     ) -> Self {
         Self {
             update_toast,
             revoked_notice,
-            device_notice,
             offline_strip,
             update_restart: Default::default(),
             restart_prompt,
@@ -535,6 +553,7 @@ impl Prompts {
             usage_prompt,
             outside_prompt,
             remote_control_prompt,
+            control_ask_prompt,
             feedback: Default::default(),
         }
     }
@@ -588,6 +607,7 @@ impl Workspace {
                 });
             }
             Some(NoticeDo::ConfirmDelete { session, .. }) => self.delete_session_on_runner(session, true, window, cx),
+            Some(NoticeDo::ThemePage(page)) => super::theme_layout::open_offered(self, &page, window, cx),
             None => {}
         }
         cx.notify();
@@ -697,7 +717,10 @@ mod tests {
             workspace.run_notice_action(notice.id, window, cx);
             assert_eq!(
                 *requests.lock().unwrap(),
-                vec![("wb_app_action_undo", serde_json::json!({ "token": "u_1" }))]
+                vec![(
+                    "wb_app_action_undo",
+                    serde_json::json!({ "threadId": "lead", "token": "u_1" })
+                )]
             );
         });
     }

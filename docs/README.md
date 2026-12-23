@@ -17,6 +17,7 @@ Start with [README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md) and 
 - [guides/machine-runner.md](guides/machine-runner.md): the machine runner.
 - [crates/nexus-agents/ADDING-AGENTS.md](../crates/nexus-agents/ADDING-AGENTS.md): add a coding agent.
 - [crates/nexus-credentials/ADDING-CREDENTIALS.md](../crates/nexus-credentials/ADDING-CREDENTIALS.md): add a credential.
+- [crates/nexus-workbench/src/local_acp/README.md](../crates/nexus-workbench/src/local_acp/README.md): custom ACP session storage.
 
 ## Desktop app
 
@@ -33,4 +34,5 @@ Start with [README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md) and 
 - [plugins/template/README.md](../plugins/template/README.md), [plugins/manifest.md](plugins/manifest.md) and
   [plugins/publishing.md](plugins/publishing.md): plugins.
 - [openapi/README.md](openapi/README.md): the Gateway API contract.
+- [protocol/README.md](protocol/README.md): the core protocol between the Nexus engine and every app. A draft for review.
 - Each crate's `README.md` in [`crates/`](../crates/) describes that crate.

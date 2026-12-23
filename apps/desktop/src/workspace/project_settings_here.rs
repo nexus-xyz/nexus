@@ -13,6 +13,7 @@ use super::Workspace;
 use super::cloud_default::{RunDefault, Why, default_for};
 use super::new_project::default_project_folder;
 use crate::models::project_store::remotes_key;
+pub(super) use crate::project_groups::RunAt;
 
 /// One repository of the project, as this computer has it.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,12 +25,38 @@ pub(super) struct HereRepo {
 }
 
 /// Where the project's new sessions run.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct RunsHere {
-    /// They run in the cloud.
-    pub cloud: bool,
+    pub at: RunAt,
+    /// The server the control offers, `(id, name)`: the one `at` names on This computer, the picked one on Servers.
+    pub server: Option<(String, String)>,
     /// Why the cloud can't be picked now.
     pub blocked: Option<&'static str>,
+}
+
+impl RunsHere {
+    /// Where Gateway project `id`'s new sessions run, with server `picked` offered (Servers) or the one they run on.
+    pub(super) fn of(workspace: &Workspace, id: &str, offline: bool, picked: Option<&str>) -> RunsHere {
+        let blocked = cloud_blocked(offline);
+        let at = match workspace.groups.groups.run_at(id) {
+            // The cloud can't be picked now: they run here.
+            RunAt::Cloud if blocked.is_some() => RunAt::Here,
+            at => at,
+        };
+        let shown = picked.or(match &at {
+            RunAt::Server(server) => Some(server.as_str()),
+            _ => None,
+        });
+        let server = shown.map(|id| {
+            let name = workspace
+                .servers
+                .iter()
+                .find(|server| server.id == id)
+                .map_or_else(|| id.to_string(), |server| server.name.to_string());
+            (id.to_string(), name)
+        });
+        RunsHere { at, server, blocked }
+    }
 }
 
 /// This computer's settings for one project, as the page draws them.
@@ -50,9 +77,6 @@ pub(super) struct Here {
     pub trust_reading: bool,
     pub memory: Option<Sharing>,
     pub memory_saving: bool,
-    pub pinned: bool,
-    /// A Gateway project hidden on this computer; None for a local project.
-    pub hidden: Option<bool>,
     /// Its set-up dialog, minimized while it clones: what the Folder section shows in place of the two choices.
     pub setting_up: Option<SettingUp>,
 }
@@ -125,11 +149,13 @@ pub(super) fn repos_in(
         .collect()
 }
 
-/// Gateway project `id`'s set-up dialog, while minimized and not yet ready.
-fn setting_up(workspace: &Workspace, id: &str, cx: &App) -> Option<SettingUp> {
+/// Gateway project `id`'s set-up dialog at a place (this computer, or server `server`), while minimized and not yet
+/// ready.
+pub(super) fn setting_up(workspace: &Workspace, id: &str, server: Option<&str>, cx: &App) -> Option<SettingUp> {
     let here = workspace.groups.clone_here.as_ref()?;
     let dialog = here.dialog.read(cx);
-    if dialog.project_id != id || dialog.minimized.is_none() || here.ready {
+    let at = dialog.server.as_ref().map(|on| on.id.as_str());
+    if dialog.project_id != id || dialog.minimized.is_none() || here.ready || at != server {
         return None;
     }
     let (now, done, total) = dialog.progress();
@@ -183,44 +209,29 @@ impl Here {
             locals: locals.clone(),
             ..Here::default()
         };
-        match gateway {
-            Some(id) => {
-                let mode = workspace.org_scope.projects_mode.read(cx);
-                let project = mode
-                    .gateway_projects()
-                    .and_then(|listed| listed.projects.iter().find(|project| project.id == id));
-                let repos: Vec<(String, String)> = project
-                    .map(|project| {
-                        project
-                            .repos
-                            .iter()
-                            .map(|repo| (repo.key.clone(), repo.full_name.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let folder_key = first
-                    .and_then(|local| workspace.projects.iter().find(|project| &project.id == local))
-                    .and_then(|project| remotes_key(&project.remotes));
-                here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
-                if here.folder.is_none() {
-                    here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
-                    here.setting_up = setting_up(workspace, id, cx);
-                }
-                let blocked = cloud_blocked(mode.offline());
-                here.runs = Some(RunsHere {
-                    cloud: blocked.is_none() && !workspace.groups.groups.runs_here(id),
-                    blocked,
-                });
-                here.pinned = workspace.groups.groups.gateway_pin(id).unwrap_or(false);
-                here.hidden = Some(workspace.groups.groups.gateway_hidden(id));
+        if let Some(id) = gateway {
+            let mode = workspace.org_scope.projects_mode.read(cx);
+            let project = mode
+                .gateway_projects()
+                .and_then(|listed| listed.projects.iter().find(|project| project.id == id));
+            let repos: Vec<(String, String)> = project
+                .map(|project| {
+                    project
+                        .repos
+                        .iter()
+                        .map(|repo| (repo.key.clone(), repo.full_name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let folder_key = first
+                .and_then(|local| workspace.projects.iter().find(|project| &project.id == local))
+                .and_then(|project| remotes_key(&project.remotes));
+            here.repos = repos_in(here.folder.as_deref(), folder_key.as_deref(), &repos);
+            if here.folder.is_none() {
+                here.clone_to = project.and_then(|project| default_project_folder(&mode.name_of(project)));
+                here.setting_up = setting_up(workspace, id, None, cx);
             }
-            None => {
-                here.pinned = workspace
-                    .projects
-                    .iter()
-                    .find(|project| project.id == row)
-                    .is_some_and(|project| project.pinned);
-            }
+            here.runs = Some(RunsHere::of(workspace, id, mode.offline(), None));
         }
         here
     }
@@ -268,25 +279,12 @@ impl Here {
         workspace.save_project_memory(&locals, sharing, cx);
     }
 
-    /// New sessions of Gateway project `id` run in the cloud (`cloud`) or here.
-    pub(super) fn set_runs(workspace: &mut Workspace, id: &str, cloud: bool, cx: &mut Context<Workspace>) {
-        if workspace.groups.groups.set_runs_here(id, !cloud) {
+    /// New sessions of Gateway project `id` run at `at`: the cloud, here or a server.
+    pub(super) fn set_runs(workspace: &mut Workspace, id: &str, at: RunAt, cx: &mut Context<Workspace>) {
+        if workspace.groups.groups.set_run_at(id, at) {
             workspace.save_groups();
         }
         cx.notify();
-    }
-
-    pub(super) fn set_pinned(
-        workspace: &mut Workspace,
-        row: &str,
-        gateway: Option<&str>,
-        pinned: bool,
-        cx: &mut Context<Workspace>,
-    ) {
-        match gateway {
-            Some(id) => workspace.pin_gateway_project(id, pinned, cx),
-            None => workspace.update_project(row.to_string(), Some(pinned), None, cx),
-        }
     }
 
     /// Show the folder in the system's file manager.
@@ -341,7 +339,7 @@ impl Here {
         let name = mode.name_of(&project);
         let here = Here::of(workspace, row, Some(id), cx);
         match here.folder {
-            None => super::project_clone_here::CloneHere::open(workspace, &project, name, false, window, cx),
+            None => super::project_clone_here::CloneHere::open(workspace, &project, name, false, None, window, cx),
             Some(folder) => {
                 let missing: Vec<String> = here
                     .repos

@@ -226,7 +226,7 @@ impl GatewaysPage {
     fn render_add(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // The card's last row: its head meets the card's bottom edge while the form is folded.
         let edge = ui::CardEdge::BOTTOM.above(self.adding);
-        let head = ui::card_focusable(ui::card_edge(ui::card_row(), edge).id("gateway-add-toggle"), palette)
+        let head = ui::focusable(ui::card_edge(ui::card_row(), edge).id("gateway-add-toggle"), palette)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_adding(window, cx)))

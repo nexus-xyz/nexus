@@ -29,10 +29,18 @@ use serde_json::{Value, json};
 use crate::cloud::{CloudFile, SetupFile};
 use crate::files::{Credentials, Paths};
 
+#[cfg(unix)]
 mod credentials_socket;
+#[cfg(unix)]
 mod gh;
+#[cfg(not(unix))]
+mod unsupported;
 pub(crate) use credentials_socket::CredentialRecorder;
 pub use gh::install as install_gh;
+#[cfg(not(unix))]
+use unsupported as credentials_socket;
+#[cfg(not(unix))]
+use unsupported as gh;
 
 /// The user name a GitHub token pushes as.
 pub const USERNAME: &str = "x-access-token";
@@ -399,7 +407,7 @@ pub async fn begin(paths: Paths) {
         }
     };
     let pairs = config_pairs(&exe);
-    let unset = tokio::task::spawn_blocking(move || {
+    let unset = nexus_task::spawn_blocking(move || {
         for (key, value) in pairs {
             if !set(key, &value) {
                 eprintln!("nexus-host: could not set git's {key}");
@@ -426,7 +434,7 @@ pub async fn begin(paths: Paths) {
         };
         match person {
             Ok((name, email)) => {
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = nexus_task::spawn_blocking(move || {
                     let now = (git_value("user.name"), git_value("user.email"));
                     set_author(still_default(unset, &now), (&name, &email));
                 })
@@ -553,6 +561,7 @@ fn git_value(key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     #[test]
@@ -601,6 +610,8 @@ mod tests {
         }
     }
 
+    /// Unix only: it runs `/bin/sh`.
+    #[cfg(unix)]
     #[test]
     fn the_helper_is_this_binary_quoted_for_the_shell() {
         let pairs = config_pairs(&PathBuf::from("/usr/local/bin/nexus-host"));
@@ -722,7 +733,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("addr"));
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buffer = vec![0u8; 16 * 1024];
                 let read = stream.read(&mut buffer).await.unwrap_or(0);
@@ -778,6 +789,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.dir);
     }
 
+    /// Unix only: the host learns the token over its Unix socket.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_helper_waits_for_the_host_to_learn_the_requested_repository_token() {
         let (url, _) = gateway(200, r#"{"repo":"sample/secondary","password":"fake-secondary-token"}"#).await;

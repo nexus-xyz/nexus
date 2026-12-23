@@ -21,6 +21,8 @@ pub(crate) struct RunningWork {
     pub listed: Vec<BackgroundWork>,
     /// How many in all, past the cap too.
     pub total: usize,
+    /// How many of those the agent waits on.
+    pub waiting: usize,
     /// Its agent still holds the session: a background sub-agent runs, or it owes a turn (`in_background`).
     pub agent_holds: bool,
 }
@@ -51,6 +53,31 @@ impl Workbench {
     pub(crate) fn terminal_commands(&self) -> Vec<(String, BackgroundWork)> {
         self.inner.terminals.running_everywhere()
     }
+
+    /// Every command an agent left running on purpose (`keep_running`) that runs now, such as a dev server.
+    pub fn serving_commands(&self) -> Vec<Serving> {
+        self.inner.terminals.serving()
+    }
+}
+
+/// A command an agent left running on purpose (`keep_running`), such as a dev server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Serving {
+    /// Its session.
+    pub thread: String,
+    /// What it is, as [`BackgroundWork::title`] names it.
+    pub title: String,
+    /// Its process id, which leads its terminal's session: the processes it started share it.
+    pub pid: u32,
+    /// When it started, epoch ms.
+    pub started_at: Option<i64>,
+}
+
+impl Serving {
+    /// Whether `work` of session `thread` is this command.
+    pub(crate) fn is(&self, thread: &str, work: &BackgroundWork) -> bool {
+        self.thread == thread && self.title == work.title && self.started_at == work.started_at
+    }
 }
 
 /// What an idle agent left running: its book's tasks, then those its own list names.
@@ -64,11 +91,13 @@ fn list(terminals: Vec<BackgroundWork>, agent: Vec<BackgroundWork>, agent_holds:
     let total = terminals.len() + agent.len();
     let mut listed: Vec<BackgroundWork> = terminals.into_iter().chain(agent).collect();
     // What the agent waits on first, so the cap never drops it behind servers that only run.
+    let waiting = listed.iter().filter(|work| work.waits).count();
     listed.sort_by_key(|work| !work.waits);
     listed.truncate(BACKGROUND_LISTED);
     RunningWork {
         listed,
         total,
+        waiting,
         agent_holds,
     }
 }
@@ -167,7 +196,7 @@ mod tests {
         let running = list(vec![shell("sleep 60", 1)], agent, true);
         assert_eq!(running.listed.len(), BACKGROUND_LISTED);
         assert_eq!(running.listed[0].title, "sleep 60");
-        assert_eq!(running.total, 31);
+        assert_eq!((running.total, running.waiting), (31, 31));
         assert!(running.agent_holds);
     }
 

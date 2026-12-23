@@ -29,6 +29,18 @@ fn reads_a_marks_owner_and_never_guesses_one() {
     assert!(!owner_ended("junk"));
 }
 
+/// A Nexus in a container: its agents are in sight here, their owner's pid is not, and it runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mark_from_another_pid_namespace_is_never_taken_for_ended() {
+    let here = nexus_process_tree::pid_namespace().expect("a pid namespace");
+    // No process has this pid here.
+    let gone = u32::MAX;
+    assert!(owner_ended(&format!("i{gone}-1-{here}.abc")));
+    assert!(!owner_ended(&format!("i{gone}-1-{}.abc", here + 1)));
+    assert!(instance().ends_with(&format!("-{here}")));
+}
+
 /// Starts `script` in a session of its own, with `mark` as its run's mark.
 #[cfg(target_os = "linux")]
 fn marked(mark: &str, script: &str) -> std::process::Child {

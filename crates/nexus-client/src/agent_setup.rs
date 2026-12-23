@@ -321,6 +321,7 @@ mod tests {
             installation: None,
             login,
             plan: None,
+            problem: None,
         }
     }
 
@@ -386,6 +387,7 @@ mod tests {
             installation: None,
             login: None,
             plan: None,
+            problem: None,
         };
         let options = SetupOptions {
             local: Some(&installed),

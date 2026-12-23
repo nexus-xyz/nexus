@@ -67,6 +67,12 @@ fn unknown_rows_are_display_only() -> Result<()> {
         ("grok", "nexus"),
         #[cfg(not(feature = "opencode"))]
         ("opencode", "subscription"),
+        #[cfg(not(feature = "copilot"))]
+        ("copilot", "subscription"),
+        #[cfg(not(feature = "vibe"))]
+        ("vibe", "subscription"),
+        #[cfg(not(feature = "muse"))]
+        ("muse", "subscription"),
     ] {
         let id = format!("{agent}-{via}");
         let mut bad = record(&id, "s");

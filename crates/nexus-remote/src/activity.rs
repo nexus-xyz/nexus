@@ -9,8 +9,10 @@
 /// Calls that only read what the Code screen shows in the background (the sidebar, the new-session sheet): they get
 /// "asleep" from a sleeping machine instead of waking it. Anything else (opening or starting a session, sending,
 /// git) is the person using the machine, and wakes it first.
-pub const NO_WAKE: [&str; 14] = [
+pub const NO_WAKE: [&str; 15] = [
     "wb_overview",
+    // A side chat's read of its own and its parent's summaries, every two seconds while it shows.
+    "wb_threads",
     // The Keep awake page's look at a cloud machine's hold: a sleeping machine holds nothing.
     "host_keep_awake",
     // The pull request watch's look at the branches a session pushed: it runs at every watch read.
@@ -33,8 +35,9 @@ pub const NO_WAKE: [&str; 14] = [
 /// a sleeping machine either: people often open a session only to read it, so "anything else" above means a call in
 /// neither list ([`wakes`]). Unlike [`NO_WAKE`], they still count as the person using an awake machine (all but the
 /// log's catch-up, `wb_thread_events`).
-pub const READS: [&str; 22] = [
+pub const READS: [&str; 23] = [
     // A transcript's trust notice and the project menu read these by themselves.
+    nexus_workbench::code_skills::CALL,
     "wb_project_claude_trust",
     "wb_project_memory_sharing",
     "wb_project_setup",
@@ -79,13 +82,16 @@ pub fn terminal_wakes(op: &str) -> bool {
     !TERMINAL_READS.contains(&op) && op != TERMINAL_SHELL
 }
 
+/// The person's keep-awake change on a cloud machine: a host call that is the person acting, not a background read.
+pub const KEEP_AWAKE_SET: &str = "host_keep_awake_set";
+
 /// Whether `call` is a read the app makes by itself, not the person using the machine: the [`NO_WAKE`] calls, the
-/// host's own calls (`host_status`, which the relay reads on every connect), the relay's catch-up
-/// (`wb_thread_events`), and a shell's reads, resizes and close. Every other call counts as interaction, terminal
-/// input too, and opening a shell.
+/// host's own calls (`host_status`, which the relay reads on every connect) but the person's keep-awake change
+/// ([`KEEP_AWAKE_SET`]), the relay's catch-up (`wb_thread_events`), and a shell's reads, resizes and close. Every
+/// other call counts as interaction, terminal input too, and opening a shell.
 pub fn background(call: &str) -> bool {
     NO_WAKE.contains(&call)
-        || call.starts_with("host_")
+        || (call.starts_with("host_") && call != KEEP_AWAKE_SET)
         || call == "wb_thread_events"
         || call == "wb_thread_stream"
         || nexus_workbench::shell_pty::QUIET.contains(&call)
@@ -134,6 +140,9 @@ mod tests {
         // The composer's plan usage poll is the app's own read: it never wakes, and it is not interaction.
         assert!(!wakes("wb_plans"));
         assert!(background("wb_plans"));
+        // So is a side chat's read of the sessions' summaries: an open side chat must not keep its machine awake.
+        assert!(!wakes("wb_threads"));
+        assert!(background("wb_threads"));
         // So is the pull request watch's look at the branches a session pushed.
         assert!(!wakes("wb_pushed_branches"));
         assert!(background("wb_pushed_branches"));
@@ -149,6 +158,9 @@ mod tests {
             assert!(background(call), "{call}");
         }
         assert!(background("host_status"));
+        assert!(background("host_keep_awake"));
+        // Keeping the machine awake, or letting it sleep, is the person using it: the machine limit starts again.
+        assert!(!background(KEEP_AWAKE_SET));
         assert!(background("wb_thread_events"));
         assert!(background("wb_thread_stream"));
         assert!(!wakes("wb_thread_stream"));

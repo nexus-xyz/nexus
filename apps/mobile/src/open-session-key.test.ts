@@ -37,8 +37,8 @@ const ready = { kind: "ready", reader: { deviceId: "dev_phone", holder: {} }, de
 let host: HTMLDivElement;
 let root: Root;
 let keyHeld: boolean | undefined;
-function Probe({ core }: { core: object }) {
-  keyHeld = useSyncedThread(core as never, ready as never, "t1").keyHeld;
+function Probe({ core, keysMove = true }: { core: object; keysMove?: boolean }) {
+  keyHeld = useSyncedThread(core as never, ready as never, "t1", keysMove).keyHeld;
   return null;
 }
 
@@ -77,4 +77,12 @@ it("asks again every 15 s while the copy is missing, and opens once it arrives",
   expect(copies.asked).toBe(2);
   expect(syncedThread).toHaveBeenCalledTimes(2);
   expect(keyHeld).toBe(true);
+});
+
+it("waits for no copy in an organization that is not end-to-end", async () => {
+  const syncedThread = vi.fn().mockResolvedValue({ threadId: "t1", keyVersion: 1, lastSeq: null });
+  await act(async () => root.render(createElement(Probe, { core: { syncedThread }, keysMove: false })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(LOCKED_POLL_MS * 3); });
+  expect(keyHeld).toBe(false);
+  expect(copies.asked).toBe(0);
 });

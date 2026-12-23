@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::pull_request::{self, GhFailure, PullRequestStatus};
 use crate::watch::Shell;
-use nexus_workbench::source_host::Host;
+use nexus_workbench::source_host::{Host, HostOfRepo};
 
 /// A read: the pull request, then its details.
 pub const READ_DEADLINE: Duration = Duration::from_secs(7);

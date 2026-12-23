@@ -1,0 +1,223 @@
+{
+  "cases": [
+    {
+      "name": "a prompt outranks the running turn",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "openPrompts": 2, "busy": true}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "mark": "you", "state": "Needs you"}]}
+        ],
+        "needsYou": 1
+      }
+    },
+    {
+      "name": "a session that starts reads as working",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "state": "starting"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "mark": "running", "state": "Working"}]}
+        ]
+      }
+    },
+    {
+      "name": "a failed session shows its failure",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "state": "failed"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "mark": "failed", "state": "Error"}]}
+        ]
+      }
+    },
+    {
+      "name": "a session that moved since the person looked is unread",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083440000, "b": 1796083500000}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:05:00Z"},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:05:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c"}, {"id": "b"}, {"id": "a", "mark": "you", "state": "Finished, unread"}]}
+        ]
+      }
+    },
+    {
+      "name": "the open session is never unread",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083440000}},
+      "open": "a",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "open": true}]}
+        ]
+      }
+    },
+    {
+      "name": "a session with no title gets a name",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "title": ""},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "title": " ", "kind": "chat"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "title": "New session"}, {"id": "b", "kind": "chat", "title": "New chat"}]}
+        ]
+      }
+    },
+    {
+      "name": "a kind or a state this build does not know still shows",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "kind": "hologram", "state": "paused"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "kind": "hologram"}]}
+        ]
+      }
+    },
+    {
+      "name": "only a reason to look makes a session unread, not any later change",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083800000, "b": 1796083800000}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:50:00Z", "attentionAt": "2026-12-01T00:05:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:50:00Z", "attentionAt": "2026-12-01T00:20:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b", "mark": "you", "state": "Finished, unread"}, {"id": "a"}]}
+        ]
+      }
+    },
+    {
+      "name": "a usage limit asks until the person has seen it",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083440000, "b": 1796083500000}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z", "limited": {"resetsAt": "2026-12-01T00:59:00Z", "scheduled": true}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:05:00Z", "limited": {"resetsAt": "2026-12-01T00:59:00Z", "scheduled": true}},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:05:00Z", "limited": {"resetsAt": "2026-12-01T00:59:00Z", "scheduled": true}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c", "mark": "you", "state": "Limited"}, {"id": "b"}, {"id": "a", "mark": "you", "state": "Limited"}]}
+        ]
+      }
+    },
+    {
+      "name": "a usage limit is quiet while the session is open or runs",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "open": "a",
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z", "limited": {"resetsAt": "2026-12-01T00:59:00Z", "scheduled": true}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:05:00Z", "busy": true, "limited": {"resetsAt": "2026-12-01T00:59:00Z", "scheduled": true}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b", "mark": "running", "state": "Working"}, {"id": "a", "open": true}]}
+        ]
+      }
+    },
+    {
+      "name": "work the agent waits on shows after the turn, with its count",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "background": {"waits": true, "waiting": 2, "running": 0, "work": [], "sessions": []}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "background": {"waits": true, "waiting": 1, "running": 0, "work": [], "sessions": []}},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "background": {"waits": true, "waiting": 0, "running": 0, "work": [], "sessions": []}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c", "mark": "background", "state": "In background"}, {"id": "b", "mark": "background", "state": "Waiting on 1 task"}, {"id": "a", "mark": "background", "state": "Waiting on 2 tasks"}]}
+        ]
+      }
+    },
+    {
+      "name": "a command that only runs leaves the session at rest",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "background": {"waits": false, "waiting": 0, "running": 1, "work": [], "sessions": []}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a"}]}
+        ]
+      }
+    },
+    {
+      "name": "work in the background shows over an unread reply and a failure, not over a prompt",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083440000}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z", "background": {"waits": true, "waiting": 1, "running": 0, "work": [], "sessions": []}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "state": "failed", "background": {"waits": true, "waiting": 1, "running": 0, "work": [], "sessions": []}},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "openPrompts": 1, "background": {"waits": true, "waiting": 1, "running": 0, "work": [], "sessions": []}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c", "mark": "you", "state": "Needs you"}, {"id": "b", "mark": "background", "state": "Waiting on 1 task"}, {"id": "a", "mark": "backgroundUnread", "state": "Waiting on 1 task"}]}
+        ],
+        "needsYou": 1
+      }
+    },
+    {
+      "name": "a wake-up shows as scheduled, under work in the background",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083440000}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z", "wake": {"at": "2026-12-01T00:59:00Z", "setAt": "2026-12-01T00:01:00Z", "reason": ""}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "wake": {"at": "2026-12-01T00:59:00Z", "setAt": "2026-12-01T00:01:00Z", "reason": ""}},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "wake": {"at": "2026-12-01T00:59:00Z", "setAt": "2026-12-01T00:01:00Z", "reason": ""}, "background": {"waits": true, "waiting": 1, "running": 0, "work": [], "sessions": []}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c", "mark": "background", "state": "Waiting on 1 task"}, {"id": "b", "mark": "scheduled", "state": "Scheduled"}, {"id": "a", "mark": "scheduledUnread", "state": "Scheduled"}]}
+        ]
+      }
+    },
+    {
+      "name": "a folded group shows work in the background, not that a reply waits",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"seen": {"a": 1796083440000}, "folded": ["gw:p"]},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z", "background": {"waits": true, "waiting": 1, "running": 0, "work": [], "sessions": []}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "wake": {"at": "2026-12-01T00:59:00Z", "setAt": "2026-12-01T00:01:00Z", "reason": ""}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b", "mark": "scheduled", "state": "Scheduled"}, {"id": "a", "mark": "backgroundUnread", "state": "Waiting on 1 task"}], "folded": true, "mark": "background"}
+        ]
+      }
+    },
+    {
+      "name": "a session says which agent's session it was handed over from",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z", "handoffFrom": {"session": "gone", "title": "Plan", "agent": "claude"}},
+        {"id": "b", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "handoffFrom": {"session": "gone", "title": "Plan", "agent": "opencode"}},
+        {"id": "c", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "handoffFrom": {"session": "gone", "title": "Plan", "agent": "hologram"}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "c", "from": "from another session"}, {"id": "b", "from": "from an OpenCode session"}, {"id": "a", "from": "from a Claude session"}]}
+        ]
+      }
+    }
+  ]
+}

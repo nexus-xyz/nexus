@@ -13,9 +13,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL,
-    LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
-    PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
+    McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
 use crate::acp::{
     AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ProfileKind, ThinkingLevels, mcp_name_segment,
@@ -46,14 +46,14 @@ const SANDBOX_FLAG: &str = "--sandbox";
 const APP_HTTP_SINCE: (u64, u64, u64) = (1, 5, 24);
 
 static APP_HTTP: AppHttp = AppHttp {
-    prepare: |_, spawn| {
+    prepare: Some(|_, spawn| {
         Box::pin(async {
             let probe = super::acp_http::probe_spawn(spawn);
-            super::acp_http::check_http(&probe)
-                .await
+            super::acp_http::check_http(crate::event::SessionAgent::Antigravity, &probe)
+                .await?
                 .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
         })
-    },
+    }),
     // agy accepts authenticated HTTP servers without advertising the ACP capability.
     supports: |_, version| version.is_some_and(|version| !nexus_local_agents::older_than(version, APP_HTTP_SINCE)),
     tool_access: |spawn| {
@@ -241,6 +241,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         observed: |id| Some(mode_of(id)),
         accepts_unreported_opening: false,
         confirm_opening: false,
+        listed_only: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
         at_start: |_, _| false,
         opening_notice: |_| None,
@@ -251,9 +252,14 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         policy_notice: Cow::Borrowed(ACCOUNT_POLICY_NOTICE),
         notice_for: full_access_follows_account_policy,
     }),
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: true,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "thought_level",
+        observed: None,
         value: thought_level,
         unsupported: Cow::Borrowed("Antigravity thinks at low, medium, high or extra high."),
     }),
@@ -261,9 +267,11 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
+    permission_presentation: None,
     mcp_tool_output: None,
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
 };
 
 /// Whether Auto runs as agy's own `auto` mode, whose classifier decides what runs: only once agy said it offers it
@@ -388,30 +396,31 @@ impl Harness for Antigravity {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _reported_commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {
@@ -426,7 +435,7 @@ impl Harness for Antigravity {
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
         match ceiling {
             Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
-            Some(Effort::Max | Effort::Ultra) => effort,
+            Some(Effort::Max | Effort::Ultra | Effort::Persistent) => effort,
             ceiling => effort_under(effort, ceiling),
         }
     }
@@ -451,6 +460,14 @@ impl Harness for Antigravity {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -570,6 +587,10 @@ impl Harness for Antigravity {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

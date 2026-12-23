@@ -110,6 +110,11 @@ async fn staged_watch(s: &Setup) -> (ThreadSummary, ThreadSummary, String) {
     assert_eq!(staged["status"], "awaitingUser", "{staged}");
     let id = staged["id"].as_str().unwrap_or_default().to_string();
     end_relay(s, &child.id).await;
+    // The watch label appears once the child's last checkpoint is ready.
+    s.workbench
+        .changes(&child.id, Some(last_end(s, &child.id)))
+        .await
+        .expect("the child's turn checkpoint");
     (lead, child, id)
 }
 
@@ -302,6 +307,30 @@ fn last_end(s: &Setup, id: &str) -> i64 {
     turn_end_seqs(&s.workbench.events(id, 0).unwrap_or_default())
         .pop()
         .unwrap_or_else(|| panic!("{id} ended no turn"))
+}
+
+#[tokio::test]
+async fn a_handoff_awaiting_the_person_does_not_hold_the_childs_result() {
+    let s = linked_setup("wake-handoff");
+    let (lead, child) = lead_and_child(&s).await;
+    let staged = s
+        .workbench
+        .terminal(
+            &child.id,
+            "request_user",
+            json!({"command": "exit 0", "request_id": "handoff", "reason": "Run the check"}),
+            false,
+        )
+        .await
+        .expect("stage the handoff");
+    assert_eq!(staged["status"], "awaitingUser", "{staged}");
+    end_relay(&s, &child.id).await;
+
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(5)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// A command that waits for the person's approval holds the child, by name, until the person answers: a decline

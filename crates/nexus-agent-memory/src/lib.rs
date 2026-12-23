@@ -3,6 +3,8 @@
 mod catalog;
 mod cloud;
 mod exchange;
+pub mod project;
+mod project_tools;
 mod queue;
 mod repository;
 mod sharing;
@@ -12,7 +14,7 @@ pub mod tools;
 pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, scope_label};
 pub use cloud::{COPY_BYTES, COPY_NOTES, CloudNotes, CopyMark};
 pub use exchange::{NativeEntry, markdown};
-pub use queue::{Applied, Change, ChangeQueue, QUEUE_BYTES, QUEUE_CHANGES, QueuedChange};
+pub use queue::{Applied, Change, ChangeQueue, PushError, QUEUE_BYTES, QUEUE_CHANGES, QueuedChange};
 pub use repository::Repository;
 pub use sharing::{Destination, Sharing};
 
@@ -116,6 +118,9 @@ impl Drop for StoreLock {
         let _ = self.0.unlock();
     }
 }
+
+/// What a store refuses with while the person's shared memory switch is off.
+pub(crate) const STORE_OFF: &str = "Shared memory is off. Turn it on to see and add notes.";
 
 impl Store {
     pub fn local() -> io::Result<Self> {
@@ -305,10 +310,7 @@ impl Store {
         if self.enabled()? {
             Ok(())
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Shared memory is off. Turn it on to see and add notes.",
-            ))
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, STORE_OFF))
         }
     }
 
@@ -320,6 +322,21 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// This store's deadline and write admission, for a write to another store in the same call (a project's cache).
+    /// None when the call has neither.
+    pub(crate) fn write_guard(&self) -> Option<project::WriteGuard> {
+        if self.deadline.is_none() && self.write_admission.is_none() {
+            return None;
+        }
+        let store = self.clone();
+        Some(std::sync::Arc::new(move || store.admit_write()))
+    }
+
+    /// This call's deadline, for a write to another store in the same call.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 
     fn admit_write(&self) -> io::Result<()> {

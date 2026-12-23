@@ -1,0 +1,38 @@
+# A Code session's transcript as Desktop draws it, for Desktop and the browser app. Every dependency at the app's
+# versions.
+[package]
+name = "nexus-desktop-transcript"
+description = "Nexus Desktop's Code transcript: what a session's log says and the rows that show it."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+# Portable only: no files, no processes, no tokio. The browser app builds it.
+[dependencies]
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+log = { version = "=0.4.35", features = ["std"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The tray around the permission requests (`prompts/permission.rs`).
+nexus-desktop-command-tray = { path = "../nexus-desktop-command-tray" }
+nexus-desktop-values = { path = "../nexus-desktop-values" }
+# The agents a session can run on are the app's choice of features, not this crate's.
+nexus-session-types = { workspace = true }
+base64 = "=0.22.1"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+web-time = "=1.1.0"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The browser's clock for `Local`: std's `SystemTime::now` panics on wasm32-unknown-unknown.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std", "wasmbind"] }
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
+[lints]
+workspace = true

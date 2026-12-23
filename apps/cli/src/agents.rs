@@ -289,7 +289,10 @@ fn installed_models(
                     .enable_all()
                     .build()
                     .ok()?;
-                runtime.block_on(local(agent).models(bin, path_env, None, Some(env)))
+                runtime
+                    .block_on(local(agent).models(bin, path_env, None, Some(env)))
+                    .ok()
+                    .flatten()
             })
             .join()
             .ok()
@@ -735,11 +738,11 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             match agent.entry().billing.gateway {
                 Some(_) => format!(
                     "Install it with `{}`, then run `nexus {command}` again (Nexus does not install it for you). To use your own {plan_name} plan instead of Gateway, also run `{plan_login}` once. `nexus agents` shows what is set up.",
-                    agent.local_install_command()
+                    agent.copy_install_command()
                 ),
                 None => format!(
                     "Install it with `{}`, then run `nexus {command}` again (Nexus does not install it for you). `nexus agents` shows what is set up.",
-                    agent.local_install_command()
+                    agent.copy_install_command()
                 ),
             },
         )
@@ -1035,6 +1038,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Codex => codex_resumed(&forwarded),
         Agent::Antigravity => antigravity_resumed(&forwarded),
         Agent::Grok => claude_conversation(&forwarded),
+        Agent::Copilot | Agent::Vibe | Agent::Muse => Conversation::Unknown,
         Agent::Opencode => crate::opencode_remote::conversation(&forwarded),
     };
     if let Conversation::New(id) = &conversation {
@@ -1072,7 +1076,13 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Agent::Claude => {
             env.insert("CLAUDE_CODE_DISABLE_ARTIFACT".into(), "1".into());
         }
-        Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Grok => {}
+        Agent::Codex
+        | Agent::Antigravity
+        | Agent::Opencode
+        | Agent::Grok
+        | Agent::Copilot
+        | Agent::Vibe
+        | Agent::Muse => {}
     }
     let (mut launch_args, launch_env) = agent_launch(
         agent,
@@ -1231,12 +1241,22 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         Some(leader) => crate::grok_remote::tui_args(leader.socket(), &launch_args),
         None => launch_args,
     };
+    // With Phone control on, Antigravity's own TUI runs in a terminal the CLI owns, so the phone can type into it
+    // (`antigravity_remote.rs`). Otherwise, or when that terminal cannot be made, agy runs as before.
+    #[cfg(unix)]
+    let agy_host = match &log_start {
+        Some(start) if agent == Agent::Antigravity => {
+            crate::antigravity_remote::for_run(ctx, &core, &config.url, &launch_args, &start.agent_home)
+        }
+        _ => None,
+    };
     if let Some(start) = log_start.as_mut() {
         start.codex = codex_socket;
         #[cfg(unix)]
         {
             start.claude = claude_host.as_ref().map(|host| host.control());
             start.grok = grok_leader.as_ref().map(crate::grok_remote::Leader::client);
+            start.agy = agy_host.as_ref().map(crate::antigravity_remote::Host::control);
         }
         if let Some(server) = &opencode_server {
             start.opencode = Some(server.api());
@@ -1289,7 +1309,19 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
                     run(&bin, plain, &launch_env, &cwd, ctx.interactive)
                 })
             }
-            None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
+            None => match &agy_host {
+                Some(host) => host
+                    .run(agent_command(&bin).args(&launch_args), &launch_env, &cwd)
+                    .unwrap_or_else(|why| {
+                        host.fell_back(&why, |line| {
+                            if !args.json {
+                                ctx.io.err(&style.dim(line));
+                            }
+                        });
+                        run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive)
+                    }),
+                None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
+            },
         };
         #[cfg(not(unix))]
         let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
@@ -1301,6 +1333,8 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     drop(claude_host);
     #[cfg(unix)]
     drop(grok_leader);
+    #[cfg(unix)]
+    drop(agy_host);
     activity.stop();
     beating.stop();
     let (result, launch_error) = match ran {
@@ -1334,7 +1368,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     let conversation = match conversation {
         Conversation::New(id) | Conversation::Known(id) => Some(id),
         Conversation::Unknown => match agent {
-            Agent::Claude | Agent::Opencode | Agent::Grok => None,
+            Agent::Claude | Agent::Opencode | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse => None,
             Agent::Codex => agent_profile(ctx, agent).and_then(|home| codex_conversation(&home, &cwd, started_at)),
             Agent::Antigravity => agent_profile(ctx, agent)
                 .and_then(|profile| antigravity_conversation(&profile, started_at, continues_latest(&launch_args))),
@@ -1657,6 +1691,8 @@ fn session_log_start(
         claude: None,
         #[cfg(unix)]
         grok: None,
+        #[cfg(unix)]
+        agy: None,
     })
 }
 
@@ -1766,7 +1802,13 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 js_string(plan.get("login")),
                 match agent {
                     Agent::Claude => ", not Console",
-                    Agent::Codex | Agent::Antigravity | Agent::Opencode | Agent::Grok => "",
+                    Agent::Codex
+                    | Agent::Antigravity
+                    | Agent::Opencode
+                    | Agent::Grok
+                    | Agent::Copilot
+                    | Agent::Vibe
+                    | Agent::Muse => "",
                 }
             ),
         )),
@@ -1779,6 +1821,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 installation: None,
                 login: Some(login),
                 plan: None,
+                problem: None,
             };
             let relogin = setup_steps(
                 &catalog,
@@ -1811,7 +1854,7 @@ fn check_plan_login(agent: Agent, login: Option<Login>) -> std::result::Result<O
                 Agent::Codex => "codex login status",
                 Agent::Antigravity => "agy -p /usage",
                 Agent::Opencode => "opencode auth list",
-                Agent::Grok => agent.entry().sign_in.login_status,
+                Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse => agent.entry().sign_in.login_status,
             }
         ))),
     }
@@ -2211,7 +2254,7 @@ fn launcher_help(
             ),
             format!("  {core_url}/v1/openai/v1, the Responses API); ~/.codex/config.toml is not changed."),
         ],
-        Agent::Antigravity | Agent::Opencode | Agent::Grok => Vec::new(),
+        Agent::Antigravity | Agent::Opencode | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse => Vec::new(),
     };
     let route = match access {
         Some(access) => format!(
@@ -2323,7 +2366,7 @@ fn launcher_help(
         format!(
             "  {} {agent_label}: {} {}",
             style.dim("Needs"),
-            agent.local_install_command(),
+            agent.copy_install_command(),
             style.dim("(nexus agents shows what is set up)")
         ),
         format!(
@@ -2449,7 +2492,7 @@ fn plan_only_help(style: &Style, agent: Agent, access: Option<&Value>) -> Vec<St
         format!(
             "  {} {label}: {} {}",
             style.dim("Needs"),
-            agent.local_install_command(),
+            agent.copy_install_command(),
             style.dim("(nexus agents shows what is set up)")
         ),
         format!("  {}  nexus {command} {}", style.dim("Example"), entry.session.example),

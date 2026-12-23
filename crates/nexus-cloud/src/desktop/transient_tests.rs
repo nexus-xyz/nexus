@@ -58,6 +58,97 @@ async fn a_gateway_error_that_heals_is_waited_out_not_failed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_only_a_person_can_fix_is_retried_three_times_at_most() {
+    let rig = still().await;
+    let inner = &rig.cloud.inner;
+    let owner = inner.owner().expect("signed in");
+    coming_up(inner, &rig.id, CloudStep::Start);
+    let stopped = inner.stop(owner, &rig.id, CloudStep::Start, role_refused());
+    let live = inner.live_get(&rig.id).expect("live");
+    assert_eq!(last(inner, &rig.id).retry, None, "the first failure is no retry");
+    let wakes = || {
+        rig.gateway
+            .calls()
+            .iter()
+            .filter(|call| call.path.ends_with("/wake"))
+            .count()
+    };
+    let before = wakes();
+
+    // A call right after the failure answers it at once: it does not wake the machine again.
+    let answer = rig.cloud.awake(&rig.id).await;
+    assert_eq!(answer.err(), Some(stopped.message.clone()));
+    assert_eq!(wakes(), before, "a call woke the machine right after a refusal");
+
+    // Every retry used: the same, however long after.
+    let later = Instant::now() + Duration::from_secs(3600);
+    for _ in 0..AUTO_RETRIES {
+        assert!(live.retries.take(later));
+    }
+    let answer = rig.cloud.awake(&rig.id).await;
+    assert_eq!(answer.err(), Some(stopped.message));
+    assert_eq!(wakes(), before, "a call woke the machine after its last retry");
+    inner.stop(owner, &rig.id, CloudStep::Start, role_refused());
+    assert_eq!(
+        last(inner, &rig.id).retry,
+        Some(AUTO_RETRIES),
+        "the line can say the retries ran out"
+    );
+
+    // Try again is the person's: the count starts over.
+    rig.cloud.retry(&rig.id).expect("try again");
+    assert_eq!(live.retries.used(), 0);
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
+/// A refusal a person can fix but that may change soon: an admin can grant the role.
+fn role_refused() -> CloudError {
+    CloudError::Api {
+        status: 403,
+        code: "forbidden".into(),
+        message: String::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spent_budget_is_not_woken_again_until_the_person_acts() {
+    let rig = still().await;
+    let inner = &rig.cloud.inner;
+    let owner = inner.owner().expect("signed in");
+    rig.cloud.sleep(&rig.id).await.expect("asleep");
+    rig.gateway.refuse_wakes(Some((402, "budget_exceeded")));
+    coming_up(inner, &rig.id, CloudStep::Start);
+    let stopped = inner.stop(owner, &rig.id, CloudStep::Start, CloudError::OverBudget);
+    assert!(!stopped.heals);
+    let live = inner.live_get(&rig.id).expect("live");
+    let wakes = || {
+        rig.gateway
+            .calls()
+            .iter()
+            .filter(|call| call.path.ends_with("/wake"))
+            .count()
+    };
+    let before = wakes();
+
+    // An hour on, when another failure's retries would be due, each call still answers the refusal at once.
+    let long_ago = Instant::now()
+        .checked_sub(Duration::from_secs(3600))
+        .expect("an earlier instant");
+    live.retries.failed(long_ago);
+    for _ in 0..=AUTO_RETRIES {
+        let answer = rig.cloud.awake(&rig.id).await;
+        assert_eq!(answer.err(), Some(stopped.message.clone()));
+    }
+    assert_eq!(wakes(), before, "a call woke the machine again after a spent budget");
+    assert_eq!(last(inner, &rig.id).code.as_deref(), Some("budget_exceeded"));
+
+    // The person's Wake asks Gateway once more.
+    rig.cloud.wake(&rig.id).expect("a wake");
+    assert_eq!(live.retries.used(), 0);
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_hello_fails_only_once_the_link_gives_up() {
     let rig = still().await;
     let inner = &rig.cloud.inner;
@@ -110,6 +201,26 @@ async fn a_wake_that_never_connects_stops_counting() {
     };
     inner.apply(owner, &rig.id, &sleeping, Instant::now());
     assert!(live.asleep.load(Ordering::SeqCst));
+    let _ = std::fs::remove_dir_all(&rig.env.data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_history_page_is_not_an_empty_session() {
+    let rig = still().await;
+    rig.cloud.sleep(&rig.id).await.expect("asleep");
+    let read = || rig.cloud.history(&rig.id, "t_1", history::Page::Tail, 50);
+    let empty = read().await.expect("no events yet");
+    assert!(empty.enabled && empty.events.is_empty());
+
+    let message = r#"{"kind":"user","text":"First message"}"#;
+    rig.gateway.store_history(&rig.id, "t_1", &[(1, 1, Some(message))]);
+    rig.gateway.refuse(Some((404, "not_found")));
+    assert!(read().await.is_err(), "a 404 must let the person try again");
+
+    rig.gateway.refuse(None);
+    let page = read().await.expect("history available again");
+    assert_eq!(page.events[0].body.as_deref(), Some(message));
+    assert!(!rig.gateway.calls().iter().any(|call| call.path.ends_with("/wake")));
     let _ = std::fs::remove_dir_all(&rig.env.data);
 }
 

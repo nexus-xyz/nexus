@@ -159,17 +159,34 @@ fn one_clone_shows_gits_progress() {
     clone_siblings(&setup, &[ok("acme/api")], "~", &home, "", &fetch);
     assert_eq!(lock(&seen).clone(), Some(Progress::stage("Cloning acme/api")));
 
-    let running = Running::new(&setup);
-    let at = Progress {
-        stage: "Receiving objects".into(),
-        percent: Some(45),
+    let published = Mutex::new(0);
+    let publish = |progress| {
+        *lock(&published) += 1;
+        setup.progress(progress);
     };
+    let running = Running::new(&publish);
     running.start("acme/a");
     running.start("acme/b");
-    running.report("acme/b", at.clone());
+    let before = *lock(&published);
+    for percent in 1..=100 {
+        running.report(
+            "acme/b",
+            Progress {
+                stage: "Receiving objects".into(),
+                percent: Some(percent),
+            },
+        );
+    }
     assert_eq!(setup.stage(), Some(Progress::stage("Cloning acme/a, acme/b")));
+    assert_eq!(*lock(&published) - before, 0, "the same two names still show");
     running.stop("acme/a");
-    assert_eq!(setup.stage(), Some(at));
+    assert_eq!(
+        setup.stage(),
+        Some(Progress {
+            stage: "Receiving objects".into(),
+            percent: Some(100),
+        })
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 

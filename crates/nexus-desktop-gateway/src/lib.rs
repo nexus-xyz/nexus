@@ -15,6 +15,9 @@ mod bot_mention;
 mod busy_model_tests;
 #[cfg(test)]
 mod chat_authority_tests;
+pub mod chat_turn;
+mod core_link;
+mod device_code;
 pub mod identity;
 mod queries;
 #[cfg(test)]
@@ -22,12 +25,14 @@ mod revoked_tests;
 pub mod team_sessions;
 mod theme_save;
 
+use nexus_task::SpawnBoxed;
 pub use theme_save::ThemeSaved;
 use theme_save::theme_saved;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use device_code::{CODE_LIMIT, CodeFailed, SLOW_CODE, start_device_code};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use nexus_client::device::{self, LoginError};
 use nexus_client::{Client, ClientOptions, config, sse};
@@ -56,9 +61,23 @@ pub fn set_before_sign_out(hook: BeforeSignOut) {
     }
 }
 
+/// How long sign-out waits for Gateway to revoke each token, after the person is already signed out here.
+const REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 async fn before_sign_out(gateway: &str, client: &Client) {
     if let Some(hook) = BEFORE_SIGN_OUT.get() {
         hook(gateway, client).await;
+    }
+}
+
+/// Runs once a sign-out dropped the token, still under the credential lock and before `SignedOut` goes out: the app
+/// marks its project memory cleanup pending there. No sign-in comes before it, and nothing of the old one runs after.
+static SIGNED_OUT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Sets what runs once each sign-out dropped the token. Later calls are ignored.
+pub fn set_signed_out(hook: fn()) {
+    if SIGNED_OUT.set(hook).is_err() {
+        log::warn!("gateway: the signed-out hook was already set");
     }
 }
 
@@ -328,6 +347,9 @@ pub struct Account {
     pub permissions: Vec<String>,
     /// Gateway serves bots to this sign-in (`features.bots`, [`nexus_client::bots::served`]).
     pub bots_served: bool,
+    /// Gateway runs custom bots as one conversation for this sign-in (`features.botConversation`,
+    /// [`nexus_client::bot_conversation::served`]).
+    pub bot_conversation: bool,
 }
 
 impl Account {
@@ -343,14 +365,7 @@ impl Account {
                 .map(String::from)
         };
         let email = field(user, "email").unwrap_or_default();
-        let name = field(user, "name")
-            .or_else(|| {
-                email
-                    .split('@')
-                    .next()
-                    .filter(|part| !part.is_empty())
-                    .map(String::from)
-            })
+        let name = nexus_client::account::person_name(field(user, "name").as_deref(), Some(&email))
             .unwrap_or_else(|| "You".into());
         let org = field(Some(tenant), "slug").or_else(|| field(Some(tenant), "id"))?;
         Some(Account {
@@ -372,55 +387,14 @@ impl Account {
                 .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
             bots_served: nexus_client::bots::served(me),
+            bot_conversation: nexus_client::bot_conversation::served(me),
             org_id: field(Some(tenant), "id"),
             org,
         })
     }
 }
 
-/// One result of `GET /v1/search`, as the palette lists it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SearchHit {
-    /// The group's label: Sessions, Artifacts, People, Teams, Models.
-    pub group: String,
-    /// `session`, `artifact`, `member`, `invitation`, `team`, `model` or `policy`.
-    pub entity: String,
-    pub id: String,
-    pub title: String,
-    pub subtitle: Option<String>,
-    /// Nexus UI's path for it (`/app/<org>/sessions/<id>#m-<message>`).
-    pub url: String,
-}
-
-impl SearchHit {
-    /// The hits of a search response, group by group.
-    pub fn from_response(response: &Value) -> Vec<SearchHit> {
-        let Some(groups) = response.get("groups").and_then(Value::as_array) else {
-            return Vec::new();
-        };
-        groups
-            .iter()
-            .flat_map(|group| {
-                let label = text(group, "label").unwrap_or_default();
-                group
-                    .get("results")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |hit| {
-                        Some(SearchHit {
-                            group: label.clone(),
-                            entity: text(hit, "entity").unwrap_or_default(),
-                            id: text(hit, "id")?,
-                            title: text(hit, "title").filter(|title| !title.is_empty())?,
-                            subtitle: text(hit, "subtitle").filter(|subtitle| !subtitle.is_empty()),
-                            url: text(hit, "url").unwrap_or_default(),
-                        })
-                    })
-            })
-            .collect()
-    }
-}
+pub use nexus_client::library::SearchHit;
 
 /// One window's handle on the Gateway. Every window shares the client, so one sign-in, through [`Inner`]; each has its
 /// own channel of events and its own answer through [`Side`] ([`Gateway::window`]).
@@ -469,6 +443,11 @@ struct Inner {
     credential_writes: tokio::sync::Mutex<()>,
     /// Page addresses asked for before the click (`frame_prefetch.rs`).
     frames: Mutex<crate::frame_prefetch::Prefetched>,
+    /// The core protocol's connection, for every window ([`Gateway::core`]).
+    core: Arc<core_link::CoreLink>,
+    /// A unit test's Gateway counts the calls it gets, so it opens no core connection unless the test asks.
+    #[cfg(any(test, feature = "test-support"))]
+    core_on: AtomicBool,
     /// Every window's side, for the events all of them take (signed in, signed out) and for stopping every answer at a
     /// Gateway switch. A closed window's side drops out.
     sides: Mutex<Vec<std::sync::Weak<Side>>>,
@@ -476,6 +455,9 @@ struct Inner {
     /// memory only, never in the keychain, and the switcher reads each account's Assistant with its own
     /// (`workspace/account_states.rs`). The sign-in's token is the one in `client`, never one of these.
     peers: Mutex<std::collections::HashMap<String, String>>,
+    /// The peers' tokens that Gateway gave this app, which sign-out revokes. A pasted API key the person switched away
+    /// from is a peer too, and is never revoked.
+    minted_peers: Mutex<std::collections::HashSet<String>>,
 }
 
 /// The browser sign-in and the window entitled to cancel it.
@@ -582,7 +564,7 @@ impl Gateway {
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
         #[cfg(not(any(test, feature = "test-support")))]
-        runtime.spawn(nexus_desktop_core::signals::run(
+        runtime.spawn_boxed(nexus_desktop_core::signals::run(
             nexus_desktop_core::signals::App::DesktopGpui,
             || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
@@ -595,7 +577,7 @@ impl Gateway {
         if nexus_desktop_core::daily_active::enabled()
             && let Some(dir) = crate::paths::own_data_dir()
         {
-            runtime.spawn(nexus_desktop_core::daily_active::run(dir, || {
+            runtime.spawn_boxed(nexus_desktop_core::daily_active::run(dir, || {
                 let inner = SIGNALS_INNER.lock().ok()?.upgrade()?;
                 inner.client.lock().ok().map(|client| client.clone())
             }));
@@ -697,8 +679,12 @@ impl Gateway {
             device_attempt: Mutex::default(),
             credential_writes: tokio::sync::Mutex::new(()),
             frames: Mutex::default(),
+            core: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            core_on: AtomicBool::new(false),
             sides: Mutex::new(Vec::new()),
             peers: Mutex::default(),
+            minted_peers: Mutex::default(),
             url,
         });
         if let Ok(mut current) = SIGNALS_INNER.lock() {
@@ -858,7 +844,7 @@ impl Gateway {
         }
         let refresh = self.request_result(Verb::Get, path, None);
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let reply = refresh.await;
             let answer = reply.answer;
             if epoch.load(Ordering::SeqCst) != expected {
@@ -889,7 +875,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path = nexus_client::notifications::mark(&id, mark.path());
             let item = client
                 .post(&path, json!({}))
@@ -912,7 +898,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             use futures::StreamExt;
             let mut results = Vec::new();
             let mut ids = known;
@@ -967,7 +953,7 @@ impl Gateway {
     pub fn docs_index(&self) {
         let gateway = self.clone();
         let site = self.site();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let index = read_text(&site, "/llms.txt")
                 .await
                 .map(|text| crate::docs::sections(&text));
@@ -979,7 +965,7 @@ impl Gateway {
     pub fn docs_page(&self, path: String) {
         let gateway = self.clone();
         let site = self.site();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let page = read_text(&site, &crate::docs::markdown_path(&path))
                 .await
                 .map(|markdown| (path, markdown));
@@ -1073,6 +1059,20 @@ impl Gateway {
         async move { read.await.answer }
     }
 
+    /// [`Self::write_keyed`] sent with `if_match` as its `If-Match`, not the client's cached tag: the version the
+    /// person saw, so a change made since answers 412.
+    pub fn write_matched(
+        &self,
+        verb: Verb,
+        path: impl Into<String>,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
+        let read = self.request_result_matched(verb, path.into(), body, Some(key), Some(if_match));
+        async move { read.await.answer }
+    }
+
     /// This account's saved answer to `path` and when it was saved (`Backend::saved`). Another account's key differs,
     /// so it never reads one.
     pub fn saved(&self, path: &str) -> Option<(Value, i64)> {
@@ -1122,7 +1122,7 @@ impl Gateway {
         }
         let refresh = self.request_result(Verb::Get, path.to_string(), None);
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let reply = refresh.await;
             let answer = reply.answer.map_err(|error| error.to_string());
             if epoch.load(Ordering::SeqCst) != expected
@@ -1169,7 +1169,7 @@ impl Gateway {
     /// The start-readiness spend check has its own deadline, below the client's general request timeout.
     pub fn start_budget_snapshot(&self) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             tokio::time::timeout(
                 std::time::Duration::from_secs(25),
                 client.get(nexus_client::spend::SPEND),
@@ -1189,7 +1189,7 @@ impl Gateway {
         body: Option<Value>,
     ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
         let client = self.client();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let body = body.unwrap_or_else(|| json!({}));
             match verb {
                 Verb::Get => client.get(&path).await,
@@ -1268,7 +1268,7 @@ impl Gateway {
             agent
         };
         let awake = matches!(call, crate::agent::Call::Ask { .. }).then(crate::keep_awake::Request::start);
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let _awake = awake;
             use futures::StreamExt as _;
             let headers = [
@@ -1377,7 +1377,7 @@ impl Gateway {
     pub fn search(&self, seq: u64, query: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path = nexus_client::library::search(&query);
             let results = client
                 .get(&path)
@@ -1392,7 +1392,7 @@ impl Gateway {
     pub fn frame_artifact(&self, id: String, path: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let mint = nexus_client::library::artifact_frame(&id);
             let frame = client
                 .get(&mint)
@@ -1437,7 +1437,7 @@ impl Gateway {
         }
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let frame = client
                 .get(&mint)
                 .await
@@ -1472,7 +1472,7 @@ impl Gateway {
         };
         let inner = self.inner.clone();
         let client = self.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let answer = client
                 .get(&nexus_client::library::page_frame(&id, version))
                 .await
@@ -1490,7 +1490,7 @@ impl Gateway {
     pub fn frame_page(&self, id: String, path: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let frame = client
                 .get(&nexus_client::library::page_frame(&id, "latest"))
                 .await
@@ -1546,7 +1546,7 @@ impl Gateway {
         }
         let reads = self.request_batch(PATHS.iter().map(|path| path.to_string()).collect());
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let lists = match reads.await {
                 Ok(replies) => match replies.as_slice() {
                     [with, by, pages] => match (&with.answer, &by.answer) {
@@ -1579,7 +1579,7 @@ impl Gateway {
     pub fn text(&self, path: impl Into<String>) -> impl std::future::Future<Output = Result<String, String>> + 'static {
         let client = self.client();
         let path = path.into();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let exchange = client
                 .exchange(nexus_client::Method::GET, &path, &[], None)
                 .await
@@ -1597,7 +1597,7 @@ impl Gateway {
     pub fn chat_text(&self, id: String, title: String, path: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path_md = nexus_client::library::artifact_markdown(&id);
             let read = client
                 .exchange(nexus_client::Method::GET, &path_md, &[], None)
@@ -1668,6 +1668,23 @@ impl Gateway {
         })
     }
 
+    /// The core protocol's connection with the sign-in in use. The first call opens it, so it may not be up yet. None:
+    /// this Gateway does not have the protocol, and the caller goes on over the REST API.
+    pub fn core(&self) -> Option<nexus_protocol_client::Client> {
+        #[cfg(any(test, feature = "test-support"))]
+        if !self.inner.core_on.load(Ordering::SeqCst) {
+            return None;
+        }
+        let rest = || self.inner.client.lock().expect("client lock").clone();
+        self.inner.core.client(rest, &self.inner.runtime)
+    }
+
+    /// Lets a test's Gateway open the core protocol's connection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_core_on(&self) {
+        self.inner.core_on.store(true, Ordering::SeqCst);
+    }
+
     fn set_token(&self, token: Option<String>) {
         // An empty saved sign-in is no sign-in: kept, it signed the window in and every call went out as
         // `Bearer ` with no token, which Gateway answers 401 `missing_credential`.
@@ -1698,6 +1715,7 @@ impl Gateway {
             }
         }
         if changed {
+            self.inner.core.end();
             self.inner.cache_revision.fetch_add(1, Ordering::SeqCst);
             self.inner.read_versions.lock().expect("read versions").clear();
         }
@@ -1828,7 +1846,7 @@ impl Gateway {
             Event::SignedOut
         });
         if warms(client.options().api_key.as_deref()) {
-            self.inner.runtime.spawn(async move {
+            self.inner.runtime.spawn_boxed(async move {
                 let _ = client.warm().await;
             });
         }
@@ -1849,7 +1867,7 @@ impl Gateway {
         };
         let gateway = self.clone();
         let client = self.client().with_api_key(None);
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let label = format!("Nexus for desktop on {}", crate::computer_name::name_or_os());
             let client_id = Some(device::DESKTOP_CLIENT_ID);
             let failed = |error| {
@@ -1859,13 +1877,14 @@ impl Gateway {
                 });
                 gateway.clear_device_attempt(&cancelled);
             };
-            let started = device::start(&client, &label, client_id, &gateway.inner.ui_url).await;
+            let started = start_device_code(&client, &label, client_id, &gateway.inner.ui_url, CODE_LIMIT).await;
             if cancelled.load(Ordering::SeqCst) {
                 return;
             }
             let code = match started {
                 Ok(code) => code,
-                Err(error) => {
+                Err(CodeFailed::Slow) => return failed(SLOW_CODE.into()),
+                Err(CodeFailed::Answered(error)) => {
                     nexus_desktop_core::signals::sign_in_failed(&LoginError::Failed(error.clone()));
                     return failed(friendly(&error));
                 }
@@ -1951,6 +1970,7 @@ impl Gateway {
             self.set_token(Some(token.clone()));
         }
         crate::keychain::save_token(&self.inner.url, &token);
+        crate::paths::set_sign_in_minted(&self.inner.url, true);
         self.allow_future_restore();
         // "Enable Remote control on this computer?" asks for a recent sign-in.
         crate::paths::set_signed_in_at(&self.inner.url, nexus_desktop_services::clock::now_ms());
@@ -1981,7 +2001,7 @@ impl Gateway {
         let gateway = self.clone();
         let client = self.client();
         let authority = self.account_epoch();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let Some(token) = switch_org_token(&client, id).await else {
                 return;
             };
@@ -1993,6 +2013,7 @@ impl Gateway {
                     }
                     gateway.keep_peer(leaving, entering);
                     crate::keychain::save_token(&gateway.inner.url, &token);
+                    crate::paths::set_sign_in_minted(&gateway.inner.url, true);
                     // The other organization's pages must not show this one's pictures.
                     crate::web::WebView::clear_snapshots();
                     gateway.set_token(Some(token));
@@ -2009,13 +2030,38 @@ impl Gateway {
         let Some(current) = self.client().options().api_key.clone() else {
             return;
         };
+        let minted = crate::paths::sign_in_minted(&self.inner.url);
         let Ok(mut peers) = self.inner.peers.lock() else { return };
         if let Some(entering) = entering {
             peers.remove(&entering);
         }
         if let Some(leaving) = leaving {
+            if minted && let Ok(mut owned) = self.inner.minted_peers.lock() {
+                owned.insert(current.clone());
+            }
             peers.insert(leaving, current);
         }
+    }
+
+    /// The tokens sign-out revokes: the sign-in's when Gateway gave it to this app, and every peer it gave.
+    fn minted_tokens(&self) -> Vec<String> {
+        let mut tokens: Vec<String> = self
+            .inner
+            .minted_peers
+            .lock()
+            .map(|owned| owned.iter().cloned().collect())
+            .unwrap_or_default();
+        if crate::paths::sign_in_minted(&self.inner.url)
+            && let Some(current) = self
+                .client()
+                .options()
+                .api_key
+                .clone()
+                .filter(|token| !token.is_empty())
+        {
+            tokens.push(current);
+        }
+        tokens
     }
 
     /// The other accounts' tokens held this launch, by organization key.
@@ -2042,7 +2088,7 @@ impl Gateway {
         }
         let gateway = self.clone();
         let client = self.client().with_api_key(Some(key.clone()));
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let me = client.get(nexus_client::account::TENANT).await;
             if let Err(error) = &me {
                 nexus_desktop_core::signals::key_sign_in_failed(error);
@@ -2051,6 +2097,8 @@ impl Gateway {
                 Ok(_) => {
                     let _write = gateway.inner.credential_writes.lock().await;
                     crate::keychain::save_token(&gateway.inner.url, &key);
+                    // The person's own key: sign-out forgets it here and never revokes it.
+                    crate::paths::set_sign_in_minted(&gateway.inner.url, false);
                     gateway.allow_future_restore();
                     gateway.set_token(Some(key));
                     gateway.send_all(|| Event::SignedIn);
@@ -2090,18 +2138,52 @@ impl Gateway {
     /// at most): this computer's notification device is revoked, and its Remote control yes is withdrawn. Then the
     /// keychain entry goes.
     pub fn sign_out(&self) {
+        drop(self.start_sign_out());
+    }
+
+    /// [`Gateway::sign_out`]'s task. It ends once Gateway answered for every token to revoke, or [`REVOKE_WAIT`] passed.
+    fn start_sign_out(&self) -> tokio::task::JoinHandle<()> {
         let gateway = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             // Reserve sign-out before revocation waits on the network. An earlier organization
             // switch either already completed or must wait and see this credential invalidated.
-            let _write = gateway.inner.credential_writes.lock().await;
+            let write = gateway.inner.credential_writes.lock().await;
             gateway.cancel_all_device_sign_in();
             let client = gateway.client();
             crate::before_sign_out(&gateway.inner.url, &client).await;
-            crate::keychain::forget_token(&gateway.inner.url);
-            gateway.set_token(None);
-            gateway.send_all(|| Event::SignedOut);
-        });
+            let revoke = gateway.minted_tokens();
+            if let Ok(mut owned) = gateway.inner.minted_peers.lock() {
+                owned.clear();
+            }
+            let url = gateway.inner.url.clone();
+            gateway.drop_credential(|| {
+                crate::keychain::forget_token(&url);
+                crate::paths::set_sign_in_minted(&url, false);
+            });
+            drop(write);
+            // Signed out here first, so a slow or offline Gateway never holds the sign-out up. A token left alive would
+            // keep working for its whole life (90 days) for anyone who copied it.
+            for token in revoke {
+                let holder = client.with_api_key(Some(token));
+                let revoking = holder.post(nexus_client::account::LOGOUT, json!({}));
+                match tokio::time::timeout(REVOKE_WAIT, revoking).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => eprintln!("nexus-desktop-gpui: sign-out: a token was not revoked: {error}"),
+                    Err(_) => eprintln!("nexus-desktop-gpui: sign-out: Gateway did not revoke a token in time"),
+                }
+            }
+        })
+    }
+
+    /// The end of a sign-out, under the credential lock: the saved token goes (`forget`), then the active one, then
+    /// the signed-out hook runs, then every window learns.
+    fn drop_credential(&self, forget: impl FnOnce()) {
+        forget();
+        self.set_token(None);
+        if let Some(hook) = SIGNED_OUT.get() {
+            hook();
+        }
+        self.send_all(|| Event::SignedOut);
     }
 
     /// The 50 most recent chat sessions, archived ones left out.
@@ -2138,7 +2220,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(&nexus_client::chat::session(&session));
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let reads = attachments.iter().map(|attachment| {
                 let path = nexus_client::chat::attachment(&session, attachment);
                 let client = &client;
@@ -2218,7 +2300,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::notifications::SETTINGS);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let body = json!({ "settings": [{ "group": group, "channel": channel, "setting": if on { "on" } else { "off" } }] });
             let settings = client
                 .put(nexus_client::notifications::SETTINGS, body)
@@ -2243,7 +2325,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(MONTH_REPORT);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let saved = client
                 .put(MONTH_REPORT, json!({ "on": on }))
                 .await
@@ -2269,7 +2351,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::account::THEME);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let saved = theme_saved(client.put(nexus_client::account::THEME, choice).await);
             write.finish();
             let (epoch, expected) = write.scope();
@@ -2293,7 +2375,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let made = client
                 .post(nexus_client::account::TOKENS, json!({ "label": label }))
                 .await
@@ -2313,7 +2395,7 @@ impl Gateway {
         let gateway = self.clone();
         let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let mut failed = 0;
             let mut first_error = None;
             for id in &ids {
@@ -2342,7 +2424,7 @@ impl Gateway {
     pub fn suggest(&self, session: String) {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let path = nexus_client::chat::suggest(&session);
             let Ok(suggested) = client.post(&path, json!({})).await else {
                 return;
@@ -2391,7 +2473,7 @@ impl Gateway {
         }
         let auth = epoch.clone();
         let awake = crate::keep_awake::Request::start();
-        let task = self.inner.runtime.spawn(async move {
+        let task = self.inner.runtime.spawn_boxed(async move {
             let _awake = awake;
             let model = model.filter(|model| model != AUTO);
             let mut body = crate::attachments::chat_body(&prompt, model.as_deref(), &attachments);
@@ -2544,6 +2626,11 @@ impl Gateway {
     }
 }
 
+/// Whether `prompt` starts with an @-mention, so [`Gateway::ask`] may send it to a bot.
+pub fn mentions_bot(prompt: &str) -> bool {
+    bot_mention::parse(prompt).is_some()
+}
+
 /// The @-mention's round trip (`bot_mention`): the bot `name` names, its session (opened on first use), the message,
 /// then the run's card read again until the run settles or [`bot_mention::WAIT`] passes. The card shows at once and
 /// is the answer at the end. None when `name` is no bot this person sees, or the bot list does not read (Bots off for
@@ -2694,6 +2781,41 @@ async fn switch_org_token(client: &Client, id: String) -> Option<Result<String, 
 
 #[cfg(test)]
 mod tests {
+    /// The gateway the signed-out hook test watches, and whether its token was gone when the hook ran.
+    static WATCHED: std::sync::Mutex<Option<super::Gateway>> = std::sync::Mutex::new(None);
+    static TOKEN_GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn record_signed_out() {
+        let gateway = WATCHED.lock().unwrap().clone().expect("watched gateway");
+        TOKEN_GONE.store(
+            gateway.client().options().api_key.is_none(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// #2083 item 2: a sign-out runs the signed-out hook once the token is gone, before any window hears of it.
+    #[test]
+    fn a_sign_out_runs_its_hook_after_the_token_goes_and_before_signed_out() {
+        nexus_client::install_tls();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (gateway, mut events) = super::Gateway::at(runtime.handle().clone(), "http://127.0.0.1:9");
+        gateway.restore_with(|| Some("nxc_saved".into()));
+        assert!(matches!(events.try_recv(), Ok(super::Event::SignedIn)));
+        *WATCHED.lock().unwrap() = Some(gateway.clone());
+        super::set_signed_out(record_signed_out);
+        let mut forgot = false;
+        gateway.drop_credential(|| forgot = true);
+        assert!(forgot, "the saved token goes first");
+        assert!(
+            TOKEN_GONE.load(std::sync::atomic::Ordering::SeqCst),
+            "the hook ran with the token gone"
+        );
+        assert!(matches!(events.try_recv(), Ok(super::Event::SignedOut)));
+    }
+
     use super::{Account, clean_suggestion};
     use serde_json::json;
 
@@ -3105,6 +3227,78 @@ mod tests {
         let keys = server.join().unwrap();
         assert!(keys[0].is_some(), "the write carries a key");
         assert_eq!(keys[0], keys[1], "the retry sends the same key");
+    }
+
+    /// Delete all notes (`project_memory_settings.rs`) sends the memory version the confirmation showed, not the tag a
+    /// later read cached: after another admin's purge moved it, Gateway answers 412 and deletes nothing.
+    #[test]
+    fn a_matched_write_sends_the_version_its_caller_showed() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let path = nexus_client::project_memory::memory("web");
+        let server = std::thread::spawn(move || {
+            let mut tags = Vec::new();
+            for answer in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                tags.push(
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("if-match: "))
+                        .map(str::to_string),
+                );
+                let (status, etag, body) = if answer == 0 {
+                    ("200 OK", "ETag: \"5\"\r\n", r#"{"enabled":true,"version":5}"#)
+                } else if answer == 1 {
+                    ("200 OK", "etag: \"6\"\r\n", r#"{"enabled":false,"version":6}"#)
+                } else {
+                    (
+                        "412 Precondition Failed",
+                        "",
+                        r#"{"error":{"code":"version_mismatch","message":"stale"}}"#,
+                    )
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{etag}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            tags
+        });
+        let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
+        gateway.set_token(Some("tok".into()));
+        let account = crate::account::AccountGateway::fixture(std::sync::Arc::new(gateway));
+        let (reviewed, tag) = runtime.block_on(account.read_versioned(path.clone())).unwrap();
+        assert_eq!(reviewed["version"], 5);
+        assert_eq!(tag.as_deref(), Some("\"5\""));
+        // A later read caches version 6.
+        let later = runtime
+            .block_on(account.request_typed(super::Verb::Get, path.clone(), None))
+            .unwrap();
+        assert_eq!(later["version"], 6);
+        let answer =
+            runtime.block_on(account.write_matched(super::Verb::Delete, path, None, "key-1".into(), tag.unwrap()));
+        let refused = matches!(&answer, Err(nexus_client::Error::Core(core)) if core.status == 412);
+        assert!(refused, "{answer:?}");
+        let tags = server.join().unwrap();
+        assert_eq!(
+            tags,
+            [None, None, Some("\"5\"".into())],
+            "the delete names the version shown"
+        );
     }
 
     /// A step of New project or Import (`project_writes.rs`) keeps its own key across tries: the write carries the
@@ -3879,8 +4073,8 @@ mod live_turn_tests {
     #[tokio::test]
     async fn stop_cancels_one_turn_and_sign_out_cancels_every_remaining_turn() {
         let (events, _receiver) = unbounded();
-        let first = tokio::spawn(std::future::pending::<()>());
-        let second = tokio::spawn(std::future::pending::<()>());
+        let first = nexus_task::spawn(std::future::pending::<()>());
+        let second = nexus_task::spawn(std::future::pending::<()>());
         let side = Side {
             execution_epoch: None,
             events,
@@ -3911,7 +4105,7 @@ impl crate::backend::SessionArtifacts for FrozenSessionArtifacts {
     fn share(&self, body: Value) -> crate::backend::Request {
         let client = self.client.clone();
         let write = self.gateway.begin_frozen_write(client.clone(), "/v1/artifacts");
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_boxed(async move {
             let _write = write;
             client
                 .post("/v1/artifacts/sessions", body)
@@ -3925,7 +4119,7 @@ impl crate::backend::SessionArtifacts for FrozenSessionArtifacts {
         let client = self.client.clone();
         let path = format!("/v1/artifacts/sessions/{}", nexus_client::url::enc(session_key));
         let write = self.gateway.begin_frozen_write(client.clone(), "/v1/artifacts");
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_boxed(async move {
             let _write = write;
             client.delete(&path).await.map_err(|error| error.to_string())
         });
@@ -4000,4 +4194,120 @@ fn another_window_cannot_cancel_or_replace_the_device_sign_in() {
         other_active.load(Ordering::SeqCst),
         "a queued failure is still cancellable"
     );
+}
+
+/// A Gateway that answers `200 {}` to every call (an organization switch gets `nx_org_b`) and records each one as `"<METHOD> <path> <bearer token>"`.
+#[cfg(test)]
+async fn recording_gateway() -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    nexus_task::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buffer = vec![0; 16 * 1024];
+            let read = stream.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let line = request.lines().next().unwrap_or_default();
+            let mut parts = line.split_whitespace();
+            let (method, path) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+            let bearer = request
+                .lines()
+                .find_map(|header| {
+                    let (name, value) = header.split_once(':')?;
+                    name.eq_ignore_ascii_case("authorization")
+                        .then(|| value.trim().trim_start_matches("Bearer ").to_string())
+                })
+                .unwrap_or_default();
+            record.lock().unwrap().push(format!("{method} {path} {bearer}"));
+            // An organization switch gets that organization's own token.
+            let body = if path == nexus_client::account::SWITCH_ORG {
+                r#"{"token":"nx_org_b"}"#
+            } else {
+                "{}"
+            };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    (url, seen)
+}
+
+#[cfg(test)]
+#[test]
+fn sign_out_revokes_a_browser_sign_in_and_never_a_pasted_key() {
+    let _settings = paths::IsolatedAppSettings::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (url, seen) = runtime.block_on(recording_gateway());
+    let (gateway, mut events) = Gateway::at(runtime.handle().clone(), &url);
+    let logouts = |seen: &Arc<Mutex<Vec<String>>>| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with(&format!("POST {}", nexus_client::account::LOGOUT)))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    // Each wait is for the work itself, so a slow computer only makes the test slower: the sign-out's task ends after
+    // every revocation, and `SignedIn` goes out once the new token is in place.
+    let sign_out = |gateway: &Gateway| runtime.block_on(gateway.start_sign_out()).expect("sign-out");
+    let signed_in = |events: &mut UnboundedReceiver<Event>| {
+        use futures::StreamExt;
+        runtime
+            .block_on(async { while !matches!(events.next().await.expect("the gateway is open"), Event::SignedIn) {} });
+    };
+
+    // A browser sign-in: Gateway gave the token, so sign-out ends it there too.
+    let attempt = gateway.begin_device_attempt().expect("attempt");
+    assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_browser".into())));
+    signed_in(&mut events);
+    sign_out(&gateway);
+    assert_eq!(
+        logouts(&seen),
+        [format!("POST {} nx_browser", nexus_client::account::LOGOUT)],
+        "sign-out revokes the token Gateway gave this app"
+    );
+    assert!(!paths::sign_in_minted(&url));
+
+    // A pasted API key is the person's: sign-out forgets it here and never revokes it.
+    gateway.sign_in_with_key("nx_pasted".into());
+    signed_in(&mut events);
+    assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_pasted"));
+    sign_out(&gateway);
+    assert_eq!(
+        logouts(&seen).len(),
+        1,
+        "the pasted key was not revoked: {:?}",
+        seen.lock().unwrap()
+    );
+    assert_eq!(gateway.client().options().api_key, None);
+
+    // Signed in again in the browser after a key: Gateway gave this token, so it is the app's again.
+    let attempt = gateway.begin_device_attempt().expect("attempt");
+    assert!(runtime.block_on(gateway.finish_device_sign_in(&attempt, "nx_org_a".into())));
+    signed_in(&mut events);
+    // Another organization: its token is the sign-in's now, and the first one is kept to switch back.
+    gateway.switch_org_keeping("b".into(), Some("org_a".into()), Some("org_b".into()));
+    signed_in(&mut events);
+    assert_eq!(gateway.client().options().api_key.as_deref(), Some("nx_org_b"));
+    assert_eq!(gateway.peer_tokens(), [("org_a".to_string(), "nx_org_a".to_string())]);
+    sign_out(&gateway);
+    let mut ended = logouts(&seen)[1..].to_vec();
+    ended.sort();
+    assert_eq!(
+        ended,
+        [
+            format!("POST {} nx_org_a", nexus_client::account::LOGOUT),
+            format!("POST {} nx_org_b", nexus_client::account::LOGOUT),
+        ],
+        "sign-out revokes the kept organization's token too"
+    );
+    assert!(gateway.peer_tokens().is_empty(), "no token is kept after sign-out");
 }

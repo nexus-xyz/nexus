@@ -50,17 +50,28 @@ pub fn switch_refusal(from: SessionAgent, to: SessionAgent) -> Option<String> {
     if from == to || can_switch(from, to) {
         None
     } else if !switches(from) {
-        Some(format!(
-            "This {} session keeps its agent. Start a new session for {}.",
-            label(from),
-            label(to)
-        ))
+        Some(keeps_agent(label(from), to))
     } else {
         Some(format!(
             "{} can't take over a session. Start a new session for it.",
             label(to)
         ))
     }
+}
+
+fn keeps_agent(current: &str, to: SessionAgent) -> String {
+    format!(
+        "This {current} session keeps its agent. Start a new session for {}.",
+        label(to)
+    )
+}
+
+/// The installed agents that need a new session when a profile is running.
+pub fn profile_unswitchable_agents(profile: &str, offered: &[SessionAgent]) -> impl Iterator<Item = Unavailable> {
+    offered.iter().copied().map(|agent| Unavailable::Agent {
+        agent,
+        reason: keeps_agent(profile, agent),
+    })
 }
 
 /// The agents an open session of `current` can't switch to, among `offered`, that match the panel's search, each with

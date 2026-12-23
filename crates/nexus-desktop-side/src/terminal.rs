@@ -1,12 +1,11 @@
 //! The Code session's Terminal tab: the person's own shell in a pseudo-terminal, in the session's folder.
-//! Alacritty's terminal core reads the output into a grid, which this view paints cell by cell. The shell ends when
-//! its final owner goes. A primary-window close can move that owner to a window-free snapshot. A drag selects
+//! Alacritty's terminal core reads the output into a grid, which `ui::terminal_grid` paints cell by cell. The shell ends
+//! when its final owner goes. A primary-window close can move that owner to a window-free snapshot. A drag selects
 //! (a double click a word, a triple click a line); Ctrl+Shift+C (Cmd+C on macOS) or the right-click menu copies. The menu's Clear (no key) empties the scrollback.
 //! A server session's shell runs on its server instead ([`server_shell`]), on the same screen.
 
 mod limits;
 mod run_once;
-mod scrollbar;
 mod server_shell;
 
 pub use run_once::TerminalEvent;
@@ -23,13 +22,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line as GridLine, Point as GridPoint, Side};
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Term, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::Processor;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::component::{h_flex, v_flex};
@@ -39,12 +37,9 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 
 use crate::palette::Palette;
 use crate::shortcut_label;
+use crate::ui::terminal_grid::{self, Frame, Scrollbar, TermColors, Wheel, key_bytes, wheel_action};
+pub(crate) use crate::ui::terminal_grid::{LINE_HEIGHT, PADDING};
 
-const FONT_SIZE: f32 = 12.;
-/// One line of the grid. A Commands well is sized in these (`side::well`).
-pub(crate) const LINE_HEIGHT: f32 = 18.;
-/// The grid's inset from the terminal's top and bottom edges.
-pub(crate) const PADDING: f32 = 8.;
 /// The text's inset from the pane's sides: the Workbench's 12px (`side::INSET`).
 const PADDING_X: f32 = super::INSET;
 
@@ -190,7 +185,7 @@ pub struct Terminal {
     focus: FocusHandle,
     /// Wheel movement not yet a whole line.
     wheel: f32,
-    scrollbar: scrollbar::Scrollbar,
+    scrollbar: Scrollbar,
     /// Where the grid was painted (its top left) and a cell's width: what a mouse position maps through.
     layout: Rc<Cell<Option<(Point<Pixels>, Pixels)>>>,
     /// Whether the left button is down over the grid, extending the selection as it moves.
@@ -605,14 +600,8 @@ impl Terminal {
             .lock()
             .map(|term| term.mode().contains(TermMode::BRACKETED_PASTE))
             .unwrap_or(false);
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        let bytes = if bracketed {
-            format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', ""))
-        } else {
-            text
-        };
         self.to_bottom();
-        self.write(bytes.into_bytes());
+        self.write(terminal_grid::pasted(text, bracketed));
     }
 
     fn to_bottom(&self) {
@@ -726,18 +715,7 @@ impl Terminal {
             return;
         }
         if let Ok(mut term) = self.term.lock() {
-            term.selection = None;
-            let grid = term.grid_mut();
-            let lines = grid.screen_lines() as i32;
-            let above = grid.cursor.point.line.0;
-            if above > 0 {
-                grid.scroll_up(&(GridLine(0)..GridLine(lines)), above as usize);
-                grid.cursor.point.line = GridLine(0);
-            }
-            if lines > 1 {
-                grid.reset_region(GridLine(1)..);
-            }
-            grid.clear_history();
+            terminal_grid::clear(&mut term);
         }
         self.refresh_scrollbar();
     }
@@ -757,17 +735,7 @@ impl Terminal {
     /// The grid cell under a window position, and which half of it, as the selection reads it.
     fn grid_point(&self, position: Point<Pixels>) -> Option<(GridPoint, Side)> {
         let (origin, cell) = self.layout.get()?;
-        let (cols, rows) = self.size;
-        let x = f32::from(position.x - origin.x).max(0.);
-        let y = f32::from(position.y - origin.y).max(0.);
-        let cell = f32::from(cell).max(1.);
-        let column = ((x / cell) as usize).min(usize::from(cols).saturating_sub(1));
-        let row = ((y / LINE_HEIGHT) as usize).min(usize::from(rows).saturating_sub(1));
-        let side = if x - column as f32 * cell > cell / 2. {
-            Side::Right
-        } else {
-            Side::Left
-        };
+        let (column, row, side) = terminal_grid::cell_at(position, origin, cell, self.size);
         let offset = self.term.lock().ok()?.grid().display_offset();
         Some((viewport_to_point(offset, GridPoint::new(row, Column(column))), side))
     }
@@ -827,7 +795,7 @@ impl Terminal {
         };
         let (copy_keys, paste_keys) = (shortcut_label::label(copy_keys), shortcut_label::label(paste_keys));
         let can_copy = self.has_selection();
-        let can_add = can_copy && window.is_action_available_in(&AddSelectionToChat, &self.focus);
+        let can_add = can_copy && window.is_action_available_in(&AddSelectionToChat, &self.focus, cx);
         let row = |id: &'static str, label: &'static str, keys: String, enabled: bool| {
             h_flex()
                 .id(id)
@@ -914,13 +882,8 @@ impl Terminal {
         let Some((origin, cell)) = self.layout.get() else {
             return (1, 1);
         };
-        let (cols, rows) = self.size;
-        let x = f32::from(position.x - origin.x).max(0.) / f32::from(cell).max(1.);
-        let y = f32::from(position.y - origin.y).max(0.) / LINE_HEIGHT;
-        (
-            (x as usize).min(usize::from(cols).saturating_sub(1)) + 1,
-            (y as usize).min(usize::from(rows).saturating_sub(1)) + 1,
-        )
+        let (column, row, _) = terminal_grid::cell_at(position, origin, cell, self.size);
+        (column + 1, row + 1)
     }
 
     fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -948,45 +911,6 @@ impl Terminal {
         }
         cx.notify();
     }
-}
-
-/// What a wheel turn of whole lines does.
-#[derive(Debug, PartialEq)]
-enum Wheel {
-    /// Bytes for the program: mouse wheel reports, or arrow keys.
-    Send(Vec<u8>),
-    /// Move the view through the scrollback; positive goes up.
-    Scroll(i32),
-}
-
-/// The wheel as xterm and Alacritty treat it. `lines` > 0 is up; `cell` is the 1-based (column, row) under the pointer.
-/// - A program that asked for mouse reports (Claude Code, htop, vim with `mouse=a`) gets wheel reports.
-/// - A full-screen program without them (less, man) gets arrow keys, while it keeps alternate scroll on.
-/// - Otherwise, and always with Shift held, the view scrolls through the scrollback.
-fn wheel_action(mode: TermMode, lines: i32, shift: bool, (column, row): (usize, usize)) -> Wheel {
-    let count = lines.unsigned_abs() as usize;
-    if !shift && mode.intersects(TermMode::MOUSE_MODE) {
-        // Buttons 64 and 65: wheel up and down.
-        let button = if lines > 0 { 64 } else { 65 };
-        let report = if mode.contains(TermMode::SGR_MOUSE) {
-            format!("\x1b[<{button};{column};{row}M").into_bytes()
-        } else {
-            // The legacy encoding adds 32 to each value in a byte, so it stops at column and row 223.
-            let byte = |value: usize| (32 + value.min(223)) as u8;
-            vec![0x1b, b'[', b'M', 32 + button, byte(column), byte(row)]
-        };
-        return Wheel::Send(report.repeat(count));
-    }
-    if !shift && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
-        let key = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
-            (true, true) => "\x1bOA",
-            (true, false) => "\x1b[A",
-            (false, true) => "\x1bOB",
-            (false, false) => "\x1b[B",
-        };
-        return Wheel::Send(key.repeat(count).into_bytes());
-    }
-    Wheel::Scroll(lines)
 }
 
 /// The recessed fill a command's output sits in: a step darker than the pane's `background` in both themes.
@@ -1021,71 +945,11 @@ impl Render for Terminal {
         let layout = self.layout.clone();
         // The components' code face (DejaVu Sans Mono on Linux, Menlo on macOS), as the Files viewer's.
         let family = gpui_kit::component::Theme::global(cx).mono_font_family.clone();
-        let grid = canvas(
-            move |bounds, window, cx| {
-                let font = font(family);
-                let font_id = window.text_system().resolve_font(&font);
-                let cell = window
-                    .text_system()
-                    .advance(font_id, px(FONT_SIZE), 'm')
-                    .map(|size| size.width)
-                    .unwrap_or(px(FONT_SIZE * 0.6));
-                let cols = (f32::from(bounds.size.width) / f32::from(cell)).floor().max(2.) as u16;
-                let rows = (f32::from(bounds.size.height) / LINE_HEIGHT).floor().max(1.) as u16;
-                layout.set(Some((bounds.origin, cell)));
-                let _ = this.update(cx, |this, _| this.resize(cols, rows));
-                let frame = term.lock().map(|term| Frame::read(&term, &colors, &font)).ok();
-                (cell, frame)
-            },
-            move |bounds, (cell, frame), window, cx| {
-                let Some(frame) = frame else {
-                    return;
-                };
-                let line_height = px(LINE_HEIGHT);
-                for (row, line) in frame.lines.into_iter().enumerate() {
-                    let y = bounds.origin.y + line_height * row as f32;
-                    for (column, width, color) in line.backgrounds {
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(bounds.origin.x + cell * column as f32, y),
-                                size(cell * width as f32, line_height),
-                            ),
-                            color,
-                        ));
-                    }
-                    if line.text.trim().is_empty() {
-                        continue;
-                    }
-                    let shaped =
-                        window
-                            .text_system()
-                            .shape_line(line.text.into(), px(FONT_SIZE), &line.runs, Some(cell));
-                    let _ = shaped.paint(
-                        point(bounds.origin.x, y),
-                        line_height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
-                }
-                if let Some((column, row)) = frame.cursor {
-                    let cursor = Bounds::new(
-                        point(
-                            bounds.origin.x + cell * column as f32,
-                            bounds.origin.y + line_height * row as f32,
-                        ),
-                        size(cell, line_height),
-                    );
-                    if focused {
-                        window.paint_quad(fill(cursor, colors.cursor.opacity(0.55)));
-                    } else {
-                        window.paint_quad(outline(cursor, colors.cursor.opacity(0.7), BorderStyle::Solid));
-                    }
-                }
-            },
-        )
-        .size_full();
+        let grid = terminal_grid::screen(colors, family, focused, move |place, colors, font, cx| {
+            layout.set(Some((place.origin, place.cell)));
+            let _ = this.update(cx, |this, _| this.resize(place.cols, place.rows));
+            term.lock().map(|term| Frame::read(&term, colors, font)).ok()
+        });
         let scrollbar = self.scrollbar.render(self.size.1, palette);
         v_flex()
             .id("terminal")
@@ -1349,278 +1213,14 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
-/// What a key sends to the shell, as xterm sends it. None: not the terminal's key (an app shortcut).
-fn key_bytes(keystroke: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
-    let modifiers = &keystroke.modifiers;
-    if modifiers.platform || modifiers.function && keystroke.key.len() == 1 {
-        return None;
-    }
-    // xterm's modifier parameter: 1, plus 1 for Shift, 2 for Alt, 4 for Ctrl.
-    let parameter = 1 + u8::from(modifiers.shift) + 2 * u8::from(modifiers.alt) + 4 * u8::from(modifiers.control);
-    let cursor = |end: char| -> Vec<u8> {
-        if parameter > 1 {
-            format!("\x1b[1;{parameter}{end}").into_bytes()
-        } else if app_cursor {
-            format!("\x1bO{end}").into_bytes()
-        } else {
-            format!("\x1b[{end}").into_bytes()
-        }
-    };
-    let tilde = |code: u8| -> Vec<u8> {
-        if parameter > 1 {
-            format!("\x1b[{code};{parameter}~").into_bytes()
-        } else {
-            format!("\x1b[{code}~").into_bytes()
-        }
-    };
-    let alt = |bytes: Vec<u8>| -> Vec<u8> {
-        if modifiers.alt {
-            [vec![0x1b], bytes].concat()
-        } else {
-            bytes
-        }
-    };
-    let bytes = match keystroke.key.as_str() {
-        "enter" => alt(b"\r".to_vec()),
-        "backspace" if modifiers.control => alt(vec![0x08]),
-        "backspace" => alt(vec![0x7f]),
-        "tab" if modifiers.shift => b"\x1b[Z".to_vec(),
-        "tab" => alt(b"\t".to_vec()),
-        "escape" => alt(vec![0x1b]),
-        "up" => cursor('A'),
-        "down" => cursor('B'),
-        "right" => cursor('C'),
-        "left" => cursor('D'),
-        "home" => cursor('H'),
-        "end" => cursor('F'),
-        "insert" => tilde(2),
-        "delete" => tilde(3),
-        "pageup" => tilde(5),
-        "pagedown" => tilde(6),
-        "f1" => b"\x1bOP".to_vec(),
-        "f2" => b"\x1bOQ".to_vec(),
-        "f3" => b"\x1bOR".to_vec(),
-        "f4" => b"\x1bOS".to_vec(),
-        "f5" => tilde(15),
-        "f6" => tilde(17),
-        "f7" => tilde(18),
-        "f8" => tilde(19),
-        "f9" => tilde(20),
-        "f10" => tilde(21),
-        "f11" => tilde(23),
-        "f12" => tilde(24),
-        "space" if modifiers.control => vec![0],
-        key if modifiers.control => {
-            let mut chars = key.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else {
-                return None;
-            };
-            let code = match c.to_ascii_lowercase() {
-                c @ 'a'..='z' => c as u8 - b'a' + 1,
-                '@' | '2' => 0,
-                '[' | '3' => 0x1b,
-                '\\' | '4' => 0x1c,
-                ']' | '5' => 0x1d,
-                '^' | '6' => 0x1e,
-                '_' | '-' | '/' | '7' => 0x1f,
-                '8' | '?' => 0x7f,
-                _ => return None,
-            };
-            alt(vec![code])
-        }
-        _ => {
-            let text = keystroke
-                .key_char
-                .clone()
-                .or_else(|| (keystroke.key == "space").then(|| " ".to_string()))?;
-            alt(text.into_bytes())
-        }
-    };
-    Some(bytes)
-}
-
-/// The terminal's colors for the app's theme: the 16 ANSI colors tuned for its background, then xterm's 256.
-#[derive(Clone, Copy)]
-struct TermColors {
-    foreground: Hsla,
-    background: Hsla,
-    cursor: Hsla,
-    selection: Hsla,
-    ansi: [Hsla; 16],
-}
-
-impl TermColors {
-    fn new(palette: Palette) -> TermColors {
-        let ansi: [u32; 16] = if palette.dark {
-            [
-                0x1d1f21, 0xf0726c, 0x7fc27f, 0xe5c07b, 0x6aa9f2, 0xc493e5, 0x5fc4c9, 0xc8c8c8, 0x6b6f76, 0xff8f8a,
-                0x9ad69a, 0xf2d391, 0x8fbfff, 0xd7aef0, 0x82dade, 0xffffff,
-            ]
-        } else {
-            [
-                0x1f2328, 0xc4322b, 0x2f7d32, 0x8a6100, 0x1f5fbf, 0x8340b0, 0x167c86, 0x6e7781, 0x57606a, 0xd8453e,
-                0x3a8f3e, 0x9e7100, 0x2f6fd6, 0x9554c4, 0x1c8f9a, 0x8c959f,
-            ]
-        };
-        TermColors {
-            foreground: palette.foreground,
-            // The pane's own fill, so a shell sits flush in the Workbench.
-            background: palette.sidebar,
-            cursor: palette.foreground,
-            selection: palette.foreground.opacity(if palette.dark { 0.24 } else { 0.18 }),
-            ansi: ansi.map(|hex| rgb(hex).into()),
-        }
-    }
-
-    fn indexed(&self, index: u8) -> Hsla {
-        match index {
-            0..16 => self.ansi[index as usize],
-            16..232 => {
-                let index = index - 16;
-                let level = |value: u8| if value == 0 { 0 } else { 55 + 40 * u32::from(value) };
-                let (r, g, b) = (level(index / 36), level(index / 6 % 6), level(index % 6));
-                rgb((r << 16) | (g << 8) | b).into()
-            }
-            _ => {
-                let gray = 8 + 10 * u32::from(index - 232);
-                rgb((gray << 16) | (gray << 8) | gray).into()
-            }
-        }
-    }
-
-    fn of(&self, color: Color, set: &alacritty_terminal::term::color::Colors) -> Hsla {
-        let custom = |index: usize| {
-            set[index].map(|Rgb { r, g, b }| -> Hsla {
-                rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into()
-            })
-        };
-        match color {
-            Color::Spec(Rgb { r, g, b }) => rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into(),
-            Color::Indexed(index) => custom(index as usize).unwrap_or_else(|| self.indexed(index)),
-            Color::Named(named) => custom(named as usize).unwrap_or_else(|| match named {
-                NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => self.foreground,
-                NamedColor::Background => self.background,
-                NamedColor::DimForeground => self.foreground.opacity(0.66),
-                named if (named as usize) < 16 => self.ansi[named as usize],
-                // DimBlack to DimWhite.
-                named => self.ansi[(named as usize).saturating_sub(NamedColor::DimBlack as usize) % 8].opacity(0.66),
-            }),
-        }
-    }
-}
-
-/// One painted line: its text, styled in runs, and the cells with their own background.
-struct Line {
-    text: String,
-    runs: Vec<TextRun>,
-    backgrounds: Vec<(usize, usize, Hsla)>,
-}
-
-/// What the grid shows now, read under the lock and painted after it.
-struct Frame {
-    lines: Vec<Line>,
-    /// Column and row, while the cursor shows.
-    cursor: Option<(usize, usize)>,
-}
-
-impl Frame {
-    fn read(term: &Term<Listener>, colors: &TermColors, font: &Font) -> Frame {
-        let content = term.renderable_content();
-        let rows = term.screen_lines();
-        let offset = content.display_offset as i32;
-        let mut lines: Vec<Line> = (0..rows)
-            .map(|_| Line {
-                text: String::new(),
-                runs: Vec::new(),
-                backgrounds: Vec::new(),
-            })
-            .collect();
-        let cursor = content.cursor;
-        let show_cursor = content.mode.contains(TermMode::SHOW_CURSOR);
-        for indexed in content.display_iter {
-            let row = indexed.point.line.0 + offset;
-            let Some(line) = usize::try_from(row).ok().and_then(|row| lines.get_mut(row)) else {
-                continue;
-            };
-            let cell = &indexed.cell;
-            let column = indexed.point.column.0;
-            let (mut fg, mut bg) = (colors.of(cell.fg, content.colors), colors.of(cell.bg, content.colors));
-            let mut default_bg = matches!(cell.bg, Color::Named(NamedColor::Background));
-            if cell.flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-                default_bg = false;
-            }
-            if cell.flags.contains(Flags::DIM) {
-                fg = fg.opacity(0.66);
-            }
-            if content.selection.is_some_and(|range| range.contains(indexed.point)) {
-                bg = colors.selection;
-                default_bg = false;
-            }
-            if !default_bg {
-                match line.backgrounds.last_mut() {
-                    Some((start, width, color)) if *start + *width == column && *color == bg => *width += 1,
-                    _ => line.backgrounds.push((column, 1, bg)),
-                }
-            }
-            let c = if cell.flags.intersects(Flags::HIDDEN | Flags::WIDE_CHAR_SPACER) || cell.c == '\0' {
-                ' '
-            } else {
-                cell.c
-            };
-            let mut font = font.clone();
-            if cell.flags.contains(Flags::BOLD) {
-                font.weight = FontWeight::BOLD;
-            }
-            if cell.flags.contains(Flags::ITALIC) {
-                font.style = FontStyle::Italic;
-            }
-            let underline = cell.flags.intersects(Flags::ALL_UNDERLINES).then(|| UnderlineStyle {
-                thickness: px(1.),
-                color: Some(fg),
-                wavy: cell.flags.contains(Flags::UNDERCURL),
-            });
-            let strikethrough = cell.flags.contains(Flags::STRIKEOUT).then(|| StrikethroughStyle {
-                thickness: px(1.),
-                color: Some(fg),
-            });
-            let len = c.len_utf8();
-            line.text.push(c);
-            match line.runs.last_mut() {
-                Some(run)
-                    if run.color == fg
-                        && run.font == font
-                        && run.underline == underline
-                        && run.strikethrough == strikethrough =>
-                {
-                    run.len += len
-                }
-                _ => line.runs.push(TextRun {
-                    len,
-                    font,
-                    color: fg,
-                    background_color: None,
-                    underline,
-                    strikethrough,
-                }),
-            }
-        }
-        let row = cursor.point.line.0 + offset;
-        let cursor =
-            (show_cursor && row >= 0 && (row as usize) < rows).then_some((cursor.point.column.0, row as usize));
-        Frame { lines, cursor }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::Line as GridLine;
+    use alacritty_terminal::vte::ansi::{Color, NamedColor};
     use core::prelude::v1::test;
 
     use super::*;
-
-    fn stroke(text: &'static str) -> Keystroke {
-        Keystroke::parse(text).unwrap_or_else(|_| panic!("{text} is a keystroke"))
-    }
 
     #[gpui_kit::test]
     fn an_attached_pty_draws_exact_bytes_and_only_its_owner_can_write(cx: &mut TestAppContext) {
@@ -1732,56 +1332,6 @@ mod tests {
         assert_eq!(exit_note(None, true), None);
     }
 
-    #[test]
-    fn keys_send_what_xterm_sends() {
-        assert_eq!(key_bytes(&stroke("enter"), false), Some(b"\r".to_vec()));
-        assert_eq!(key_bytes(&stroke("backspace"), false), Some(vec![0x7f]));
-        assert_eq!(key_bytes(&stroke("ctrl-c"), false), Some(vec![3]));
-        assert_eq!(key_bytes(&stroke("up"), false), Some(b"\x1b[A".to_vec()));
-        assert_eq!(key_bytes(&stroke("up"), true), Some(b"\x1bOA".to_vec()));
-        assert_eq!(key_bytes(&stroke("ctrl-left"), false), Some(b"\x1b[1;5D".to_vec()));
-        assert_eq!(key_bytes(&stroke("shift-tab"), false), Some(b"\x1b[Z".to_vec()));
-        assert_eq!(key_bytes(&stroke("cmd-k"), false), None);
-    }
-
-    #[test]
-    fn the_wheel_scrolls_the_scrollback_unless_a_program_takes_it() {
-        let shell = TermMode::default();
-        assert_eq!(wheel_action(shell, 3, false, (1, 1)), Wheel::Scroll(3));
-        assert_eq!(wheel_action(shell, -2, false, (1, 1)), Wheel::Scroll(-2));
-        // A full-screen program with no mouse reports (less) gets arrows, in its cursor mode.
-        let less = shell | TermMode::ALT_SCREEN;
-        assert_eq!(
-            wheel_action(less, 2, false, (1, 1)),
-            Wheel::Send(b"\x1b[A\x1b[A".to_vec())
-        );
-        assert_eq!(
-            wheel_action(less | TermMode::APP_CURSOR, -1, false, (1, 1)),
-            Wheel::Send(b"\x1bOB".to_vec())
-        );
-        // Alternate scroll turned off: the wheel does not type.
-        assert_eq!(
-            wheel_action(less - TermMode::ALTERNATE_SCROLL, 1, false, (1, 1)),
-            Wheel::Scroll(1)
-        );
-        // A program that asked for mouse reports (Claude Code, htop) gets wheel reports, not arrows.
-        let tui = less | TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
-        assert_eq!(
-            wheel_action(tui, 1, false, (5, 7)),
-            Wheel::Send(b"\x1b[<64;5;7M".to_vec())
-        );
-        assert_eq!(
-            wheel_action(tui, -2, false, (5, 7)),
-            Wheel::Send(b"\x1b[<65;5;7M\x1b[<65;5;7M".to_vec())
-        );
-        assert_eq!(
-            wheel_action(less | TermMode::MOUSE_DRAG, -1, false, (5, 300)),
-            Wheel::Send(vec![0x1b, b'[', b'M', 32 + 65, 32 + 5, 32 + 223])
-        );
-        // Shift always scrolls the scrollback, as in xterm and Alacritty.
-        assert_eq!(wheel_action(tui, 1, true, (5, 7)), Wheel::Scroll(1));
-    }
-
     #[gpui_kit::test]
     fn the_wheel_scrolls_a_shells_scrollback(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -1868,17 +1418,6 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().w(px(600.)).h(px(300.)).child(self.0.clone())
         }
-    }
-
-    #[test]
-    fn the_256_colors_follow_xterm() {
-        let colors = TermColors::new(Palette::for_choice(
-            crate::palette::ThemeChoice::Dark,
-            WindowAppearance::Dark,
-        ));
-        assert_eq!(colors.indexed(16), rgb(0x000000).into());
-        assert_eq!(colors.indexed(231), rgb(0xffffff).into());
-        assert_eq!(colors.indexed(232), rgb(0x080808).into());
     }
 
     #[test]

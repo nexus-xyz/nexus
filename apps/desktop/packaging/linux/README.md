@@ -14,8 +14,22 @@ This folder makes Nexus Desktop's Linux packages. It is for whoever releases the
 - Every system package puts `nexus-desktop-gpui` on `PATH`, adds the menu entry and opens `nexus://` links.
 - None of them ships `install.sh`. Without it beside the binary, the app's own updater stays off (`crates/nexus-desktop-services/src/updates/install.rs`, `packaged`), so it never tries to overwrite files owned by the package. The tarball keeps `install.sh` and keeps updating itself.
 - The binary needs glibc 2.35 or later. `nfpm.yaml` lists the libraries the binary and CEF link, as Debian packages and as RPM sonames. The PKGBUILD lists the same libraries as Arch packages.
-- The .deb, the .rpm and the AUR package also depend on `bubblewrap`. The app runs `bwrap` to start local agents in their read sandbox (`NEXUS_DESKTOP_AGENT_SANDBOX`, `crates/nexus-desktop-core/src/agent_sandbox.rs`). Without a working `bwrap`, agents run without the sandbox and the app logs this once.
+- The .deb, .rpm and AUR packages depend on `bubblewrap`.
+  With `NEXUS_DESKTOP_AGENT_SANDBOX` on, Desktop stops the launch if bubblewrap cannot start a sandbox.
+  The sandbox needs its own process namespace and `/proc`.
 - The AppImage and the tarball cannot install packages. Their users install bubblewrap themselves: `sudo apt install bubblewrap`, `sudo dnf install bubblewrap`, `sudo zypper install bubblewrap` or `sudo pacman -S bubblewrap`. The AppImage does not bundle `bwrap`: on Ubuntu 24.04 and later only the distribution's `bwrap` may make user namespaces, through its AppArmor rule.
+
+Desktop tries these bubblewrap locations in order and uses the first that starts the sandbox.
+
+1. `/usr/bin/bwrap`
+2. `/bin/bwrap`
+3. `/usr/local/bin/bwrap`
+4. `/run/current-system/sw/bin/bwrap` on NixOS
+5. `/run/current-system/profile/bin/bwrap` on Guix System
+
+Root must own the executable, its directory, and the directories above it.
+The group and other users must lack write access to these paths.
+A root-owned sticky directory farther up either path can allow group or other users to write.
 
 ## Release
 

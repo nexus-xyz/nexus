@@ -20,7 +20,7 @@ This rule is advisory. Grade findings minor or nit. Never block a merge on this 
 - Keep domain logic in that domain's `src/agents/<agent>.rs`.
   See `crates/nexus-local-agents/src/agents/` and `apps/desktop/src/agents/`.
 - Keep session behavior in `crates/nexus-workbench/src/harness/<agent>.rs`.
-  Keep session agent definitions and conversions with `SessionAgent` in `crates/nexus-workbench/src/event.rs`.
+  Keep session agent definitions and conversions with `SessionAgent` in `crates/nexus-session-types/src/event.rs`.
 - Keep cloud agent behavior in `crates/nexus-workbench/src/cloud_agent/<agent>.rs`.
   See the `nexus_agents::of!` dispatch in `crates/nexus-workbench/src/cloud_agent/mod.rs`.
 

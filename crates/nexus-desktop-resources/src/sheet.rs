@@ -426,6 +426,13 @@ impl ResourcesPage {
         };
         let is_subsession = row.parent.is_some();
         let id = row.id.clone();
+        let record = self.sessions_ui.stopping.get(&id).copied();
+        let stopping = matches!(record, Some(crate::stop_state::Stopping::Asked(_)));
+        let words = if record.is_some() {
+            crate::stop_state::words(record, state)
+        } else {
+            words
+        };
         h_flex()
             .gap(px(6.))
             .child(
@@ -460,11 +467,31 @@ impl ResourcesPage {
                     move |this, _, window, cx| this.host.open_session(&id, window, cx)
                 })),
             )
-            .when(state.live(), |acts| {
+            // While it stops, the button keeps its place and says so, with the turning ring, and ignores clicks (E3).
+            .when(state.live() && stopping, |acts| {
+                acts.child(
+                    h_flex()
+                        .id("resources-sheet-stopping")
+                        .debug_selector(|| "resources-sheet-stopping".into())
+                        .h(px(26.))
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.muted)
+                        .child(motion::loader("resources-sheet-stop-ring", px(12.), palette.muted))
+                        .child("Stopping"),
+                )
+            })
+            .when(state.live() && !stopping, |acts| {
                 let label = if is_subsession { "Stop" } else { "Stop all" };
                 acts.child(
                     sheet_button("resources-sheet-stop", Lucide::Square, label, false, palette)
-                        .on_click(cx.listener(move |this, _, _, cx| this.host.stop(&id, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_session(&id, cx))),
                 )
             })
     }

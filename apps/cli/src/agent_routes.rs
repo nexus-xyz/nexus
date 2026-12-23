@@ -178,6 +178,7 @@ impl Agents<'_> {
                 installation: None,
                 login: None,
                 plan: None,
+                problem: None,
             };
         };
         let bin = nexus_client::agents::find_agent(known, &self.ctx.env, cfg!(windows), &self.ctx.cwd)
@@ -644,6 +645,7 @@ fn local_agent_of(local: &Value) -> Option<LocalAgent> {
         installation: None,
         login,
         plan: s(local, "plan").map(String::from),
+        problem: None,
     })
 }
 
@@ -661,6 +663,7 @@ mod tests {
             installation: None,
             login: Some(Login::Plan),
             plan: None,
+            problem: None,
         };
         agent_lines(&Style::new(false), &report(entry, &local, signed_in, Some(true), false))
             .into_iter()
@@ -671,18 +674,23 @@ mod tests {
     #[test]
     fn help_names_each_launcher_and_its_plan() {
         let help = agents_help(&Style::new(false)).join("\n");
-        // Grok is listed only with nexus-agents' `grok` feature.
-        let (launchers, plans) = if Agent::ALL.contains(&Agent::Grok) {
-            (
-                "nexus claude, nexus codex, nexus agy, nexus opencode and nexus grok",
-                "Claude, ChatGPT, Google AI or Grok",
-            )
-        } else {
-            (
-                "nexus claude, nexus codex, nexus agy and nexus opencode",
-                "Claude, ChatGPT or Google AI",
-            )
-        };
+        let mut launchers = vec![
+            "nexus claude".into(),
+            "nexus codex".into(),
+            "nexus agy".into(),
+            "nexus opencode".into(),
+        ];
+        let mut plans = vec!["Claude".into(), "ChatGPT".into(), "Google AI".into()];
+        if Agent::ALL.contains(&Agent::Grok) {
+            launchers.push("nexus grok".into());
+            plans.push("Grok".into());
+        }
+        if Agent::ALL.contains(&Agent::Copilot) && Agent::Copilot.entry().session.has_cli_launcher() {
+            launchers.push("nexus copilot".into());
+            plans.push("GitHub Copilot".into());
+        }
+        let launchers = prose_list(&launchers, "and");
+        let plans = prose_list(&plans, "or");
         assert!(help.contains(&format!("how {launchers} reach their models")), "{help}");
         assert!(help.contains(&format!("on your own {plans} plan")), "{help}");
         assert_eq!(prose_list(&["a".into()], "or"), "a");
@@ -736,6 +744,7 @@ mod tests {
             installation: None,
             login: None,
             plan: None,
+            problem: None,
         };
         let lines = agent_lines(&Style::new(false), &report(&entry, &local, true, None, false));
         assert!(lines.iter().any(|line| line.starts_with("  ● Gateway")), "{lines:?}");

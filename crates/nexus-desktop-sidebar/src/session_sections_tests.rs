@@ -33,7 +33,11 @@ fn a_session_in_a_section_leaves_its_project_and_shows_only_there() {
     let empty = groups.add_section("Empty", 2);
     groups.file_in_section("a", Some(&week));
     groups.file_in_section("c", Some(&week));
-    let (filed, rest) = split(&groups, vec![(&gateway, vec![&a, &b]), (&desktop, vec![&c])]);
+    let (filed, rest) = split(
+        &groups,
+        vec![(&gateway, vec![&a, &b]), (&desktop, vec![&c])],
+        &HashMap::new(),
+    );
     // Sections cross projects; an empty one still shows.
     assert_eq!(filed.len(), 2);
     assert_eq!(filed[0].section.id, week);
@@ -53,7 +57,7 @@ fn with_no_sections_nothing_moves() {
     let mut groups = Groups::default();
     // A session filed in a section that is gone is in its project.
     groups.file_in_section("a", Some("gone"));
-    let (filed, rest) = split(&groups, vec![(&gateway, vec![&a])]);
+    let (filed, rest) = split(&groups, vec![(&gateway, vec![&a])], &HashMap::new());
     assert!(filed.is_empty());
     assert_eq!(ids(&rest[0].1), ["a"]);
 }
@@ -68,7 +72,11 @@ fn a_session_with_no_folder_goes_to_the_default_section_unless_moved() {
     let week = groups.add_section("Release week", 1);
     groups.ensure_default_section("General");
     groups.file_in_section("moved", Some(&week));
-    let (filed, rest) = split(&groups, vec![(&gateway, vec![&a]), (&empty, vec![&loose, &moved])]);
+    let (filed, rest) = split(
+        &groups,
+        vec![(&gateway, vec![&a]), (&empty, vec![&loose, &moved])],
+        &HashMap::new(),
+    );
     assert_eq!(filed[0].section.id, week);
     assert_eq!(ids(&filed[0].sessions), ["moved"], "the person's own section wins");
     assert_eq!(filed[1].section.id, crate::project_groups::DEFAULT_SECTION);
@@ -92,8 +100,36 @@ fn a_linked_session_goes_where_its_family_goes() {
     groups.file_in_section("lead", Some(&week));
     // Its own filing does not split it from its family.
     groups.file_in_section("grandchild", None);
-    let (filed, rest) = split(&groups, vec![(&gateway, vec![&lead, &child, &grandchild, &orphan])]);
+    let known = parents([&lead, &child, &grandchild, &orphan]);
+    let (filed, rest) = split(
+        &groups,
+        vec![(&gateway, vec![&lead, &child, &grandchild, &orphan])],
+        &known,
+    );
     assert_eq!(ids(&filed[0].sessions), ["lead", "child", "grandchild"]);
     // A child whose parent is not listed is drawn on its own, in its project.
     assert_eq!(ids(&rest[0].1), ["orphan"]);
+}
+
+#[test]
+fn a_family_stays_in_its_section_when_its_parent_is_archived_alone() {
+    let gateway = project("gateway");
+    let mut lead = session("lead", None);
+    lead.archived = true;
+    let (child, grandchild, own) = (
+        session("child", Some("lead")),
+        session("grandchild", Some("child")),
+        session("own", Some("lead")),
+    );
+    let mut groups = Groups::default();
+    let week = groups.add_section("Release week", 1);
+    let later = groups.add_section("Later", 2);
+    groups.file_in_section("lead", Some(&week));
+    // A subsession the person filed elsewhere goes with its family, as it did while the parent was listed.
+    groups.file_in_section("own", Some(&later));
+    let known = parents([&lead, &child, &grandchild, &own]);
+    let (filed, rest) = split(&groups, vec![(&gateway, vec![&child, &grandchild, &own])], &known);
+    assert_eq!(ids(&filed[0].sessions), ["child", "grandchild", "own"]);
+    assert!(filed[1].sessions.is_empty());
+    assert!(rest[0].1.is_empty());
 }

@@ -764,7 +764,7 @@ async fn installs_at_once_take_turns() {
                 env.clone(),
                 gateway_serving((200, published(&binary, &target)), binary.clone()),
             );
-            tokio::spawn(async move { nexus_runtime::install_from("https://gw.example", env, fetch).await })
+            nexus_task::spawn(async move { nexus_runtime::install_from("https://gw.example", env, fetch).await })
         })
         .collect();
     for install in installs {
@@ -772,4 +772,66 @@ async fn installs_at_once_take_turns() {
         assert!(installed.is_ok(), "{installed:?}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn context_reset_is_reported_once_on_ready_for_a_resume_and_a_fork() {
+    use nexus_workbench::agent_cli_config::{CONFIG_ENV, desktop};
+    use nexus_workbench::event::NoticeKind;
+
+    let s = setup("nexus-context-reset", Default::default());
+    let wb = &s.workbench;
+    let source = root(
+        &s,
+        nexus_workbench::NewThread {
+            agent: SessionAgent::Nexus,
+            worktree: Some(nexus_workbench::NewWorktree::default()),
+            ..new_root(&s.project, "earlier turn")
+        },
+    )
+    .await;
+    wb.stop(&source.id).expect("stop source");
+    until_stopped(wb, &source.id).await;
+    wb.changes(&source.id, None).await.expect("source checkpoint");
+    let fork = wb.fork_thread(&source.id, None).await.expect("fork");
+
+    let home = s.root.canonicalize().expect("fixture path").join("home");
+    std::fs::create_dir(&home).expect("fixture home");
+    let mut spawn = nexus_workbench::process::Spawn {
+        program: "nexus".into(),
+        args: Vec::new(),
+        env: Default::default(),
+        cwd: home.clone(),
+    };
+    desktop::prepare(&mut spawn, &home, &home.join("desktop-data"), false).expect("fixture state");
+    let policy = Path::new(&spawn.env[CONFIG_ENV]).with_file_name("legacy-sessions");
+    std::fs::write(policy, "skipped").expect("fixture sandbox migration decision");
+    *s.host.nexus_state_home.lock().expect("fixture home") = Some(home);
+    let stalled = nexus_in(&s.root, "stalled", "#!/bin/sh\nwhile IFS= read -r line; do :; done\n");
+    *s.host.nexus.lock().expect("fixture program") = Some(stalled);
+    wb.send(&fork.id, "stopped before ready").await.expect("fork launch");
+    wb.stop(&fork.id).expect("stop before ready");
+    until_stopped(wb, &fork.id).await;
+    let notices = |rows: &[nexus_workbench::event::StoredEvent]| {
+        rows.iter()
+            .filter(|row| row.event.notice_kind() == Some(NoticeKind::AgentContextReset))
+            .count()
+    };
+    assert_eq!(notices(&wb.events(&fork.id, 0).expect("stopped events")), 0);
+
+    *s.host.nexus.lock().expect("fixture program") = None;
+    for (id, prompt) in [
+        (&fork.id, "retry fork"),
+        (&source.id, "resume source"),
+        (&fork.id, "resume fork"),
+    ] {
+        let turns = turn_ends(&wb.events(id, 0).expect("earlier turns")).len();
+        wb.send(id, prompt).await.expect("send");
+        let rows = wait_for(wb, id, |rows| turn_ends(rows).len() > turns).await;
+        assert_eq!(notices(&rows), 1);
+        wb.stop(id).expect("stop after ready");
+        until_stopped(wb, id).await;
+    }
+    wb.shutdown().await;
 }

@@ -120,14 +120,35 @@ async fn a_machine_with_codexs_sign_in_shows_no_code() {
     );
 }
 
-/// A sign-in that fails says Codex's last line.
+/// A sign-in that fails for another reason says Codex's last line.
 #[tokio::test]
 async fn a_failed_sign_in_says_why() {
-    let (_dir, target) = machine("Error: device code expired\n", 1);
+    let (_dir, target) = machine("Error: connection reset by peer\n", 1);
     let (done, seen) = sign_in(&target).await;
     let error = done.expect_err("failed");
-    assert!(error.contains("device code expired"), "{error}");
+    assert!(error.contains("connection reset by peer"), "{error}");
     assert_eq!(seen.last().map(|last| &last["state"]), Some(&json!("failed")));
+}
+
+/// What Codex ends with when the person denies the ChatGPT device code. A stand-in written for this test, not
+/// recorded from Codex: a denial exits non-zero, which is what the code reads.
+const DENIED: &str = "Error: device authorization was denied by the user\n";
+
+/// Connect spec CN-declined-not-failed and CN-names-the-connection, journey `codex-plan-on-cloud`: a denial and
+/// OpenAI's own expiry each say, in Nexus's own words, what happened, and they say different things.
+#[tokio::test]
+async fn a_denied_or_expired_chatgpt_code_says_so_in_plain_words() {
+    let (_dir, target) = machine(DENIED, 1);
+    let (done, seen) = sign_in(&target).await;
+    let denied = done.expect_err("a denial does not sign in");
+    assert!(denied.contains("ChatGPT") && denied.contains("declined"), "{denied}");
+    assert!(!denied.contains("Error:"), "Codex's raw line: {denied}");
+    assert_eq!(seen.last().map(|last| &last["state"]), Some(&json!("failed")));
+
+    let (_dir, target) = machine("Error: device code expired\n", 1);
+    let expired = sign_in(&target).await.0.expect_err("an expired code does not sign in");
+    assert!(expired.contains("expired") && !expired.contains("Error:"), "{expired}");
+    assert_ne!(denied, expired);
 }
 
 /// The person ended the session: the sign-in stops at once.

@@ -1,0 +1,44 @@
+# The core protocol's client (docs/protocol): one connection per server, for every Rust app. It reconnects, watches
+# again, refreshes its token and notices a dead connection. The app gives it a transport and a runtime:
+# tokio natively, the browser's WebSocket and the app's own executor on wasm32, where tokio is not a dependency.
+[package]
+name = "nexus-protocol-client"
+description = "The Nexus core protocol's client: calls, subscriptions, reconnects."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+futures.workspace = true
+nexus-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rustls.workspace = true
+rustls-platform-verifier = "=0.7.1"
+tokio.workspace = true
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+tokio-tungstenite.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+uuid = { workspace = true, features = ["js"] }
+wasm-bindgen = "=0.2.130"
+web-sys = { version = "=0.3.107", features = ["CloseEvent", "Event", "MessageEvent", "WebSocket"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+nexus-protocol-fake = { path = "../nexus-protocol-fake" }
+nexus-task = { path = "../nexus-task" }
+# Tests move the clock instead of waiting.
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+# The version that goes with wasm-bindgen above.
+wasm-bindgen-test = "=0.3.80"
+
+[lints]
+workspace = true

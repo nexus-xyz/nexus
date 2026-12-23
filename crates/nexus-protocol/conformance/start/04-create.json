@@ -1,0 +1,29 @@
+{
+  "name": "start-create",
+  "about": "An attachment goes up before its session exists. createSession uses the start that resolveSessionStart showed for the same intent, and answers it with the row and the first message's turn. The same key again gets the same session.",
+  "covers": ["start", "idempotency"],
+  "needs": ["start"],
+  "setup": {"start": {"projects": {"pr_app": {"agent": "codex", "worktree": true, "base": "origin/main"}, "pr_notes": {}}, "person": {"where": {"kind": "local"}, "agent": "claude", "model": "opus", "effort": "high", "mode": "acceptEdits"}, "choices": {"where": [{"kind": "local"}, {"kind": "cloud"}], "agent": ["claude", "codex"], "model": {"claude": ["opus", "sonnet"], "codex": ["gpt"]}, "effort": ["low", "high"], "mode": ["plan", "default", "acceptEdits", "bypassPermissions"], "provider": ["acme"], "worktree": [false, true], "base": ["origin/main", "dev"]}}},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "uploadAttachment", "args": {"upload": "u-1", "name": "shot.png", "mediaType": "image/png", "data": "iVBO", "done": false, "idempotencyKey": "u-1-1"}}},
+    {"expect": {"id": 1, "ok": {"attachment": "$absent"}}},
+    {"send": {"id": 2, "call": "uploadAttachment", "args": {"upload": "u-1", "name": "shot.png", "mediaType": "image/png", "data": "Rw==", "done": true, "idempotencyKey": "u-1-2"}}},
+    {"expect": {"id": 2, "ok": {"attachment": "$save:shot"}}},
+    {"send": {"id": 3, "call": "resolveSessionStart", "args": {"project": "pr_app", "text": "Fix the login", "mode": "plan", "attachments": ["$var:shot"]}}},
+    {"expect": {"id": 3, "ok": {"start": "$save:start"}}},
+    {"send": {"id": 4, "call": "createSession", "args": {"project": "pr_app", "text": "Fix the login", "mode": "plan", "attachments": ["$var:shot"], "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 4, "ok": {"row": {"id": "$save:session", "kind": "code", "where": {"kind": "local"}, "project": "pr_app", "agent": "codex", "model": "$absent"}, "start": "$var:start", "turn": "$save:turn"}}},
+    {"send": {"id": 5, "call": "createSession", "args": {"project": "pr_app", "text": "Fix the login", "mode": "plan", "attachments": ["$var:shot"], "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 5, "ok": {"row": {"id": "$var:session"}, "start": "$var:start", "turn": "$var:turn"}}},
+    {"send": {"id": 6, "call": "createSession", "args": {"project": "pr_app", "text": "Fix the login", "mode": "default", "attachments": ["$var:shot"], "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "idempotency_key_reused", "param": "idempotencyKey"}}},
+    {"send": {"id": 7, "call": "listSessions", "args": {}}},
+    {"expect": {"id": 7, "ok": {"rows": [{"id": "$var:session"}]}}},
+    {"send": {"id": 8, "call": "getTurn", "args": {"session": "$var:session", "turn": "$var:turn"}}},
+    {"expect": {"id": 8, "ok": {"id": "$var:turn", "state": "running"}}},
+    {"send": {"id": 9, "call": "listSessionEvents", "args": {"session": "$var:session"}}},
+    {"expect": {"id": 9, "ok": {"events": [{"seq": 1, "event": {"kind": "user", "text": "Fix the login"}}, {"seq": 2, "turn": "$var:turn"}], "head": 2}}}
+  ]
+}

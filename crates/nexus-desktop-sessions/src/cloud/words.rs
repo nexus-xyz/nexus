@@ -10,7 +10,7 @@ use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::RECONNECTING as RETRY_STEP;
-use super::{CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
+use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
 
@@ -209,6 +209,9 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
     }
     let step = machine.progress.as_ref().filter(|_| coming.steps);
     Some(StartLine::Busy(match step {
+        // One of the few retries after a failure only a person can fix: which one, so the line does not read as a
+        // fresh start each time.
+        Some(CloudProgress { retry: Some(n), .. }) => format!("{} · {}", coming.title, retry_line(*n)),
         // Waiting out an error that heals: it says so, not the step it waits at.
         Some(progress) if progress.detail.as_deref() == Some(RETRY_STEP) => {
             format!("{} · {RETRY_STEP}", coming.title)
@@ -216,6 +219,28 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))
+}
+
+/// "Retry 2 of 3": the step of a machine that a call tries again by itself after a failure only a person can fix.
+pub fn retry_line(n: u32) -> String {
+    tr("Retry {n} of {max}")
+        .replace("{n}", &n.to_string())
+        .replace("{max}", &AUTO_RETRIES.to_string())
+}
+
+/// Under a failed machine's reason: how many of its [`AUTO_RETRIES`] retries it used, or that they ran out and only
+/// Try again tries once more. None before the first retry.
+pub fn retries_note(progress: Option<&CloudProgress>) -> Option<String> {
+    let used = progress.filter(|progress| progress.error.is_some())?.retry?;
+    let text = if used >= AUTO_RETRIES {
+        tr("Stopped retrying after {max} tries. Fix the cause, then Try again.")
+    } else {
+        tr("Retried {n} of {max} times.")
+    };
+    Some(
+        text.replace("{n}", &used.to_string())
+            .replace("{max}", &AUTO_RETRIES.to_string()),
+    )
 }
 
 /// `line` once the host reports its step `running`: the session starts on the machine then, whatever the machine's own
@@ -350,11 +375,18 @@ use nexus_workbench::linked::cloud::words::start_refusal;
 pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     use super::{
         Step,
-        project_start::{NOT_STARTED, STOPPED},
+        project_start::{NOT_STARTED, STOPPED, UNCONFIRMED},
         stuck_error,
     };
     if start.thread().is_some() {
         return "The session started. Check its messages before you send anything again.".into();
+    }
+    if let Some(cause) = start.run.local_host_error() {
+        return cause.message().into();
+    }
+    // Gateway ended the start at its deadline: its reason is written for the person and says where the start stood.
+    if let Some(reason) = start.run.timed_out() {
+        return reason;
     }
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
@@ -362,13 +394,14 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     match error {
         NOT_STARTED
         | STOPPED
+        | UNCONFIRMED
         | "The machine for this session was deleted."
         | "Nexus started the session but named no machine for it." => error,
         _ if error.starts_with("The session ended before it started") => {
             "The session ended before it started. Try again."
         }
         _ if start.run.machine().is_some() => "The cloud machine could not start. Try again.",
-        _ => "Nexus could not confirm the start. Check your sessions before you send the message again.",
+        _ => UNCONFIRMED,
     }
     .into()
 }
@@ -381,7 +414,7 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
         nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
         nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
-        nexus_cloud::Error::DataExpired => error.to_string(),
+        nexus_cloud::Error::DataExpired | nexus_cloud::Error::LocalHost(_) => error.to_string(),
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }
@@ -508,6 +541,47 @@ pub fn unpushed_text(title: &str, unpushed: &[String], end: End) -> String {
         "\u{201c}{title}\u{201d} has commits that aren\u{2019}t on GitHub: {}. {doing}.",
         unpushed.join("; ")
     )
+}
+
+/// The one question before a machine that could not be checked goes: it may hold work that is on no remote.
+pub fn unchecked_text(title: &str, why: super::Unchecked, end: End) -> String {
+    let because = match why {
+        super::Unchecked::NotRunning => "its machine isn\u{2019}t running",
+        super::Unchecked::NoAnswer => "its machine didn\u{2019}t answer",
+    };
+    let doing = match end {
+        End::Archive => "Archiving deletes its machine and anything on it",
+        End::Delete => "Deleting it deletes its machine and anything on it",
+    };
+    format!(
+        "Couldn\u{2019}t check \u{201c}{title}\u{201d} for commits that aren\u{2019}t on GitHub: {because}. {doing}."
+    )
+}
+
+/// The one question for `count` cloud sessions that may hold work on no remote, asked together: `unpushed` of them
+/// have such commits, the others could not be checked.
+pub fn many_unsure_text(count: usize, unpushed: usize, end: End) -> String {
+    let found = match (unpushed, count - unpushed) {
+        (0, _) => "none could be checked".to_string(),
+        (_, 0) => "all have commits that aren\u{2019}t on GitHub".to_string(),
+        (found, unchecked) => format!(
+            "{found} {} commits that aren\u{2019}t on GitHub, {unchecked} couldn\u{2019}t be checked",
+            if found == 1 { "has" } else { "have" }
+        ),
+    };
+    let doing = match end {
+        End::Archive => "Archiving deletes their machines and anything on them",
+        End::Delete => "Deleting them deletes their machines and anything on them",
+    };
+    format!("{count} cloud sessions may hold work that isn\u{2019}t on GitHub: {found}. {doing}.")
+}
+
+/// The many-session question's action: "Archive all anyway" or "Delete all anyway".
+pub fn all_anyway(end: End) -> &'static str {
+    match end {
+        End::Archive => "Archive all anyway",
+        End::Delete => "Delete all anyway",
+    }
 }
 
 /// The question's action: "Archive anyway" or "Delete anyway".

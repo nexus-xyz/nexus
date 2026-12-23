@@ -32,6 +32,7 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::accounts;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::{self, Limit, PlanUsage};
@@ -220,7 +221,7 @@ fn plan_env(agent: SessionAgent) -> HashMap<String, String> {
         .coding()
         .map_or(&[][..], |client| client.entry().billing.plan_overrides)
     {
-        env.remove(*name);
+        remove_env_var(&mut env, name);
     }
     env
 }
@@ -502,11 +503,12 @@ pub fn leave_org() {
 /// none for is asked for on New session.
 pub fn enter_org(
     org: String,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
     if let Ok(mut current) = ORG.lock() {
         *current = Some(org.clone());
     }
-    off_thread(move || {
+    executor.spawn(async move {
         crate::desktop_settings::update(move |settings| {
             settings.enter_org(
                 &org,
@@ -529,8 +531,9 @@ pub fn enter_org(
 pub fn choose(
     agent: SessionAgent,
     account: Option<String>,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    save_choice(move |settings| {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(executor, move |settings| {
         let root = accounts_root().ok_or("This computer has no app data folder.")?;
         account_controls::select(settings, &root, agent, account)?;
         nexus_desktop_agents::ui(agent).set_switches_accounts(settings, false);
@@ -543,8 +546,9 @@ pub fn choose(
 pub fn pick(
     agent: SessionAgent,
     account: Option<String>,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    save_choice(move |settings| {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(executor, move |settings| {
         let root = accounts_root().ok_or("This computer has no app data folder.")?;
         account_controls::select(settings, &root, agent, account)
     })
@@ -554,8 +558,9 @@ pub fn pick(
 pub fn set_switching(
     agent: SessionAgent,
     on: bool,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    save_choice(move |settings| {
+    executor: &BackgroundExecutor,
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(executor, move |settings| {
         nexus_desktop_agents::ui(agent).set_switches_accounts(settings, on);
         Ok(())
     })
@@ -563,9 +568,10 @@ pub fn set_switching(
 
 /// Saves a change to the account choices off the UI thread, and keeps what drawing reads of them.
 fn save_choice(
+    executor: &BackgroundExecutor,
     change: impl FnOnce(&mut nexus_desktop_core::settings::Settings) -> Result<(), String> + Send + 'static,
-) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
-    off_thread(move || {
+) -> Task<Result<nexus_desktop_core::settings::Settings, String>> {
+    executor.spawn(async move {
         crate::desktop_settings::update(change).map(|(settings, ())| {
             note_chosen(&settings);
             settings
@@ -691,13 +697,21 @@ fn sign_out_original(agent: SessionAgent) -> Result<(), String> {
         env: plan_env(agent),
         cwd: home(),
     };
-    finish_sign_out(&logout)
+    finish_sign_out(agent, &logout)
 }
 
-fn finish_sign_out(logout: &Spawn) -> Result<(), String> {
+fn finish_sign_out(agent: SessionAgent, logout: &Spawn) -> Result<(), String> {
     runtime()?.block_on(async {
-        let mut child = process::spawn(logout).map_err(|error| format!("Could not start sign-out: {error}"))?;
-        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut child = nexus_workbench::agent_sandbox::spawn_probe(
+            logout,
+            agent,
+            deadline.into_std(),
+            nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+        )
+        .await
+        .map_err(|error| format!("Could not start sign-out: {error}"))?;
+        let status = tokio::time::timeout_at(deadline, child.wait())
             .await
             .map_err(|_| "Sign-out timed out. Try again.".to_string())?
             .map_err(|error| format!("Could not finish sign-out: {error}"))?;
@@ -718,29 +732,38 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
         // sign-out. An agent without one keeps no login to sign out here.
         if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
             let mut env = plan_env(agent);
-            if let Some(variable) = accounts::account_variable(agent) {
-                env.insert(variable.into(), dir.to_string_lossy().into_owned());
-            }
+            accounts::set_account_dir_env(&mut env, agent, dir);
             let logout = Spawn {
                 program,
                 args: args.iter().map(|arg| arg.to_string()).collect(),
                 env,
                 cwd: dir.to_path_buf(),
             };
-            // A sign-out that fails or hangs does not keep the folder.
             runtime()?.block_on(async {
-                match process::spawn(&logout) {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let logout = nexus_workbench::agent_sandbox::prepare_probe(
+                    &logout,
+                    agent,
+                    deadline.into_std(),
+                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+                )
+                .await
+                .map_err(|error| format!("Could not start sign-out: {error}"))?;
+                // A sign-out process that fails or hangs does not keep the folder.
+                match nexus_workbench::agent_sandbox::spawn_prepared_probe(
+                    &logout,
+                    deadline.into_std(),
+                    nexus_workbench::agent_sandbox::ProbeEnd::Immediate,
+                ) {
                     Ok(mut child) => {
-                        if tokio::time::timeout(Duration::from_secs(10), child.wait())
-                            .await
-                            .is_err()
-                        {
+                        if tokio::time::timeout_at(deadline, child.wait()).await.is_err() {
                             log::warn!("signing {id} out did not end; removing it anyway");
                         }
                     }
                     Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
                 }
-            });
+                Ok::<(), String>(())
+            })?;
         }
         Ok(())
     })
@@ -1083,8 +1106,9 @@ impl Plans {
         self.problem = None;
         self.removed_note = None;
         cx.spawn(async move |this, cx| {
-            let saved =
-                off_thread(move || crate::desktop_settings::update(change).map(|(settings, ())| settings)).await;
+            let saved = cx
+                .background_spawn(async move { crate::desktop_settings::update(change).map(|(settings, ())| settings) })
+                .await;
             let _ = this.update(cx, |page, cx| {
                 page.busy = false;
                 match saved {
@@ -1413,6 +1437,17 @@ mod tests {
         window_label,
     };
 
+    #[gpui_kit::test]
+    fn picking_an_account_queues_the_save_on_the_background_executor(cx: &mut gpui_kit::TestAppContext) {
+        use futures::FutureExt as _;
+
+        // This test does not own the settings store, so the save must report that it is read-only.
+        let pick = super::pick(SessionAgent::Claude, None, &cx.executor());
+        assert!(cx.dispatcher.tick(true), "the save must be queued on the test executor");
+        let result = pick.now_or_never().expect("the save finished");
+        assert_eq!(result.err().as_deref(), Some(crate::desktop_settings::READ_ONLY));
+    }
+
     #[cfg(feature = "grok")]
     #[test]
     fn grok_lists_only_its_own_login_and_opens_the_usage_row() {
@@ -1525,7 +1560,7 @@ mod tests {
                 env: std::collections::HashMap::new(),
                 cwd: directory.clone(),
             };
-            assert_eq!(super::finish_sign_out(&request).is_ok(), succeeds);
+            assert_eq!(super::finish_sign_out(SessionAgent::Claude, &request).is_ok(), succeeds);
             assert_eq!(std::fs::read_to_string(&config).unwrap(), "keep this configuration");
         }
         std::fs::remove_dir_all(directory).unwrap();

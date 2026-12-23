@@ -144,7 +144,10 @@ async fn desktop_started_child_proposes_and_saves_disabled() {
         .iter()
         .map(|action| &action["id"])
         .collect();
-    assert_eq!(actions, [&json!(ADD), &json!(STATUS)]);
+    assert_eq!(
+        actions,
+        [&json!(crate::app_actions::acp_setup::HELP), &json!(ADD), &json!(STATUS)]
+    );
     let denied = child
         .tool(
             "do_app_action",
@@ -210,7 +213,11 @@ async fn a_cli_message_in_the_same_inbox_batch_removes_setup_rights() {
         t.cli_send(&parent_id, &child_id).await.status,
         crate::linked::messages::MessageStatus::Queued
     );
-    finish_turn(&t.wb, &child_id).await;
+    complete_turn(&t.wb, &child_id);
+    // The inbox turn can start only after the prior turn's Git checkpoint.
+    if let Some(mut checkpoint) = t.wb.pending_checkpoint(&child_id) {
+        checkpoint.wait_for(|written| *written).await.expect("child checkpoint");
+    }
     t.next_turn(&child_id, Some(&previous)).await;
     assert!(
         t.wb.reader()
@@ -396,6 +403,7 @@ async fn a_cloud_result_in_a_wait_answer_removes_setup_rights() {
             base: None,
             changes: None,
             tests: None,
+            started_by_person: false,
             seq: 42,
         }],
     );
@@ -544,10 +552,17 @@ async fn resolving_a_halted_childs_card_releases_its_result_to_an_idle_parent() 
     assert!(parent.state().turns.is_empty(), "the card still holds the result");
     t.wb.change(&id, |record| record.halt = Some("person".into()))
         .expect("halt the child");
+    let mut turn_starts = t.store.turn_starts.subscribe();
     assert_eq!(
         t.wb.answer_mcp_setup(consent, false).expect("decline")["status"],
         "declined"
     );
+    // The checkpoint can offer the result as the card is cleared.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while turn_starts.recv().await.expect("fixture turn start") != parent_id {}
+    })
+    .await
+    .expect("clearing the card starts the parent's result turn");
     assert!(
         !parent.state().turns.is_empty(),
         "clearing the card delivers the held result"

@@ -9,6 +9,42 @@ use serde_json::json;
 use support::watch::*;
 use support::*;
 
+#[tokio::test]
+async fn a_staged_command_wakes_the_agent_once_after_the_person_runs_it() {
+    let s = setup_terminal("watch-request-user");
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+    let at = first_endpoint(&s).await;
+    let (staged, failed) = mcp_call(
+        &at,
+        1,
+        "terminal_request_user",
+        json!({"command": "exit 0", "request_id": "staged", "reason": "Run the check"}),
+    )
+    .await;
+    assert!(!failed, "{staged}");
+    assert_eq!(staged["status"], "awaitingUser");
+    let id = staged["id"].as_str().expect("command id");
+
+    wb.terminal(
+        &thread.id,
+        "execute",
+        json!({"id": id, "command": "exit 7", "expected_command": "exit 0"}),
+        true,
+    )
+    .await
+    .expect("run the edited command");
+
+    wait_for(wb, &thread.id, |events| turn_ends(events).len() >= 2).await;
+    let notices = marker(wb, &thread.id, "after-staged").await;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(is_notice_for(&notices[0], id, 7), "{notices:?}");
+    assert!(notices[0].contains("\"exit 7\""), "{notices:?}");
+
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// Watched exits steer mid-turn for both Claude Code and Codex and wake an idle session into a new turn. The notice
 /// gives the command id and exit code, nothing the command printed, and never logs a `User` row.
 #[tokio::test]
@@ -335,29 +371,90 @@ async fn halted_session_records_the_undelivered_notice_without_clearing_halt() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Archiving leaves the agent running, so an archived session still gets the notice, and it stays archived.
+/// Archiving or settling a session puts it to rest: its agent stops, its watched command stops without a notice, and
+/// the transcript names both. The person's next message brings it back and starts a turn.
 #[tokio::test]
-async fn an_archived_session_gets_the_notice_and_stays_archived() {
-    let s = setup_terminal("watch-archived");
-    let thread = idle_session(&s).await;
-    s.workbench
-        .update(
-            &thread.id,
+async fn going_dormant_stops_the_agent_and_its_commands_without_a_notice() {
+    let patches = [
+        (
+            "archived",
             ThreadPatch {
                 archived: Some(true),
                 ..Default::default()
             },
-        )
-        .expect("archive");
+        ),
+        (
+            "settled",
+            ThreadPatch {
+                settled: Some(true),
+                ..Default::default()
+            },
+        ),
+    ];
+    for (n, (why, patch)) in patches.into_iter().enumerate() {
+        let s = setup_terminal(&format!("watch-rest-{n}"));
+        let thread = idle_session(&s).await;
+        let gate = s.root.join("never");
+        let command = run_watched(&s.workbench, &thread.id, "r-1", &gated(&gate, "exit 0")).await;
 
-    let notices = marker(&s.workbench, &thread.id, "archived-marker").await;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    let events = wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 2).await;
-    assert!(undelivered(&events).is_empty());
-    assert!(shown(&s, &thread.id).expect("shown").archived);
+        s.workbench.update(&thread.id, patch).expect("put it to rest");
+        wait_command_ended(&s.workbench, &thread.id, &command).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while s.workbench.is_live(&thread.id) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!s.workbench.is_live(&thread.id), "the agent still runs");
 
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
+        let row = format!("This session was {why}, so Nexus stopped its agent and 1 command: ");
+        let events = wait_for(&s.workbench, &thread.id, |e| {
+            e.iter()
+                .any(|row_event| matches!(&row_event.event, WbEvent::Notice { text, .. } if text.starts_with(&row)))
+        })
+        .await;
+        assert!(watch_notices(&events).is_empty(), "{events:#?}");
+        assert!(undelivered(&events).is_empty(), "{events:#?}");
+        assert_eq!(turn_ends(&events).len(), 1, "a turn started");
+
+        s.workbench
+            .send(&thread.id, "back to it")
+            .await
+            .expect("the person's message");
+        wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 2).await;
+        assert!(!shown(&s, &thread.id).expect("shown").dormant());
+
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+/// An archived or settled session hears no watched command's exit: a command the person starts there after it went
+/// dormant starts no turn, the transcript says the agent was not told, and the session stays dormant.
+#[tokio::test]
+async fn a_dormant_session_gets_no_notice_and_stays_dormant() {
+    let patches = [
+        ThreadPatch {
+            archived: Some(true),
+            ..Default::default()
+        },
+        ThreadPatch {
+            settled: Some(true),
+            ..Default::default()
+        },
+    ];
+    for (n, patch) in patches.into_iter().enumerate() {
+        let s = setup_terminal(&format!("watch-dormant-{n}"));
+        let thread = idle_session(&s).await;
+        s.workbench.update(&thread.id, patch).expect("put it to rest");
+
+        run_watched(&s.workbench, &thread.id, "d-1", "exit 0").await;
+        let events = wait_for(&s.workbench, &thread.id, |e| !undelivered(e).is_empty()).await;
+        assert!(watch_notices(&events).is_empty(), "{events:#?}");
+        assert_eq!(turn_ends(&events).len(), 1, "a turn started");
+        assert!(shown(&s, &thread.id).expect("shown").dormant());
+
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
 }
 
 /// The idle stop keeps a session while its watched command runs, past the background-work time, so the exit notice

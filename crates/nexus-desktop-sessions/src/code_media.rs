@@ -6,8 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use gpui_kit::{Image, ImageFormat};
+use gpui_kit::Image;
 use nexus_workbench::inline_media::{self, Loaded, MediaKind};
 use nexus_workbench::output_media;
 
@@ -16,7 +15,7 @@ pub mod copies;
 pub mod server;
 use server::ServerPlace;
 
-pub use crate::models::code_blocks::ToolImage;
+pub use nexus_desktop_transcript::code_blocks::{ToolImage, format_of, known_type, tool_images};
 
 impl Media {
     /// A loaded image as the full-size viewer takes it (`image_viewer.rs`).
@@ -35,46 +34,6 @@ impl Media {
             _ => None,
         }
     }
-}
-
-/// A raster type the viewer knows, as a static name; PNG for any other.
-fn known_type(media_type: &str) -> &'static str {
-    match media_type {
-        "image/jpeg" => "image/jpeg",
-        "image/gif" => "image/gif",
-        "image/webp" => "image/webp",
-        _ => "image/png",
-    }
-}
-
-fn format_of(media_type: &str) -> ImageFormat {
-    match media_type {
-        "image/jpeg" => ImageFormat::Jpeg,
-        "image/gif" => ImageFormat::Gif,
-        "image/webp" => ImageFormat::Webp,
-        _ => ImageFormat::Png,
-    }
-}
-
-/// A tool result's images, ready to draw: "Tool image 2" when one has no name (`tool-images.tsx`). One whose data is
-/// not base64 is left out.
-pub fn tool_images(images: Vec<nexus_workbench::event::Image>) -> Vec<ToolImage> {
-    images
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, image)| {
-            let bytes = STANDARD.decode(image.data.as_bytes()).ok()?;
-            let media_type = known_type(&image.media_type);
-            Some(ToolImage {
-                name: image
-                    .name
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| format!("Tool image {}", index + 1)),
-                media_type,
-                image: Arc::new(Image::from_bytes(format_of(media_type), bytes)),
-            })
-        })
-        .collect()
 }
 
 /// What an answer's linked image or video shows.
@@ -208,6 +167,8 @@ pub fn file_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use nexus_desktop_models::code_blocks::ToolImageExt as _;
 
     const PIXEL: &str =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";

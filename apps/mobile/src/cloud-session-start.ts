@@ -1,6 +1,13 @@
-import { agentConfiguredProvider, CoreError, newIdempotencyKey, routeOf, type AgentAccessEntry, type AgentProject, type CreateSession, type ProviderKeySummary, type SessionPayer } from "@nexus/kit";
-import { normalizeRepoInput, type CloudSessionAgent } from "@nexus/kit/cloud-session-helpers";
+import { agentConfiguredProvider, CoreError, newIdempotencyKey, routeOf, type AgentAccessEntry, type AgentProject, type CreateSession, type ModelEntry, type ProviderKeySummary, type SessionPayer } from "@nexus/kit";
+import { cloudAgentForModel, defaultCloudModel, groupCloudModels, normalizeRepoInput, type CloudSessionAgent } from "@nexus/kit/cloud-session-helpers";
 import { agentSetupAvailable } from "./agent-steps";
+
+/** Only an untouched form picks a default. A lost or refused choice waits for the person to choose again. */
+export function cloudStartModels(catalog: readonly ModelEntry[], enabled: readonly string[] | undefined, selection: string | null | undefined) {
+  const groups = groupCloudModels(catalog).filter(({ agent }) => enabled?.includes(agent));
+  const model = selection === undefined ? defaultCloudModel(groups) : groups.flatMap(({ models }) => models).find(({ id }) => id === selection) ?? null;
+  return { groups, model, agent: model && cloudAgentForModel(model) };
+}
 
 /** A session with no repository sends neither `repo` nor `projectId`: its machine starts with an empty workspace. */
 export type CloudStartTarget =

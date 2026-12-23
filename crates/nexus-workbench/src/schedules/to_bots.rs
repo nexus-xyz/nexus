@@ -45,6 +45,9 @@ pub struct MoveReport {
     pub kept: Vec<(String, String)>,
 }
 
+#[cfg(feature = "muse")]
+pub(crate) const MUSE_BOT_REFUSAL: &str = "Muse Code cannot run bots in this version of Nexus.";
+
 /// The agent id Gateway names `agent` by.
 pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
     Some(match agent {
@@ -57,6 +60,12 @@ pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
         SessionAgent::Opencode => "opencode",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "grok",
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => "copilot",
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => "vibe",
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => return None,
     })
 }
 
@@ -74,6 +83,14 @@ pub fn bot_body(schedule: &Schedule) -> Option<Value> {
         body["model"] = json!(model);
     }
     Some(body)
+}
+
+fn body_to_move(schedule: &Schedule) -> Result<Value, &'static str> {
+    bot_body(schedule).ok_or(match schedule.agent {
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => MUSE_BOT_REFUSAL,
+        _ => crate::local_acp::LOCAL_ONLY,
+    })
 }
 
 /// The trigger's body, in time zone `timezone` (an IANA name).
@@ -111,9 +128,21 @@ pub fn trigger_body(schedule: &Schedule, timezone: &str) -> Value {
     body
 }
 
-/// This computer's time zone, as an IANA name; UTC when it can't be read.
-fn local_timezone() -> String {
+/// This computer's time zone, as an IANA name; UTC when it can't be read. Settings › Schedules names it beside a time.
+pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into())
+}
+
+/// Whether schedule `moving` still takes the marker of the bot just made for it, as the store holds it now
+/// (`current`). One deleted or turned on or off while its bot was made does not: its bot is deleted again, so no bot
+/// runs that no schedule lists.
+fn still_moves(current: Option<&Schedule>, moving: &Schedule) -> Result<(), String> {
+    match current {
+        None => Err("it was deleted while it moved".into()),
+        Some(current) if current.moved.is_some() => Err("it moved already".into()),
+        Some(current) if current.enabled != moving.enabled => Err("it was turned on or off while it moved".into()),
+        Some(_) => Ok(()),
+    }
 }
 
 fn id_of(answer: &Value) -> Option<String> {
@@ -135,7 +164,19 @@ impl Workbench {
             }
         };
         let timezone = local_timezone();
-        for schedule in schedules {
+        for listed in schedules {
+            // Read it again just before its bot is made: one deleted, turned off or changed since the list was read
+            // moves as it is now, or not at all.
+            let Some(schedule) = self
+                .store()
+                .schedule(&listed.id)
+                .ok()
+                .flatten()
+                .filter(|(at, _)| *at == scope)
+                .map(|(_, schedule)| schedule)
+            else {
+                continue;
+            };
             if schedule.moved.is_some() {
                 continue;
             }
@@ -145,9 +186,12 @@ impl Workbench {
                     .push((schedule.id.clone(), "its webhook listens on this computer only".into()));
                 continue;
             }
-            let Some(body) = bot_body(&schedule) else {
-                report.kept.push((schedule.id, crate::local_acp::LOCAL_ONLY.into()));
-                continue;
+            let body = match body_to_move(&schedule) {
+                Ok(body) => body,
+                Err(reason) => {
+                    report.kept.push((schedule.id, reason.into()));
+                    continue;
+                }
             };
             let bot = match gateway.post(nexus_client::bots::BOTS, body).await {
                 Ok(answer) => id_of(&answer),
@@ -183,6 +227,7 @@ impl Workbench {
                 continue;
             };
             // Read again under the store's lock: a save in between keeps its changes, and only the marker is added.
+            // A schedule deleted or turned off meanwhile keeps no bot: a bot nobody lists would run unseen.
             let at = self.config().schedule_clock.now();
             let saved = {
                 let store = self.store();
@@ -190,24 +235,35 @@ impl Workbench {
                     .schedule(&schedule.id)
                     .ok()
                     .flatten()
-                    .filter(|(at, _)| *at == scope);
-                current.map(|(_, mut current)| {
-                    current.enabled = false;
-                    current.next_run_at = None;
-                    current.moved = Some(Moved {
-                        bot_id: bot.clone(),
-                        trigger_id: trigger,
-                        at,
-                    });
-                    store.save_schedule(&scope, &current)
-                })
+                    .filter(|(at, _)| *at == scope)
+                    .map(|(_, current)| current);
+                match still_moves(current.as_ref(), &schedule).map(|()| current) {
+                    Err(why) => Err(why),
+                    Ok(None) => Err("it was deleted while it moved".to_string()),
+                    Ok(Some(mut current)) => {
+                        current.enabled = false;
+                        current.next_run_at = None;
+                        current.moved = Some(Moved {
+                            bot_id: bot.clone(),
+                            trigger_id: trigger,
+                            at,
+                        });
+                        store
+                            .save_schedule(&scope, &current)
+                            .map_err(|error| format!("saving its marker: {error}"))
+                    }
+                }
             };
             match saved {
-                Some(Ok(())) => report.moved.push(schedule.id),
-                Some(Err(error)) => report.kept.push((schedule.id, format!("saving its marker: {error}"))),
-                None => {
-                    let _ = gateway.delete(&nexus_client::bots::one(&bot)).await;
-                    report.kept.push((schedule.id, "it was deleted while it moved".into()));
+                Ok(()) => report.moved.push(schedule.id),
+                Err(why) => {
+                    if let Err(error) = gateway.delete(&nexus_client::bots::one(&bot)).await {
+                        eprintln!(
+                            "nexus-workbench: schedule {}: its bot {bot} stays: {error}",
+                            schedule.id
+                        );
+                    }
+                    report.kept.push((schedule.id, why));
                 }
             }
         }
@@ -245,7 +301,28 @@ mod tests {
             runs: Vec::new(),
             webhook: false,
             moved: None,
+            turned_on: None,
+            newer: false,
+            extra: Default::default(),
         }
+    }
+
+    /// A schedule deleted, turned off or moved while its bot was made keeps no bot: one nobody lists would run.
+    #[test]
+    fn a_schedule_that_changed_while_its_bot_was_made_keeps_no_bot() {
+        let moving = schedule(When::Interval { minutes: 30 });
+        assert_eq!(still_moves(Some(&moving), &moving), Ok(()));
+        assert!(still_moves(None, &moving).is_err(), "deleted meanwhile");
+        let mut paused = moving.clone();
+        paused.pause();
+        assert!(still_moves(Some(&paused), &moving).is_err(), "turned off meanwhile");
+        let mut moved = moving.clone();
+        moved.moved = Some(Moved {
+            bot_id: "bot_2".into(),
+            trigger_id: "tr_2".into(),
+            at: 0,
+        });
+        assert!(still_moves(Some(&moved), &moving).is_err(), "moved by another pass");
     }
 
     #[test]
@@ -297,5 +374,17 @@ mod tests {
         nexus.model = None;
         assert_eq!(bot_body(&nexus).expect("built-in bot")["pays"], "credits");
         assert!(bot_body(&nexus).expect("built-in bot").get("model").is_none());
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn a_muse_schedule_stays_a_schedule() {
+        let mut schedule = schedule(When::Manual);
+        schedule.agent = SessionAgent::Muse;
+        schedule.permission_mode = PermissionMode::Auto;
+        assert_eq!(
+            body_to_move(&schedule),
+            Err("Muse Code cannot run bots in this version of Nexus.")
+        );
     }
 }

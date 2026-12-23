@@ -21,6 +21,67 @@ fn cross_start(key: &str, project: &str) -> Value {
     call
 }
 
+/// Concurrent starts with an explicit place: the cards keep arrival order, and closing one answers its call at once
+/// instead of at the tool timeout, while the others still wait for the person.
+#[tokio::test]
+async fn concurrent_starts_keep_their_order_and_a_dismissed_card_answers_at_once() {
+    let lead = lead("choice-concurrent-dismiss").await;
+    ask(&lead);
+    let wb = &lead.s.workbench;
+    let local = |key: &str| {
+        let mut call = start_call(key);
+        call["params"]["arguments"]["location"] = json!("local");
+        call
+    };
+    let mut calls = Vec::new();
+    let mut ids = Vec::new();
+    for key in ["first", "second", "third"] {
+        calls.push(open_call(&lead.at, &local(key)).await);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let cards = loop {
+            let cards = thread(wb, &lead.id).start_choices;
+            if cards.len() == ids.len() + 1 {
+                break cards;
+            }
+            assert!(Instant::now() < deadline, "no card for {key}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let shown: Vec<_> = cards.iter().map(|card| card.id.clone()).collect();
+        assert_eq!(
+            shown[..ids.len()],
+            ids[..],
+            "a later request never takes an earlier card's place"
+        );
+        ids.push(shown[ids.len()].clone());
+    }
+
+    let started = Instant::now();
+    wb.dismiss_session_start(&lead.id, &ids[0])
+        .expect("close the first card");
+    let answer = stream_result(&read_answer(&mut calls[0]).await);
+    assert!(started.elapsed() < Duration::from_secs(5), "the dismissed call waited");
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    assert!(answer.to_string().contains("dismissed"), "{answer}");
+    assert_eq!(
+        wb.dismiss_session_start(&lead.id, &ids[0]),
+        Err("That session-start request is no longer waiting.".into())
+    );
+
+    let left: Vec<_> = thread(wb, &lead.id)
+        .start_choices
+        .into_iter()
+        .map(|card| card.id)
+        .collect();
+    assert_eq!(left, ids[1..]);
+    for (id, call) in ids[1..].iter().zip(&mut calls[1..]) {
+        wb.answer_session_start(&lead.id, id, Preference::Here, false)
+            .expect("the other cards still answer");
+        assert_eq!(result_data(&read_answer(call).await)["choice"], "here");
+    }
+    assert!(wb.list_children(&lead.id).expect("children").sessions.is_empty());
+    done(lead).await;
+}
+
 #[tokio::test]
 async fn a_signed_out_cross_project_start_asks_and_cannot_remember() {
     let s = setup_timed("choice-cross-signed-out", timing());

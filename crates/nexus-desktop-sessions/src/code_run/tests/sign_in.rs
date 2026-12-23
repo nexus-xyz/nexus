@@ -24,7 +24,8 @@ fn host(gateway: &str, client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
-        acp_proposals: None,
+        session_logs: Arc::default(),
+        acp_proposals: Err(AcpUnavailable::NotReady),
     }
 }
 

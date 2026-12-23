@@ -136,6 +136,7 @@ impl Workbench {
                 // The session's folder: `worktree_of` reads it from the session, so the side chat never owns it.
                 worktree: None,
                 pull_requests: Vec::new(),
+                created_pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -190,7 +191,7 @@ impl Workbench {
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&session.scope).as_ref() == Some(identity));
         self.store()
-            .insert_thread_with_identity(&record, copied.chain([(now, &notice)]), sync_identity.as_ref())?;
+            .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref())?;
         if self.in_scope(&record.scope) {
             self.inner.host.emit(Emit::Thread(Box::new(record.summary.clone())));
         }

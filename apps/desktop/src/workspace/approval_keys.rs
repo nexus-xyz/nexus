@@ -19,7 +19,9 @@ use nexus_workbench::event::Decision;
 
 pub(super) use nexus_desktop_code_view::approval_keys::{ApprovalKeys, Focus, KeyAnswer, answer_key};
 
-use super::code_dock::{Menu, PLAN_TOOL, QUESTION_TOOL};
+use nexus_desktop_transcript::prompts::words::tool_request;
+
+use super::code_dock::Menu;
 use super::{View, Workspace};
 use crate::code::Block;
 
@@ -29,10 +31,15 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return false;
         };
-        self.runner.is_some()
+        self.org_scope.active_board().is_none()
+            && self.runner.is_some()
             && self.open_secret_request().is_none()
-            && matches!(view.dock.permissions.current(&view.blocks),
-                Some(Block::Approval { tool, .. }) if tool != QUESTION_TOOL && tool != PLAN_TOOL)
+            && view
+                .dock
+                .permissions
+                .current(&view.blocks)
+                .and_then(tool_request)
+                .is_some()
     }
 
     /// Whether the card appeared too recently for its keys.
@@ -52,6 +59,9 @@ impl Workspace {
 
     /// Focus a new request's Allow, unless the person was typing in the composer.
     pub(super) fn focus_approval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.org_scope.active_board().is_some() {
+            return;
+        }
         let shown = self.tool_approval_shown();
         let View::Code(view) = &mut self.view else {
             return;
@@ -72,7 +82,7 @@ impl Workspace {
             return;
         }
         let target = keys.allow.clone();
-        window.defer(cx, move |window, cx| window.focus(&target, cx));
+        Self::defer_dock_focus(target, window, cx);
     }
 
     /// Where a key goes, for the card.
@@ -112,7 +122,13 @@ impl Workspace {
             return false;
         };
         match answer {
-            KeyAnswer::Allow => self.answer(Decision::Allow, None, None, None, cx),
+            KeyAnswer::Allow => {
+                if matches!(view.dock.permissions.current(&view.blocks),
+                    Some(Block::Approval { review, .. }) if review.allows(true))
+                {
+                    self.answer(Decision::Allow, None, None, None, cx);
+                }
+            }
             KeyAnswer::CloseReason => self.close_deny_reason(window, cx),
             KeyAnswer::ClearReason => {
                 let reason = view.dock.reason.clone();

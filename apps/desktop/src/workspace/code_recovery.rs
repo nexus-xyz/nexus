@@ -6,9 +6,11 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_code_view::nav::NavView as _;
+use nexus_workbench::local_acp::is_custom_thread_id;
 
-use super::{Auth, View, Workspace};
+use super::{Auth, View, Workspace, overlay::OverlaySlot as _, rename_form::RenameTarget};
 use crate::code::CodeStore;
+use crate::code_run::LocalSessions;
 use crate::palette::Palette;
 use std::collections::HashMap;
 
@@ -95,15 +97,78 @@ impl Workspace {
         let mut projects = std::mem::take(&mut self.projects);
         self.code_state.gateway_tree.nest(&mut projects);
         self.projects = projects;
-        // Gateway's rows may name the open cloud session's own id (`session_key.rs`).
-        self.settle_open_id(cx);
+        // Gateway's rows may name the open cloud session's own id (`session_key.rs`), or an ending machine's rows.
+        self.cloud_event(crate::session_model::Event::GatewayRows, cx);
         self.roll_up_pulls();
+        self.read_told_session();
         self.probe_controlled_from(cx);
         cx.notify();
     }
 
+    pub(super) fn sidebar_session_source(&self) -> Option<LocalSessions> {
+        self.runner.as_ref()?.sidebar_sessions()
+    }
+
+    pub(super) fn sidebar_epoch(&self, local: Option<&LocalSessions>) -> Option<uuid::Uuid> {
+        local?.sidebar_epoch(self.code_scope.as_deref()?)
+    }
+
+    /// An old read or a different window's owner must not leave custom rows on this screen.
+    fn admit_custom_rows(&mut self, epoch: Option<uuid::Uuid>, cx: &mut Context<Self>) -> bool {
+        let old = std::mem::replace(&mut self.code_list.custom_epoch, epoch);
+        if old == epoch {
+            return false;
+        }
+        self.code_form.profile_picker = Default::default();
+        for project in &mut self.projects {
+            project.sessions.retain(|row| row.profile_name.is_none());
+        }
+        self.code_list.archived.retain(|row| row.profile_name.is_none());
+        if self
+            .overlay
+            .session_menu()
+            .is_some_and(|menu| is_custom_thread_id(&menu.id))
+        {
+            self.overlay.close_session_menu();
+        }
+        if matches!(self.rename.as_ref().map(|slot| &slot.target),
+            Some(RenameTarget::Session { id, .. }) if is_custom_thread_id(id))
+        {
+            self.rename = None;
+        }
+        self.sidebar.edit(cx, |_, cx| cx.notify());
+        if matches!(&self.view, View::Code(view) if is_custom_thread_id(&view.id)) {
+            self.clear_chat(cx);
+            self.set_view(View::NewCode, cx);
+        }
+        crate::workspace::acp_picker::refresh_profile_picker(self, cx);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn may_open_custom_session(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let epoch = self.sidebar_epoch(self.sidebar_session_source().as_ref());
+        if self.admit_custom_rows(epoch, cx) {
+            self.refresh_code_overview(cx);
+        }
+        epoch.is_some() && self.session_by_id(id).is_some()
+    }
+
+    pub(super) fn poll_custom_sidebar(&mut self, history_changed: bool, cx: &mut Context<Self>) {
+        let epoch = self.sidebar_epoch(self.sidebar_session_source().as_ref());
+        if self.admit_custom_rows(epoch, cx) || (epoch.is_some() && history_changed && !self.connection_open()) {
+            self.refresh_code_overview(cx);
+            if matches!(&self.view, View::Code(view) if is_custom_thread_id(&view.id)) {
+                self.read_code_transcript(cx);
+            }
+        }
+    }
+
     /// All refresh triggers share this worker: open, Stop, agent events, focus and archive navigation.
     pub(super) fn refresh_code_overview(&mut self, cx: &mut Context<Self>) {
+        let local_sessions = self.sidebar_session_source();
+        let epoch = self.sidebar_epoch(local_sessions.as_ref());
+        self.admit_custom_rows(epoch, cx);
         if !self.code_list.begin() {
             return;
         }
@@ -129,8 +194,9 @@ impl Workspace {
         // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
         // a signed-out window keeps the window for the read it can make. The list never waits for them.
         let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let version = self.machine_source.rows_version();
         let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now(), version))
             .map(|gateway| {
                 let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
                 let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
@@ -141,6 +207,7 @@ impl Workspace {
                     }
                 }
             });
+        let local_sessions = local_sessions.filter(|_| epoch.is_some());
         let read = cx.background_executor().spawn(async move {
             let mut opening_error = opening_error;
             let mut reopened = None;
@@ -159,7 +226,7 @@ impl Workspace {
             let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
             let (projects, archived, archived_projects, children) = match local {
                 Some(reader) => {
-                    let (projects, archived) = reader.overview();
+                    let (projects, archived) = reader.sidebar_overview(local_sessions.as_ref()).await;
                     (projects, archived, reader.archived_projects(), reader.cloud_children())
                 }
                 None => match opening_error {
@@ -192,17 +259,28 @@ impl Workspace {
             .detach();
         }
         self.code_list.started(cx.spawn(async move |this, cx| {
-            let (projects, archived, archived_projects, local_error, reopened) = read.await;
+            let (mut projects, mut archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.code_scope != scope {
                     return;
                 }
                 // The running read has ended, so nothing below can owe another one: read the ask once here.
-                let again = this.code_list.landed();
+                let mut again = this.code_list.landed();
+                let current_epoch = this.sidebar_epoch(this.sidebar_session_source().as_ref());
+                if epoch != current_epoch {
+                    again = true;
+                    for project in &mut projects {
+                        project.sessions.retain(|row| row.profile_name.is_none());
+                    }
+                    if let Ok(archived) = &mut archived {
+                        archived.retain(|row| row.profile_name.is_none());
+                    }
+                    this.admit_custom_rows(current_epoch, cx);
+                }
                 // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
-                let mut projects = projects;
                 this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
+                this.just_started_listed();
                 // A subsession that came or went changes its parent's pull requests (`pull_rollup.rs`).
                 this.roll_up_pulls();
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
@@ -227,6 +305,7 @@ impl Workspace {
                 }
                 // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
                 // (`plan_probe.rs`).
+                this.read_told_session();
                 this.probe_controlled_from(cx);
                 this.probe_plans_in_view(cx);
                 // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
@@ -290,8 +369,8 @@ impl Workspace {
                 this.settle_code_stops(cx);
                 // A New session opened before this first read picks its row now that the projects are in.
                 this.settle_new_session(cx);
-                // The place the last launch ended on opens now that its session can be found.
-                this.settle_last_place(cx);
+                // The sessions are in: the launch's mark stops turning (`cold_start.rs`).
+                this.home_load.loaded();
                 if again {
                     this.refresh_code_overview(cx);
                 }
@@ -305,6 +384,13 @@ impl Workspace {
         // A read goes only where a machine routes the session (`session_key.rs`). By another id, Gateway's history and
         // the machine find no such session: the read waits for its own (`settle_open_id`), and the view says it is
         // opening meanwhile.
+        let custom = matches!(&self.view, View::Code(view) if is_custom_thread_id(&view.id));
+        let local_sessions = custom.then(|| self.sidebar_session_source()).flatten();
+        let epoch = self.sidebar_epoch(local_sessions.as_ref());
+        if custom && epoch.is_none() {
+            self.poll_custom_sidebar(false, cx);
+            return;
+        }
         let route = match &self.view {
             View::Code(view) if !view.is_draft() => self.session_key(&view.id).route().cloned(),
             _ => None,
@@ -324,16 +410,35 @@ impl Workspace {
             .as_deref()
             .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
+        // This computer's engine tells what comes next in the session (`session_logs.rs`).
+        let logs = self.runner.as_ref().map(|runner| runner.session_logs());
         let last_seq = view.last_seq;
         let loaded = view.loaded;
         let start = view.start;
         let older = std::mem::take(&mut view.older);
         let read = cx.background_executor().spawn(async move {
+            if let Some(sessions) = local_sessions {
+                if !older && loaded && matches!(sessions.has_events_after(id.clone(), last_seq).await, Ok(false)) {
+                    return Some(Ok((None, None)));
+                }
+                return Some(
+                    sessions
+                        .transcript(id, start, older)
+                        .await
+                        .map(|read| (Some(read), None)),
+                );
+            }
             match machine {
                 Some(machine) => machines
                     .transcript(&machine, &id, older)
                     .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
                 None => local.map(|reader| {
+                    if let Some(logs) = logs {
+                        let seen = (loaded && last_seq > 0).then_some(last_seq);
+                        let read = logs.transcript(&reader, &id, start, older, seen)?;
+                        let commands = read.is_some().then(|| reader.commands(&id)).flatten();
+                        return Ok((read, commands));
+                    }
                     if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
                         Ok((None, None))
                     } else {
@@ -348,6 +453,13 @@ impl Workspace {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.code_scope != scope {
+                    return;
+                }
+                if custom && epoch != this.sidebar_epoch(this.sidebar_session_source().as_ref()) {
+                    if let View::Code(view) = &mut this.view {
+                        view.reading = None;
+                    }
+                    this.poll_custom_sidebar(false, cx);
                     return;
                 }
                 this.land_code_transcript(result, local_preview, cx);
@@ -378,7 +490,10 @@ impl Workspace {
         let mut preview = None;
         match result {
             Some(Ok((Some(read), commands)))
-                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
+                if !view.loaded
+                    || (read.last, read.start) != (view.last_seq, view.start)
+                    // What waits on Gateway changes with no event (`machines/core_queue.rs`).
+                    || !crate::code::queued(&read.blocks).eq(crate::code::queued(&view.blocks)) =>
             {
                 if local_preview {
                     preview = view
@@ -436,6 +551,46 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[gpui_kit::test]
+    fn withdrawing_admission_clears_cached_custom_rows_and_the_open_transcript(cx: &mut gpui_kit::TestAppContext) {
+        use crate::code::CodeProject;
+        use crate::code_run::CodeEvent;
+        use crate::workspace::{
+            View, code_start_tests::starting, code_view::new_code_view, session_keys::tests::session,
+        };
+
+        let (workspace, cx, _) = starting(cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            let id = "0189071e-3381-7f2a-87b9-0e77caed2b16";
+            let builtin = session("t_builtin");
+            let mut custom = session(id);
+            custom.profile_name = Some("Local review".into());
+            let mut archived = session("0189071e-3381-7f2a-87b9-0e77caed2b17");
+            archived.profile_name = custom.profile_name.clone();
+            archived.archived = true;
+            workspace.projects = vec![CodeProject {
+                id: "project".into(),
+                name: "Project".into(),
+                branch: None,
+                pinned: false,
+                remotes: Vec::new(),
+                sessions: vec![builtin.clone(), custom],
+                machine: None,
+                added_at: 0,
+                empty_workspace: false,
+            }];
+            workspace.code_list.archived = vec![archived];
+            workspace.code_list.custom_epoch = Some(uuid::Uuid::new_v4());
+            workspace.set_view(View::Code(new_code_view(id.into(), window, cx)), cx);
+
+            workspace.on_code_events(vec![CodeEvent::LocalAcpAdmissionChanged], window, cx);
+
+            assert_eq!(workspace.projects[0].sessions, [builtin]);
+            assert!(workspace.code_list.archived.is_empty());
+            assert!(matches!(workspace.view, View::NewCode));
+        });
+    }
+
     #[test]
     fn a_failed_local_store_keeps_cloud_projects_and_the_retry_error() {
         let (projects, error) = super::with_remote(Err("database unavailable".into()), vec!["cloud project"]);

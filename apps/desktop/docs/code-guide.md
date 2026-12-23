@@ -70,6 +70,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/workspace/org_scope.rs`: the organization shown, and what resets when it changes (`leave_org`).
 - `crates/nexus-desktop-pages` (`crate::pages` in the app): native Settings and account pages.
 - `crates/nexus-desktop-side` (`crate::side` in the app): the side pane tools (browser, terminals, files, changes).
+  Files and Changes ask the core protocol first and the older way when that gives no answer: `folder.rs` for a session
+  here (`crates/nexus-desktop-sessions/src/code_run/local_workspace.rs`), `machines/core_tabs.rs` in that crate for one
+  in the cloud. Both use its `core_workspace.rs`.
 - `src/web/`: the embedded browser (CEF).
 - `crates/nexus-desktop-services` (the crate `crate::services` names): code with no views. Config, HTTP, keychain, OS integrations.
   `services/config.rs` reads every `NEXUS_*` setting.
@@ -77,7 +80,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `crates/nexus-desktop-ui` (`crate::ui` in the app): widgets, tokens, appearance and other view helpers.
   It never calls Gateway, and it cannot import the app.
   It reads and writes the choices it keeps (zoom, theme, language, chat width) through `ui::saved::saved()`.
-  The app installs the store behind it (`services/ui_saved.rs`).
+  The app installs the store behind it with its platform (`services/ui_platform.rs`).
+  Hide a view that needs this computer, CEF or the microphone when `ui::platform::capabilities()` lacks it.
 - `crates/nexus-desktop-gateway` (`crate::gateway` and `crate::backend` in the app): Gateway calls and the events
   they send back.
   `AccountGateway` (`account.rs`) is the signed-in account's handle. The app makes it in `workspace/gateway_access.rs`,
@@ -186,8 +190,8 @@ GPUI reads it when the pointer enters a control (`TooltipTiming`, `vendor/README
 
 A row of chips, a toolbar or a header loses room when the window narrows or a pane opens.
 Decide what the row gives up, and in which order, before you build it.
-`workspace/where_fit.rs` is the reference: the composer's where line sheds the machine's name, and only then
-truncates the project.
+`workspace/where_fit.rs` is the reference: the composer's where line sheds the machine's name, then the section's,
+and only then truncates the project.
 
 1. Rank the items by how much the person needs them in this place. Write the order in code, as an enum or a step
    type such as `where_fit::Step`, and test it.

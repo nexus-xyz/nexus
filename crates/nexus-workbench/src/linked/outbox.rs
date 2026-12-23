@@ -26,7 +26,7 @@ pub enum MessageProgress {
     Read,
     /// The sender took it back before the agent had it.
     Cancelled,
-    /// Nobody took it in time, or the recipient was archived. Its sender got a notice.
+    /// The time ran out or the recipient became unavailable before delivery.
     Expired,
 }
 
@@ -71,7 +71,8 @@ impl Workbench {
         origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> Result<(), OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
-        self.message_target(&caller, target_id)?;
+        let target = self.message_target(&caller, target_id)?;
+        self.allow_nexus(&caller, target.summary.agent)?;
         let row = self.sent_by(caller_id, target_id, message_id)?;
         let changed = match edit {
             MessageEdit::Rewrite(text) => {

@@ -63,18 +63,6 @@ pub(crate) fn request_expiry(now: i64, expires_at: &Value) -> i64 {
     time_ms(expires_at).map_or(latest, |at| at.min(latest))
 }
 
-/// Whether a session's sealed copy and key copies go now: Gateway's session server holds its last event (`held`,
-/// numbered from 0, against `last`, numbered from 1), and sealed sync put a copy in Gateway (`confirmed` events, or a
-/// key `epoch` for a staged batch).
-pub(crate) fn sealed_copy_goes(held: Option<i64>, last: i64, confirmed: i64, epoch: Option<u64>) -> bool {
-    whole(held, last) && (confirmed > 0 || epoch.is_some())
-}
-
-/// Whether Gateway's session server holds a session's last event: `held` numbers from 0, `last` from 1.
-pub(crate) fn whole(held: Option<i64>, last: i64) -> bool {
-    held.is_some_and(|held| last > 0 && held == last - 1)
-}
-
 /// One event as the session server stores it: the device link's own event object (`watch.rs`) without its `seq`,
 /// which goes beside it. Gateway gives it to phones as `{...event, "seq": n}`, as the link does. An object over
 /// 256 KiB goes as [`omitted`] under its own seq.
@@ -174,21 +162,6 @@ mod tests {
             "expired in Gateway's queue"
         );
         assert_eq!(request_expiry(now, &Value::Null), now + REQUEST_TTL_MS);
-    }
-
-    #[test]
-    fn a_sealed_copy_goes_only_once_gateway_holds_every_event() {
-        assert!(sealed_copy_goes(Some(4), 5, 5, Some(1)), "seqs 0..=4 are events 1..=5");
-        assert!(!sealed_copy_goes(Some(3), 5, 5, Some(1)), "one event short");
-        assert!(!sealed_copy_goes(None, 5, 5, Some(1)), "Gateway holds nothing");
-        assert!(
-            !sealed_copy_goes(Some(4), 5, 0, None),
-            "never sealed: nothing to delete"
-        );
-        assert!(
-            sealed_copy_goes(Some(4), 5, 0, Some(1)),
-            "a staged batch may be in Gateway"
-        );
     }
 
     #[test]

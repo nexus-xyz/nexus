@@ -4,16 +4,23 @@
 //! organization linked, and no project lists, becomes a new project with it; the rest stay on this computer. Nothing local is deleted. The sheet that runs it is
 //! `workspace/project_import_run.rs`.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::code_sessions::CodeProject;
 use crate::plain_project::PlainProject;
 use crate::project_create::{LinkedRepo, linked_for};
-use crate::project_store::{ProjectSummary, remotes_key};
+use crate::project_store::{ProjectSummary, remotes_key, repo_key};
 
 /// What importing one local project does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// Its repository is in several projects: it joins the one picked (the first, until the person picks).
-    Link { choices: Vec<(String, String)> },
+    /// Its repository is in one project or several: it joins the one picked. A repository in one project is picked
+    /// already. One in `several`, counting those hidden here, has nothing picked until the person picks, even when
+    /// only one shows as a choice.
+    Link {
+        choices: Vec<(String, String)>,
+        several: bool,
+    },
     /// No project lists its repository, which the organization linked: a new project with it.
     New { repo: LinkedRepo },
     /// It stays on this computer, and why.
@@ -23,6 +30,29 @@ pub enum Outcome {
 impl Outcome {
     pub fn moves(&self) -> bool {
         !matches!(self, Outcome::Stay(_))
+    }
+
+    /// The project a Link joins before the person picks: its only choice. A repository in several projects has
+    /// none, so no folder joins a project nobody chose.
+    pub fn default_pick(&self) -> Option<&str> {
+        match self {
+            Outcome::Link {
+                choices,
+                several: false,
+            } => choices.first().map(|(id, _)| id.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// The picker of a row that links: its label, and whether a click changes it. A row with nothing picked always takes
+/// a click; with one visible project the label names it, so the person sees what the click picks (#2069 item 4).
+pub fn pick_label(choices: &[(String, String)], pick: Option<&str>) -> (String, bool) {
+    let picked = choices.iter().find(|(id, _)| Some(id.as_str()) == pick);
+    match (picked, choices) {
+        (Some((_, name)), _) => (name.clone(), choices.len() > 1),
+        (None, [(_, name)]) => (format!("Pick {name}"), true),
+        (None, _) => ("Pick a project".into(), true),
     }
 }
 
@@ -37,11 +67,20 @@ pub struct Row {
     pub outcome: Outcome,
 }
 
-/// The sheet: a row per local project that is not in a Gateway project yet, and the names of those that are.
+/// A local project already in a Gateway project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Joined {
+    pub name: String,
+    /// The project lists one of the folder's remotes. Otherwise nothing is known: the person may have linked it by
+    /// hand, or the project may list the repository under a URL the folder no longer has, after a rename.
+    pub by_remote: bool,
+}
+
+/// The sheet: a row per local project that is not in a Gateway project yet, and those that are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub rows: Vec<Row>,
-    pub joined: Vec<String>,
+    pub joined: Vec<Joined>,
 }
 
 impl Plan {
@@ -49,26 +88,64 @@ impl Plan {
     pub fn movable(&self) -> usize {
         self.rows.iter().filter(|row| row.outcome.moves()).count()
     }
+
+    /// The sheet's one line for the folders already in a project, saying only what is so: a project that lists one of
+    /// the folder's remotes is named as such, and nothing is claimed for the others. None for no folder.
+    pub fn joined_text(&self) -> Option<String> {
+        let names = |by_remote: bool| -> Vec<&str> {
+            self.joined
+                .iter()
+                .filter(|joined| joined.by_remote == by_remote)
+                .map(|joined| joined.name.as_str())
+                .collect()
+        };
+        let listed = match names(true).as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} already joined its project, which lists its repo.")),
+            many => Some(format!(
+                "{} already joined their projects, which list their repos.",
+                many.join(" and ")
+            )),
+        };
+        let unlisted = match names(false).as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} already joined its project.")),
+            many => Some(format!("{} already joined their projects.", many.join(" and "))),
+        };
+        match (listed, unlisted) {
+            (Some(listed), Some(unlisted)) => Some(format!("{listed} {unlisted}")),
+            (one, other) => one.or(other),
+        }
+    }
 }
 
-/// The sheet for this computer's `folders` (each with its path, if read) and `plain` projects. `placed` says whether a
-/// folder already shows in a Gateway project's group; `hidden` whether a project is hidden here.
+/// The sheet for this computer's `folders` (each with its path, if read) and `plain` projects. `placed` gives the
+/// Gateway project whose group a folder already shows in; `hidden` says whether a project is hidden here.
 pub fn plan(
     folders: &[(&CodeProject, Option<String>)],
     plain: &[PlainProject],
     projects: &[ProjectSummary],
     linked: &[LinkedRepo],
-    placed: &dyn Fn(&CodeProject) -> bool,
+    placed: &dyn Fn(&CodeProject) -> Option<String>,
     hidden: &dyn Fn(&str) -> bool,
     org: &str,
 ) -> Plan {
     let mut plan = Plan::default();
     for (folder, path) in folders.iter().filter(|(folder, _)| folder.machine.is_none()) {
-        if placed(folder) {
-            plan.joined.push(folder.name.clone());
+        let key = remotes_key(&folder.remotes);
+        if let Some(owner) = placed(folder) {
+            // Any of its remotes: a fork's folder often names the upstream second.
+            let by_remote = folder.remotes.iter().filter_map(|remote| repo_key(remote)).any(|key| {
+                projects
+                    .iter()
+                    .any(|project| project.id == owner && project.repos.iter().any(|repo| repo.key == key))
+            });
+            plan.joined.push(Joined {
+                name: folder.name.clone(),
+                by_remote,
+            });
             continue;
         }
-        let key = remotes_key(&folder.remotes);
         let full_name = key
             .as_deref()
             .map(|key| key.split_once('/').map_or(key, |(_, name)| name).to_string());
@@ -97,6 +174,7 @@ pub fn plan(
                             .filter(|owner| !hidden(&owner.id))
                             .map(|owner| (owner.id.clone(), owner.name.clone()))
                             .collect(),
+                        several: owners.len() > 1,
                     },
                 }
             }
@@ -104,7 +182,7 @@ pub fn plan(
         };
         // A repository in several projects, all hidden here: nothing to pick.
         let outcome = match outcome {
-            Outcome::Link { choices } if choices.is_empty() => {
+            Outcome::Link { choices, .. } if choices.is_empty() => {
                 Outcome::Stay("its projects are hidden on this computer".into())
             }
             outcome => outcome,
@@ -129,6 +207,69 @@ pub fn plan(
     plan
 }
 
+/// The person's checks and picks on `before`, carried to `after`: the same sheet planned again from a newer Gateway
+/// list (#2069 item 2). A row that moved and still moves keeps its check; a row that moves only now starts checked,
+/// as every row that moves does when the sheet opens. A pick stays only while its row still links and still offers
+/// that project. A row whose picked project left waits for a new pick, even when one project is left (`repick`):
+/// the person chose a project, and a folder never joins one they didn't choose.
+pub fn carry(before: &Plan, after: &Plan, choices: &Choices) -> Choices {
+    let moved = |local: &str| before.rows.iter().any(|row| row.local == local && row.outcome.moves());
+    let link = |local: &str| {
+        after.rows.iter().find_map(|row| match &row.outcome {
+            Outcome::Link { choices, .. } if row.local == local => Some(choices),
+            _ => None,
+        })
+    };
+    let checked = after
+        .rows
+        .iter()
+        .filter(|row| row.outcome.moves())
+        .filter(|row| choices.checked.contains(&row.local) || !moved(&row.local))
+        .map(|row| row.local.clone())
+        .collect();
+    let mut picks = HashMap::new();
+    let mut repick: HashSet<String> = choices
+        .repick
+        .iter()
+        .filter(|local| link(local).is_some())
+        .cloned()
+        .collect();
+    for (local, pick) in &choices.picks {
+        match link(local) {
+            Some(offered) if offered.iter().any(|(id, _)| id == pick) => {
+                picks.insert(local.clone(), pick.clone());
+            }
+            Some(_) => {
+                repick.insert(local.clone());
+            }
+            None => {}
+        }
+    }
+    Choices { checked, picks, repick }
+}
+
+/// What the person chose in the sheet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choices {
+    /// The rows to import, by local id.
+    pub checked: HashSet<String>,
+    /// A row's picked project.
+    pub picks: HashMap<String, String>,
+    /// Rows whose picked project left the list: no project is picked for them until the person picks again.
+    pub repick: HashSet<String>,
+}
+
+/// A Link row's project: its pick, else its only choice. A repository in several projects has none until picked, and
+/// neither has a row whose picked project left the list (`repick`).
+pub fn row_pick(row: &Row, picks: &HashMap<String, String>, repick: &HashSet<String>) -> Option<String> {
+    if let Some(pick) = picks.get(&row.local) {
+        return Some(pick.clone());
+    }
+    (!repick.contains(&row.local))
+        .then(|| row.outcome.default_pick().map(str::to_owned))
+        .flatten()
+}
+
 /// What a plan reads of this computer and of the Gateway list, taken at once: the sheet keeps it until the linked
 /// repositories arrive.
 #[derive(Clone, Debug, Default)]
@@ -137,8 +278,8 @@ pub struct Inputs {
     pub folders: Vec<(CodeProject, Option<String>)>,
     pub plain: Vec<PlainProject>,
     pub projects: Vec<ProjectSummary>,
-    /// The folders that already show in a Gateway project's group, by id.
-    pub placed: std::collections::HashSet<String>,
+    /// The folders that already show in a Gateway project's group: local id to Gateway project id.
+    pub placed: std::collections::HashMap<String, String>,
     /// The Gateway projects hidden on this computer, by id.
     pub hidden: std::collections::HashSet<String>,
     /// The organization's name as the person reads it.
@@ -185,7 +326,7 @@ impl Inputs {
             &self.plain,
             &self.projects,
             linked,
-            &|folder| self.placed.contains(&folder.id),
+            &|folder| self.placed.get(&folder.id).cloned(),
             &|id| self.hidden.contains(id),
             &self.org,
         )

@@ -187,6 +187,19 @@ impl GatewayBackend {
         Ok(settings.get("multiplayerSessions").and_then(Value::as_bool) == Some(true))
     }
 
+    /// Whether `thread` is a team session: team sharing is on here ([`Self::multiplayer`]), and Gateway does not keep
+    /// the thread private. A thread Gateway does not have yet counts, as its first upload stores it team-visible.
+    pub(super) async fn team_session(&self, thread: &str) -> Result<bool, String> {
+        if !self.multiplayer().await? {
+            return Ok(false);
+        }
+        match self.client.get(&format!("/v1/threads/{thread}")).await {
+            Ok(view) => Ok(view.get("private").and_then(Value::as_bool) == Some(false)),
+            Err(error) if not_found(&error) => Ok(true),
+            Err(error) => Err(refusal(&error)),
+        }
+    }
+
     /// Whether Gateway explicitly lists this thread as team-visible. An unknown thread remains private.
     pub(super) async fn team_visible(&self, thread: &str) -> Result<bool, String> {
         match self.client.get(&format!("/v1/threads/{thread}")).await {

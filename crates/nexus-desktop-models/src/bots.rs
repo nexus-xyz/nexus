@@ -20,9 +20,15 @@
 //! - Bot page, Overview's When it runs: [`Bots::triggers`] after [`Bots::load_triggers`]; [`Bots::set_trigger_enabled`],
 //!   [`Bots::save_trigger`] and [`Bots::delete_trigger`], with [`Bots::trigger_write`] for their state
 //!   (`bots_trigger_store.rs`).
+//! - The trigger form's Slack channels and Linear teams: [`Bots::slack_channels`] after [`Bots::load_slack_channels`],
+//!   [`Bots::linear_teams`] after [`Bots::load_linear_teams`] (`bots_connector_reads.rs`).
 //! - Bot page, Chat's model chip: [`Bots::pick_model`], [`Bots::picking`] for a refusal, and [`Bots::model_marks`]
 //!   for where the chat marks a change (`bots_model_pick.rs`).
+//! - Bot page, History: [`Bots::history`] while the tab holds the watch from [`Bots::watch_history`];
+//!   [`Bots::history_older`] and [`Bots::history_newer`] turn pages (`bots_history.rs`).
 //! - Bot page, memory timeline: [`Bots::memory`] after [`Bots::load_memory`].
+//! - Bot page, Overview's Project memory: [`Bots::memory_grants`] after [`Bots::load_memory_grants`]
+//!   (`bots_memory_grants.rs`).
 //! - New bot form: the view keeps a [`NewBot`](super::bots_rows::NewBot) draft and calls [`Bots::create`].
 //!   While it sends, [`Bots::creating`] is [`WriteState::Sending`]. It ends with [`BotsEvent::Created`] or
 //!   [`WriteState::Failed`].
@@ -53,8 +59,16 @@ mod queue;
 pub mod runs;
 pub use chat::Chat;
 
+#[path = "bots_connector_reads.rs"]
+mod connector_reads;
+#[path = "bots_conversation.rs"]
+pub mod conversation;
 #[path = "bots_edit.rs"]
 mod edit;
+#[path = "bots_history.rs"]
+pub mod history;
+#[path = "bots_memory_grants.rs"]
+mod memory_grants;
 #[path = "bots_model_pick.rs"]
 pub mod model_pick;
 #[path = "bots_trigger_store.rs"]
@@ -143,6 +157,12 @@ pub enum BotsEvent {
     /// Bot `id`'s triggers were read, or one was saved, turned on or off, or deleted, or that failed
     /// ([`Bots::triggers`], [`Bots::trigger_write`]).
     Triggers(String),
+    /// A read through a connector finished, or failed ([`Bots::slack_channels`], [`Bots::linear_teams`]).
+    Connectors,
+    /// Bot `id`'s History was read, failed, or turned a page ([`Bots::history`]).
+    History(String),
+    /// Bot `id`'s project memory grants were read, or failed ([`Bots::memory_grants`]).
+    MemoryGrants(String),
 }
 
 /// What a running call is for. A new call for the same thing replaces the old one, which stops.
@@ -170,6 +190,16 @@ enum Call {
     TakeBack(String),
     Triggers(String),
     TriggerWrite(String),
+    SlackChannels,
+    LinearTeams,
+    /// History's newest runs.
+    History(String),
+    /// History's older page.
+    HistoryOlder(String),
+    /// The wait before History's page 1 is read again.
+    HistoryFollow(String),
+    /// The projects whose memory the bot may use.
+    MemoryGrants(String),
 }
 
 /// One window's bots for one organization.
@@ -200,6 +230,17 @@ pub struct Bots {
     trigger_writes: HashMap<String, WriteState>,
     /// The bots whose GitHub triggers in the old shape were rewritten already ([`crate::bot_github::upgrade`]).
     upgraded: std::collections::HashSet<String>,
+    /// The Slack channels Nexus's Slack connector sees, for the Slack trigger (`bots_connector_reads.rs`).
+    slack_channels: Load<Vec<nexus_client::connector_reads::SlackChannel>>,
+    /// The Linear teams Nexus's Linear connector sees, for the Linear trigger (`bots_connector_reads.rs`).
+    linear_teams: Load<Vec<nexus_client::connector_reads::LinearTeam>>,
+    /// Each bot's History tab (`bots_history.rs`), and whether it shows.
+    history: HashMap<String, super::bot_runs::History>,
+    history_watches: history::Watches,
+    /// Each bot's grants on project memory (`bots_memory_grants.rs`). `None` inside: Gateway keeps no grants.
+    memory_grants: HashMap<String, Load<Option<Vec<nexus_client::project_memory::BotGrant>>>>,
+    /// Gateway serves bot conversations to this sign-in (`bots_conversation.rs`).
+    conversation_served: bool,
     calls: HashMap<Call, Task<()>>,
 }
 
@@ -299,7 +340,11 @@ impl Bots {
 
     /// Read bot `id`'s newest runs (Gateway's default count).
     pub fn load_runs(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(request) = self.gateway.as_ref().map(|gateway| gateway.read(bots::runs(id, None))) else {
+        let Some(request) = self
+            .gateway
+            .as_ref()
+            .map(|gateway| gateway.read(bots::runs(id, None, None)))
+        else {
             return;
         };
         self.runs.entry(id.into()).or_default().start();
@@ -348,7 +393,8 @@ impl Bots {
         let call = gateway.write_keyed(Verb::Post, bots::BOTS.into(), body, uuid::Uuid::new_v4().to_string());
         self.creating = WriteState::Sending;
         let triggers = draft.triggers.clone();
-        self.call(Call::Create, call, cx, move |this, answer, cx| {
+        let (agent, model) = (request.agent.clone(), request.model.clone());
+        self.call_detailed(Call::Create, call, cx, move |this, answer, cx| {
             match answer.map(|value| bots::read_bot(&value)) {
                 Ok(Some(bot)) => {
                     this.creating = WriteState::Idle;
@@ -358,7 +404,10 @@ impl Bots {
                     cx.emit(BotsEvent::Created(id));
                 }
                 Ok(None) => this.creating = WriteState::Failed("Nexus answered with no bot. Try again.".into()),
-                Err(error) => this.creating = WriteState::Failed(error),
+                Err(error) => {
+                    let line = crate::bots_rows::refusal_line(&error, &agent, model.as_deref());
+                    this.creating = WriteState::Failed(line);
+                }
             }
         });
         cx.notify();

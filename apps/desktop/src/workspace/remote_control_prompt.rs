@@ -250,6 +250,8 @@ mod tests {
             presence: None,
             pairing: None,
             controllers: Vec::new(),
+            asks: Vec::new(),
+            turn_on_asks: Vec::new(),
             link: None,
             consent,
             server: None,

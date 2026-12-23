@@ -136,6 +136,7 @@ pub fn stand_in(root: &Path, gateway: &str, scope: &str) -> LocalService {
             "local".into(),
         ],
         data: root.join("data"),
+        protected_credentials: None,
         socket: root.join("s.sock"),
         worktrees: Some(root.join("wt")),
         reviews: Some(root.join("rv")),
@@ -283,6 +284,7 @@ pub fn next_with_timeout<T>(
 
 #[test]
 pub fn the_switch_off_keeps_sessions_here_and_starts_no_service() {
+    let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
     let root = root("off");
     let data = root.join("data");
     let (runner, _events) = CodeRunner::start_with(data.clone(), GATEWAY, "g|o", switch(Arc::new(|| false)), |_| {
@@ -331,6 +333,7 @@ pub fn the_nexus_app_holding_the_store_itself_starts_no_second_owner() {
         program: PathBuf::from("/nonexistent/nexus-host"),
         command: vec!["local".into()],
         data: data.clone(),
+        protected_credentials: None,
         socket: root.join("s.sock"),
         worktrees: None,
         reviews: None,
@@ -538,6 +541,7 @@ pub fn outside_access_and_the_pull_request_watch_reach_the_services_sessions() {
     let outside = crate::outside::GpuiOutside {
         local_plans: nexus_workbench::provider::LocalProvidersOptIn::Disabled,
         api: runner.api.clone(),
+        sessions: runner.local_sessions(),
         runtime: runtime(),
         org: Arc::new(|| "acme".into()),
         client: Arc::new(|| None),
@@ -732,21 +736,22 @@ pub fn the_services_agents_reach_this_builds_tools_through_it() {
             "the value never reaches the agent"
         );
         let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
-        let path = text
-            .split_once("in the file ")
-            .and_then(|(_, rest)| rest.split_once(", readable"))
-            .map(|(path, _)| PathBuf::from(path))
-            .unwrap_or_else(|| panic!("no file in {text}"));
+        let delivery = &answer["result"]["structuredContent"];
+        let path = PathBuf::from(delivery["path"].as_str().expect("secret file path"));
+        assert!(text.contains(path.to_str().expect("UTF-8 test path")));
         assert!(
             path.starts_with(data.join("service-secret-files")),
             "the service owns the file"
         );
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("sk_test_value"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
-        let id = answer["result"]["structuredContent"]["grant_id"]
-            .as_str()
-            .expect("grant ID")
-            .to_owned();
+        let id = delivery["grant_id"].as_str().expect("grant ID").to_owned();
         assert!(text.contains(&id));
         (path, id)
     };
@@ -1419,7 +1424,8 @@ pub fn the_services_sessions_share_their_terminal_with_this_window() {
     assert!(
         wait_for(Duration::from_secs(20), || {
             if let Ok(read) = terminal("read", json!({ "id": id, "after": 0 })) {
-                *output.borrow_mut() = read["output"].as_str().unwrap_or_default().to_string();
+                let bytes: Vec<u8> = serde_json::from_value(read["bytes"].clone()).unwrap_or_default();
+                *output.borrow_mut() = String::from_utf8_lossy(&bytes).into_owned();
             }
             output.borrow().contains("from-the-service")
         }),
@@ -1511,10 +1517,14 @@ pub fn assert_subscription_turns(data: &Path, id: &str, count: usize, phase: &st
 }
 
 pub fn assert_local_turn(data: &Path, id: &str) {
+    assert_local_turn_on(Via::Subscription, data, id);
+}
+
+fn assert_local_turn_on(via: Via, data: &Path, id: &str) {
     let store = Store::open(&data.join("workbench.sqlite3")).expect("store");
     let record = store.thread(id).expect("read thread").expect("thread");
     assert!(record.summary.nexus_sessions.is_empty());
-    assert_eq!(record.summary.via, Via::Subscription);
+    assert_eq!(record.summary.via, via);
     let events = store.events_after(id, 0).expect("events");
     assert!(events.iter().any(|event| matches!(
         event.event,
@@ -1978,6 +1988,27 @@ pub fn manual_signed_out_claude_subscription_turn() {
     println!("Claude Code completed a subscription turn and the Settings MCP server initialized.");
 }
 
+/// The starts that the engine did not do. The older way gives the same session, so only the log tells them apart.
+#[cfg(target_os = "linux")]
+struct FellBack(std::sync::Mutex<Vec<String>>);
+
+#[cfg(target_os = "linux")]
+static FELL_BACK: FellBack = FellBack(std::sync::Mutex::new(Vec::new()));
+
+#[cfg(target_os = "linux")]
+impl log::Log for FellBack {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        let line = record.args().to_string();
+        if line.contains("the engine did not start the session") {
+            self.0.lock().expect("log").push(line);
+        }
+    }
+    fn flush(&self) {}
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs the built background service and fake Claude binary"]
@@ -2013,6 +2044,9 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
         return;
     }
 
+    // In the app, a test finds its agents in this folder only, and not by the variable.
+    let fake = std::env::var_os("NEXUS_OPENCODE_BIN").expect("the fixture agent");
+    std::fs::copy(fake, crate::code_run::test_agents::bin().join("opencode")).expect("the fixture agent in place");
     let root = root("saved-server");
     let data = root.join("data");
     let repo = root.join("repo");
@@ -2061,6 +2095,14 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
         .expect("runner owns store");
         (runner, events, None)
     };
+    log::set_logger(&FELL_BACK).expect("this process has no logger yet");
+    log::set_max_level(log::LevelFilter::Warn);
+    if use_service {
+        assert!(
+            wait_for(Duration::from_secs(20), || runner.core().is_some()),
+            "the service has no core protocol"
+        );
+    }
     runner.add_project(repo, None);
     let project = next(&mut events, &local, |event| match event {
         CodeEvent::ProjectAdded { id, .. } => Some(id),
@@ -2074,7 +2116,8 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
             model: None,
             permission_mode: PermissionMode::Default.as_str().into(),
             effort: None,
-            via: Via::Subscription,
+            // What the form sends with a saved provider.
+            via: Via::Nexus,
             provider: Some(provider.clone()),
             worktree: false,
             review: None,
@@ -2088,11 +2131,13 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
         CodeEvent::StartFailed { error, .. } => panic!("saved server did not start: {error}"),
         _ => None,
     });
+    assert_eq!(FELL_BACK.0.lock().expect("log").as_slice(), [] as [String; 0]);
     assert!(
         wait_for(Duration::from_secs(20), || turn_ends(&data, &id) == 1),
-        "saved server did not finish its turn"
+        "saved server did not finish its turn: {:?}",
+        Store::open(&data.join("workbench.sqlite3")).and_then(|store| store.events_after(&id, 0))
     );
-    assert_local_turn(&data, &id);
+    assert_local_turn_on(Via::Nexus, &data, &id);
     let store = Store::open(&data.join("workbench.sqlite3")).expect("store");
     let summary = store.thread(&id).expect("row").expect("saved session").summary;
     assert_eq!(summary.provider, Some(provider));

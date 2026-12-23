@@ -23,7 +23,7 @@ impl Link for Behind {
     fn open(&self) -> BoxFuture<'_, Result<Opened>> {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let (setup, running, wanted) = (self.setup, self.running, self.wanted);
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let Ok(mut ws) = tokio_tungstenite::accept_async(theirs).await else {
                 return;
             };
@@ -68,6 +68,8 @@ impl Link for Behind {
 struct Quiet;
 
 impl Sink for Quiet {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _: &Pushed) {}
     fn status(&self, _: &Status) {}
 }
@@ -198,7 +200,7 @@ impl Link for NewMachine {
     fn open(&self) -> BoxFuture<'_, Result<Opened>> {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let machine = self.state.clone();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let Ok(mut ws) = tokio_tungstenite::accept_async(theirs).await else {
                 return;
             };
@@ -214,7 +216,7 @@ impl Link for NewMachine {
                 let id = request["id"].clone();
                 let answer = match request["call"].as_str() {
                     Some(nexus_workbench::lease::RESERVE_CALL) if machine.held.load(Ordering::SeqCst) => {
-                        json!({ "id": id, "error": "busy: Work still holds this machine (approval)." })
+                        json!({ "id": id, "error": "busy: This machine is still in use: an agent waits for your answer." })
                     }
                     Some(nexus_workbench::lease::RESERVE_CALL) => {
                         machine.reserved.fetch_add(1, Ordering::SeqCst);
@@ -252,7 +254,7 @@ impl Link for NewMachine {
         let failed = self
             .state
             .failing
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
             .is_ok();
         if failed {
             return Box::pin(async { Err("the new host did not start".to_string()) });

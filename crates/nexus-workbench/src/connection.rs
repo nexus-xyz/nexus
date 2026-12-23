@@ -1,6 +1,6 @@
 //! Session-bound observations. Read-only native requests never create turns or expose raw configuration.
 use super::*;
-use crate::event::{McpHealth, RuntimeAccount, SessionConnection};
+use crate::event::{McpHealth, ModelEfforts, RuntimeAccount, SessionConnection};
 use crate::harness::{McpStatus, harness};
 
 pub const FEATURE: &str = "session-connection";
@@ -137,6 +137,19 @@ pub(crate) fn apply(snapshot: &mut SessionConnection, agent: SessionAgent, obser
     if observation.get("permissions").is_some() {
         snapshot.permissions = label(observation.get("permissions"));
     }
+    if let Some(efforts) = observation.get("modelEfforts") {
+        snapshot.model_efforts =
+            label(efforts.get("model"))
+                .zip(efforts["levels"].as_array())
+                .map(|(model, levels)| ModelEfforts {
+                    model,
+                    levels: levels
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(crate::event::Effort::parse)
+                        .collect(),
+                });
+    }
     if observation.get("fastOff").is_some() {
         snapshot.fast_off = label(observation.get("fastOff"));
     }
@@ -178,7 +191,7 @@ impl Workbench {
         Ok(())
     }
 
-    async fn inspect(
+    pub(crate) async fn inspect(
         &self,
         thread_id: &str,
         live: &Live,
@@ -273,20 +286,16 @@ impl Workbench {
             }
             self.inspect(thread_id, &live, "account", None).await
         };
+        let reads_skills = features.skill_probe == Some(crate::harness::SkillProbe::Codex);
         let skills = async {
-            if !features.discovers_skills {
+            if !reads_skills {
                 return Ok(None);
             }
             let result = self.inspect(thread_id, &live, "skills", None).await?;
-            let values = result
-                .get("data")
-                .and_then(Value::as_array)
-                .and_then(|data| {
-                    data.iter()
-                        .find(|row| row.get("cwd").and_then(Value::as_str) == cwd.as_deref())
-                })
-                .and_then(|row| row.get("skills"));
-            Ok::<_, String>(values.cloned())
+            Ok::<_, String>(
+                cwd.as_deref()
+                    .and_then(|cwd| crate::code_skills::codex_names(&result, cwd)),
+            )
         };
         let (mcp, account, skills) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), mcp), account, skills);
         let observation = {
@@ -313,7 +322,7 @@ impl Workbench {
                     Err(_) => state.connection.account = None,
                 }
             }
-            if state.skills_revision == skills_revision && features.discovers_skills {
+            if state.skills_revision == skills_revision && reads_skills {
                 match skills {
                     Ok(Some(skills)) => apply(&mut state.connection, live.agent, &serde_json::json!({"skills":skills})),
                     _ => state.connection.skills = None,

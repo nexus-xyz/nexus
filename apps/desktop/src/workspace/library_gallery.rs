@@ -345,10 +345,7 @@ fn share_count(shares: usize, palette: Palette) -> Div {
 fn ring(palette: Palette) -> BoxShadow {
     BoxShadow {
         color: palette.muted,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-        inset: false,
+        ..palette.focus_ring_inside()
     }
 }
 

@@ -39,6 +39,9 @@ pub struct BotSession {
     pub id: String,
     pub bot_id: String,
     pub title: Option<String>,
+    /// Its conversation, on a Gateway that runs the bot as one ([`crate::bot_conversation`]).
+    #[serde(deserialize_with = "crate::lenient::optional_object")]
+    pub conversation: Option<crate::bot_conversation::Conversation>,
 }
 
 /// `GET /v1/bots/{id}/sessions`.
@@ -98,6 +101,9 @@ pub struct RunReason {
     /// With `BudgetLimit`: the person's own limit, in micro-dollars.
     #[serde(default)]
     pub limit_micros: Option<i64>,
+    /// With `StartFailed`: Gateway's code for why the session did not start, such as `cloud_capacity`.
+    #[serde(default)]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -110,16 +116,45 @@ pub enum RunReasonCode {
     PlanUsedUp,
     /// A budget refused the run.
     BudgetLimit,
+    /// Nexus's cloud account refused the machine, so the run failed without a retry.
+    CloudUnavailable,
+    /// The last attempt's session did not start; the run expired after its attempts.
+    StartFailed,
     #[serde(other)]
     Unknown,
 }
 
-/// A run as a chat shows it.
+/// What woke a run: its trigger's kind, a message in a chat, another bot, or a person by hand. A value this client
+/// does not know reads as `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSource {
+    /// A schedule.
+    Time,
+    Github,
+    Slack,
+    Linear,
+    Webhook,
+    /// An @-mention, or a message in the bot's chat.
+    Mention,
+    Chat,
+    /// A message from another bot.
+    Bot,
+    /// Run now.
+    Manual,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A run as a chat shows it, and as the bot's runs list it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCard {
     #[serde(flatten)]
     pub run: BotRun,
+    /// What woke it. None from a Gateway that does not say, or a value that does not read.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub source: Option<RunSource>,
     #[serde(default)]
     pub message: Option<String>,
     #[serde(default)]
@@ -129,6 +164,9 @@ pub struct RunCard {
     /// Why the run waits or stopped. A reason that does not read is dropped.
     #[serde(default, deserialize_with = "crate::lenient::optional_object")]
     pub reason: Option<RunReason>,
+    /// The conversation's turn this run stands for. None for a run that ran on its own session.
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    pub turn: Option<crate::bot_conversation::Turn>,
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
 use crate::acp::{Driver, ModeMapping, Profile, ProfileKind, ThinkingLevels};
 use crate::driver::{Protocol, Start};
@@ -28,6 +28,7 @@ use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
+#[cfg(feature = "opencode")]
 pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode. Send a message between turns to apply the change.";
@@ -40,7 +41,10 @@ const MODES: [PermissionMode; 4] = [
 ];
 
 static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
-    prepare: super::opencode_launch::check,
+    #[cfg(not(feature = "opencode"))]
+    prepare: None,
+    #[cfg(feature = "opencode")]
+    prepare: Some(super::opencode_launch::check),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "Bash",
     shell_aliases: &[],
@@ -71,25 +75,33 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         },
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
+        listed_only: false,
         accepts_unreported_opening: false,
         at_start: mode_requires_restart,
         opening_notice: |_| None,
     }),
     auto: None,
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "effort",
+        observed: None,
         value: |effort| match effort {
-            Effort::Ultra => None,
+            Effort::Ultra | Effort::Persistent => None,
             effort => Some(effort.as_str()),
         },
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),
     }),
     tool_presentation: None,
     mcp_tool_name: Some(opencode_mcp::tool_name),
+    permission_presentation: None,
     mcp_tool_output: Some(opencode_mcp::tool_output),
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
 };
@@ -222,32 +234,30 @@ impl Harness for Opencode {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some("OpenCode does not offer compaction in Nexus."),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "OpenCode does not offer task stop in Nexus.",
-            cannot_background: "OpenCode does not offer background controls in Nexus.",
         }
     }
 
@@ -281,6 +291,14 @@ impl Harness for Opencode {
 
     fn native_model(&self, id: &str) -> String {
         id.to_owned()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -449,6 +467,10 @@ impl Harness for Opencode {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

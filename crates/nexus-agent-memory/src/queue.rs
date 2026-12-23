@@ -11,7 +11,7 @@
 //! - A personal note is never queued, changed or deleted here.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -311,6 +311,15 @@ impl Store {
     }
 }
 
+/// Why [`ChangeQueue::push_outcome`] failed, with what the agent is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PushError {
+    /// The queue did not change.
+    Refused(String),
+    /// The change is in the queue, but its folder did not sync: a crash may lose it.
+    Unsynced(String),
+}
+
 /// The changes that wait on a machine, oldest first, in one file (0600, replaced whole). One host uses it at a time.
 #[derive(Clone, Debug)]
 pub struct ChangeQueue {
@@ -333,33 +342,69 @@ impl ChangeQueue {
     /// Adds `change` at the end, on disk before this returns. Refuses past the bounds: with [`tools::TOO_LARGE`]
     /// when the change alone is, else with [`tools::QUEUE_FULL`].
     pub fn push(&self, change: QueuedChange) -> Result<(), String> {
-        let failed = |error: &dyn std::fmt::Display| format!("The note was not saved: {error}");
+        self.push_outcome(change)
+            .map_err(|(PushError::Refused(why) | PushError::Unsynced(why))| why)
+    }
+
+    /// [`Self::push`], telling a refusal (the queue did not change) from a push whose folder sync failed after its
+    /// rename: the running machine sees the change then, but a crash may still lose it.
+    pub fn push_outcome(&self, change: QueuedChange) -> Result<(), PushError> {
+        let failed = |error: &dyn std::fmt::Display| PushError::Refused(format!("The note was not saved: {error}"));
         let mut changes = self.changes().map_err(|error| failed(&error))?;
         let alone = serde_json::to_vec(std::slice::from_ref(&change)).map_err(|error| failed(&error))?;
         if alone.len() > QUEUE_BYTES {
-            return Err(tools::TOO_LARGE.into());
+            return Err(PushError::Refused(tools::TOO_LARGE.into()));
         }
         changes.push(change);
         let bytes = serde_json::to_vec(&changes).map_err(|error| failed(&error))?;
         if changes.len() > QUEUE_CHANGES || bytes.len() > QUEUE_BYTES {
-            return Err(tools::QUEUE_FULL.into());
+            return Err(PushError::Refused(tools::QUEUE_FULL.into()));
         }
-        write_atomic(&self.path, &bytes).map_err(|error| failed(&error))
+        // The rename is its last step: an error from it means the queue did not change.
+        write_atomic(&self.path, &bytes).map_err(|error| failed(&error))?;
+        sync_parent(&self.path).map_err(|error| PushError::Unsynced(format!("The note was not saved: {error}")))
     }
 
-    /// The app is done with change `id`: it goes. One that is gone already changes nothing.
+    /// The app is done with change `id`: it goes, on disk before this returns. One that is gone already changes
+    /// nothing.
     pub fn done(&self, id: Uuid) -> io::Result<()> {
+        self.done_with(id, sync_parent)
+    }
+
+    /// [`Self::done`], with `sync` for the folder sync. A change that is gone already still syncs the folder: an
+    /// earlier try may have removed it and then failed to sync.
+    fn done_with(&self, id: Uuid, sync: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
         let mut changes = self.changes()?;
         let before = changes.len();
         changes.retain(|change| change.id != id);
         if changes.len() == before {
-            return Ok(());
+            return match sync(&self.path) {
+                // No folder: nothing was ever queued here, so nothing can come back.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                synced => synced,
+            };
         }
         if changes.is_empty() {
-            return remove(&self.path).map(drop);
+            remove(&self.path)?;
+        } else {
+            write_atomic(&self.path, &serde_json::to_vec(&changes)?)?;
         }
-        write_atomic(&self.path, &serde_json::to_vec(&changes)?)
+        sync(&self.path)
     }
+}
+
+/// Makes the folder that holds `path` keep its latest rename or removal through a crash. A file's own sync does not:
+/// without this, a crash can bring back the queue as it was before.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the queue's file has no folder"))?;
+    // Windows cannot open a folder as a file; its renames are written through.
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = parent;
+    Ok(())
 }
 
 #[cfg(test)]

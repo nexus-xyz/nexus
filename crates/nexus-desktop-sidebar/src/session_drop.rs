@@ -13,9 +13,10 @@
 
 use std::rc::Rc;
 
+#[cfg(feature = "native")]
 use nexus_workbench::api::UpdateArgs;
 
-use nexus_desktop_sessions::code::Aside;
+use nexus_session_types::code_sessions::Aside;
 
 /// A list a session row is in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,6 +46,8 @@ pub struct Facts {
     pub pinned: bool,
     /// A linked session, drawn under the one that started it: it moves with it, never on its own.
     pub linked: bool,
+    /// A cloud row shown from Gateway metadata can only change its local project order.
+    pub reorder_only: bool,
     /// The other picked sessions it carries, in the sidebar's order: each goes where it goes.
     pub with: Vec<Facts>,
 }
@@ -161,6 +164,15 @@ pub fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
             if drag.linked || drag.all().any(|one| one.id == spot.id) {
                 return None;
             }
+            if drag.reorder_only {
+                return (spot.section.is_none()
+                    && matches!(from, Place::Project(project) if project == &spot.project)
+                    && drag.pinned == spot.pinned)
+                    .then(|| Plan {
+                        spot: Some(spot.clone()),
+                        ..put(Put::Stay)
+                    });
+            }
             let file = match &spot.section {
                 // A section takes any session.
                 Some(section) => (*from != Place::Section(section.clone())).then(|| File::Section(section.clone())),
@@ -175,6 +187,7 @@ pub fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
                 file,
             })
         }
+        _ if drag.reorder_only => None,
         Target::Group(Place::Aside(Aside::Settled)) => {
             (*from != Place::Aside(Aside::Settled)).then(|| put(Put::Settle))
         }
@@ -212,6 +225,7 @@ pub fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
 /// The session's fields that `plan` changes, coming `from` there; None when it changes none, or when it archives
 /// (archiving goes through `archive.rs` for its Undo). `snooze_at` is when a snooze ends (ms) when the plan names no
 /// time.
+#[cfg(feature = "native")]
 pub fn changes(id: &str, from: &Place, plan: &Plan, snooze_at: Option<i64>) -> Option<UpdateArgs> {
     let snoozed = *from == Place::Aside(Aside::Snoozed);
     let settled = *from == Place::Aside(Aside::Settled);

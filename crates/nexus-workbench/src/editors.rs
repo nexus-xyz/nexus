@@ -256,7 +256,9 @@ fn in_terminal(
     }
     // On Windows the program itself, in a console of its own. Going through `cmd /c start` would make cmd.exe parse
     // the file path, so a name like `x&calc.exe` could run something.
+    // The block ends the function only on Windows; elsewhere the search below follows it.
     #[cfg(windows)]
+    #[allow(clippy::needless_return)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_CONSOLE: u32 = 0x10;

@@ -93,7 +93,7 @@ async fn until(fake: &Fake, state: State) {
 async fn refusing(status: &'static str, body: &'static str) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let mut buffer = [0u8; 4096];
             let _ = stream.read(&mut buffer).await;
@@ -120,7 +120,7 @@ fn dials(fake: &Fake) -> usize {
 async fn an_end_to_end_org_keeps_todays_path() {
     let (fake, _) = fake(refusing("409 Conflict", r#"{"error":{"code":"end_to_end_org"}}"#).await);
     let (stop, stopped) = watch::channel(false);
-    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
     until(&fake, State::Refused(END_TO_END_ORG.into())).await;
     stop.send(true).expect("stop");
     running.await.expect("run");
@@ -132,7 +132,7 @@ async fn a_device_waiting_for_approval_is_refused_not_revoked() {
     let body = r#"{"error":{"code":"device_approval_required"}}"#;
     let (fake, _) = fake(refusing("409 Conflict", body).await);
     let (stop, stopped) = watch::channel(false);
-    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
     until(&fake, State::Refused(DEVICE_APPROVAL_REQUIRED.into())).await;
     stop.send(true).expect("stop");
     running.await.expect("run");
@@ -162,7 +162,7 @@ fn a_bye_for_a_device_waiting_for_approval_reads_as_refused_whatever_the_code() 
 async fn a_gateway_without_the_route_never_gets_a_session() {
     let (fake, mut seen) = fake(refusing("404 Not Found", r#"{"error":{"code":"not_found"}}"#).await);
     let (stop, stopped) = watch::channel(false);
-    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
     until(&fake, State::Down("network".into())).await;
     stop.send(true).expect("stop");
     running.await.expect("run");
@@ -176,7 +176,7 @@ async fn an_unavailable_session_server_is_dialled_again_with_the_usual_waits() {
     let body = r#"{"error":{"code":"session_server_unavailable"}}"#;
     let (fake, _) = fake(refusing("503 Service Unavailable", body).await);
     let (stop, stopped) = watch::channel(false);
-    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
     until(&fake, State::Down("unavailable".into())).await;
     for _ in 0..500 {
         if dials(&fake) > 1 {
@@ -201,7 +201,7 @@ async fn a_gateway_without_the_persons_yes_gets_it_and_is_dialled_once_more() {
     let body = r#"{"error":{"code":"remote_control_not_enabled"}}"#;
     let (fake, _) = fake(refusing("403 Forbidden", body).await);
     let (stop, stopped) = watch::channel(false);
-    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
     until(&fake, State::Down("not_enabled".into())).await;
     stop.send(true).expect("stop");
     running.await.expect("run");
@@ -220,7 +220,7 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     let (heard, mut from_computer) = mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
         let mut headers = None;
         let mut socket = tokio_tungstenite::accept_hdr_async(stream, |request: &Request, response: Response| {
@@ -269,7 +269,7 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
     });
     let (fake, mut inbox) = fake(address);
     let (stop, stopped) = watch::channel(false);
-    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
 
     let dial = from_computer.recv().await.expect("dial");
     assert_eq!(
@@ -316,7 +316,7 @@ async fn the_socket_answers_pings_passes_gateways_messages_and_gives_way_when_re
 async fn an_open_socket_closed_for_an_end_to_end_org_keeps_todays_path() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");
         let mut socket = tokio_tungstenite::accept_async(stream).await.expect("upgrade");
         socket
@@ -334,13 +334,53 @@ async fn an_open_socket_closed_for_an_end_to_end_org_keeps_todays_path() {
     });
     let (fake, _) = fake(address);
     let (stop, stopped) = watch::channel(false);
-    let running = tokio::spawn(run(fake.clone(), stopped, waits()));
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
     until(&fake, State::Refused(END_TO_END_ORG.into())).await;
     stop.send(true).expect("stop");
     running.await.expect("run");
     let states = fake.states.lock().expect("states").clone();
     assert!(!states.contains(&State::Down("revoked".into())), "{states:?}");
     assert_eq!(dials(&fake), 1, "no second dial before the long wait");
+}
+
+#[tokio::test]
+async fn a_socket_closed_as_the_person_switched_off_is_dialled_again_soon_and_a_refusal_then_waits() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    nexus_task::spawn(async move {
+        // Two sockets close as Gateway does when the person withdraws the answer; then the access has ended.
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = tokio_tungstenite::accept_async(stream).await.expect("upgrade");
+            let _ = socket
+                .send(Frame::Close(Some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "".into(),
+                })))
+                .await;
+        }
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        }
+    });
+    let (fake, _) = fake(address);
+    let (stop, stopped) = watch::channel(false);
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
+    for _ in 0..500 {
+        if dials(&fake) >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Time for a fourth dial, had the refusal not made it wait.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop.send(true).expect("stop");
+    running.await.expect("run");
+    assert_eq!(dials(&fake), 3);
 }
 
 #[test]

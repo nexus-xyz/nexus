@@ -118,7 +118,7 @@ impl UsagePage {
         };
         let out = spend.remaining <= 0.;
         v_flex()
-            .child(ui::label("Spent this month", palette).text_size(px(12.)))
+            .child(ui::label(spend.budget_period().spent_label(), palette).text_size(px(12.)))
             .child(
                 // "of $10 budget" wraps under the amount when the two do not fit on one line.
                 h_flex()
@@ -151,7 +151,7 @@ impl UsagePage {
                 palette,
             )))
             .child(
-                // The month's start, what is left and the reset: three labels apart, wrapping when they do not fit.
+                // The period's start, what is left and the reset: three labels apart, wrapping when they do not fit.
                 h_flex()
                     .flex_wrap()
                     .justify_between()
@@ -159,10 +159,7 @@ impl UsagePage {
                     .gap_y(px(2.))
                     .text_size(px(11.))
                     .text_color(palette.faint)
-                    .child(
-                        caption_label("usage-budget-start")
-                            .child(short_date(&format!("{}-01", &iso_day(today())[..7]))),
-                    )
+                    .child(caption_label("usage-budget-start").child(short_date(&iso_day(spend.period_start(today())))))
                     .child(caption_label("usage-budget-left").child(if spend.reserved > 0. {
                         format!("{} held for calls in flight", cents(spend.reserved))
                     } else {
@@ -233,10 +230,7 @@ impl UsagePage {
             Load::Ready(spend) if spend.budget.is_none() => {
                 let resets = short_date(&spend.resets_at.clone().unwrap_or_else(next_month));
                 column = column.child(ui::note(
-                    format!(
-                        "{} left for you this month · resets {resets}",
-                        cents(spend.remaining.max(0.))
-                    ),
+                    format!("{} left for you · resets {resets}", cents(spend.remaining.max(0.))),
                     palette,
                 ));
             }
@@ -245,7 +239,7 @@ impl UsagePage {
                     h_flex()
                         .mt(px(6.))
                         .gap(px(8.))
-                        .child(ui::note("No monthly budget is set.", palette))
+                        .child(ui::note("No budget is set.", palette))
                         .child(
                             parts::action("usage-set-budget", "Set one in Limits →", palette)
                                 .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Limits, cx))),
@@ -278,13 +272,10 @@ impl UsagePage {
         ));
         match ready(&self.budgets) {
             Some(b) if b.scope == "org" => {
-                let active = b.people.iter().filter(|p| p.spent > 0.).count();
                 let (at, near, ..) = b.counts();
-                rows.push((
-                    "Active people".into(),
-                    format!("{} / {}", ui::count(active as u64), ui::count(b.people.len() as u64)),
-                    format!("{} idle", ui::count((b.people.len() - active) as u64)),
-                ));
+                if let Some(active) = active_people(&self.org.sessions) {
+                    rows.push(("Active people".into(), active, "with an agent session".into()));
+                }
                 rows.push((
                     "At their limit".into(),
                     ui::count(at as u64),

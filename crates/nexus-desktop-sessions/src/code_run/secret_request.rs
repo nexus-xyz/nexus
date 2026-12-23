@@ -5,6 +5,7 @@
 //! Only the runner that takes the store clears files at startup.
 //! Reconnecting windows leave the service's files and expiration timers alone.
 
+use nexus_task::SpawnBoxed;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -33,7 +34,6 @@ struct Held {
 /// This computer's sessions, read from the store the background service holds.
 pub type Threads = Arc<dyn Fn() -> Result<Vec<ThreadSummary>, String> + Send + Sync>;
 
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn service_writes(status: &nexus_remote::machine::Status) -> bool {
     matches!(status, nexus_remote::machine::Status::Connected { host, .. }
         if host.features.iter().any(|feature| feature == nexus_workbench::secret_files::SERVICE_FEATURE))
@@ -144,7 +144,7 @@ impl Shell for GpuiSecrets {
     }
 
     fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send + 'static>>) {
-        self.0.runtime.spawn(task);
+        self.0.runtime.spawn_boxed(task);
     }
 }
 

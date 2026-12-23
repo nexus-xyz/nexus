@@ -108,10 +108,10 @@ describe("the sign-in card", () => {
   });
 
   it("counts down the rounds under the composer, as Nexus UI does", () => {
-    expect(noteOf(0, status(0))).toBe("You are signed out. You have 5 rounds on DeepSeek V4 Flash 0731, and this chat is not saved.");
-    expect(noteOf(2, status(1))).toBe("1 of 5 rounds used. This chat disappears when you close the app. Sign in to keep it.");
-    expect(noteOf(6, status(3))).toBe("2 rounds left. Sign in to keep going with this chat.");
-    expect(noteOf(8, status(4))).toBe("1 round left. Sign in to keep going with this chat.");
+    expect(noteOf(0, status(0))).toBe("You are signed out. You have 5 rounds on DeepSeek V4 Flash 0731, and this session is not saved.");
+    expect(noteOf(2, status(1))).toBe("1 of 5 rounds used. This session disappears when you close the app. Sign in to keep it.");
+    expect(noteOf(6, status(3))).toBe("2 rounds left. Sign in to keep going with this session.");
+    expect(noteOf(8, status(4))).toBe("1 round left. Sign in to keep going with this session.");
   });
 });
 

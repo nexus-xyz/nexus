@@ -1,3 +1,4 @@
+use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
@@ -14,7 +15,10 @@ pub(super) enum NoticeKind {
 #[derive(Clone, Copy)]
 pub(super) enum TurnCause<'a> {
     Ordinary,
-    Message(Option<&'a crate::app_actions::setup_rights::Authority>),
+    Message(
+        crate::StartKind,
+        Option<&'a crate::app_actions::setup_rights::Authority>,
+    ),
     DriverInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     DeferredInput(Option<&'a crate::app_actions::setup_rights::Authority>),
     Own,
@@ -156,7 +160,7 @@ impl SteeredNotices {
             false
         });
         match cause {
-            TurnCause::Ordinary | TurnCause::Message(_) | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => {
+            TurnCause::Ordinary | TurnCause::Message(..) | TurnCause::DriverInput(_) | TurnCause::DeferredInput(_) => {
                 false
             }
             TurnCause::Own => {
@@ -248,7 +252,7 @@ impl crate::Workbench {
             state.steered_notices.expiry_armed = true;
         }
         let (workbench, id, live) = (self.clone(), id.to_owned(), std::sync::Arc::downgrade(&live));
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             loop {
                 let Some(run) = live.upgrade() else { break };
                 let deadline = {

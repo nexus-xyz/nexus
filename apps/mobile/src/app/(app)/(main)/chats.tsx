@@ -13,7 +13,7 @@ import { useCloudRowActions } from "@/cloud-row-menu";
 import { cloudHref, STALE, type CloudListRow } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterCloudSessions, filterDrawerSessions, lockedSession, stateWord, type DrawerEntry } from "@/drawer-groups";
 import { CONFIRM_FIRST } from "@/recovery-unlock";
-import { useCloud } from "@/cloud-store";
+import { useCloudList } from "@/use-cloud-list";
 import { Glass } from "@/glass";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -70,7 +70,8 @@ export default function Sessions() {
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   const [searching, setSearching] = useState(false);
-  const cloud = useCloud(core, focused);
+  // Cloud sessions the session server does not serve; the ones it serves are in `history`.
+  const cloud = useCloudList(core, focused);
   const cloudActions = useCloudRowActions(pins);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
   const agents = drawerAgents(history.sessions, cloud.rows);
@@ -264,9 +265,9 @@ export default function Sessions() {
           {history.loading || cloud.loadingMore ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.moreText, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
-      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
+      ListEmptyComponent={history.loading || history.opening ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
+          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your sessions appear here, wherever they run."}
         </Text>
       )}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{section.title}</Text>}

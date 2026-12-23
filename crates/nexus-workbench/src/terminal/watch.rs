@@ -1,12 +1,13 @@
-//! Exit notices for watched `terminal_run` commands.
+//! Exit notices for watched shared terminal commands.
 //!
 //! A watched command delivers at most one Nexus notice through [`Workbench::steer_notice`] when its process exits,
 //! unless an agent `terminal_read` is waiting or already read the ended status. There is no wake-up limit unless the
 //! person sets one ([`WatchNoticeLimit`]). A set limit applies to each session until the person types a message, or
-//! the session's parent sends it one. `terminal_run` refuses a watch when the limit leaves no room, and says so in its
-//! result. When the session's agent stopped meanwhile, the notice starts it again as a turn Nexus logs in its own
-//! name, unless the session is halted or archived.
+//! the session's parent sends it one. The terminal tool reports when the limit leaves no room for a watch.
+//! When the session's agent stopped meanwhile, the notice starts it again as a turn Nexus logs in its own
+//! name, unless the session is halted or dormant (archived or settled).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -36,14 +37,23 @@ pub(crate) type Exited = Arc<ExitQueue>;
 /// The row for the first notice dropped at the current cap. Repeat drops at that cap write nothing.
 pub(crate) const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
 
-/// What `terminal_run` returns as `watchNote` when it refuses a watch: the command runs, and no notice will come.
-pub(crate) const WATCH_REFUSED: &str = "This session reached its wake-up limit for watched commands, so no notice will come when this command exits. Read it with terminal_read. A message from the person, or from the parent session, lets watched commands wake this session again.";
+const WATCH_REFUSED: &str = "This session reached its wake-up limit for watched commands, so no notice will come when this command exits. Read it with terminal_read. A message from the person, or from the parent session, lets watched commands wake this session again.";
+
+pub(super) fn with_refusal(mut view: serde_json::Value, refused: bool) -> serde_json::Value {
+    if refused {
+        view["watch"] = serde_json::json!("refused");
+        view["watchNote"] = serde_json::json!(WATCH_REFUSED);
+    }
+    view
+}
 
 /// One command's exit notice and what the agent's reads saw of it. The execution's state lock guards it.
 #[derive(Default)]
 pub(super) struct Watch {
-    /// `terminal_run` asked for one exit notice.
+    /// The command has an admitted watch.
     pub(super) requested: bool,
+    /// Admission refused the watch. A handoff retry returns the original decision.
+    pub(super) refused: bool,
     /// The process exited.
     exited: bool,
     /// The notice was claimed for delivery, or cancelled.
@@ -176,7 +186,7 @@ impl Budget {
         Self::drop_slot(entry, cap)
     }
 
-    /// Checks `thread`'s budget when `terminal_run` asks for a watch, and takes no slot. None: there is room. Else the
+    /// Checks `thread`'s budget when a command asks for a watch, and takes no slot. None: there is room. Else the
     /// watch is refused, and the drop counts as one at the exit would ([`Budget::try_take`]).
     pub(super) fn refuse(&mut self, thread: &str, limit: WatchNoticeLimit) -> Option<Slot> {
         let entry = self.threads.entry(thread.into()).or_default();
@@ -243,7 +253,7 @@ impl Terminals {
         self.watch_budget(|budget| budget.reset(thread));
     }
 
-    /// `terminal_run` asks for a watch in session `thread`: None when its budget has room ([`Budget::refuse`]).
+    /// A command asks for a watch in session `thread`: None when its budget has room ([`Budget::refuse`]).
     pub(super) fn refuse_watch(&self, thread: &str, limit: WatchNoticeLimit) -> Option<Slot> {
         self.watch_budget(|budget| budget.refuse(thread, limit))
     }
@@ -290,7 +300,8 @@ impl Terminals {
                 return None;
             }
             let state = entry.state();
-            let alive = (state.info.runs() || state.info.status == "awaitingUser") && !state.keep_running;
+            let awaits_approval = state.info.status == "awaitingUser" && !state.info.user_handoff;
+            let alive = (state.info.runs() || awaits_approval) && !state.keep_running;
             if state.info.interactive || !state.watch.pending(alive, room) {
                 return None;
             }
@@ -299,7 +310,7 @@ impl Terminals {
                 name => name.to_string(),
             };
             let started = state.info.started_at.unwrap_or(state.info.created_at);
-            let label = if state.info.status == "awaitingUser" {
+            let label = if awaits_approval {
                 format!("{name} (awaiting approval)")
             } else {
                 name
@@ -623,13 +634,13 @@ impl Workbench {
     }
 
     /// The agent stopped while its watched command ran: the notice starts it again, as the watch promised. A halted,
-    /// archived or closing session is not woken. False when it was not woken.
+    /// dormant (archived or settled) or closing session is not woken. False when it was not woken.
     fn wake_for_watch(&self, exit: &WatchExit, epoch: u64) -> bool {
         let Ok(Some(record)) = self.reader().thread(&exit.thread) else {
             return false;
         };
         let wakes = !self.shutting_down()
-            && !record.summary.archived
+            && !record.summary.dormant()
             && crate::linked::Halt::of(&record).is_none()
             && self.in_scope(&record.scope);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -639,7 +650,7 @@ impl Workbench {
             return false;
         }
         let (this, exit) = (self.clone(), exit.clone());
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             // The agent and the person read the same notice: no row in the person's name.
             let notice = format_notice(&exit);
             let row = NoticeKind::Watch(exit.notice(true)).notice(notice.clone());
@@ -675,7 +686,7 @@ impl Workbench {
         self.note_watch(thread_id, undelivered_notice(exit));
     }
 
-    /// `terminal_run` asked for a watch in `thread`. False: the budget is spent, so the watch is refused. The first
+    /// A command asked for a watch in `thread`. False: the budget is spent, so the watch is refused. The first
     /// refusal or drop of a budget period writes the row that says so, as a drop at the exit does.
     pub(super) fn admit_watch(&self, thread_id: &str) -> bool {
         match self.inner.terminals.refuse_watch(thread_id, self.watch_notice_limit()) {

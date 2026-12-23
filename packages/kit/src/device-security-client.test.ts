@@ -1,8 +1,6 @@
 import { expect, it } from "vitest";
-import type { DeviceNotice, DeviceReset } from "./api";
-import { CoreError, createCoreClient } from "./core-client";
-
-const notice: DeviceNotice = { deviceId: "dev_new000000001", name: "Ada's laptop", country: "PT", createdAt: 1_797_000_000_000, state: "trusted" };
+import type { DeviceReset } from "./api";
+import { createCoreClient } from "./core-client";
 
 const reset: DeviceReset = {
   id: "drs_1",
@@ -29,27 +27,6 @@ function client(seen: Seen[], status: number, body?: unknown) {
     },
   });
 }
-
-it("lists new-device notices with GET /v1/devices/notices", async () => {
-  const seen: Seen[] = [];
-  const answer = await client(seen, 200, { notices: [notice] }).e2eNotices();
-  expect(seen).toEqual([{ method: "GET", url: "http://gateway.invalid/v1/devices/notices" }]);
-  expect(answer.notices).toEqual([notice]);
-});
-
-it("dismisses a notice by the device id, encoded, with the signed body, and reads the 204", async () => {
-  const seen: Seen[] = [];
-  const body = { dismisserDeviceId: "dev_root00000001", signature: "c2ln" };
-  await expect(client(seen, 204).dismissE2eNotice("dev_a/b", body)).resolves.toEqual({});
-  expect(seen).toEqual([{ method: "POST", url: "http://gateway.invalid/v1/devices/dev_a%2Fb/notice/dismiss", body }]);
-});
-
-it("throws a refused dismissal with its code", async () => {
-  const refusal = { error: { message: "only an older device dismisses", type: "forbidden", code: "dismisser_not_older" } };
-  const error = await client([], 403, refusal).dismissE2eNotice("dev_a", { dismisserDeviceId: "dev_b", signature: "c2ln" }).catch((caught: unknown) => caught);
-  expect(error).toBeInstanceOf(CoreError);
-  expect(error).toMatchObject({ status: 403, code: "dismisser_not_older" });
-});
 
 it("reads the person's open reset with GET /v1/devices/reset", async () => {
   const seen: Seen[] = [];

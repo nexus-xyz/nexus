@@ -233,3 +233,75 @@ fn paces_the_month() {
     assert_eq!(last, "2026-11-30");
     assert_eq!(verdict, "over");
 }
+
+/// Overview and Limits name the budget's own period: a weekly budget's $15 is never "this month" or "a month", and
+/// its meter starts on the week's first day, not the month's.
+#[test]
+fn the_budget_period_names_overview_and_limits() {
+    let today = 20_808; // 2026-12-21
+    for (period, resets, spent, per, stop, start) in [
+        (
+            json!("day"),
+            json!("2026-12-22T00:00:00Z"),
+            "Spent today",
+            "a day",
+            "day's spend",
+            "2026-12-21",
+        ),
+        (
+            json!("week"),
+            json!("2026-12-28T00:00:00Z"),
+            "Spent this week",
+            "a week",
+            "week's spend",
+            "2026-12-21",
+        ),
+        (
+            json!("month"),
+            json!("2027-01-01T00:00:00Z"),
+            "Spent this month",
+            "a month",
+            "month's spend",
+            "2026-12-01",
+        ),
+        // An older Gateway sends no period: the month, as before.
+        (
+            Value::Null,
+            Value::Null,
+            "Spent this month",
+            "a month",
+            "month's spend",
+            "2026-12-01",
+        ),
+    ] {
+        let spend = Spend::parse(&json!({
+            "budgetUsd": 100, "periodSpentUsd": 15, "reservedUsd": 0, "remainingUsd": 85,
+            "budgetPeriod": period, "resetsAt": resets
+        }))
+        .unwrap();
+        let words = spend.budget_period();
+        assert_eq!((words.spent_label(), words.per()), (spent, per), "{period}");
+        assert!(words.stop_line().contains(stop), "{period}");
+        assert_eq!(iso_day(spend.period_start(today)), start, "{period}");
+    }
+}
+
+/// "Active people" counts who started a session, not who spent: two people ran sessions, one on their own plan with
+/// $0 metered, and both count.
+#[test]
+fn active_people_count_sessions_not_spend() {
+    let sessions = |scope: &str, people: Value| {
+        let totals =
+            json!({ "started": 3, "succeeded": 2, "failed": 0, "interrupted": 0, "lost": 0, "people": people });
+        Load::Ready(Some(
+            SessionStats::parse(&json!({ "scope": scope, "totals": totals, "groups": [], "series": [] })).unwrap(),
+        ))
+    };
+    assert_eq!(active_people(&sessions("org", json!(2))).as_deref(), Some("2"));
+    // No count from an older Gateway, a member's own sessions, an unserved route or a failed read: the figure leaves
+    // the board.
+    assert_eq!(active_people(&sessions("org", Value::Null)), None);
+    assert_eq!(active_people(&sessions("member", json!(1))), None);
+    assert_eq!(active_people(&Load::Ready(None)), None);
+    assert_eq!(active_people(&Load::Failed("timed out".into())), None);
+}

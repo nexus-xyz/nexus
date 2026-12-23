@@ -11,9 +11,9 @@ use super::*;
 async fn gateway() -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let mut buffer = Vec::new();
                 let mut chunk = [0u8; 4096];
                 let head = loop {
@@ -117,10 +117,18 @@ async fn on_a_server_with_the_switch_on_an_agent_starts_on_an_empty_cli_config()
 
     let on = host(&url, dir.path(), true);
     on.program_override.set(claude).expect("program fixture");
-    let launched = on
+    let mut launched = on
         .launch(request(&url, SessionAgent::Claude, dir.path()))
         .await
         .expect("launch with the switch on");
+    let before = launched.spawn.env.clone();
+    assert!(
+        on.prepare_nexus_agent(&mut launched.spawn)
+            .await
+            .expect("no Desktop state")
+            .is_none()
+    );
+    assert_eq!(launched.spawn.env, before);
     assert_eq!(
         launched.spawn.env.get("NEXUS_CONFIG").map(PathBuf::from),
         Some(empty.join(agent_cli_config::FILE))
@@ -145,20 +153,79 @@ async fn on_a_cloud_machine_the_switch_leaves_the_sessions_own_config() {
         "#!/bin/sh\nif [ \"$1 $2\" = \"debug models\" ]; then printf '%s' '{\"models\":[]}'; fi\n",
     );
     let (url, server) = gateway().await;
-    let host = Arc::new(host(&url, dir.path(), true));
+    let mut host = host(&url, dir.path(), true);
+    host.on_server = false;
+    let host = Arc::new(host);
     host.set_cloud_tools(crate::cloud_tools::CloudHost {
         program: dir.path().join("fake-nexus-host"),
         memory_copy: dir.path().join("memory"),
     });
     host.program_override.set(codex).expect("program fixture");
-    let launched = host
+    let mut launched = host
         .launch(request(&url, SessionAgent::Codex, dir.path()))
         .await
         .expect("cloud launch");
+    let before = launched.spawn.env.clone();
+    assert!(
+        host.prepare_nexus_agent(&mut launched.spawn)
+            .await
+            .expect("no Desktop state")
+            .is_none()
+    );
+    assert_eq!(launched.spawn.env, before);
     assert_ne!(
         launched.spawn.env.get("NEXUS_CONFIG").map(PathBuf::from),
         Some(dir.path().join(agent_cli_config::DIR).join(agent_cli_config::FILE))
     );
     assert!(!dir.path().join(agent_cli_config::DIR).exists());
     server.abort();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_service_and_window_share_one_migration_for_a_desktop_data_folder() {
+    use agent_cli_config::{CONFIG_ENV, DIR, SESSIONS, desktop};
+
+    let temp = tempfile::tempdir().expect("fixture");
+    let root = temp.path().canonicalize().expect("fixture path");
+    let home = root.join("home");
+    let data = root.join("xdg/xyz.nexus.desktop");
+    let old_window = data.with_file_name("nexus-desktop-gpui").join(DIR).join(SESSIONS);
+    let old_service = data.join(DIR).join(SESSIONS);
+    std::fs::create_dir(&home).expect("home");
+    for (legacy, name) in [(&old_window, "window.json"), (&old_service, "service.json")] {
+        std::fs::create_dir_all(legacy).expect("legacy directory");
+        std::fs::write(legacy.join(name), b"[]").expect("legacy session");
+    }
+    let mut host = host("http://localhost", &data, true);
+    host.on_server = false;
+    let spawn = |id: &str| process::Spawn {
+        program: "nexus".into(),
+        args: ["__agent", "--session", id].map(str::to_owned).to_vec(),
+        env: Default::default(),
+        cwd: root.clone(),
+    };
+    let mut window = spawn("window");
+    let mut service = spawn("service");
+    let (window_done, service_done) = tokio::join!(
+        desktop::prepare_launch(&mut window, home.clone(), data.clone(), false),
+        host.prepare_desktop_nexus_state(&mut service, home.clone(), false),
+    );
+    assert!(window_done.expect("window state").is_none());
+    assert!(service_done.expect("service state").is_none());
+    assert_eq!(service.env[CONFIG_ENV], window.env[CONFIG_ENV]);
+    let config = Path::new(&service.env[CONFIG_ENV]);
+    let sessions = config.with_file_name(SESSIONS);
+    assert!(sessions.join("window.json").is_file());
+    assert!(sessions.join("service.json").is_file());
+    assert!(old_window.join("window.json").is_file());
+    assert!(old_service.join("service.json").is_file());
+
+    std::fs::write(old_service.join("late.json"), b"[]").expect("old service writes");
+    let mut later = spawn("late");
+    host.prepare_desktop_nexus_state(&mut later, home, false)
+        .await
+        .expect("same decision");
+    assert_eq!(later.env[CONFIG_ENV], service.env[CONFIG_ENV]);
+    assert!(!sessions.join("late.json").exists());
 }

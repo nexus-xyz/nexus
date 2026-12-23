@@ -34,15 +34,24 @@ pub fn lift(palette: Palette) -> Vec<BoxShadow> {
 }
 
 /// Keyboard focus for a page control. GPUI synthesizes clicks from Enter and Space for focused elements.
-/// A ring outside the bounds keeps layout stable, including the 33px switch.
+/// The ring is inside the bounds, so it takes no room, a card does not clip it, and the control needs no fill
+/// (`Palette::focus_ring`). A control filled with a solid colour takes `focusable_filled`.
 pub fn focusable(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
     control.tab_index(0).focus_visible(move |style| {
         style.shadow(vec![BoxShadow {
             color: palette.muted,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
+            ..palette.focus_ring_inside()
+        }])
+    })
+}
+
+/// `focusable` for a control with a solid fill, such as a primary button. Its ring is outside the bounds, where it
+/// reads against the page and not against the fill.
+pub fn focusable_filled(control: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+    control.tab_index(0).focus_visible(move |style| {
+        style.shadow(vec![BoxShadow {
+            color: palette.muted,
+            ..palette.focus_ring()
         }])
     })
 }
@@ -85,7 +94,7 @@ pub fn ghost_button(id: impl Into<ElementId>, text: impl Into<SharedString>, pal
 
 /// The page's main action, filled.
 pub fn primary_button(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    focusable(h_flex().id(id), palette)
+    focusable_filled(h_flex().id(id), palette)
         .flex_none()
         .h(px(CONTROL_HEIGHT))
         .px(px(12.))
@@ -203,7 +212,12 @@ pub fn permission_button(
         .when(primary, |button| button.px(px(14.)))
         .map(|button| {
             if enabled {
-                focusable(button, palette)
+                let button = if primary {
+                    focusable_filled(button, palette)
+                } else {
+                    focusable(button, palette)
+                };
+                button
                     .hover(move |style| {
                         if primary {
                             style.opacity(0.88)
@@ -237,3 +251,7 @@ pub fn permission_footer(note: &'static str, actions: Div, palette: Palette) -> 
         )
         .child(actions.flex_none().ml_auto())
 }
+
+#[cfg(test)]
+#[path = "buttons_tests.rs"]
+mod tests;

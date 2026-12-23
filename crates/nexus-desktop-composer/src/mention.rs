@@ -38,7 +38,7 @@ use nexus_desktop_ui::file_icons::FileIcon;
 mod files;
 use files::{Entry, MentionFiles, last_part, parent};
 
-pub mod pills;
+pub use nexus_desktop_transcript::mention_pills as pills;
 
 /// How many files the "@" menu lists (`MENU_LIMIT`).
 pub const FILE_LIMIT: usize = 50;
@@ -816,6 +816,7 @@ pub fn menu_rows(rows: &[Choice], query: &str) -> Vec<MenuRow> {
                 opens: choice.open.is_some(),
                 dim: false,
                 kind,
+                arrived: false,
             }
         })
         .collect()

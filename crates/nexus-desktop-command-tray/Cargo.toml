@@ -10,8 +10,15 @@ publish = false
 license = "MIT"
 
 [dependencies]
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# Without `web-threads` (on by default) on every target, as the browser app's own line: GPUI's browser platform then
+# builds without `wasm_thread`, which needs nightly Rust. Native builds turn the defaults back on below.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+
+# Code highlighting is native only: its grammars are C, which the browser build cannot compile. A cargo feature here
+# would be on for every target, so the web's build would fail too.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 
 [features]
 # The app's tests: `Pane::set` measures a pane by hand. `cfg(test)` is set only for this crate's own tests.
@@ -19,5 +26,5 @@ test-support = []
 
 [dev-dependencies]
 # GPUI's test platform (`TestAppContext`) for the tray's tests.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }

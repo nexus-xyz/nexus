@@ -12,6 +12,7 @@ use super::pulse::PulseDot;
 use crate::leaving::Entry;
 use crate::page::ResourcesPage;
 use crate::session_list::{self, Figures, Line, Measuring, Sort, State};
+use crate::stop_state;
 
 /// What `render` reads.
 #[derive(Default)]
@@ -69,6 +70,8 @@ impl ResourcesPage {
         let measuring = self.measuring(cx);
         let (lines, figures) = self.session_lines(cx);
         let lines: Vec<Rc<Line>> = lines.into_iter().map(Rc::new).collect();
+        let now = cx.background_executor().now();
+        self.advance_stops(&lines, now, cx);
         let counts = session_list::counts_of(lines.iter().map(|line| line.state));
         let ui = &self.sessions_ui;
         let sort = session_list::sort_in_use(ui.sort, measuring);
@@ -91,7 +94,6 @@ impl ResourcesPage {
         ui.selection.keep_only(&visible);
         let view = format!("{:?}|{:?}|{}", ui.filter, sort, ui.find_text);
         let keyed = shown.into_iter().map(|line| (line.row.id.clone(), line)).collect();
-        let now = cx.background_executor().now();
         if ui.leaving.update(&view, keyed, now, !cx.reduce_motion()) {
             // Once the row has gone, drop it from the entries.
             cx.spawn(async move |this, cx| {
@@ -130,5 +132,28 @@ impl ResourcesPage {
             dots,
             computed,
         };
+    }
+
+    /// Move each Stop on with what the list now says: stopped, still running, or gone from the list (which counts as
+    /// stopped). A record that changed wakes the page when it changes next on its own.
+    fn advance_stops(&mut self, lines: &[Rc<Line>], now: std::time::Instant, cx: &mut Context<Self>) {
+        if self.sessions_ui.stopping.is_empty() {
+            return;
+        }
+        let live: HashMap<&str, bool> = lines
+            .iter()
+            .map(|line| (line.row.id.as_str(), line.state.live()))
+            .collect();
+        let records = std::mem::take(&mut self.sessions_ui.stopping);
+        for (id, record) in records {
+            let running = live.get(id.as_str()).copied().unwrap_or(false);
+            let Some(next) = stop_state::advance(Some(record), running, now) else {
+                continue;
+            };
+            if next != record {
+                Self::wake_for_stop(next, cx);
+            }
+            self.sessions_ui.stopping.insert(id, next);
+        }
     }
 }

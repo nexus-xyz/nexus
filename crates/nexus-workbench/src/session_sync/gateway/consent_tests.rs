@@ -1,5 +1,5 @@
 //! Gateway's consent record speaks the `serve` contract: without its header, Gateway answers as for an end-to-end
-//! organization, and `viewersReady` comes with the record.
+//! organization. A record that does not say `endToEnd` is no answer.
 use super::*;
 use crate::session_sync::keystore::KeyStore;
 use bytes::Bytes;
@@ -16,7 +16,7 @@ fn answer(device: &Value, request: &Request<Incoming>) -> Response<Full<Bytes>> 
     let (status, answer) = match (request.method().as_str(), request.uri().path()) {
         ("GET", "/v1/auth/whoami") => (200, json!({ "kind": "person", "userId": "ada", "tenantId": "acme" })),
         ("GET", "/v1/devices") => (200, json!({ "devices": [device] })),
-        ("GET", "/v1/computers/consent") if speaks => (200, json!({ "endToEnd": false, "viewersReady": true })),
+        ("GET", "/v1/computers/consent") if speaks => (200, json!({ "endToEnd": false })),
         ("GET", "/v1/computers/consent") => (200, json!({ "endToEnd": true })),
         ("PUT", "/v1/computers/consent") if speaks => (200, json!({})),
         ("PUT", "/v1/computers/consent") => (409, json!({ "error": { "code": "end_to_end_org" } })),
@@ -29,8 +29,17 @@ fn answer(device: &Value, request: &Request<Incoming>) -> Response<Full<Bytes>> 
         .expect("response")
 }
 
+#[test]
+fn a_record_that_does_not_say_end_to_end_keeps_the_sealed_path() {
+    let record = serde_json::from_value::<crate::session_sync::ConsentRecord>(json!({ "acceptedAt": null }));
+    assert!(
+        record.is_err(),
+        "absent must not read as an organization that is not end-to-end"
+    );
+}
+
 #[tokio::test]
-async fn the_consent_calls_send_the_serve_contract_and_read_viewers_ready() {
+async fn the_consent_calls_send_the_serve_contract() {
     let key = DeviceKey::generate();
     let device = json!({
         "id": "dev_laptop", "kind": "device", "state": "trusted",
@@ -39,10 +48,10 @@ async fn the_consent_calls_send_the_serve_contract_and_read_viewers_ready() {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let url = format!("http://{}", listener.local_addr().expect("address"));
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let device = device.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 let service = service_fn(move |request| {
                     let answer = answer(&device, &request);
                     async move { Ok::<_, Infallible>(answer) }
@@ -63,7 +72,6 @@ async fn the_consent_calls_send_the_serve_contract_and_read_viewers_ready() {
 
     let record = Backend::remote_control_record(&backend).await.expect("record");
     assert!(!record.end_to_end, "Gateway heard the contract");
-    assert!(record.viewers_ready);
     Backend::remote_control_consent(&backend, true)
         .await
         .expect("recorded, not refused as an end-to-end organization");

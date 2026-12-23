@@ -200,6 +200,13 @@ async fn claude_tier_requires_explicit_api_key_evidence() {
 #[cfg(feature = "grok")]
 #[tokio::test]
 async fn grok_distinguishes_failed_reads_required_auth_and_unsupported_builds() {
+    if !crate::support::isolated::in_test_process(
+        "plan_no_reading::grok_distinguishes_failed_reads_required_auth_and_unsupported_builds",
+    )
+    .await
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("create a Grok fixture");
     let home = dir.path().to_string_lossy().into_owned();
     let probe = |program| PlanProbe {

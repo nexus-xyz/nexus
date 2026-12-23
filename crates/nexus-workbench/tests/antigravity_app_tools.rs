@@ -2,7 +2,6 @@
 
 use crate::support;
 
-use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use nexus_workbench::NewThread;
@@ -16,13 +15,7 @@ fn setup_agy(name: &str, version: &str, connect: bool) -> Setup {
         config.subsession_agents = nexus_workbench::SubsessionAgents::all();
         config
     });
-    // Each stand-in build needs its own path because the initialize result is cached by binary.
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-agy"));
-    let fake = s.root.join(binary.file_name().expect("fixture executable name"));
-    std::fs::hard_link(binary, &fake)
-        .or_else(|_| std::fs::copy(binary, &fake).map(|_| ()))
-        .expect("separate fixture executable");
-    *s.host.antigravity_program.lock().expect("fixture program") = Some(fake);
+    *s.host.antigravity_program.lock().expect("fixture program") = Some(fake_acp_install(&s.root));
     {
         let mut env = s.host.extra.lock().expect("fixture environment");
         env.insert("FAKE_AGY_VERSION".into(), version.into());

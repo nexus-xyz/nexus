@@ -213,7 +213,7 @@ impl SideChat {
         chat.ready = false;
         chat.allow_partial_stream = data.partial;
         chat.events = data.events;
-        chat.blocks = own_blocks(&chat.events, chat.summary.created_at);
+        chat.blocks = own_blocks(&chat.events, chat.summary.created_at, chat.summary.agent);
         for (ix, block) in chat.blocks.iter().enumerate() {
             if let Block::Text(text) = block {
                 chat.texts.insert(ix, cx.new(|cx| TextViewState::markdown(text, cx)));
@@ -234,6 +234,8 @@ impl SideChat {
         chat.problem = data.problem;
         chat.note = data.note;
         chat.settings = data.settings;
+        // A model menu open again puts its cursor on the model in use, as when it opened.
+        chat.model_list_changed();
         chat.working_since = data.working_since;
         chat.dock_height = crate::ui::floating_dock::DockHeight::from_room(data.dock);
         chat.follow_request(window, cx);

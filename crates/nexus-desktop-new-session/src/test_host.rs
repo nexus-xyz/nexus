@@ -2,14 +2,16 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_sidebar::project_groups::Section;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 
 use crate::form::{CodeForm, LaunchRow};
-use crate::host::{ModelPanelHost, NewSessionHost};
+use crate::host::{LaunchMenuHost, ModelPanelHost, NewSessionHost};
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
 use crate::model_detail::DetailPick;
+use crate::panel_state::PanelEvent;
 use crate::workspace_menu::WorkspacePick;
 
 /// What a test's window shows: one piece of New session, drawn through the host.
@@ -21,14 +23,18 @@ pub struct FakeHost {
     pub form: CodeForm,
     pub open: Option<LaunchMenu>,
     pub side: MenuSide,
+    pub sections: Vec<Section>,
+    pub pending: Option<String>,
+    pub scroll: ScrollHandle,
     pub closed: usize,
+    pub new_sections: usize,
     pub machine_picks: Vec<MachinePick>,
     pub workspace_picks: Vec<WorkspacePick>,
     pub dismissed: usize,
     pub cursor: usize,
     pub any_agent: usize,
     pub browsed: usize,
-    pub picked_models: Vec<LaunchRow>,
+    pub events: Vec<PanelEvent>,
     pub detail_picks: Vec<(LaunchRow, DetailPick)>,
 }
 
@@ -62,12 +68,8 @@ impl ModelPanelHost for FakeHost {
         self.cursor
     }
 
-    fn hover_panel_row(&mut self, ix: usize, _: &mut Context<Self>) {
-        self.cursor = ix;
-    }
-
-    fn pick_panel_model(&mut self, row: LaunchRow, _: &mut Window, _: &mut Context<Self>) {
-        self.picked_models.push(row);
+    fn panel_event(&mut self, event: PanelEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.events.push(event);
     }
 
     fn pick_detail(&mut self, row: LaunchRow, pick: DetailPick, _: &mut Context<Self>) {
@@ -75,15 +77,7 @@ impl ModelPanelHost for FakeHost {
     }
 }
 
-impl NewSessionHost for FakeHost {
-    fn form(&self) -> &CodeForm {
-        &self.form
-    }
-
-    fn form_mut(&mut self) -> &mut CodeForm {
-        &mut self.form
-    }
-
+impl LaunchMenuHost for FakeHost {
     fn launch_box(&self, id: &'static str, width: f32, _: Palette, _: &mut Context<Self>) -> Stateful<Div> {
         div().id(id).debug_selector(move || id.into()).w(px(width))
     }
@@ -105,6 +99,47 @@ impl NewSessionHost for FakeHost {
         &self.side
     }
 
+    fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {
+        let id = format!("body-{menu:?}");
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
+            .size(px(40.))
+            .into_any_element()
+    }
+}
+
+impl NewSessionHost for FakeHost {
+    fn form(&self) -> &CodeForm {
+        &self.form
+    }
+
+    fn form_mut(&mut self) -> &mut CodeForm {
+        &mut self.form
+    }
+
+    fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    fn section_pending(&self) -> Option<&str> {
+        self.pending.as_deref()
+    }
+
+    fn section_scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    fn pick_section(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.pending = id;
+        self.close_launch_menu(cx);
+    }
+
+    fn new_section(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.new_sections += 1;
+        self.close_launch_menu(cx);
+    }
+
     fn pick_machine(&mut self, pick: MachinePick, _: &mut Window, cx: &mut Context<Self>) {
         self.machine_picks.push(pick);
         self.close_launch_menu(cx);
@@ -120,14 +155,5 @@ impl NewSessionHost for FakeHost {
 
     fn browse_all_models(&mut self, _: &mut Context<Self>) {
         self.browsed += 1;
-    }
-
-    fn launch_menu_body(&self, menu: LaunchMenu, _: bool, _: Palette, _: &mut Context<Self>) -> AnyElement {
-        let id = format!("body-{menu:?}");
-        div()
-            .id(SharedString::from(id.clone()))
-            .debug_selector(move || id.clone())
-            .size(px(40.))
-            .into_any_element()
     }
 }

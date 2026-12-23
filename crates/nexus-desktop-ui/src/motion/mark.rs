@@ -6,7 +6,9 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::{
     AnyElement, App, Element, ElementId, Global, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
@@ -184,14 +186,6 @@ struct MarkState {
     spin: Spin,
     since: Instant,
     frame_pending: Rc<Cell<bool>>,
-}
-
-impl IntoElement for BreathingMark {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for BreathingMark {

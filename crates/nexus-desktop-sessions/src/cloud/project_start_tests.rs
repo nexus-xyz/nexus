@@ -212,6 +212,205 @@ const QUICK: Patience = Patience {
     most: std::time::Duration::from_millis(60),
 };
 
+/// A machine that does not run for Gateway (gone, failed, still booting) can't run the session: the app's own failure
+/// stands, and Gateway is not asked. A session Gateway ended says Gateway's reason. One Gateway still says Starting at
+/// the end of the wait may yet run: the start is unconfirmed, not failed.
+#[tokio::test]
+async fn only_a_running_machine_waits_for_gateway_to_start_the_session() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let failure = || "Could not install nexus-host.".to_string();
+    let asked = std::cell::Cell::new(0);
+    let never = || {
+        asked.set(asked.get() + 1);
+        async { Ok(session(State::Starting, None, None)) }
+    };
+    assert_eq!(
+        gateway_runs_it(&start, &run, failure(), false, QUICK, never).await,
+        Err(failure())
+    );
+    assert_eq!(asked.get(), 0, "a machine that is not up: Gateway is not asked");
+    assert_eq!(
+        gateway_runs_it(&start, &run, failure(), true, QUICK, never).await,
+        Err(UNCONFIRMED.to_string()),
+        "Gateway still says Starting"
+    );
+    assert!(asked.get() > 0);
+
+    let ended = || async { Ok(session(State::Failed, None, Some("setup failed"))) };
+    let said = gateway_runs_it(&start, &run, failure(), true, QUICK, ended).await;
+    assert!(said.is_err_and(|error| error.contains("setup failed")));
+
+    // Gateway's reads fail to the end: nothing says whether the session runs, so the start says that, not a failure.
+    // While it waits, the start reads as reaching its machine; after, it does not.
+    let reaching = std::cell::Cell::new(false);
+    let unanswered = || {
+        reaching.set(run.reaching());
+        async { Err(Error::Network("down".into())) }
+    };
+    assert_eq!(
+        gateway_runs_it(&start, &run, failure(), true, QUICK, unanswered).await,
+        Err(UNCONFIRMED.to_string())
+    );
+    assert!(
+        reaching.get(),
+        "the start reads as reaching its machine while Gateway may run it"
+    );
+    assert!(!run.reaching());
+}
+
+/// Gateway ends a start at its deadline: the start says Gateway's reason, which names where it stood, and not "ended
+/// before it started". A note Gateway makes on a start that goes on is kept for the start's row.
+#[tokio::test]
+async fn a_start_gateway_ended_at_its_deadline_says_gateways_reason() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let reason = "The session did not start within 30 minutes: the machine was still cloning the repository.";
+    let mut noted = session(State::Starting, None, None);
+    noted.start_note = Some(serde_json::json!({"code": "host_not_wanted", "text": "It runs on another host."}));
+    let mut ended = session(State::Failed, None, Some(reason));
+    ended.error_code = Some("start_timed_out".into());
+    let answers = script(vec![Ok(noted), Ok(ended)]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    let failed = thread_of(&start, &run, QUICK, read)
+        .await
+        .expect_err("Gateway ended it");
+    assert_eq!(failed, reason);
+    assert_eq!(run.note().as_deref(), Some("It runs on another host."));
+    assert_eq!(
+        words::start_failure(&start, &failed),
+        reason,
+        "the person reads Gateway's reason"
+    );
+}
+
+/// A session Gateway ended at its start deadline, as `reason` says.
+fn timed_out(reason: &str) -> CloudSession {
+    let mut ended = session(State::Failed, None, Some(reason));
+    ended.error_code = Some("start_timed_out".into());
+    ended
+}
+
+const DEADLINE: &str = "The session did not start within 30 minutes: the machine was still queued.";
+
+/// The machine is still queued when Gateway's deadline ends the session: the wait for it ends with Gateway's reason,
+/// not after the app's own wait, and the note Gateway made meanwhile is kept.
+#[tokio::test]
+async fn a_queued_machine_ends_with_gateways_reason_when_gateway_ends_the_start() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let mut noted = session(State::Starting, None, None);
+    noted.start_note = Some(serde_json::json!({"code": "host_not_wanted", "text": "It runs on another host."}));
+    let answers = script(vec![
+        Ok(noted),
+        Err(Error::Network("blip".into())),
+        Ok(timed_out(DEADLINE)),
+    ]);
+    let read = || {
+        let next = answers.borrow_mut().pop_front();
+        async move { next.unwrap_or_else(|| Err(Error::NotFound)) }
+    };
+    let queued = std::future::pending::<Result<(), String>>();
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        unless_gateway_ends(&start, &run, QUICK.look, queued, read),
+    )
+    .await
+    .expect("Gateway's end ends the wait");
+    assert_eq!(ended, Err(DEADLINE.to_string()));
+    assert_eq!(run.note().as_deref(), Some("It runs on another host."));
+    assert_eq!(words::start_failure(&start, DEADLINE), DEADLINE);
+    assert_eq!(ask(&start, &run).key, "req-1-1", "the next start is a new session");
+
+    // The work ends first: its answer goes back.
+    let quick = || async { Ok(session(State::Starting, None, None)) };
+    let done = unless_gateway_ends(&start, &run, QUICK.look, async { Ok(7) }, quick).await;
+    assert_eq!(done, Ok(7));
+}
+
+/// Repository setup for the first message takes long, and Gateway's deadline ends the session meanwhile: the start
+/// fails with Gateway's reason instead of showing Starting. A first message that fails for another reason goes on.
+#[tokio::test]
+async fn a_long_first_message_ends_with_gateways_reason_when_gateway_ends_the_start() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let ended = || async { Ok(timed_out(DEADLINE)) };
+    let setup = std::future::pending::<Result<(), String>>();
+    let failed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        first_thread(&start, &run, QUICK.look, setup, ended),
+    )
+    .await
+    .expect("Gateway's end ends the wait");
+    assert_eq!(failed, Err(DEADLINE.to_string()));
+
+    let live = || async { Ok(session(State::Starting, None, None)) };
+    let refused = async { Err::<(), String>("The machine refused the attachments.".into()) };
+    assert_eq!(first_thread(&start, &run, QUICK.look, refused, live).await, Ok(()));
+}
+
+/// Gateway starts the thread itself, then stops the session, while the app's setup still runs: the start keeps that
+/// thread and does not ask for a new session.
+#[tokio::test]
+async fn a_first_message_keeps_the_thread_gateway_made_before_it_stopped() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let stopped = || async { Ok(session(State::Stopped, Some("th_1"), None)) };
+    let setup = async {
+        tokio::time::sleep(QUICK.look * 20).await;
+        Err::<(), String>("The machine stopped.".into())
+    };
+    assert_eq!(first_thread(&start, &run, QUICK.look, setup, stopped).await, Ok(()));
+    assert_eq!(run.timed_out(), None);
+}
+
+/// A reopened start reads its session, then the machine list. A session Gateway ended needs no list: a list that
+/// can't be read does not hide Gateway's reason. A live session still needs the list.
+#[tokio::test]
+async fn a_reopened_start_keeps_gateways_end_when_the_machine_list_fails() {
+    let no_list = || async { Err(Error::Network("down".into())) };
+    let ended = session_then_machines(async { Ok(timed_out(DEADLINE)) }, no_list()).await;
+    assert_eq!(ended.ok().and_then(|session| session.error).as_deref(), Some(DEADLINE));
+    let live = session_then_machines(async { Ok(session(State::Starting, None, None)) }, no_list()).await;
+    assert!(matches!(live, Err(Error::Network(_))));
+}
+
+/// The app can't reach the machine, and Gateway ends the session at its deadline: the start says Gateway's reason, not
+/// that it could not confirm the start.
+#[tokio::test]
+async fn a_start_gateway_runs_says_gateways_deadline_reason() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let read = || async { Ok(timed_out(DEADLINE)) };
+    let said = gateway_runs_it(&start, &run, "Could not reach the machine.".into(), true, QUICK, read).await;
+    assert_eq!(said, Err(DEADLINE.to_string()));
+}
+
+/// Gateway's deadline ended the session while Nexus was closed: the reopened start says Gateway's reason, not that it
+/// stopped when Nexus closed. A reopened start whose session already runs keeps Gateway's note.
+#[tokio::test]
+async fn a_reopened_start_says_gateways_deadline_reason_and_keeps_its_note() {
+    let start = reopened(None);
+    let read = || async { Ok(timed_out(DEADLINE)) };
+    let ended = reconnect(&start, QUICK, || listed(CloudState::Ready), read).await;
+    assert_eq!(ended.err().as_deref(), Some(DEADLINE));
+    assert_eq!(words::start_failure(&start, DEADLINE), DEADLINE);
+    assert_eq!(ask(&start, &start.run).key, "req-1-1", "Start again is a new session");
+
+    let start = reopened(Some("t_1"));
+    let read = || async {
+        let mut running = session(State::Running, Some("t_1"), None);
+        running.start_note = Some(serde_json::json!({"code": "host_not_wanted", "text": "It runs on another host."}));
+        Ok(running)
+    };
+    let found = reconnect(&start, QUICK, || listed(CloudState::Sleeping), read).await;
+    assert!(found.is_ok(), "{:?}", found.err());
+    assert_eq!(start.run.note().as_deref(), Some("It runs on another host."));
+}
+
 #[tokio::test]
 async fn the_start_waits_for_the_session_on_its_machine_through_blips() {
     let start = start(Via::Nexus);

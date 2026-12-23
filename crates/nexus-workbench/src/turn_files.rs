@@ -8,15 +8,7 @@ use std::path::Path;
 
 use crate::{changes_source, git};
 
-/// What a turn did to a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FileStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-}
+pub use nexus_session_types::turn_files::FileStatus;
 
 /// One file a turn changed. `added` and `removed` are lines; both are 0 for a binary file.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -32,6 +32,7 @@ mod sessions_tab;
 mod sheet;
 pub mod sheet_rules;
 pub mod status;
+pub mod stop_state;
 mod widgets;
 
 #[cfg(test)]
@@ -48,5 +49,7 @@ mod page_tests;
 mod sessions_tab_tests;
 #[cfg(test)]
 mod sheet_tests;
+#[cfg(test)]
+mod stop_state_tests;
 #[cfg(test)]
 mod test_host;

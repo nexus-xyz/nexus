@@ -2,12 +2,23 @@ use serde_json::Value;
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures,
 };
 use crate::driver::{Out, Protocol, Say, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::local_acp::{Acp, LOCAL_ONLY, UNAVAILABLE};
 use crate::mcp_servers::{McpServer, Values};
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
+    prepare: None,
+    tool_access: |_| crate::orchestra::AppToolAccess::MemoryOnly,
+    shell: "",
+    shell_aliases: &[],
+    supports: crate::acp::requires_http_advertisement,
+    shell_disabled_at_launch: false,
+    discovery_notification: None,
+};
 
 impl Harness for Acp {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
@@ -22,29 +33,29 @@ impl Harness for Acp {
         None
     }
 
-    fn live_capabilities(&self, _version: Option<&str>, _reported_commands: Option<&[String]>) -> AgentCapabilities {
-        AgentCapabilities::default()
+    fn live_capabilities(&self, _version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
+        AgentCapabilities {
+            commands: commands.map(<[_]>::to_vec),
+            ..AgentCapabilities::default()
+        }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: None,
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: false,
+            offers_workspace_choice: false,
+            uses_simple_approvals: true,
             effort_selection: false,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: false,
             steers_mid_turn: false,
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "This agent does not offer task controls.",
-            cannot_background: "This agent does not offer background tasks.",
         }
     }
 
@@ -64,7 +75,7 @@ impl Harness for Acp {
     }
 
     fn label(&self) -> &'static str {
-        "Custom ACP"
+        SessionAgent::Acp.label()
     }
 
     fn log_title(&self) -> &'static str {
@@ -77,6 +88,14 @@ impl Harness for Acp {
 
     fn native_model(&self, id: &str) -> String {
         id.to_string()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        false
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        false
     }
 
     fn answers_asks(&self) -> bool {
@@ -186,6 +205,10 @@ impl Harness for Acp {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        false
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

@@ -90,7 +90,7 @@ impl Workspace {
     ) -> AnyElement {
         let name = self
             .code_session()
-            .map(|session| agent_name(session.agent))
+            .map(|session| super::session_peek::session_agent_label(session, agent_name))
             .unwrap_or("The agent");
         let this = cx.weak_entity();
         let on_answer = Rc::new(move |provide: bool, window: &mut Window, cx: &mut App| {

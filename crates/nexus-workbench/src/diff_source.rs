@@ -53,7 +53,7 @@ impl Workbench {
     /// The base branch and the newest commits of the session's folder, for the Changes view's picker.
     pub async fn diff_targets(&self, thread_id: &str) -> Result<DiffTargets> {
         let (dir, recorded) = self.diff_folder(thread_id)?;
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             Ok(DiffTargets {
                 base: base_branch(&dir, recorded.as_deref()),
                 commits: commits(&dir, COMMIT_LIMIT)?,
@@ -66,7 +66,7 @@ impl Workbench {
     /// The session's folder compared as `source` says, as a unified diff.
     pub async fn diff(&self, thread_id: &str, source: DiffSource) -> Result<Changes> {
         let (dir, recorded) = self.diff_folder(thread_id)?;
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             let (diff, truncated) = diff(&dir, &source, recorded.as_deref())?;
             Ok(Changes { diff, truncated })
         })
@@ -168,14 +168,14 @@ pub fn diff(dir: &Path, source: &DiffSource, recorded: Option<&str>) -> Result<(
 }
 
 /// HEAD's commit; None on a branch without commits.
-fn head(dir: &Path) -> Option<String> {
+pub(crate) fn head(dir: &Path) -> Option<String> {
     git::git(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         .ok()
         .filter(|id| !id.is_empty())
 }
 
 /// The empty tree's id in this repository's hash, for a diff from nothing (a first commit, a branch with none).
-fn empty_tree(dir: &Path) -> Result<String> {
+pub(crate) fn empty_tree(dir: &Path) -> Result<String> {
     // stdin is empty: git's `output()` gives the child none.
     git::git(dir, &["hash-object", "-t", "tree", "--stdin"])
 }

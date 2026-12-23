@@ -4,12 +4,12 @@
 use serde_json::Value;
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL,
-    LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
-    PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
+    McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
 use crate::driver::{Protocol, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{McpServer, Values};
 
 /// The approval level `nexus __agent` takes for a permission mode: Auto and Full access run without asking, Accept
@@ -55,17 +55,17 @@ impl Harness for Nexus {
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: false,
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {
@@ -86,7 +86,7 @@ impl Harness for Nexus {
     }
 
     fn label(&self) -> &'static str {
-        "Nexus"
+        SessionAgent::Nexus.label()
     }
 
     fn log_title(&self) -> &'static str {
@@ -100,6 +100,14 @@ impl Harness for Nexus {
     /// Gateway takes the policy id itself.
     fn native_model(&self, id: &str) -> String {
         id.to_string()
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     /// Nexus's own agent asks the workbench, which answers in Auto and Full access. Its asks are Nexus's own tools'.
@@ -207,6 +215,10 @@ impl Harness for Nexus {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

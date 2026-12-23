@@ -64,6 +64,7 @@ impl Workbench {
         if before.summary.archived {
             return Err("Restore this session from the archive before switching agents.".into());
         }
+        self.allow_nexus(&before, target.agent).map_err(|error| error.message)?;
         if !can_switch(before.summary.agent, target.agent) {
             return Err("Choose Claude Code or Codex for this switch.".into());
         }

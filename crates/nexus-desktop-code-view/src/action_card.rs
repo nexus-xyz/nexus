@@ -34,6 +34,8 @@ pub struct ActionCard {
     early: Rc<Cell<bool>>,
     /// That click was dropped: the card says to click again.
     missed: Rc<Cell<bool>>,
+    /// The card shows its long text (a schedule's prompt). A new request folds it again.
+    pub details: bool,
 }
 
 impl ActionCard {
@@ -46,6 +48,7 @@ impl ActionCard {
             pending: None,
             early: Rc::default(),
             missed: Rc::default(),
+            details: false,
         }
     }
 
@@ -55,6 +58,7 @@ impl ActionCard {
             self.pending = None;
             self.state = Rc::new(Cell::new(AnswerState::Hidden));
             self.missed.set(false);
+            self.details = false;
         }
     }
 
@@ -73,12 +77,18 @@ impl ActionCard {
     }
 
     pub fn finish(&mut self, presenting: bool, window: &mut Window, cx: &mut App) -> bool {
+        self.finish_with_focus(presenting, true, window, cx)
+    }
+
+    pub fn finish_with_focus(&mut self, presenting: bool, focus: bool, window: &mut Window, cx: &mut App) -> bool {
         if !self.rendered.take() {
             self.hide();
             return false;
         }
         if self.state.get() == AnswerState::Hidden {
-            self.focus.focus(window, cx);
+            if focus {
+                self.focus.focus(window, cx);
+            }
             self.state.set(AnswerState::AwaitingFrame);
             if !presenting {
                 // A draw inside key dispatch does not present. Request a native draw to arm this card.

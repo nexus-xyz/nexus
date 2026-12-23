@@ -143,7 +143,8 @@ impl SideChat {
             VoiceEvent::Ended { summary, .. } => {
                 if let Some(summary) = summary.clone() {
                     self.runs.voice_call(self.summary.id.clone(), summary.into());
-                    self.wake_read();
+                    // Read the log at once, so the card shows without waiting for the next read.
+                    self.store_changed();
                 }
                 if self.voice.call.as_ref().is_some_and(|call| &call.pane == pane) {
                     self.voice.call = None;
@@ -152,6 +153,9 @@ impl SideChat {
             }
             VoiceEvent::SwitchToText => self.input.focus_handle(cx).focus(window, cx),
             VoiceEvent::Kept(_) => {}
+            // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`): the side
+            // chat's call never turns it on, so it never sends this.
+            VoiceEvent::Card { .. } => {}
         }
         cx.notify();
     }
@@ -232,13 +236,6 @@ impl SideChat {
         call.pane.update(cx, |pane, cx| pane.end(cx));
         if let Some(relay) = call.relay.take() {
             answer(&call.pane, relay.turn, VoiceReply::unanswered(), cx);
-        }
-    }
-
-    /// Read the log at once, so the card shows without waiting for the next read.
-    fn wake_read(&self) {
-        if let Some(wake) = &self.wake {
-            let _ = wake.unbounded_send(());
         }
     }
 }

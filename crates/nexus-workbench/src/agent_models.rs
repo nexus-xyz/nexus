@@ -1,6 +1,7 @@
 //! The installed agents' model catalogs. Discovery sends no user prompt or inference request.
 
 mod cache;
+pub mod levels;
 
 use std::path::Path;
 
@@ -13,11 +14,14 @@ pub(crate) use cache::Cache;
 use nexus_local_agents::model_alias::{self, UnknownModel};
 pub use nexus_local_agents::models::Model;
 
-pub async fn discover(agent: &AgentInfo, path: &str) -> Option<Vec<Model>> {
-    let program = Path::new(agent.path.as_deref()?);
-    nexus_local_agents::agents::local(agent.agent.coding()?)
-        .models(program, path, agent.version.as_deref(), None)
+pub async fn discover(agent: &AgentInfo, path: &str) -> Result<Option<Vec<Model>>, String> {
+    let Some((program, coding)) = agent.path.as_deref().zip(agent.agent.coding()) else {
+        return Ok(None);
+    };
+    nexus_local_agents::agents::local(coding)
+        .models(Path::new(program), path, agent.version.as_deref(), None)
         .await
+        .map_err(|error| error.to_string())
 }
 
 impl Workbench {

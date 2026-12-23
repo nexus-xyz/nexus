@@ -153,6 +153,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
         installation: None,
         login: Some(login),
         plan: plan.map(String::from),
+        problem: None,
     };
 
     std::fs::write(
@@ -249,6 +250,7 @@ fn detect_in_checks_each_agent_in_this_process_environment() {
             installation: None,
             login: None,
             plan: None,
+            problem: None,
         }
     );
     std::fs::write(dir.join("done"), "").expect("done");

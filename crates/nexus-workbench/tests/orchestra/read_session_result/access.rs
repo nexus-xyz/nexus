@@ -145,6 +145,7 @@ async fn an_unsupported_caller_keeps_its_crew_tools_and_its_parent_can_read_its_
     record_launches(&setup);
     let lead = lead_from(setup, "relay Plan the release").await;
     let s = &lead.s;
+    *s.host.antigravity_program.lock().expect("fixture program") = Some(crate::support::fake_acp_install(&s.root));
     {
         let mut env = s.host.extra.lock().expect("fixture environment");
         env.insert("FAKE_AGY_VERSION".into(), "1.5.24".into());

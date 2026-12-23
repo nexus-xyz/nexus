@@ -100,7 +100,7 @@ async fn a_dropped_wait_is_shown_ended() {
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
     let workbench = s.workbench.clone();
     let lead_id = lead.id.clone();
-    let waiting = tokio::spawn(async move { workbench.wait_children(&lead_id, Wait::default()).await });
+    let waiting = nexus_task::spawn(async move { workbench.wait_children(&lead_id, Wait::default()).await });
     until("the app shows the lead waiting", || {
         shown(&s, &lead.id).is_some_and(|t| t.waits_on == [c.id.clone()])
     })
@@ -189,6 +189,7 @@ async fn spend_at_former_default(explicit: bool) {
     let s = setup(&format!("cap-default-{explicit}"), limits);
     *s.host.call_price.lock().expect("fixture call price") = Some(0.0);
     let lead = root_at_work(&s, new_root(&s.project, "relay Lead")).await;
+    relay(&s, &lead.id, "Lead call processed").await;
     *s.host.call_price.lock().expect("fixture call price") = Some(20.40);
     let worker = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Build it")).await;
     let summary = thread(&s.workbench, &worker.id);

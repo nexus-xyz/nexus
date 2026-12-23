@@ -2,7 +2,7 @@
 //! the older lines glide up instead of jumping. The growth is read from the content's own layout as it is placed, so
 //! the first frame of a new line already starts from the old place. Less motion places it at once.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::*;
 
@@ -37,14 +37,6 @@ pub fn grown_offset(before: Pixels, after: Pixels, now: f32) -> f32 {
         return now;
     }
     now + f32::from(after - before)
-}
-
-impl IntoElement for SettleUp {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for SettleUp {

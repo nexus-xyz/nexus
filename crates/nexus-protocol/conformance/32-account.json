@@ -1,0 +1,17 @@
+{
+  "name": "account",
+  "about": "watchAccount answers, then sends the person's organizations and the projects they can see, with reset. A person with none gets one empty push.",
+  "covers": ["lists"],
+  "needs": ["engine"],
+  "setup": {"orgs": [{"id": "org_1", "name": "Acme", "handle": "acme"}], "projects": [{"id": "pr_1", "name": "website", "org": "org_1"}, {"id": "pr_2", "name": "notes", "org": null}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchAccount", "args": {}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "accountChanged", "sub": "$var:sub", "payload": {"reset": true, "more": false, "orgs": [{"id": "org_1", "name": "Acme", "handle": "acme"}], "projects": [{"id": "pr_1", "name": "website", "org": "org_1"}, {"id": "pr_2", "name": "notes", "org": null}], "removedOrgs": [], "removedProjects": []}}},
+    {"send": {"id": 2, "call": "unwatch", "args": {"sub": "$var:sub"}}},
+    {"expect": {"id": 2, "ok": {}}},
+    {"expectQuiet": null}
+  ]
+}

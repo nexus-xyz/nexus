@@ -39,7 +39,6 @@ use crate::palette::Palette;
 mod approver;
 mod gateway_trust;
 mod gateway_view;
-mod notices;
 mod org_key;
 mod remote_computers;
 mod remote_consent;
@@ -48,7 +47,6 @@ mod sign_in;
 mod trust_pin;
 mod view;
 use gateway_trust::{DeviceTrust, Parts, read_device_trust};
-pub use notices::{ACT_ELSEWHERE, DeviceNotices, NoticeAnswer, answer_notice, read_notices};
 pub use sign_in::register_this_computer;
 pub(super) use view::build_locked;
 

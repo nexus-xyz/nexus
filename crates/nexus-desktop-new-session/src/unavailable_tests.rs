@@ -63,6 +63,23 @@ fn a_switch_refusal_names_the_agent_that_cant_switch() {
 }
 
 #[test]
+fn a_custom_session_names_its_profile_in_the_switch_refusal() {
+    let profile = "Hermes Agent";
+    let rows: Vec<_> = profile_unswitchable_agents(profile, &[Claude]).collect();
+    let [Unavailable::Agent { agent, reason }] = rows.as_slice() else {
+        panic!("expected one unavailable agent");
+    };
+    assert_eq!(*agent, Claude);
+    assert_eq!(
+        reason,
+        &format!(
+            "This {profile} session keeps its agent. Start a new session for {}.",
+            label(Claude)
+        )
+    );
+}
+
+#[test]
 fn a_session_lists_the_agents_it_cant_switch_to_by_the_search() {
     let offered = [Claude, Codex, Opencode];
     let agents = |query| {

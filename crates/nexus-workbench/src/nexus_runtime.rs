@@ -7,6 +7,7 @@
 //! then the installer's own (`<NEXUS_INSTALL_DIR or ~/.nexus>/bin/nexus`, then its `lib/nexus`), which an app started
 //! from the dock may not have on `PATH`. The first that answers runs the agent. One that does not answer is passed
 //! over, so another `nexus` earlier on `PATH` (the JavaScript CLI from npm, the Exchange's from cargo) hides no good one.
+//! When Desktop restricts the runtime, the protected installer directory supplies every candidate.
 //!
 //! The handshake runs again at each check, with no cache, so a `nexus` replaced at the same path counts at once. It
 //! runs with an empty config of its own, no key, and a Gateway URL nothing listens on, so no candidate signs in or
@@ -18,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -66,6 +67,8 @@ pub enum Runtime {
     },
     /// No `nexus` at all.
     Missing,
+    /// The app cannot use its configured installation directory with the sandbox on.
+    UnprotectedInstall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,8 +114,48 @@ fn installed(dir: &Path, windows: bool) -> Vec<PathBuf> {
     }
 }
 
+static PROTECTED_INSTALL: OnceLock<Option<PathBuf>> = OnceLock::new();
+const UNPROTECTED_INSTALL: &str = "Nexus's agent cannot use this CLI installation with the sandbox on. \
+    Set NEXUS_INSTALL_DIR to an installation directly under your home folder or unset NEXUS_DESKTOP_AGENT_SANDBOX. \
+    Then restart Nexus.";
+
+/// Limit runtime checks, launches, and installs to the directory protected by the desktop sandbox.
+pub fn restrict_to_install_dir(dir: Option<PathBuf>) {
+    let _ = PROTECTED_INSTALL.set(dir);
+}
+
+fn protected_candidates(dir: Option<&Path>, windows: bool) -> Vec<PathBuf> {
+    let Some(dir) = dir else { return Vec::new() };
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(real_dir) = dir.canonicalize() else {
+        return Vec::new();
+    };
+    installed(dir, windows)
+        .into_iter()
+        .filter(|path| {
+            let Ok(relative) = path.strip_prefix(dir) else {
+                return false;
+            };
+            path.canonicalize().is_ok_and(|real| real == real_dir.join(relative)) && runnable(path)
+        })
+        .collect()
+}
+
 /// Every `nexus` that could run the agent, in the order they are tried, each once.
 pub fn candidates(env: &HashMap<String, String>, windows: bool) -> Vec<PathBuf> {
+    runtime_candidates(env, windows, PROTECTED_INSTALL.get())
+}
+
+fn runtime_candidates(
+    env: &HashMap<String, String>,
+    windows: bool,
+    protected: Option<&Option<PathBuf>>,
+) -> Vec<PathBuf> {
+    if let Some(dir) = protected {
+        return protected_candidates(dir.as_deref(), windows);
+    }
     let (separator, names): (char, &[&str]) = if windows {
         (';', &["nexus.exe", "nexus.cmd", "nexus.bat"])
     } else {
@@ -160,6 +203,9 @@ fn runnable(path: &Path) -> bool {
 
 /// The first candidate that runs the agent; else the first one found, and why it cannot; else [`Runtime::Missing`].
 pub fn select(env: &HashMap<String, String>) -> Runtime {
+    if PROTECTED_INSTALL.get().is_some_and(Option::is_none) {
+        return Runtime::UnprotectedInstall;
+    }
     let mut first = Runtime::Missing;
     for candidate in candidates(env, cfg!(windows)) {
         let checked = checked(&candidate, env);
@@ -412,6 +458,9 @@ fn javascript(program: &Path) -> bool {
 
 /// What is wrong, said for a person: None when it runs, or when there is no `nexus` at all.
 pub fn problem(runtime: &Runtime) -> Option<String> {
+    if *runtime == Runtime::UnprotectedInstall {
+        return Some(UNPROTECTED_INSTALL.into());
+    }
     let Runtime::Unusable { path, why, version } = runtime else {
         return None;
     };
@@ -448,6 +497,9 @@ pub fn info(runtime: &Runtime) -> crate::api::AgentInfo {
 
 /// Why a session of Nexus's agent cannot start, and `fix`: what installs a native CLI where this runs.
 pub fn refusal(runtime: &Runtime, fix: &str) -> String {
+    if *runtime == Runtime::UnprotectedInstall {
+        return UNPROTECTED_INSTALL.into();
+    }
     let what =
         problem(runtime).unwrap_or_else(|| "Nexus's agent needs the native nexus CLI. None is installed.".into());
     format!("{what} {fix}")
@@ -493,6 +545,10 @@ pub type Fetch = Arc<dyn Fn(String) -> BoxFuture<'static, Result<(u16, Vec<u8>),
 pub async fn install_from(gateway: &str, env: HashMap<String, String>, fetch: Fetch) -> Result<Runtime, String> {
     static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = INSTALLING.lock().await;
+    let protected = PROTECTED_INSTALL.get();
+    if protected.is_some_and(Option::is_none) {
+        return Err(UNPROTECTED_INSTALL.into());
+    }
     let base = gateway.trim_end_matches('/').to_string();
     let target = target();
     let (status, body) = fetch(format!("{base}/cli/version?target={target}"))
@@ -535,8 +591,11 @@ pub async fn install_from(gateway: &str, env: HashMap<String, String>, fetch: Fe
             "The download from {url} does not match its checksum. Nothing was changed."
         ));
     }
-    let dir = install_dir(&env).ok_or("There is no home folder to install the nexus CLI in.")?;
-    tokio::task::spawn_blocking(move || install(&dir, &binary, &base, &env, cfg!(windows)))
+    let dir = protected
+        .cloned()
+        .unwrap_or_else(|| install_dir(&env))
+        .ok_or("There is no home folder to install the nexus CLI in.")?;
+    nexus_task::spawn_blocking(move || install(&dir, &binary, &base, &env, cfg!(windows)))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -719,6 +778,35 @@ mod tests {
             Some(PathBuf::from("C:\\Users\\a").join(".nexus"))
         );
         assert_eq!(install_dir(&env(&[])), None);
+    }
+
+    #[test]
+    fn protected_runtime_candidates_ignore_path_and_use_the_selected_installation() {
+        let root = tempfile::tempdir().expect("fixture home");
+        let path = root.path().join("path");
+        let install = root.path().join("configured");
+        let bin = install.join("bin");
+        std::fs::create_dir(&path).expect("PATH directory");
+        std::fs::create_dir_all(&bin).expect("installer directory");
+        let name = if cfg!(windows) { "nexus.exe" } else { "nexus" };
+        let path_cli = path.join(name);
+        let installed_cli = bin.join(name);
+        for candidate in [&path_cli, &installed_cli] {
+            write_executable(candidate, b"fixture").expect("executable candidate");
+        }
+        let env = env(&[
+            ("PATH", path.to_str().expect("fixture path")),
+            ("NEXUS_INSTALL_DIR", install.to_str().expect("installer path")),
+        ]);
+        assert_eq!(
+            runtime_candidates(&env, cfg!(windows), None),
+            [path_cli, installed_cli.clone()]
+        );
+        assert_eq!(
+            runtime_candidates(&env, cfg!(windows), Some(&Some(install))),
+            [installed_cli]
+        );
+        assert!(runtime_candidates(&env, cfg!(windows), Some(&None)).is_empty());
     }
 
     #[test]

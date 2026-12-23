@@ -8,7 +8,7 @@ use crate::Result;
 #[derive(Default)]
 pub(super) struct Approvals(Mutex<Admission>);
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 #[derive(Default)]
 enum Admission {
     #[default]
@@ -17,7 +17,7 @@ enum Admission {
     Closed,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 #[derive(PartialEq, Eq)]
 enum Reservation {
     Available,
@@ -29,7 +29,7 @@ impl Approvals {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn begin_turn(&self) {
         let mut state = self.admission();
         if matches!(*state, Admission::Paused) {
@@ -48,13 +48,29 @@ impl Approvals {
         *self.admission() = Admission::Closed;
     }
 
-    #[cfg(target_os = "linux")]
-    pub(super) fn publish(&self, id: String, emit: impl FnOnce() -> bool) {
-        if let Admission::Open(live) = &mut *self.admission()
-            && emit()
-        {
-            // A recipient cannot reserve until publication and insertion both complete.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn register(&self, id: String) {
+        if let Admission::Open(live) = &mut *self.admission() {
             live.insert(id, Reservation::Available);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn publish(&self, id: &str, emit: impl FnOnce()) {
+        let state = self.admission();
+        if matches!(&*state, Admission::Open(live) if live.contains_key(id)) {
+            emit();
+        }
+    }
+
+    pub(super) fn available(&self) -> Vec<String> {
+        match &*self.admission() {
+            Admission::Open(live) => live
+                .iter()
+                .filter(|(_, state)| **state == Reservation::Available)
+                .map(|(id, _)| id.clone())
+                .collect(),
+            Admission::Paused | Admission::Closed => Vec::new(),
         }
     }
 
@@ -79,7 +95,7 @@ impl Approvals {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn while_reserved<T>(&self, id: &str, dispatch: impl FnOnce() -> T) -> Option<T> {
         let state = self.admission();
         match &*state {
@@ -88,7 +104,7 @@ impl Approvals {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn expire(&self, id: &str) {
         if let Admission::Open(live) = &mut *self.admission() {
             live.remove(id);
@@ -96,7 +112,7 @@ impl Approvals {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
 
@@ -105,14 +121,14 @@ mod tests {
         let approvals = Approvals::default();
         let (send, mut receive) = mpsc::channel(2);
         approvals.begin_turn();
-        approvals.publish("undelivered".into(), || false);
+        approvals.publish("undelivered", || panic!("an unregistered approval was published"));
         assert!(approvals.reserve(&send, "undelivered".into(), true).is_err());
-        approvals.publish("old".into(), || true);
+        approvals.register("old".into());
         approvals
             .reserve(&send, "old".into(), true)
             .expect("reserve old approval");
         approvals.expire("old");
-        approvals.publish("replacement".into(), || true);
+        approvals.register("replacement".into());
         let queued = receive.try_recv().expect("old vote remains queued");
         assert!(approvals.while_reserved(&queued.request_id, || ()).is_none());
         assert!(approvals.while_reserved("replacement", || ()).is_none());

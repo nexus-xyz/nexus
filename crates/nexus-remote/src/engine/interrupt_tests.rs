@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::{io::DuplexStream, sync::Notify};
 use tokio_tungstenite::tungstenite::Message;
 
-struct IsolatedHost;
+pub(super) struct IsolatedHost;
 impl Host for IsolatedHost {
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("No agent process belongs to this service fixture.".into()) })
@@ -78,6 +78,8 @@ impl Link for HeldLink {
 #[derive(Default)]
 struct Connected(Notify);
 impl Sink for Connected {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, _: &crate::client::Pushed) {}
     fn status(&self, status: &Status) {
         if matches!(status, Status::Connected { .. }) {
@@ -97,7 +99,7 @@ async fn reconnect_wait_rechecks_frozen_authority_before_real_service_enqueue() 
     let connected = Arc::new(Connected::default());
     let calls = Arc::new(Mutex::new(Vec::<Request>::new()));
     let seen = calls.clone();
-    let host = tokio::spawn(async move {
+    let host = nexus_task::spawn(async move {
         let mut socket = tokio_tungstenite::accept_async(server)
             .await
             .expect("actual WebSocket upgrade");

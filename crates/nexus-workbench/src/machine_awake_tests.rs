@@ -62,6 +62,56 @@ fn the_hold_and_the_settings_outlast_a_restart() {
 }
 
 #[test]
+fn gateways_settings_replace_the_machines_answer_wait_and_outlast_a_restart() {
+    let (dir, awake) = awake();
+    awake
+        .set_settings(Settings::with_answer_wait(Some(15)).expect("valid"))
+        .expect("saved");
+    let cloud = CloudSettings {
+        answer_wait_minutes: 90,
+        ..CloudSettings::default()
+    };
+    assert!(awake.apply_cloud_settings(Some(cloud)).expect("applied"));
+    assert!(!awake.apply_cloud_settings(Some(cloud)).expect("applied"), "no change");
+    assert_eq!(awake.applied_settings().answer_wait_minutes, Some(90));
+    let again = MachineAwake::load(&dir.path().join("keep-awake.json"));
+    assert_eq!(again.cloud_settings(), Some(cloud));
+    // An older Gateway's answer has none: the machine's own wait applies again.
+    assert!(again.apply_cloud_settings(None).expect("applied"));
+    assert_eq!(again.applied_settings().answer_wait_minutes, Some(15));
+}
+
+#[test]
+fn a_session_hold_lasts_while_its_session_is_open_and_at_most_the_machine_limit() {
+    let (dir, awake) = awake();
+    awake
+        .apply_cloud_settings(Some(CloudSettings {
+            machine_hold_minutes: 60,
+            ..CloudSettings::default()
+        }))
+        .expect("applied");
+    let held = awake.hold_session("s1", NOW).expect("held");
+    assert_eq!(held.ends_at, NOW + 60 * MIN);
+    awake.hold_session("s2", NOW).expect("held");
+    // A restart keeps them.
+    let awake = MachineAwake::load(&dir.path().join("keep-awake.json"));
+    let claims = awake.session_claims(NOW + MIN, |_| true);
+    assert_eq!(claims.len(), 2);
+    assert_eq!(
+        (claims[0].work, claims[0].since, claims[0].until),
+        (crate::lease::Work::SessionHold, Some(NOW), Some(NOW + 60 * MIN))
+    );
+    // s2 was archived: its hold goes for good.
+    let claims = awake.session_claims(NOW + 2 * MIN, |session| session == "s1");
+    assert_eq!(claims.len(), 1);
+    assert_eq!(awake.session_holds(NOW + 2 * MIN).len(), 1);
+    // At the machine limit, s1's hold ends too.
+    assert!(awake.session_claims(NOW + 60 * MIN, |_| true).is_empty());
+    assert!(awake.session_holds(NOW).is_empty());
+    assert!(!awake.release_session("s1").expect("released"));
+}
+
+#[test]
 fn a_hold_that_cannot_be_saved_is_refused_and_changes_nothing() {
     let dir = tempfile::tempdir().expect("temp dir");
     let awake = MachineAwake::load(&dir.path().join("missing-folder").join("keep-awake.json"));

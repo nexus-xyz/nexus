@@ -190,7 +190,7 @@ fn a_window_with_no_account_keeps_the_read_window_it_did_not_use(cx: &mut TestAp
         workspace.update(cx, |workspace, _| workspace
             .code_state
             .gateway_tree
-            .due(std::time::Instant::now())),
+            .due(std::time::Instant::now(), None)),
         "and the first read it can make is due at once"
     );
 }

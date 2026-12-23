@@ -8,6 +8,7 @@ use crate::workspace::machine_source::MachineSource;
 use crate::workspace::overlay::OverlaySlot;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use core::prelude::v1::test;
+use nexus_desktop_transcript::message_fold::{PREVIEW_LINES, line_count};
 use nexus_workbench::event::{Image, Sender, WbEvent};
 use std::sync::Arc;
 

@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nexus_client::agent_entries::Agent;
+use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
 use serde_json::{Value, json};
@@ -492,7 +493,7 @@ pub fn refresh_plan(config_path: &Path, agent: Agent, bin: &Path, env: &HashMap<
     let config_path = config_path.to_path_buf();
     let mut env = env.clone();
     for name in agent.entry().billing.plan_overrides {
-        env.remove(*name);
+        remove_env_var(&mut env, name);
     }
     let probe = PlanProbe {
         program: bin,
@@ -704,13 +705,21 @@ mod tests {
         let (url, seen) = gateway(200, Duration::ZERO);
         let on = Arc::new(AtomicBool::new(false));
         let flag = on.clone();
-        let beat = ActivityBeat::start_with(&url, "nx_key", Duration::from_millis(40), move || {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let beat = ActivityBeat::start_with(&url, "nx_key", Duration::from_millis(5), move || {
+            let _ = ask.send(());
             flag.load(Ordering::SeqCst)
         });
-        std::thread::sleep(Duration::from_millis(200));
+        // The third question comes after the first two were acted on.
+        for _ in 0..3 {
+            asked.recv_timeout(Duration::from_secs(30)).expect("asked");
+        }
         assert!(seen.lock().expect("seen").is_empty(), "idle: nothing");
         on.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while seen.lock().expect("seen").is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         beat.stop();
         let seen = seen.lock().expect("seen");
         assert!(!seen.is_empty());

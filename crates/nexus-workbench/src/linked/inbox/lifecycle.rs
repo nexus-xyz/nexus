@@ -1,5 +1,5 @@
 //! How an inbox message ends without a delivery: its sender rewrites or cancels it, or it expires (its time ran out,
-//! or its recipient was archived). An expired message bounces: its sender's inbox gets Nexus's notice.
+//! or its recipient was archived). The sender learns of expiry by notice or in its archive tool result.
 
 use super::frame::{self, Expiry};
 use crate::Workbench;
@@ -60,45 +60,68 @@ impl Workbench {
         }
     }
 
-    /// Every message whose time ran out expires, and bounces.
+    /// Every message whose time ran out expires, and bounces. Rows that ended longer than the time to live ago go.
     pub(crate) fn expire_inbox(&self) {
-        match self.reader().inbox_expired(now_ms()) {
-            Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, Expiry::Ttl)),
+        let now = now_ms();
+        match self.reader().inbox_expired(now) {
+            Ok(rows) => {
+                for row in &rows {
+                    self.inbox_expire(row, Expiry::Ttl, None);
+                }
+            }
             Err(error) => eprintln!("nexus-workbench: inbox: {error}"),
         }
-    }
-
-    /// Session `thread_id` was archived: every message waiting for it expires, and bounces.
-    pub(crate) fn expire_inbox_of(&self, thread_id: &str) {
-        let rows = self.store().inbox_pending(thread_id, usize::MAX);
-        match rows {
-            Ok(rows) => rows.iter().for_each(|row| self.inbox_expire(row, Expiry::Archived)),
-            Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
+        if let Err(error) = self.store().inbox_prune(now - super::TTL_MS) {
+            eprintln!("nexus-workbench: inbox: {error}");
         }
     }
 
-    /// Message `row` expires: its turn goes back, and its sender gets a notice, unless it was a notice itself or its
-    /// sender is gone.
-    fn inbox_expire(&self, row: &InboxRow, expiry: Expiry) {
+    /// Expires messages waiting for an archived or deleted session. Returns IDs to report to `archiver`.
+    pub(crate) fn expire_inbox_of(&self, thread_id: &str, expiry: Expiry, archiver: Option<&str>) -> Vec<i64> {
+        let rows = match self.store().inbox_pending(thread_id, usize::MAX) {
+            Ok(rows) => rows,
+            Err(error) => {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+                return Vec::new();
+            }
+        };
+        let mut ids: Vec<_> = rows
+            .iter()
+            .filter_map(|row| self.inbox_expire(row, expiry, archiver))
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Expires the row and refunds its turn. Returns its ID for the archiver's result or sends an expiry notice.
+    /// A notice or a message whose sender is gone expires without a report.
+    fn inbox_expire(&self, row: &InboxRow, expiry: Expiry, archiver: Option<&str>) -> Option<i64> {
         let expired = match self.inbox_end(row, InboxStatus::Expired, expiry.reason()) {
             Ok(expired) => expired,
             Err(error) => {
                 eprintln!("nexus-workbench: {}: {error}", row.thread_id);
-                return;
+                return None;
             }
         };
         if !expired {
-            return;
+            return None;
         }
         self.inbox_refund(row);
         if row.relation == InboxRelation::Notice || !matches!(self.reader().thread(&row.sender_id), Ok(Some(_))) {
-            return;
+            return None;
         }
-        let title = match self.reader().thread(&row.thread_id) {
-            Ok(Some(record)) => record.summary.title,
-            _ => String::new(),
-        };
-        let bounce = frame::bounce(row.id, &title, expiry);
+        if archiver == Some(row.sender_id.as_str()) {
+            return Some(row.id);
+        }
+        let record = self.reader().thread(&row.thread_id).ok().flatten();
+        let title = record.as_ref().map(|r| r.summary.title.clone()).unwrap_or_default();
+        let mut bounce = frame::bounce(row.id, &title, expiry);
+        // A handed-off session's successor is named, so the sender can send it there.
+        if expiry == Expiry::Archived
+            && let Some(next) = record.and_then(|r| self.reader().successor(&row.thread_id, &r.scope).ok().flatten())
+        {
+            bounce = format!("{bounce} {}", frame::handed_off(&next));
+        }
         match self.inbox_accept(
             &row.thread_id,
             &title,
@@ -110,6 +133,7 @@ impl Workbench {
             Ok(_) => self.poke_inbox(&row.sender_id),
             Err(error) => eprintln!("nexus-workbench: {}: {}", row.sender_id, error.message),
         }
+        None
     }
 
     /// Moves waiting message `row` to `state` for `reason`, logged in its recipient's log. False when it no longer

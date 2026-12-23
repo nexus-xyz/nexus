@@ -4,6 +4,22 @@ use nexus_workbench::acp_profile::setup::validate;
 
 use super::{queue::fixture_run, *};
 
+#[test]
+fn unsupported_platform_precedes_service_mode() {
+    assert_eq!(startup_blocker(false, false, true), Some(Unavailable::Platform));
+}
+
+#[test]
+fn flag_off_precedes_service_mode_on_linux() {
+    assert_eq!(startup_blocker(true, false, true), Some(Unavailable::FlagOff));
+}
+
+#[test]
+fn service_mode_blocks_setup_even_with_the_flag_on() {
+    assert_eq!(startup_blocker(true, true, true), Some(Unavailable::ServiceMode));
+    assert_eq!(startup_blocker(true, true, false), None);
+}
+
 fn proposal(name: &str) -> Proposal {
     #[cfg(not(windows))]
     let command = "/opt/example/acp";
@@ -40,14 +56,17 @@ impl Fixture {
     }
 
     fn account(&self, name: &str) {
-        self.adapter.set_account(Some(AccountBinding {
-            scope: format!("https://gateway.invalid|{name}"),
-            user: local_acp::person_id(name),
-            organization: name.into(),
-            composer_account: self.composer_account.clone(),
-            execution: ExecutionAuthority::from_read(self.read.clone(), self.read.load(Ordering::SeqCst)),
-            installation: Some(self.installation),
-        }));
+        let _epoch = self.adapter.set_account(
+            Some(AccountBinding {
+                scope: format!("https://gateway.invalid|{name}"),
+                user: local_acp::person_id(name),
+                organization: name.into(),
+                composer_account: self.composer_account.clone(),
+                execution: ExecutionAuthority::from_read(self.read.clone(), self.read.load(Ordering::SeqCst)),
+                installation: Some(self.installation),
+            }),
+            || {},
+        );
     }
 
     fn authority(&self) -> Authority {
@@ -115,7 +134,7 @@ fn remount_preserves_draft_decisions_and_private_receipts_but_invalidates_clicks
     let old = f.surface();
     let review = f.review();
     f.adapter.unmount(old);
-    assert!(f.adapter.authority().is_none());
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::ReviewSurface));
     let (fresh, rx) = f.adapter.mount().unwrap();
     f.receiver = rx;
     f.receiver.try_recv().expect("remount wakes the new surface");
@@ -174,11 +193,13 @@ fn current_auth_and_a_live_review_receiver_are_required() {
     f.account("a");
     assert!(f.authority().same_epoch(&authority));
     f.read.fetch_add(1, Ordering::SeqCst);
-    assert!(f.adapter.authority().is_none());
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::Account));
     f.account("a");
     assert!(!f.authority().same_epoch(&authority));
     f.receiver.close();
-    assert!(f.adapter.authority().is_none());
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::ReviewSurface));
+    f.read.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(f.adapter.authority().err(), Some(Unavailable::Account));
 }
 
 #[test]
@@ -264,15 +285,6 @@ fn a_late_discard_or_completion_cannot_replace_the_same_origins_new_receipt() {
     assert!(matches!(f.status(&next), Outcome::Pending));
 }
 
-fn composer_account(token: &str) -> AccountGateway {
-    let (gateway, _) = nexus_desktop_gateway::Gateway::for_authenticated_view_test_at(
-        super::super::runtime(),
-        "https://gateway.invalid",
-        token,
-    );
-    AccountGateway::fixture(Arc::new(gateway))
-}
-
 #[test]
 fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review() {
     const CHILD: &str = "ACP_PROPOSAL_COMPOSER_FIXTURE";
@@ -293,12 +305,24 @@ fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review(
         return;
     }
     let mut fixture = Fixture::new();
-    fixture.composer_account = composer_account("test-auth-a");
+    let (gateway, _) = nexus_desktop_gateway::Gateway::for_authenticated_view_test_at(
+        super::super::runtime(),
+        "https://gateway.invalid",
+        "test-auth-a",
+    );
+    let (first, _) = gateway.window();
+    let (second, _) = gateway.window();
+    let canonical: Arc<dyn crate::backend::Backend> = Arc::new(gateway);
+    // Desktop uses the app backend for both handles, even for reads from different window sides.
+    let account_for = |side: &nexus_desktop_gateway::Gateway| {
+        AccountGateway::for_credential(canonical.clone(), side.account_credential().unwrap()).unwrap()
+    };
+    fixture.composer_account = account_for(&first);
     fixture.account("a");
     let authority = fixture.authority();
     let slot = &fixture.adapter.composer;
     assert!(authority.composer_authority.is_none());
-    let foreign = composer_account("test-auth-b");
+    let foreign = AccountGateway::fixture(Arc::new(second.clone()));
     assert!(foreign.current() && fixture.composer_account.current());
     assert_eq!(foreign.url(), fixture.composer_account.url());
     slot.set(&authority.scope, Some((foreign, "Personal".into())));
@@ -308,20 +332,23 @@ fn composer_provenance_matches_the_sign_in_and_does_not_gate_an_existing_review(
         Some((fixture.composer_account.clone(), "Personal".into())),
     );
     assert!(fixture.authority().composer_authority.is_none());
-    slot.set(
-        &authority.scope,
-        Some((fixture.composer_account.clone(), "Personal".into())),
-    );
+    slot.set(&authority.scope, Some((account_for(&second), "Personal".into())));
     assert!(!crate::desktop_settings::writable());
     let admitted = fixture.authority();
     assert!(admitted.composer_authority.is_some());
     assert_eq!(admitted.composer_authority, slot.authority());
 
     let run = fixture_run("lead", "run", |_| true);
-    assert!(matches!(
-        fixture.submit(run.clone(), proposal("Draft")),
-        Outcome::Pending
-    ));
+    let composer = admitted.composer_authority.as_deref().unwrap();
+    let (outcome, signal) = fixture
+        .adapter
+        .enqueue(&admitted, composer, run.clone(), Ok(proposal("Draft")))
+        .unwrap();
+    assert!(matches!(notify_pending(outcome, &signal), Outcome::Pending));
+    fixture
+        .receiver
+        .try_recv()
+        .expect("the holder receives its pending proposal");
     let review = fixture.review();
     slot.clear();
     let after = fixture.authority();
@@ -346,4 +373,29 @@ fn busy_control_refuses_acceptance_before_running_the_decision() {
         .adapter
         .accept(&authority, surface, &run, || panic!("busy control accepted a decision"));
     assert!(matches!(result, Err(SaveError::Retryable(_))));
+}
+
+#[test]
+fn an_unloadable_decline_only_removes_its_ticket_and_records_the_decision() {
+    let f = Fixture::new();
+    let surface = f.surface();
+    assert!(
+        f.adapter.surface_authority(surface).is_err(),
+        "the fixture has no registered installation"
+    );
+    let first = fixture_run("first", "run", |_| true);
+    assert!(matches!(f.submit(first, proposal("First")), Outcome::Pending));
+    let (_, stale) = f.adapter.pending_decline(surface).unwrap().unwrap();
+    f.decline(surface, &f.review()).unwrap();
+
+    let second = fixture_run("second", "run", |_| true);
+    assert!(matches!(f.submit(second.clone(), proposal("Second")), Outcome::Pending));
+    assert_eq!(f.adapter.decline_pending(surface, stale), Err(STALE));
+    assert!(matches!(f.status(&second), Outcome::Pending));
+
+    let (_, current) = f.adapter.pending_decline(surface).unwrap().unwrap();
+    f.adapter.decline_pending(surface, current).unwrap();
+    assert!(f.adapter.pending_decline(surface).unwrap().is_none());
+    assert!(matches!(f.status(&second), Outcome::Declined));
+    assert!(matches!(f.submit(second, proposal("Second")), Outcome::Conflict));
 }

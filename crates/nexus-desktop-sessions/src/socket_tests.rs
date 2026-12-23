@@ -220,16 +220,17 @@ fn release_secret_on_the_in_process_socket_requires_the_same_session() {
         .expect("answered")
         .expect("provided");
     let answer = asking.join().expect("request");
-    let id = answer["result"]["structuredContent"]["grant_id"]
-        .as_str()
-        .expect("grant ID");
+    let delivery = &answer["result"]["structuredContent"];
+    let id = delivery["grant_id"].as_str().expect("grant ID");
     assert!(text(&answer).contains(id));
-    let path = std::fs::read_dir(dir.join("secret-files").join(SESSION))
-        .expect("session folder")
-        .next()
-        .expect("file")
-        .expect("entry")
-        .path();
+    let path = Path::new(delivery["path"].as_str().expect("secret file path"));
+    assert!(path.starts_with(dir.join("secret-files").join(SESSION)));
+    assert_eq!(std::fs::read_to_string(path).expect("secret file"), VALUE);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
     let call = tool_call(4, "release_secret", json!({"grant_id":id}));
     let grant = nexus_workbench::app_socket::Grant {
         thread: SESSION.into(),
@@ -564,6 +565,7 @@ fn the_browser_tools_answer_a_runs_client_against_a_local_page_until_the_run_end
 
 #[test]
 fn source_guard_remembers_scope_changes_even_when_the_original_scope_returns() {
+    let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
     let (runner, dir, original) = runner("source-guard", Settings::default());
     let captured = runner.source_guard();
     assert!(captured(), "the actual runner initially owns its captured source");
@@ -590,6 +592,7 @@ fn source_guard_remembers_scope_changes_even_when_the_original_scope_returns() {
 
 #[test]
 fn queued_browser_stop_rechecks_source_and_owner_before_workbench_mutation() {
+    let _drafts = draft_admission::LOCAL_DRAFT_TEST.blocking_lock();
     let (runner, dir, original) = runner("queued-stop", Settings::default());
     assert!(
         runner.api.remote().is_none(),
@@ -658,5 +661,39 @@ fn queued_browser_stop_rechecks_source_and_owner_before_workbench_mutation() {
     );
     assert_eq!(runner.store_source(), (dir.clone(), original));
     drop(runner);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Asked as the views ask: through [`crate::runs::Runs`].
+#[test]
+fn the_calls_that_views_name_go_over_the_core_protocol() {
+    let (runner, dir, _) = runner("named", Settings::default());
+    assert!(wait_for(|| runner.core().is_some()), "the engine");
+    // The engine itself has the turns of Fork's page. This folder has no repository, so none has recorded changes.
+    let turns = futures::executor::block_on(runner.workspace(SESSION).read("wb_changed_turns", json!({})));
+    assert_eq!(turns, Some(json!([])));
+    let store = Store::open(&dir.join("workbench.sqlite3")).expect("the store opens");
+    let project = store.projects().expect("projects")[0].id.clone();
+
+    let runs = crate::runs::Runs::Here(std::rc::Rc::new(runner));
+    let ask = |name, args| futures::executor::block_on(runs.call(name, args)).expect("an answer");
+    assert_eq!(ask("wb_changed_turns", json!({"threadId": SESSION})), Ok(json!([])));
+
+    // The session of a page's comments, with the choices that the page made.
+    let page = |project: &str| {
+        json!({
+            "projectId": project, "agent": "claude", "model": null, "permissionMode": "plan", "effort": null,
+            "via": "nexus", "text": "Answer the comments", "images": [], "worktree": null,
+        })
+    };
+    let started = ask("wb_thread_create", page(&project)).expect("a session");
+    assert_eq!(
+        (&started["projectId"], &started["permissionMode"]),
+        (&json!(project), &json!("plan"))
+    );
+    // A project that is gone: the older way's own words.
+    assert!(ask("wb_thread_create", page("p_gone")).is_err());
+
+    drop(runs);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -17,8 +17,8 @@
 //! ```
 //!
 //! Gateway is built as it ships. It answers a desktop without `x-nexus-serve: viewers-v1` as an end-to-end
-//! organization (`legacy`), and tells a desktop that sends it whether every phone reads the session server
-//! (`viewersReady`). `PREPARE` and `PROBE` come with Gateway: they set up and read its own tables
+//! organization (`legacy`). In an organization that is not end-to-end, it refuses sealed content outside team sessions,
+//! so the desktop syncs usage only. `PREPARE` and `PROBE` come with Gateway: they set up and read its own tables
 //! (`harness::Setup`). Build the stand-in agent first (`cargo build -p nexus-workbench --bins`) and run `npm ci` at the
 //! repository root.
 
@@ -47,7 +47,6 @@ async fn session_server_contract_holds_from_the_phone_to_the_desktop() {
     consent::phone_enables(&w).await;
     consent::desktop_serves(&w).await;
     consent::phone_lists(&w).await;
-    consent::old_phone_joins(&w).await;
     requests::new_session(&w).await;
     requests::commands(&w).await;
     offline::computer_away(&w).await;

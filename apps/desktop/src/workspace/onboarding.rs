@@ -26,7 +26,7 @@ use super::Workspace;
 use super::settings_view::theme_cards;
 use crate::frost::Transparency;
 use crate::motion;
-use crate::onboarding::{State, Step};
+use crate::onboarding::{Done, State, Step};
 use crate::palette::Palette;
 use crate::side::terminal::Terminal;
 
@@ -261,6 +261,8 @@ impl Workspace {
     fn onboarding_next(&mut self, skipped: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = &self.onboarding.flow else { return };
         let (step, revisit) = (flow.step, flow.revisit);
+        // Plan's primary button reads Continue whether or not a plan was linked: with none, Plan's task is not done.
+        let skipped = skipped || (step == Step::Plan && !self.setup_done().plan);
         // Project's primary button names the project its rows show as picked ("Open <name>"), so that project opens.
         // "Start without a project" opens none, even after a click on a row.
         let open = (step == Step::Project && !skipped)
@@ -311,13 +313,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The checklist's row: the first skipped step, alone.
+    /// The checklist's tasks done anywhere in the app: a plan this computer reads as signed in, a project in the sidebar.
+    pub(super) fn setup_done(&self) -> Done {
+        Done {
+            plan: self
+                .plan_probe
+                .plans()
+                .is_some_and(|plans| plans.iter().any(|plan| plan.signed_in)),
+            project: !self.projects.is_empty(),
+        }
+    }
+
+    /// The checklist's row: the first step it lists, alone.
     fn revisit_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let done = self.setup_done();
         let Some(step) = self
             .onboarding
             .state
             .as_ref()
-            .and_then(|state| state.skipped.first().copied())
+            .and_then(|state| state.listed(done).first().copied())
         else {
             return;
         };
@@ -726,12 +740,8 @@ impl Workspace {
             .child(rise(
                 v_flex()
                     .gap(px(8.))
-                    .child(heading("Use the plan you already pay for", palette))
-                    .child(lede(
-                        "Link Claude, ChatGPT or Google AI. Auto uses your plan first, at no extra cost. Nexus never \
-                         sees your password.",
-                        palette,
-                    ))
+                    .child(heading(PLAN_HEADING, palette))
+                    .child(lede(PLAN_LEDE, palette))
                     .into_any_element(),
                 "head",
                 0,
@@ -765,7 +775,7 @@ impl Workspace {
                 div()
                     .text_size(px(12.5))
                     .text_color(palette.faint)
-                    .child("No plan? Nexus credits pay per call. You can link one later from the composer.")
+                    .child(PLAN_FOOT)
                     .into_any_element(),
                 "foot",
                 2,
@@ -910,11 +920,13 @@ impl Workspace {
     /// The sidebar's checklist row: "Finish setup", how many are left, and ✕.
     pub(super) fn render_setup_checklist(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.onboarding.state.as_ref()?;
-        if !state.checklist() || self.onboarding.active() {
+        let done = self.setup_done();
+        if !state.checklist(done) || self.onboarding.active() {
             return None;
         }
-        let left = state.skipped.len();
-        let first = state.skipped.first()?.task();
+        let listed = state.listed(done);
+        let left = listed.len();
+        let first = listed.first()?.task();
         Some(
             h_flex()
                 .id("finish-setup")
@@ -1168,6 +1180,15 @@ impl Render for Preview {
     }
 }
 
+/// The Plan step's words. The coding agent is named here because the step is also where it is installed.
+const PLAN_HEADING: &str = "Set up your coding agent and plan";
+const PLAN_LEDE: &str = "Nexus runs a coding agent on this computer: Claude Code for Claude, Codex for ChatGPT, \
+    Antigravity for Google AI. Link your plan and install its agent here, and your plan pays for the answers. \
+    Nexus never sees your password.";
+/// Beside the two ways on: what each does for the first answer's cost.
+const PLAN_FOOT: &str = "No plan? Your first answer uses Nexus credits, paid per call. \u{201c}Use credits for now\u{201d} also adds \
+    this step to your Finish setup list. You can link a plan later from the composer.";
+
 fn heading(text: &'static str, palette: Palette) -> AnyElement {
     div()
         .text_size(px(24.))
@@ -1324,6 +1345,10 @@ const PROJECT_LIST_RADIUS: f32 = 14.;
 fn outer_corners(ix: usize, count: usize) -> (bool, bool) {
     (ix == 0, ix + 1 == count)
 }
+
+#[cfg(test)]
+#[path = "onboarding_wording_tests.rs"]
+mod wording_tests;
 
 #[cfg(test)]
 #[path = "onboarding_layout_tests.rs"]

@@ -193,8 +193,9 @@ impl ResourcesPage {
                 bar.child(
                     bulk_button("resources-bulk-stop", Lucide::Square, "Stop", palette).on_click(cx.listener(
                         move |this, _, _, cx| {
+                            // Each row then shows its own Stopping and result (board E2).
                             for id in &live {
-                                this.host.stop(id, cx);
+                                this.stop_session(id, cx);
                             }
                             this.clear_selection(cx);
                         },

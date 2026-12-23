@@ -1,7 +1,7 @@
 //! Windows: a child that runs on a restricted copy of this process's token.
 //!
-//! The copy keeps every group and privilege of the person's token, and lists the same SIDs again as restricting SIDs,
-//! plus `NT AUTHORITY\RESTRICTED` (S-1-5-12). Windows checks a restricted token twice, once with its groups and once
+//! The copy keeps the person's groups and the privilege to traverse directories. It lists the same SIDs again as
+//! restricting SIDs, plus `NT AUTHORITY\RESTRICTED` (S-1-5-12). Windows checks the token once with its groups and once
 //! with its restricting SIDs, and grants only what both allow. So the child reaches everything the person reaches,
 //! except what carries a deny entry for RESTRICTED. A process on the person's own token never holds RESTRICTED, so such
 //! an entry changes nothing for it.
@@ -20,9 +20,9 @@ use windows_sys::Win32::Security::Authorization::{
     SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, AllocateAndInitializeSid, CreateRestrictedToken, DACL_SECURITY_INFORMATION, FreeSid, GetTokenInformation,
-    NO_INHERITANCE, PSID, SECURITY_NT_AUTHORITY, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-    TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
+    ACL, AllocateAndInitializeSid, CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, FreeSid,
+    GetTokenInformation, NO_INHERITANCE, PSID, SECURITY_NT_AUTHORITY, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenUser,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
@@ -31,6 +31,9 @@ use windows_sys::Win32::System::Threading::{
     INFINITE, OpenProcessToken, PROCESS_CREATE_THREAD, PROCESS_DUP_HANDLE, PROCESS_INFORMATION, PROCESS_VM_OPERATION,
     PROCESS_VM_READ, PROCESS_VM_WRITE, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 };
+
+/// The first argument for the unrestricted sandbox launcher.
+pub const LAUNCHER_ARG: &str = "--nexus-agent-sandbox";
 
 /// The well-known SID restricted children carry: `NT AUTHORITY\RESTRICTED`.
 pub const RESTRICTED_SID: &str = "S-1-5-12";
@@ -148,11 +151,13 @@ fn restricted_token() -> io::Result<Owned> {
     };
     let count = u32::try_from(sids.len()).map_err(io::Error::other)?;
     let mut copy: HANDLE = std::ptr::null_mut();
-    // SAFETY: `sids` holds `count` valid entries; nothing is disabled or deleted.
+    // Strip elevated privileges so the filesystem applies the access rules even when Desktop runs as administrator.
+    // DISABLE_MAX_PRIVILEGE keeps SeChangeNotifyPrivilege for directory traversal.
+    // SAFETY: `sids` holds `count` valid entries and the zero-length input lists use null pointers.
     let made = unsafe {
         CreateRestrictedToken(
             token.0,
-            0,
+            DISABLE_MAX_PRIVILEGE,
             0,
             std::ptr::null(),
             0,
@@ -292,4 +297,84 @@ pub fn close_this_process() -> io::Result<()> {
         LocalFree(descriptor);
     }
     result
+}
+
+/// Make a user-owned directory and its contents private to its owner and inaccessible to restricted children.
+pub fn make_private_directory(path: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
+
+    let folder = std::fs::OpenOptions::new()
+        .access_mode(0x0004_0000) // WRITE_DAC
+        .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        .open(path)?;
+    set_owner_dacl(
+        folder.as_raw_handle(),
+        SE_FILE_OBJECT,
+        "D:P(D;OICI;FA;;;RC)(A;OICI;FA;;;OW)",
+    )
+}
+
+fn set_owner_dacl(
+    handle: HANDLE,
+    object_type: windows_sys::Win32::Security::Authorization::SE_OBJECT_TYPE,
+    sddl: &str,
+) -> io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION};
+
+    // Owner Rights replaces the owner's implicit permissions. The deny also applies to a restricted owner.
+    let spec: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: spec is NUL terminated. Windows allocates the descriptor on success.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(spec.as_ptr(), 1, &mut descriptor, std::ptr::null_mut())
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut dacl = std::ptr::null_mut();
+    let mut present = 0;
+    let mut defaulted = 0;
+    // SAFETY: the returned ACL refers to the live descriptor and the other outputs are writable.
+    let read = unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) };
+    let result = if read == 0 || present == 0 || dacl.is_null() {
+        Err(io::Error::other(
+            "Windows could not prepare private folder permissions.",
+        ))
+    } else {
+        // SAFETY: the caller holds handle with WRITE_DAC and dacl remains live until descriptor is freed.
+        let status = unsafe {
+            SetSecurityInfo(
+                handle,
+                object_type,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(status as i32))
+        }
+    };
+    // SAFETY: ConvertStringSecurityDescriptorToSecurityDescriptorW allocated the descriptor.
+    unsafe { LocalFree(descriptor) };
+    result
+}
+
+/// Count the directory entries that name this open file.
+pub fn file_link_count(file: &std::fs::File) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns the handle and info is writable for the duration of the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks)
 }

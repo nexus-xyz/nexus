@@ -26,7 +26,7 @@ impl UploadSecrets {
     pub(crate) async fn snapshot(&self) -> Result<Redactor, Unavailable> {
         let files = self.files.clone();
         let values = self.values.clone();
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             files.learn_history_secrets();
             values.snapshot()
         })
@@ -66,6 +66,8 @@ impl HistorySecrets {
             .remember(values);
     }
 
+    /// For the credentials socket, which Windows has none of (`git_push`).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn remember_socket_token(&self, token: &str) -> bool {
         self.0
             .lock()

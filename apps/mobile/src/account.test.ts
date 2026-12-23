@@ -61,26 +61,51 @@ describe("referrals", () => {
 });
 
 describe("referral program state", () => {
-  const list = {code:"invite",referred:[],invitesLeft:3,rewardProgress:{granted:9,limit:10},rewardsActive:true,rewardUsdDecimal:"1.000000"};
+  const program = {
+    tier: 2,
+    missions: 5,
+    invitee: { plan: "pro", planName: "Pro", interval: "month", discountPercent: 30 },
+    referrer: { creditUsdPerInvitee: 1, creditExpiresDays: 60, plan: "pro", planName: "Pro", freeMonthEvery: 4 },
+    creditEarnedUsd: 3,
+    pendingPayers: 0,
+    confirmedPayers: 6,
+    towardNextFreeMonth: 2,
+    freeMonthsEarned: 1,
+  };
+  const list = {code:"invite",referred:[],invitesLeft:3,program};
   it("hides the offer and link while paused, preserving access to history", () => {
     const offer = referralOffer({...list, enabled:false}, "https://nexus.test");
     expect(offer.title).toBe("Referrals are paused");
     expect(offer.link).toBeUndefined();
     expect(offer.body).toContain("history");
   });
-  it("shows progress and the Gateway's amount, with no purchase condition (App Review 3.1.1)", () => {
+  it("states the Gateway's program as facts, with no purchase condition (App Review 3.1.1)", () => {
     const offer = referralOffer(list, "https://nexus.test");
-    expect(offer.progress).toBe("9 of 10 lifetime rewards");
-    expect(offer.body).toBe("Get $1 of promotional credit when a person who joined through your link qualifies.");
-    expect(offer.body).not.toMatch(/buy|purchase|credits in/i);
-    expect(referralOffer({code:"staff",rewardsGranted:12,rewardsActive:true,rewardUsdDecimal:"1.000000"}, "https://nexus.test").progress).toBe("12 rewarded referrals");
+    expect(offer.body).toBe("They get 30% off their first month of Pro after they finish 5 missions.");
+    expect(offer.program).toEqual({
+      tier: "Tier 2",
+      facts: [
+        "You get $1 of promotional credit for each person who finishes the missions. It expires after 60 days.",
+        "You get a free month of Pro for every 4 people who qualify.",
+      ],
+      creditEarned: "$3",
+      nextFreeMonth: "2 of 4",
+    });
+    expect(JSON.stringify(offer)).not.toMatch(/buy|purchase|upgrade|checkout|pay/i);
     expect(offer.link).toBe("https://nexus.test/r/invite");
   });
-  it("on iOS, keeps the link and leaves out every reward (App Review 3.1.1 and 5.6.3)", () => {
+  it("shows no offer, and never the old terms, when the Gateway sends no program", () => {
+    const older = {code:"old",rewardsActive:true,rewardUsdDecimal:"1.000000"};
+    const old = referralOffer(older, "https://nexus.test");
+    expect(old).toMatchObject({ title: "Invite people to Nexus", link: "https://nexus.test/r/old" });
+    expect(old.program).toBeUndefined();
+    expect(`${old.title} ${old.body}`).not.toMatch(/\$|credit|reward|Pro/);
+  });
+  it("on iOS, keeps the link and leaves out the offer (App Review 3.1.1 and 5.6.3)", () => {
     const ios = referralOffer(list, "https://nexus.test", false);
     expect(ios).toMatchObject({ title: "Invite people to Nexus", link: "https://nexus.test/r/invite" });
-    expect(ios.progress).toBeUndefined();
-    expect(`${ios.title} ${ios.body}`).not.toMatch(/\$|credit|reward|buy|purchase/i);
+    expect(ios.program).toBeUndefined();
+    expect(`${ios.title} ${ios.body}`).not.toMatch(/\$|credit|reward|buy|purchase|%/i);
     const paused = referralOffer({ ...list, enabled: false }, "https://nexus.test", false);
     expect(`${paused.title} ${paused.body}`).not.toMatch(/reward|credit/i);
   });
@@ -91,22 +116,6 @@ describe("referral program state", () => {
   });
   it("keeps the code link while handle links are off, even when the Gateway sends a handle", () => {
     expect(referralOffer({...list,handle:"maya"}, "https://nexus.test").link).toBe("https://nexus.test/r/invite");
-  });
-  it("promises no money while Nexus pays no reward", () => {
-    for (const quiet of [{...list,rewardsActive:false}, {...list,rewardUsdDecimal:"0.000000"}, {code:"old",rewardProgress:list.rewardProgress}]) {
-      const offer = referralOffer(quiet, "https://nexus.test");
-      expect(offer.title).toBe("Invite people to Nexus");
-      expect(offer.body).not.toContain("$");
-      expect(offer.body).toContain("does not pay referral rewards now");
-      expect(offer.link).toBe(`https://nexus.test/r/${quiet.code}`);
-    }
-  });
-  it.each([10, 11])("stops promising rewards at %i lifetime grants while still permitting invitations", granted => {
-    const capped = {...list,rewardProgress:{granted,limit:10}};
-    const offer = referralOffer(capped, "https://nexus.test");
-    expect(offer.title).toBe("Lifetime reward limit reached");
-    expect(offer.body).toContain("Further referrals do not earn credit");
-    expect(offer.link).toBeDefined();
   });
   it("counts invitations only while sign-up is invite-only", () => {
     expect(referralOffer({code:"open"}, "https://nexus.test").invites).toBeUndefined();
@@ -126,6 +135,5 @@ describe("referral program state", () => {
   it("respects invitation allowance independently of rewards and handles older Gateways", () => {
     expect(referralOffer({...list,invitesLeft:0}, "https://nexus.test").link).toBeUndefined();
     expect(referralOffer({code:"old"}, "https://nexus.test").link).toBe("https://nexus.test/r/old");
-    expect(referralOffer({code:"old"}, "https://nexus.test").progress).toBe("Reward progress unavailable on this Gateway");
   });
 });

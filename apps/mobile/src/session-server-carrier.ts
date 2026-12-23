@@ -7,6 +7,7 @@
  * Pure TypeScript with no React Native import, so vitest runs it.
  */
 import type { SessionServerClient, StoppedReason } from "@nexus/kit/session-server";
+import { isCloudComputer } from "@nexus/kit/session-server-protocol";
 import type { LinkCarrier, LinkProblem } from "./computer-links";
 
 /**
@@ -18,9 +19,14 @@ const STOPPED: Record<StoppedReason, LinkProblem> = { signed_out: "phone_signed_
 /** `allowed`: this phone may use the session server now (the switch, and the person's consent). */
 export function serverCarrier(connection: SessionServerClient, allowed: () => boolean): LinkCarrier {
   const serves = (computerId: string) => allowed() && connection.serves && !!connection.computer(computerId);
+  // A cloud machine: Gateway runs its sessions and takes their commands. No device link reaches it, and Gateway sends
+  // no control state for it: its sessions take commands whenever Gateway serves them.
+  const cloud = (computerId: string) => serves(computerId) && isCloudComputer(connection.computer(computerId));
   return {
     serves,
+    linkless: cloud,
     online: (computerId) => serves(computerId) && connection.computer(computerId)?.online === true,
+    name: (computerId) => (allowed() ? connection.computer(computerId)?.name : undefined),
     state(computerId) {
       if (!allowed()) return undefined;
       const state = connection.state;
@@ -33,7 +39,7 @@ export function serverCarrier(connection: SessionServerClient, allowed: () => bo
     request: (computerId, request, options) => connection.request(computerId, request, options),
     command(computerId, input, onState) {
       const { id, done } = connection.command({ ...(input.id ? { id: input.id } : {}), computerId, sessionId: input.threadId, action: input.action }, (state, reason) => {
-        if (state === "claimed") onState?.("claimed", reason);
+        if (state === "claimed" || state === "queued") onState?.(state, reason);
       });
       // Gateway stores it, and the connection sends it again under this id until it ends: it may run, as a sent one may.
       return {
@@ -51,7 +57,10 @@ export function serverCarrier(connection: SessionServerClient, allowed: () => bo
       });
     },
     control(computerId, threadId) {
+      if (cloud(computerId)) return { threadId, enabled: true };
       const control = connection.control(computerId, threadId);
+      // The computer sends its control state, so one that is away sends none. Gateway still takes a message for it.
+      if (!control && serves(computerId) && !connection.computer(computerId)?.online) return { threadId, enabled: true };
       return control ? { threadId, enabled: control.enabled, ...(control.reason ? { reason: control.reason } : {}) } : undefined;
     },
     holds: (computerId, threadId) => serves(computerId) && !!connection.thread(computerId, threadId),

@@ -142,9 +142,12 @@ impl Cloud {
         // A sync waits, so it never forgets the machine between Gateway's answer and the save.
         let _sync = inner.sync_lock.lock().await;
         let owned = inner.provider(owner).map_err(Error::Other)?;
+        // Gateway can start the first turn without us once it has the prompt.
+        let source = inner.env.source();
+        super::local_host::check(&source).await?;
         let github = inner.secrets(owner).ok().and_then(|secrets| secrets.github);
         // The first turn runs on this app's host, not on an older one in the machine's image.
-        let host_version = inner.env.source().cloud_host_version().await;
+        let host_version = source.cloud_host_version().await;
         let session = match owned
             .gateway()?
             .start_session(start, github.as_deref(), host_version.as_deref())
@@ -203,6 +206,41 @@ impl Cloud {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_missing_local_host_stops_a_start_before_gateway() {
+        let rig = super::super::reconnect_tests::running().await;
+        let path = rig.env.data.join("nexus-host");
+        std::fs::remove_file(&path).expect("remove the host");
+        let creates = || {
+            rig.gateway
+                .calls()
+                .iter()
+                .filter(|c| c.method == "POST" && c.path == "/sessions")
+                .count()
+        };
+        let before = creates();
+        let request = SessionStart {
+            target: Target::Repo("acme/web".into()),
+            ..start()
+        };
+        let result = rig.cloud.start_session(&request).await;
+        assert_eq!(creates(), before, "no prompt must reach Gateway");
+        let error = result.expect_err("the host is missing");
+        assert!(error.to_string().contains("nexus-host"));
+        assert!(!error.to_string().contains(&*rig.env.data.to_string_lossy()));
+        std::fs::create_dir(&path).expect("a directory is not a host");
+        assert!(rig.cloud.start_session(&request).await.is_err());
+        assert_eq!(creates(), before);
+        std::fs::remove_dir(&path).expect("remove the directory");
+        std::fs::write(path, b"host for another OS").expect("restore a readable host");
+        rig.cloud
+            .start_session(&request)
+            .await
+            .expect("the local host need not run here");
+        assert_eq!(creates(), before + 1);
+        let _ = std::fs::remove_dir_all(&rig.env.data);
+    }
 
     fn start() -> SessionStart {
         SessionStart {

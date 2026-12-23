@@ -31,9 +31,11 @@
   <a href="https://x.com/nexusinc">X</a>
 </h3>
 
-Nexus is one place for all your coding agents. Run Claude Code, Codex, Grok, OpenCode and Antigravity side by side.
-Run each agent unmodified on your computer or on a cloud machine. Every session gets a workbench with a browser, a
-terminal, files and changes, and you can follow and answer your agents from your phone.
+Nexus is one place for all your coding agents. Run Claude Code, Codex, Grok, OpenCode, Antigravity, Muse Code and Mistral Vibe side by side.
+Run agents unmodified on your computer. Claude Code, Codex, OpenCode and Nexus's own agent also run on cloud machines.
+Mistral Vibe runs on your computer only.
+Every session gets a workbench with a browser, a terminal, files and changes.
+You can follow and answer synced sessions from your phone.
 
 This repository holds the native desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
 The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs), the UI framework behind the Zed editor.
@@ -44,6 +46,8 @@ The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs),
 -->
 
 ## Install
+
+You need a Nexus account to use the app. If you have none, the first sign-in in your browser creates it.
 
 **Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download),
 or install it with one command.
@@ -76,7 +80,7 @@ irm https://api.nexus.inc/install.ps1 | iex
 
 **Phone.** [The mobile app](#the-mobile-app) is in `apps/mobile`, and you can build it from this repository.
 
-You need a Nexus account to sign in. The app talks to the Nexus Gateway through the `nexus-client` crate.
+The app talks to the Nexus Gateway through the `nexus-client` crate.
 Point it at another Gateway with the `NEXUS_URL` environment variable.
 
 ## Features
@@ -86,7 +90,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <td width="50%" valign="top">
   <img src="docs/assets/readme/agents.png" width="100%" alt="The model picker: Auto or a specific agent and model, who pays for the session, the reasoning level and the permissions.">
   <h3>Every agent, one place</h3>
-  <p>Run Claude Code, Codex, Grok, OpenCode and Antigravity in parallel sessions. Pick the agent and model per session. Pay with your own plan or your team's budget.</p>
+  <p>Run Claude Code, Codex, Grok, OpenCode, Antigravity, Muse Code and Mistral Vibe in parallel sessions. Pick the agent and model per session. Pay with your own plan or your team's budget, where the agent supports it.</p>
 </td>
 <td width="50%" valign="top">
   <img src="docs/assets/readme/workbench.png" width="100%" alt="The Changes tab of the workbench, showing the uncommitted diff of a test fix.">
@@ -132,11 +136,11 @@ maps the repository, and the [contributor guide](docs/guides/contributing.md) sa
 | `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
 | `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |
 | `crates/` | The shared Rust crates. See [Crates](#crates). |
-| `vendor/` | Patched copies of GPUI's crates and `global-hotkey`. See [vendor/README.md](vendor/README.md). |
+| `vendor/` | Patched copies of GPUI's crates, `global-hotkey` and `alacritty_terminal`. See [vendor/README.md](vendor/README.md). |
 
 ## Build from source
 
-You need Rust 1.97, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
+You need Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
 the first time you run `cargo` in the repository.
 
 Then install the system packages for your platform.

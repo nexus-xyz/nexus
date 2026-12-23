@@ -1,4 +1,5 @@
-//! The model panel's right pane for the highlighted row: the agent's mark, the model's name and its pin, then the
+//! The model panel's right pane for the shown row: the agent's mark, the model's name and its pin, whether it is in
+//! use (with a "Use" button when it isn't), then the
 //! local provider or the CLI subscription (or who pays, on a server), Reasoning, Speed and Permissions. The window
 //! works out what the pane shows ([`DetailLook`]); a control asks it to [`ModelPanelHost::pick_detail`]. A control on
 //! a row that is not picked picks it first, and the panel stays open.
@@ -7,15 +8,20 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_ui::card_buttons::{focusable_control, mode_icon};
-use nexus_desktop_ui::model_panel_parts::{reasoning_choices, section, segment, track};
+use nexus_desktop_ui::card_buttons::focusable_control;
+use nexus_desktop_ui::model_panel_parts::{
+    mode_segment, permissions_section, reasoning_choices, reasoning_section, section, segment, track,
+};
 use nexus_desktop_ui::palette::Palette;
-use nexus_desktop_ui::tooltip::{self, Tip as _};
+use nexus_desktop_ui::tooltip;
 use nexus_workbench::event::{Effort, PermissionMode};
 use nexus_workbench::provider::InstanceId;
 
+use nexus_desktop_ui::buttons::primary_button;
+
 use crate::form::LaunchRow;
 use crate::host::ModelPanelHost;
+use crate::panel_state::PanelEvent;
 
 /// What a control in the pane picks for its row.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +86,11 @@ pub struct DetailLook {
     pub mode_words: (&'static str, &'static str),
     /// The pane edits an open session.
     pub in_session: bool,
+    /// The pane's row is the one in use: its controls change it. When it isn't, the pane previews it with a "Use"
+    /// button, and a control uses it first (`panel_state.rs`).
+    pub in_use: bool,
+    /// The name of the model in use, for a pane that previews another one.
+    pub using: Option<String>,
 }
 
 /// A control's click: ask the window to pick `pick` for `row`.
@@ -90,6 +101,31 @@ fn pick<H: ModelPanelHost>(
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let row = row.clone();
     cx.listener(move |this: &mut H, _: &ClickEvent, _, cx| this.pick_detail(row.clone(), pick.clone(), cx))
+}
+
+/// Under the head: "In use", or what is in use and a button that uses the shown model instead.
+fn in_use_line<H: ModelPanelHost>(
+    in_use: bool,
+    using: Option<String>,
+    name: &SharedString,
+    palette: Palette,
+    cx: &mut Context<H>,
+) -> Div {
+    let line = div().text_size(px(12.)).text_color(palette.faint);
+    if in_use {
+        return v_flex().child(line.debug_selector(|| "launch-detail-in-use".into()).child("In use"));
+    }
+    let words = match using {
+        Some(using) => format!("Not in use · you use {using}"),
+        None => "Not in use".to_string(),
+    };
+    v_flex().gap(px(8.)).items_start().child(line.child(words)).child(
+        primary_button("launch-detail-use", format!("Use {name}"), palette)
+            .debug_selector(|| "launch-detail-use".into())
+            .on_click(cx.listener(|this: &mut H, _: &ClickEvent, window, cx| {
+                this.panel_event(PanelEvent::UseShown, window, cx)
+            })),
+    )
 }
 
 /// The pane for `row`.
@@ -124,10 +160,15 @@ pub fn render_model_detail<H: ModelPanelHost>(
                 .truncate()
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(tooltip::truncated("launch-detail-name-text", name)),
+                .child(tooltip::truncated("launch-detail-name-text", name.clone())),
         )
         .children(look.pin);
-    let mut pane = v_flex().p(px(14.)).gap(px(12.)).child(head);
+    let mut pane =
+        v_flex()
+            .p(px(14.))
+            .gap(px(12.))
+            .child(head)
+            .child(in_use_line(look.in_use, look.using, &name, palette, cx));
     if let Some(note) = look.configured {
         pane = pane.child(div().text_size(px(12.)).text_color(palette.muted).child(note));
     }
@@ -183,18 +224,14 @@ pub fn render_model_detail<H: ModelPanelHost>(
         let buttons = reasoning_choices("launch-effort", &look.efforts, Effort::as_str)
             .into_iter()
             .map(|(id, effort, name)| {
-                segment(id, name.into_any_element(), look.effort == effort, palette)
-                    // Each level keeps its word whole: on a narrow pane the track wraps.
-                    .flex_none()
-                    .on_click(pick(&row, DetailPick::Effort { effort, in_session }, cx))
+                segment(id, name.into_any_element(), look.effort == effort, palette).on_click(pick(
+                    &row,
+                    DetailPick::Effort { effort, in_session },
+                    cx,
+                ))
             })
-            .collect::<Vec<_>>();
-        pane = pane.child(
-            v_flex()
-                .gap(px(6.))
-                .child(section("Reasoning", palette))
-                .child(track(palette).flex_wrap().children(buttons)),
-        );
+            .collect();
+        pane = pane.child(reasoning_section(buttons, palette));
     }
 
     // Speed: fast mode, on a model that has one.
@@ -225,39 +262,24 @@ pub fn render_model_detail<H: ModelPanelHost>(
         );
     }
 
-    // Permissions: one icon per mode, and the picked one's name and meaning under them.
+    // Permissions: one icon per mode, and the picked one's name and meaning under them. None where the pane's owner
+    // has no modes to pick here (a bot's are its own setting).
+    if look.modes.is_empty() {
+        return pane;
+    }
     let buttons = look
         .modes
         .into_iter()
         .map(|each| {
-            let hint = each.hint;
-            segment(
-                SharedString::from(format!("launch-mode-{}", each.mode.as_str())),
-                Icon::new(mode_icon(each.mode))
-                    .size(px(15.))
-                    .text_color(if each.on { palette.foreground } else { palette.muted })
-                    .into_any_element(),
-                each.on,
-                palette,
-            )
-            .tip_icon(hint)
-            .on_click(pick(&row, DetailPick::Mode(each.mode), cx))
+            let id = format!("launch-mode-{}", each.mode.as_str());
+            mode_segment(id.into(), each.mode, each.hint, each.on, palette).on_click(pick(
+                &row,
+                DetailPick::Mode(each.mode),
+                cx,
+            ))
         })
-        .collect::<Vec<_>>();
-    let (mode_name, mode_hint) = look.mode_words;
-    pane.child(
-        v_flex()
-            .gap(px(6.))
-            .child(section("Permissions", palette))
-            .child(track(palette).children(buttons))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .child(div().flex_none().child(mode_name))
-                    .child(div().min_w(px(0.)).text_color(palette.faint).child(mode_hint)),
-            ),
-    )
+        .collect();
+    pane.child(permissions_section(buttons, look.mode_words, palette))
 }
 
 #[cfg(test)]

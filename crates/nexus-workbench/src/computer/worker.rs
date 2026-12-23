@@ -1,6 +1,7 @@
 use super::*;
 use crate::api::{CreateArgs, WorktreeArgs};
-use crate::event::{PermissionMode, SessionAgent, ThreadStatus, Via};
+use crate::device_link::consent_snapshot::{Desktop, Snapshot};
+use crate::event::{PermissionMode, SessionAgent, ThreadStatus};
 use crate::session_sync::Backend;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -14,6 +15,19 @@ const PRESENCE_EVERY: Duration = Duration::from_secs(15);
 /// The wait before the next presence, after `refused` presences in a row: 15 s, then 30 s, then a minute.
 fn presence_wait(refused: u32) -> Duration {
     PRESENCE_EVERY * (1 << refused.min(2))
+}
+
+/// The generation of `computer`'s presence in a listing of the person's computers (`ClientTransport::computers`): 0 when
+/// it is not listed.
+fn listed_generation(list: &serde_json::Value, computer: &str) -> i64 {
+    list["computers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["computerId"].as_str() == Some(computer))
+        .filter_map(|c| c["generation"].as_i64())
+        .max()
+        .unwrap_or(0)
 }
 
 pub(super) async fn bounded<T>(f: BoxFuture<'_, Result<T>>) -> Result<T> {
@@ -134,7 +148,7 @@ impl Api {
             let mut marker = None;
             // A host that yields to another runner here stays out of the list, after one presence that says so.
             let mut listed = false;
-            // Without the mailbox, the signed record goes out on start and when it changes, not as a heartbeat.
+            // The signed record goes out on start and when it changes, not as a heartbeat.
             let mut published: Option<(String, String, bool, String, i64)> = None;
             // Presences refused in a row: each doubles the wait, up to `PRESENCE_EVERY` times 4.
             let mut refused: u32 = 0;
@@ -148,7 +162,6 @@ impl Api {
                     let identity = backend.identity().clone();
                     let enabled = self.computer_enabled(backend.as_ref()).await;
                     let next = (identity.scope.clone(), identity.user.clone(), enabled);
-                    let legacy = self.workbench().legacy_mailbox();
                     let start = marker
                         .as_ref()
                         .is_none_or(|(scope, user, _)| scope != &identity.scope || user != &identity.user);
@@ -160,15 +173,14 @@ impl Api {
                         && let Ok(mut info) = self.computer_info().await
                     {
                         info.generation = generation;
-                        let record = (
+                        let mut record = (
                             identity.scope.clone(),
                             identity.user.clone(),
                             enabled,
                             info.name.clone(),
                             generation,
                         );
-                        let due = legacy || published.as_ref() != Some(&record);
-                        if due
+                        if published.as_ref() != Some(&record)
                             && self.workbench().sync_current(backend.as_ref())
                             && let Some(transport) = backend.computer()
                         {
@@ -184,7 +196,29 @@ impl Api {
                                      publishes under a new id"
                                 );
                                 info.computer_id = id;
-                                sent = bounded(transport.presence(info, enabled)).await;
+                                sent = bounded(transport.presence(info.clone(), enabled)).await;
+                            }
+                            // Gateway holds a later generation of this computer than this store: the same presence
+                            // would be refused for good, so it goes again past Gateway's generation.
+                            if sent.as_ref().is_err_and(|e| e == PRESENCE_STALE) {
+                                let listed = bounded(transport.computers())
+                                    .await
+                                    .map_or(0, |list| listed_generation(&list, &info.computer_id));
+                                // Its own statement: the store's guard is let go before the presence is awaited.
+                                let past = self.workbench().store().computer_generation_past(
+                                    &identity.scope,
+                                    &identity.user,
+                                    listed,
+                                );
+                                if let Ok(generation) = past {
+                                    eprintln!(
+                                        "nexus-workbench: Gateway holds a newer presence of this computer; it now \
+                                         publishes generation {generation}"
+                                    );
+                                    info.generation = generation;
+                                    record.4 = generation;
+                                    sent = bounded(transport.presence(info, enabled)).await;
+                                }
                             }
                             if sent.is_ok() {
                                 listed = serving;
@@ -201,17 +235,16 @@ impl Api {
                 } else {
                     marker = None;
                 }
-                tokio::time::sleep(presence_wait(refused)).await;
+                // A change of the switch here goes out at once: the phone must not show a computer it cannot use.
+                tokio::select! {
+                    () = tokio::time::sleep(presence_wait(refused)) => {}
+                    () = self.workbench().inner.presence_wake.notified() => {}
+                }
             }
         };
-        // The mailbox's request inbox, while the switch keeps it.
-        let requests = async {
+        let pairings = async {
             loop {
-                if self.workbench().legacy_mailbox() {
-                    self.computer_pass().await;
-                } else {
-                    self.publish_pairings().await;
-                }
+                self.publish_pairings().await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         };
@@ -219,23 +252,40 @@ impl Api {
             self.run_device_link_until_shutdown().await;
             std::future::pending::<()>().await
         };
-        tokio::select! {_=stop.changed()=>{},_=heartbeats=>{},_=requests=>{},_=link=>{}}
+        tokio::select! {_=stop.changed()=>{},_=heartbeats=>{},_=pairings=>{},_=link=>{}}
     }
     /// Whether Remote control is on here. The policy check is the one Phone control and the device link use: a brief
     /// read failure keeps the last policy read, so a network blip neither turns Remote control off nor moves its
     /// generation (each change of `enabled` does), which would refuse every request a phone has on its way.
+    ///
+    /// The presence says on exactly when a request would not be refused for the switch or the policy
+    /// ([`Self::control_refusal`]): one source for both.
     pub(super) async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
+        self.control_refusal(backend, None).await.is_none()
+    }
+    /// Why the computer a request is for takes no request now, in the words the phone shows; None while it takes them.
+    /// The desktop app's computer (`desktop`) takes its switch from the consent it wrote; the policy check is this
+    /// computer's.
+    pub(super) async fn control_refusal(&self, backend: &dyn Backend, desktop: Option<&Desktop>) -> Option<Outcome> {
         let wb = self.workbench();
-        wb.sync_current(backend)
-            && wb.inner.host.serves_computer()
-            && wb
-                .store()
-                .control_enabled_in(backend.identity(), backend.device_trust())
-                .unwrap_or(false)
-            && wb.control_policy_allows(backend).await
+        let serving = wb.sync_current(backend) && wb.inner.host.serves_computer();
+        if !serving {
+            return control_refused(false, None, false);
+        }
+        let switch = match desktop {
+            Some(desktop) => desktop.consent(backend.identity()).map(|consent| consent.enabled),
+            None => Some(
+                wb.store()
+                    .control_enabled_in(backend.identity(), backend.device_trust())
+                    .unwrap_or(false),
+            ),
+        };
+        // The policy is read only while the switch is on: its read may wait on Gateway.
+        let policy = switch == Some(true) && wb.control_policy_allows(backend).await;
+        control_refused(serving, switch, policy)
     }
     /// Sends the decisions on phones' pairing that wait. A local read when none waits.
-    async fn publish_pairings(&self) {
+    pub(crate) async fn publish_pairings(&self) {
         let Ok(backend) = self.computer_backend() else { return };
         let wb = self.workbench();
         let identity = backend.identity().clone();
@@ -257,109 +307,37 @@ impl Api {
         }
     }
 
-    pub async fn computer_pass(&self) {
-        self.publish_pairings().await;
-        let Ok(backend) = self.computer_backend() else { return };
-        let Some(transport) = backend.computer() else { return };
-        let wb = self.workbench();
-        let identity = backend.identity().clone();
-        // A prior claim attempt is never executed again. Only a provable row or stored reply can recover it.
-        let pending = wb.store().computer_pending(&identity.scope, &identity.user);
-        if let Ok(pending) = pending {
-            for (target, reply) in pending {
-                if !wb.sync_current(backend.as_ref()) {
-                    return;
-                }
-                let reply = match reply {
-                    Some(reply) => reply,
-                    None => {
-                        let outcome = self.recovered_computer_result(&target);
-                        let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
-                            continue;
-                        };
-                        if wb
-                            .store()
-                            .computer_reply(&identity.scope, &identity.user, &target, &reply)
-                            .is_err()
-                        {
-                            continue;
-                        }
-                        reply
-                    }
-                };
-                if bounded(transport.deliver(reply.clone())).await.is_ok() {
-                    let _ = wb
-                        .store()
-                        .computer_ack(&identity.scope, &identity.user, &reply.request_id);
-                }
-            }
-        }
-        if !self.computer_enabled(backend.as_ref()).await {
-            return;
-        }
-        let Ok(info) = self.computer_info().await else { return };
-        let Ok(requests) = bounded(transport.requests(&info.computer_id)).await else {
-            return;
-        };
-        for request in requests {
-            let target = &request.target;
-            if target.computer_id != info.computer_id
-                || target.generation != info.generation
-                || target.expires_at <= crate::now_ms()
-                || !self.computer_enabled(backend.as_ref()).await
-            {
-                continue;
-            }
-            if !matches!(
-                wb.store().computer_reserve(&identity.scope, &identity.user, target),
-                Ok(true)
-            ) {
-                continue;
-            }
-            // The durable claim-attempt marker above precedes even the network claim. Lost acknowledgement is uncertain.
-            let Ok(true) = bounded(transport.claim(target.clone())).await else {
-                continue;
-            };
-            if wb
-                .store()
-                .computer_stage(&identity.scope, &identity.user, target, "executing")
-                .is_err()
-            {
-                continue;
-            }
-            let outcome = self.answer_request(&backend, &info, request.clone()).await;
-            let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
-                continue;
-            };
-            if wb
-                .store()
-                .computer_reply(&identity.scope, &identity.user, target, &reply)
-                .is_ok()
-                && bounded(transport.deliver(reply)).await.is_ok()
-            {
-                let _ = wb.store().computer_ack(&identity.scope, &identity.user, &target.id);
-            }
-        }
-    }
-    /// The outcome of a reserved request, whether it came through the mailbox or the device link: refused when this
-    /// computer stopped taking requests, it expired, or its sender may not control this computer; else it runs.
+    /// The outcome of a reserved request from the device link: refused when this computer stopped taking requests, it
+    /// expired, or its sender may not control this computer; else it runs. For the desktop app's computer, its consent
+    /// says ([`RequestTarget::desktop`]).
     pub(super) async fn answer_request(&self, backend: &Arc<dyn Backend>, info: &Info, request: Request) -> Outcome {
         let wb = self.workbench();
         let identity = backend.identity().clone();
         let target = request.target.clone();
-        if target.expires_at <= crate::now_ms() || !self.computer_enabled(backend.as_ref()).await {
+        let desktop = target.desktop.as_ref();
+        if target.expires_at <= crate::now_ms() {
             Outcome::Refused {
                 code: "unavailable".into(),
                 message: "This computer is no longer accepting new sessions.".into(),
             }
+        } else if let Some(refusal) = self.control_refusal(backend.as_ref(), desktop).await {
+            refusal
         } else if !wb
-            .store()
-            .control_allows_in(&identity, backend.device_trust(), &target.sender)
+            .request_sender_allowed(&identity, backend.device_trust(), &target.sender, desktop)
             .unwrap_or(false)
         {
+            // The desktop app's computer is the desktop's to allow: its request would be in this store, which the
+            // desktop app never reads.
+            if desktop.is_some() {
+                return Outcome::Refused {
+                    code: "not_allowed".into(),
+                    message: "Allow this device in the Nexus desktop app on this computer first.".into(),
+                };
+            }
+            wb.control_asked(backend.as_ref(), &target.sender, None);
             Outcome::Refused {
-                code: "device_not_connected".into(),
-                message: "Connect this device in the other computer's Nexus settings first.".into(),
+                code: "not_allowed".into(),
+                message: "Allow this device on the computer first: it asks you there now.".into(),
             }
         } else {
             // The request's sender verified: its signature, or the link's identity step.
@@ -400,7 +378,13 @@ impl Api {
                     thread_id: stored.sync_id,
                     origin: wb
                         .store()
-                        .computer_origin(&record.scope, &backend.identity().user)
+                        .session_origin(
+                            &crate::session_sync::Identity {
+                                scope: record.scope.clone(),
+                                user: backend.identity().user.clone(),
+                            },
+                            &id,
+                        )
                         .unwrap_or(Origin::Unknown),
                     launch: launch(record.summary.status),
                 }
@@ -414,16 +398,19 @@ impl Api {
         _info: &Info,
         mut request: Request,
     ) -> Outcome {
+        // The desktop app's projects, when the request is for its computer: no consent to read, no request.
+        let consent = match &request.target.desktop {
+            Some(desktop) => match desktop.consent(backend.identity()) {
+                Some(consent) => Some(consent),
+                None => return refused(),
+            },
+            None => None,
+        };
+        let consent = consent.as_ref();
         match request.operation {
-            Operation::DescribeProjects => match self.phone_projects(backend.as_ref()).await {
+            Operation::DescribeProjects => match self.phone_projects(backend.as_ref(), consent).await {
                 Ok((projects, agents)) => {
-                    let guard = crate::CreationGuard {
-                        identity: backend.identity().clone(),
-                        expires_at: request.target.expires_at,
-                        generation: request.target.generation,
-                        sender: request.target.sender.clone(),
-                        selection: None,
-                    };
+                    let guard = crate::CreationGuard::of_request(backend.identity(), &request.target, None);
                     if self.workbench().check_creation_admission(Some(&guard)).await.is_err() {
                         return refused();
                     }
@@ -435,7 +422,7 @@ impl Api {
                 Err(_) => refused(),
             },
             Operation::DescribeBranches { project_id, revision } => {
-                let Ok((projects, agents)) = self.phone_projects(backend.as_ref()).await else {
+                let Ok((projects, agents)) = self.phone_projects(backend.as_ref(), consent).await else {
                     return refused();
                 };
                 if !projects
@@ -447,17 +434,11 @@ impl Api {
                         agents: Some(agents),
                     };
                 }
-                let branches = match self.phone_branch_bases(&project_id).await {
+                let branches = match self.phone_branch_bases(&project_id, consent).await {
                     Ok(branches) => branches,
                     Err(outcome) => return *outcome,
                 };
-                let guard = crate::CreationGuard {
-                    identity: backend.identity().clone(),
-                    expires_at: request.target.expires_at,
-                    generation: request.target.generation,
-                    sender: request.target.sender.clone(),
-                    selection: None,
-                };
+                let guard = crate::CreationGuard::of_request(backend.identity(), &request.target, None);
                 if self.workbench().check_creation_admission(Some(&guard)).await.is_err() {
                     return refused();
                 }
@@ -468,7 +449,7 @@ impl Api {
                 }
             }
             Operation::DescribeHandoff { thread_id } => self
-                .phone_handoff_choices(backend.as_ref(), &request.target, &thread_id)
+                .phone_handoff_choices(backend.as_ref(), &request.target, &thread_id, consent)
                 .await
                 .unwrap_or_else(|_| refused()),
             Operation::StartSession {
@@ -482,7 +463,10 @@ impl Api {
                 if text.trim().is_empty() || text.len() > 48 * 1024 {
                     return refused();
                 }
-                let Ok((projects, agents)) = self.phone_projects(backend.as_ref()).await else {
+                let Ok((projects, agents, saved_mode)) = self
+                    .phone_start_choices(backend.as_ref(), consent, Some(&project_id))
+                    .await
+                else {
                     return refused();
                 };
                 let Some(choice) = projects.iter().find(|p| p.id == project_id) else {
@@ -504,7 +488,7 @@ impl Api {
                     let Ok(record) = self.workbench().record(&source.local) else {
                         return refused();
                     };
-                    if record.summary.project_id != project_id
+                    if self.phone_project_id(&record.summary.project_id, consent).as_deref() != Some(&project_id)
                         || record.summary.agent == handoff.agent
                         || !super::settings::phone_offers(handoff.agent)
                         || selection.is_none()
@@ -532,18 +516,23 @@ impl Api {
                         agents: Some(agents),
                     };
                 }
-                if request.target.expires_at <= crate::now_ms() || !self.computer_enabled(backend.as_ref()).await {
+                if request.target.expires_at <= crate::now_ms() {
                     return refused();
                 }
-                let s = &choice.settings;
+                if let Some(refusal) = self
+                    .control_refusal(backend.as_ref(), request.target.desktop.as_ref())
+                    .await
+                {
+                    return refusal;
+                }
                 let worktree = if handoff.is_some() {
-                    match self.phone_branch_bases(&project_id).await {
+                    match self.phone_branch_bases(&project_id, consent).await {
                         Ok(branches) if !branches.is_empty() => Some(WorktreeArgs::default()),
                         Err(outcome) => return *outcome,
                         Ok(_) => return refused(),
                     }
                 } else if let Some(base) = base_branch {
-                    match self.phone_branch_bases(&project_id).await {
+                    match self.phone_branch_bases(&project_id, consent).await {
                         Ok(branches) => match branch_worktree(&branches, base) {
                             Some(worktree) => Some(worktree),
                             None => {
@@ -557,34 +546,35 @@ impl Api {
                         Err(outcome) => return *outcome,
                     }
                 } else {
-                    (s.workspace == "worktree").then(WorktreeArgs::default)
+                    (choice.settings.workspace == "worktree").then(WorktreeArgs::default)
                 };
-                let args = CreateArgs {
-                    provider: None,
-                    request_id: Some(request.target.id.clone()),
-                    project_id,
-                    agent: agent.as_str().into(),
-                    model: selection
-                        .as_ref()
-                        .map(|v| v.model.clone())
-                        .unwrap_or_else(|| s.model.clone()),
-                    permission_mode: s.permission_mode.clone(),
-                    effort: selection
-                        .as_ref()
-                        .map(|v| v.effort.map(|e| e.as_str().to_string()))
-                        .unwrap_or_else(|| s.effort.clone()),
-                    via: selection
-                        .as_ref()
-                        .map(|v| v.via.as_str().to_string())
-                        .unwrap_or_else(|| s.via.clone()),
+                let mut args = match phone_start_args(
+                    choice,
+                    agent,
+                    saved_mode,
+                    selection.as_ref(),
                     text,
-                    images: vec![],
-                    files: vec![],
                     worktree,
-                    orchestration: None,
-                    name: None,
-                    fast: None,
+                    &request.target.id,
+                ) {
+                    Ok(args) => args,
+                    Err(message) => {
+                        return Outcome::Refused {
+                            code: "permission_mode".into(),
+                            message,
+                        };
+                    }
                 };
+                // The desktop's project runs in this computer's project in the same folder.
+                if let Some(consent) = consent {
+                    let Some(project) = consent.project(&project_id) else {
+                        return refused();
+                    };
+                    args.project_id = match self.desktop_project(project) {
+                        Ok(local) => local,
+                        Err(_) => return refused(),
+                    };
+                }
                 let local = match crate::creation_thread_id(&request.target.id) {
                     Ok(id) => id,
                     Err(_) => return refused(),
@@ -594,6 +584,16 @@ impl Api {
                         code: "creation_conflict".into(),
                         message: "This creation ID already belongs to a session. Refresh and try a new start.".into(),
                     };
+                }
+                // Kept before its first launch, which reads the desktop's Claude trust answer for it.
+                if let Some(desktop) = &request.target.desktop
+                    && self
+                        .workbench()
+                        .store()
+                        .mark_desktop_session(&local, &desktop.computer_id)
+                        .is_err()
+                {
+                    return refused();
                 }
                 request.target.creation_hash = Some(creation_hash(&args));
                 if self
@@ -605,14 +605,7 @@ impl Api {
                     return Outcome::Uncertain { thread_id: None };
                 }
                 match self
-                    .thread_create_scoped(
-                        args,
-                        backend.identity(),
-                        request.target.expires_at,
-                        request.target.generation,
-                        request.target.sender.clone(),
-                        selection.map(|s| (agent, s)),
-                    )
+                    .thread_create_scoped(args, backend.identity(), &request.target, selection.map(|s| (agent, s)))
                     .await
                 {
                     Ok(record) => {
@@ -632,7 +625,7 @@ impl Api {
                                 origin: self
                                     .workbench()
                                     .store()
-                                    .computer_origin(&backend.identity().scope, &backend.identity().user)
+                                    .session_origin(backend.identity(), &record.id)
                                     .unwrap_or(Origin::Unknown),
                                 launch: launch(record.status),
                             },
@@ -674,28 +667,24 @@ impl Api {
         backend: &dyn Backend,
         request: &RequestTarget,
         thread_id: &str,
+        consent: Option<&Snapshot>,
     ) -> Result<Outcome> {
         let source = self.owned_session_target(backend, thread_id)?;
         let record = self.workbench().record(&source.local)?;
-        let (projects, agents) = self.phone_projects(backend).await?;
+        let (projects, agents) = self.phone_projects(backend, consent).await?;
+        let source_project = self.phone_project_id(&record.summary.project_id, consent);
         let project = projects
             .into_iter()
-            .find(|project| project.id == record.summary.project_id)
+            .find(|project| Some(&project.id) == source_project.as_ref())
             .ok_or("The source project is not available for phone sessions.")?;
-        if !matches!(self.phone_branch_bases(&project.id).await, Ok(branches) if !branches.is_empty()) {
+        if !matches!(self.phone_branch_bases(&project.id, consent).await, Ok(branches) if !branches.is_empty()) {
             return Ok(Outcome::Refused {
                 code: "handoff_worktree_unavailable".into(),
                 message: "This project needs an available Git worktree before you can continue in another agent."
                     .into(),
             });
         }
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: request.expires_at,
-            generation: request.generation,
-            sender: request.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), request, None);
         self.workbench().check_creation_admission(Some(&guard)).await?;
         self.owned_session_target(backend, thread_id)?;
         let agents = agents
@@ -713,15 +702,54 @@ impl Api {
         })
     }
 
-    async fn phone_branch_bases(&self, project_id: &str) -> std::result::Result<Vec<String>, Box<Outcome>> {
+    /// The id a phone names this computer's project `local` by: its own, or the desktop's project in the same folder.
+    fn phone_project_id(&self, local: &str, consent: Option<&Snapshot>) -> Option<String> {
+        let Some(consent) = consent else {
+            return Some(local.to_string());
+        };
+        let path = self.workbench().project(local).ok()?.path;
+        consent
+            .projects
+            .iter()
+            .find(|project| project.path == path)
+            .map(|project| project.id.clone())
+    }
+
+    /// This computer's project in the desktop's project's folder. A folder that is none of its projects is added, and
+    /// is not trusted: the desktop's answer stands for it (`Workbench::desktop_trust`).
+    fn desktop_project(&self, project: &crate::device_link::consent_snapshot::Project) -> Result<String> {
+        let wb = self.workbench();
+        if let Some(local) = wb.projects()?.into_iter().find(|local| local.path == project.path) {
+            return Ok(local.id);
+        }
+        Ok(wb.add_project(std::path::Path::new(&project.path))?.id)
+    }
+
+    async fn phone_branch_bases(
+        &self,
+        project_id: &str,
+        consent: Option<&Snapshot>,
+    ) -> std::result::Result<Vec<String>, Box<Outcome>> {
         if self.workbench().config().worktrees.is_none() {
             return Err(Box::new(Outcome::Refused {
                 code: "branches_unavailable".into(),
                 message: "Worktrees are unavailable on this computer.".into(),
             }));
         }
-        self.worktree_bases(project_id)
-            .await
+        let bases = match consent {
+            None => self.worktree_bases(project_id).await,
+            Some(consent) => match consent.project(project_id) {
+                Some(project) => {
+                    let path = std::path::PathBuf::from(&project.path);
+                    nexus_task::spawn_blocking(move || crate::git::worktree_bases(&path))
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|bases| bases)
+                }
+                None => Err("That project is no longer open.".into()),
+            },
+        };
+        bases
             .map(|branches| {
                 branches
                     .into_iter()
@@ -735,117 +763,32 @@ impl Api {
                 })
             })
     }
-
-    async fn phone_projects(&self, backend: &dyn Backend) -> Result<(Vec<ProjectChoice>, Vec<AgentChoices>)> {
-        let overview = self.overview().await?;
-        let native = self.execution_choices(None).await?;
-        let agents = &native.agents;
-        if !self.workbench().sync_current(backend) {
-            return Err("Account changed.".into());
-        }
-        let wb = self.workbench();
-        let mut choices = Vec::new();
-        for project in overview.projects.into_iter().filter(|p| !p.archived).take(100) {
-            let Some(defaults) = crate::project_defaults::phone_defaults(wb.store().project_defaults(&project.id)?)
-            else {
-                continue;
-            };
-            let prior = wb
-                .store()
-                .computer_prior(&backend.identity().scope, &backend.identity().user, &project.id)?;
-            // An agent the phone can't start is no project's choice there: the next, else Claude Code.
-            let offered = |agent: &SessionAgent| super::settings::phone_offers(*agent);
-            let agent = defaults
-                .agent
-                .filter(offered)
-                .or_else(|| prior.as_ref().map(|p| p.summary.agent).filter(offered))
-                .unwrap_or(SessionAgent::Claude);
-            if !overview.agents.iter().any(|a| a.agent == agent && a.path.is_some()) {
-                continue;
-            }
-            let previous = prior.as_ref().filter(|p| p.summary.agent == agent);
-            let model = if defaults.agent == Some(agent) {
-                defaults.model.clone()
-            } else {
-                previous.and_then(|p| p.summary.model.clone())
-            };
-            let via = previous
-                .map(|p| p.summary.via)
-                .filter(|v| *v != Via::Subscription || overview.agent_subscriptions)
-                .unwrap_or(Via::Nexus);
-            let settings = StartSettings {
-                agent: agent.as_str().into(),
-                model: model.clone(),
-                via: via.as_str().into(),
-                permission_mode: defaults.mode.unwrap_or(PermissionMode::Default).as_str().into(),
-                effort: previous
-                    .filter(|p| p.summary.model == model)
-                    .and_then(|p| p.summary.effort)
-                    .map(|e| e.as_str().into()),
-                workspace: match defaults.workspace {
-                    Some(crate::project_defaults::Workspace::Worktree) if project.branch.is_some() => "worktree",
-                    _ => "folder",
-                }
-                .into(),
-            };
-            let route = agents.iter().find(|a| a.agent == agent).and_then(|a| {
-                a.routes.iter().find(|r| {
-                    r.via == via
-                        && if via == Via::Nexus {
-                            r.payer == BillingPayer::Gateway
-                        } else {
-                            match native.logins.iter().find(|(a, _)| *a == agent).map(|(_, l)| l) {
-                                Some(nexus_client::local_agents::Login::Plan) => r.payer == BillingPayer::Plan,
-                                Some(nexus_client::local_agents::Login::ApiKey) => r.payer == BillingPayer::ApiKey,
-                                _ => false,
-                            }
-                        }
-                })
-            });
-            let payer = Some(
-                route
-                    .map(|r| Payer {
-                        kind: match r.payer {
-                            BillingPayer::Plan => PayerKind::Plan,
-                            BillingPayer::ApiKey => PayerKind::ApiKey,
-                            BillingPayer::Gateway => PayerKind::Gateway,
-                        },
-                        label: r.label.clone(),
-                        detail: r.detail.clone(),
-                    })
-                    .unwrap_or(Payer {
-                        kind: PayerKind::Unknown,
-                        label: "Payer could not be verified".into(),
-                        detail: Some("Check this agent's billing on the computer.".into()),
-                    }),
-            );
-            let revision = hash(
-                &serde_json::to_vec(&(
-                    &project.id,
-                    &project.path,
-                    &settings,
-                    // What a start from here gets: `CreateArgs::orchestration` is None, so the computer's switch.
-                    wb.config().subsessions,
-                    &agents,
-                    &payer,
-                ))
-                .map_err(|_| "Could not read project choices.")?,
-            );
-            choices.push(ProjectChoice {
-                id: project.id,
-                name: project.name,
-                location_hint: std::path::Path::new(&project.path)
-                    .file_name()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                revision,
-                settings,
-                payer,
-            });
-        }
-        Ok((choices, native.agents))
-    }
 }
+/// The refusal code of a request for a computer whose Remote control switch is off. The phone then shows the computer
+/// as off, and says where to turn it on.
+pub(crate) const REMOTE_CONTROL_OFF: &str = "remote_control_off";
+/// The refusal code of a request for a computer whose organization does not allow remote control.
+pub(crate) const POLICY_REFUSED: &str = "policy";
+const REMOTE_CONTROL_OFF_TEXT: &str = "Remote control is off on this computer.";
+const POLICY_TEXT: &str =
+    "Your organization doesn't allow controlling this computer from a phone. An org admin can change it.";
+
+/// Why a computer takes no request: `serving`, this host answers for it; `switch`, its Remote control switch (None:
+/// the desktop app's consent cannot be read); `policy`, the organization allows remote control. None: it takes them.
+fn control_refused(serving: bool, switch: Option<bool>, policy: bool) -> Option<Outcome> {
+    let (code, message) = match (serving, switch, policy) {
+        (false, _, _) => ("unavailable", "This computer is no longer accepting new sessions."),
+        (true, None, _) => ("unavailable", crate::device_link::consent_snapshot::UNREAD),
+        (true, Some(false), _) => (REMOTE_CONTROL_OFF, REMOTE_CONTROL_OFF_TEXT),
+        (true, Some(true), false) => (POLICY_REFUSED, POLICY_TEXT),
+        (true, Some(true), true) => return None,
+    };
+    Some(Outcome::Refused {
+        code: code.into(),
+        message: message.into(),
+    })
+}
+
 fn refused() -> Outcome {
     Outcome::Refused {
         code: "unavailable".into(),
@@ -872,6 +815,43 @@ fn branch_worktree(branches: &[String], base: String) -> Option<WorktreeArgs> {
     Some(WorktreeArgs {
         base: Some(base),
         ..WorktreeArgs::default()
+    })
+}
+
+fn phone_start_args(
+    choice: &ProjectChoice,
+    agent: SessionAgent,
+    saved_mode: Option<PermissionMode>,
+    selection: Option<&Selection>,
+    text: String,
+    worktree: Option<WorktreeArgs>,
+    request_id: &str,
+) -> Result<CreateArgs> {
+    let mode = super::project_choices::start_mode(agent, saved_mode)?;
+    crate::driver::check_mode(agent, mode, None)?;
+    let settings = &choice.settings;
+    Ok(CreateArgs {
+        provider: None,
+        request_id: Some(request_id.into()),
+        project_id: choice.id.clone(),
+        agent: agent.as_str().into(),
+        model: selection
+            .map(|v| v.model.clone())
+            .unwrap_or_else(|| settings.model.clone()),
+        permission_mode: mode.as_str().into(),
+        effort: selection
+            .map(|v| v.effort.map(|e| e.as_str().to_string()))
+            .unwrap_or_else(|| settings.effort.clone()),
+        via: selection
+            .map(|v| v.via.as_str().to_string())
+            .unwrap_or_else(|| settings.via.clone()),
+        text,
+        images: vec![],
+        files: vec![],
+        worktree,
+        orchestration: None,
+        name: None,
+        fast: None,
     })
 }
 
@@ -920,10 +900,111 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    #[cfg(any(feature = "grok", feature = "muse"))]
+    fn project_choice(agent: &str, mode: &str) -> ProjectChoice {
+        ProjectChoice {
+            id: "project".into(),
+            name: "Project".into(),
+            location_hint: "project".into(),
+            revision: "revision".into(),
+            settings: StartSettings {
+                agent: agent.into(),
+                model: None,
+                via: "subscription".into(),
+                permission_mode: mode.into(),
+                effort: None,
+                workspace: "folder".into(),
+            },
+            payer: None,
+        }
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn phone_start_refuses_accept_edits_for_grok() {
+        let refusal = phone_start_args(
+            &project_choice("grok", "acceptEdits"),
+            SessionAgent::Grok,
+            Some(PermissionMode::AcceptEdits),
+            None,
+            "Start.".into(),
+            None,
+            "request",
+        )
+        .expect_err("Grok does not offer Accept edits");
+        assert_eq!(refusal, "Grok does not offer this permission mode.");
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn phone_handoff_uses_the_target_agents_mode_and_refuses_an_unsupported_saved_mode() {
+        let mut project = project_choice("muse", "plan");
+        let start = |project: &ProjectChoice, agent, saved| {
+            phone_start_args(project, agent, saved, None, "Continue.".into(), None, "request")
+        };
+        let claude = start(&project, SessionAgent::Claude, None).expect("handoff to Claude");
+        assert_eq!(claude.permission_mode, "default");
+
+        project.settings.agent = "claude".into();
+        project.settings.permission_mode = "default".into();
+        let muse = start(&project, SessionAgent::Muse, None).expect("handoff to Muse");
+        assert_eq!(muse.permission_mode, "plan");
+        assert_eq!(
+            start(&project, SessionAgent::Muse, Some(PermissionMode::Default))
+                .err()
+                .as_deref(),
+            Some("Muse Code does not offer Manual. Choose Plan, Accept edits, Auto, Bypass permissions.")
+        );
+    }
+
+    fn code(outcome: Option<Outcome>) -> Option<String> {
+        outcome.map(|outcome| match outcome {
+            Outcome::Refused { code, .. } => code,
+            _ => panic!("a refusal"),
+        })
+    }
+
+    /// The phone shows a computer off when its requests would be refused for the switch, and shows the policy when the
+    /// organization forbids it: a request names which, so the phone never says "Couldn't reach" for either.
+    #[test]
+    fn a_request_names_why_the_computer_takes_none() {
+        assert_eq!(code(control_refused(true, Some(true), true)), None);
+        assert_eq!(
+            code(control_refused(true, Some(false), true)).as_deref(),
+            Some(REMOTE_CONTROL_OFF)
+        );
+        assert_eq!(
+            code(control_refused(true, Some(true), false)).as_deref(),
+            Some(POLICY_REFUSED)
+        );
+        // The switch first: the person can fix it here, and the policy is not read while it is off.
+        assert_eq!(
+            code(control_refused(true, Some(false), false)).as_deref(),
+            Some(REMOTE_CONTROL_OFF)
+        );
+        assert_eq!(code(control_refused(true, None, true)).as_deref(), Some("unavailable"));
+        assert_eq!(
+            code(control_refused(false, Some(true), true)).as_deref(),
+            Some("unavailable")
+        );
+    }
+
     #[test]
     fn a_refused_presence_waits_longer_up_to_a_minute() {
         let waits: Vec<u64> = (0..6).map(|refused| presence_wait(refused).as_secs()).collect();
         assert_eq!(waits, [15, 30, 60, 60, 60, 60]);
+    }
+
+    #[test]
+    fn a_stale_presence_reads_gateways_generation_of_this_computer_only() {
+        let list = serde_json::json!({"computers": [
+            {"computerId": "other", "generation": 40},
+            {"computerId": "mine", "generation": 12},
+        ]});
+        assert_eq!(listed_generation(&list, "mine"), 12);
+        // Not listed, or no listing: Gateway's generation is unknown.
+        assert_eq!(listed_generation(&list, "gone"), 0);
+        assert_eq!(listed_generation(&serde_json::json!({}), "mine"), 0);
     }
 
     fn git(repo: &Path, args: &[&str]) {

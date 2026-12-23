@@ -10,7 +10,9 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -153,14 +155,6 @@ struct MarksPainter {
     at: Duration,
     ticking: Rc<Cell<bool>>,
     view: WeakEntity<MarksView>,
-}
-
-impl IntoElement for MarksPainter {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for MarksPainter {

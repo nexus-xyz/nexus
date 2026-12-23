@@ -10,12 +10,18 @@ use nexus_workbench::event::SessionAgent;
 mod antigravity;
 mod claude;
 mod codex;
+#[cfg(feature = "copilot")]
+mod copilot;
 #[cfg(feature = "grok")]
 mod grok;
 mod local_acp;
 pub mod modes;
+#[cfg(feature = "muse")]
+mod muse;
 mod nexus;
 mod opencode;
+#[cfg(feature = "vibe")]
+mod vibe;
 
 /// How the login reaches the browser. Claude has only the browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +73,6 @@ pub trait AgentUi: Sync {
     fn short_name(&self) -> &'static str;
     /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
     fn interrupt_title(&self) -> &'static str;
-    /// The brand mark beside the agent.
-    fn brand_slug(&self) -> &'static str;
     /// The anchor for this agent's section in Settings.
     fn settings_anchor(&self) -> &'static str;
     /// A heading for agents with a dedicated usage section.
@@ -120,7 +124,7 @@ pub trait AgentUi: Sync {
 
 /// Which brand mark stands for an agent (its `assets/brands/` slug).
 pub fn agent_maker(agent: SessionAgent) -> &'static str {
-    ui(agent).brand_slug()
+    agent.maker()
 }
 
 /// The agent's name on the cards.
@@ -138,6 +142,12 @@ pub fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
         SessionAgent::Antigravity => &antigravity::Antigravity,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &grok::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => &copilot::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => &vibe::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => &muse::Muse,
         SessionAgent::Opencode => &opencode::Opencode,
     }
 }
@@ -231,6 +241,8 @@ mod tests {
     #[test]
     fn short_names_and_stop_hints() {
         let names: Vec<&str> = SessionAgent::ALL.map(|agent| ui(agent).short_name()).to_vec();
+        // The browser app names an agent without its `AgentUi`.
+        assert_eq!(names, SessionAgent::ALL.map(SessionAgent::short_label));
         assert_eq!(
             names,
             [
@@ -241,6 +253,12 @@ mod tests {
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",
+                #[cfg(feature = "copilot")]
+                nexus_client::agent_entries::Agent::Copilot.entry().identity.name,
+                #[cfg(feature = "vibe")]
+                nexus_client::agent_entries::Agent::Vibe.entry().identity.name,
+                #[cfg(feature = "muse")]
+                nexus_client::agent_entries::Agent::Muse.entry().identity.name,
             ]
         );
         for agent in SessionAgent::ALL {

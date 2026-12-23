@@ -4,30 +4,7 @@ use gpui_kit::SharedString;
 
 use nexus_desktop_ui::i18n::tr;
 
-/// The sessions a project lists before "Show N more".
-pub const PER_PROJECT: usize = 5;
-
-/// Which of a project's rows show, in their order, and how many wait behind "Show N more". `keep[i]`: row `i` needs
-/// the person, runs or is open, so it always shows, past the five too. The rest fill what is left of the five in list
-/// order. `expanded`: the person pressed "Show N more", and every row shows.
-pub fn limited(keep: &[bool], expanded: bool) -> (Vec<bool>, usize) {
-    if expanded || keep.len() <= PER_PROJECT {
-        return (vec![true; keep.len()], 0);
-    }
-    let mut room = PER_PROJECT.saturating_sub(keep.iter().filter(|kept| **kept).count());
-    let shown: Vec<bool> = keep
-        .iter()
-        .map(|kept| {
-            *kept || {
-                let fits = room > 0;
-                room = room.saturating_sub(1);
-                fits
-            }
-        })
-        .collect();
-    let hidden = shown.iter().filter(|shown| !**shown).count();
-    (shown, hidden)
-}
+pub use nexus_view_models::lists::{in_shown_family, keep_families, limited};
 
 /// The link under a project's first five: "Show 18 more".
 pub fn show_more_label(hidden: usize) -> SharedString {

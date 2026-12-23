@@ -29,10 +29,14 @@ impl ApprovalKeys {
 
 impl Workbench {
     /// The copies to send with the approval of `device`: this computer's synced threads' keys, the running ones first,
-    /// then the most recently updated ([`Backend::approval_keys`]). None without session sync here.
+    /// then the most recently updated ([`Backend::approval_keys`]). None without session sync here, and in an
+    /// organization that is not end-to-end: the session server holds its sessions, so an approval carries no key.
     pub async fn approval_keys(&self, device: ApprovalDevice) -> Option<ApprovalKeys> {
         let backend = self.inner.host.session_sync()?;
-        if !self.persistent() || !self.sync_current(backend.as_ref()) {
+        if !self.persistent()
+            || !self.sync_current(backend.as_ref())
+            || self.end_to_end_org(backend.identity()) == Some(false)
+        {
             return None;
         }
         let order = self.approval_order(backend.identity());

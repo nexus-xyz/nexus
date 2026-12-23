@@ -2,6 +2,7 @@
 
 mod codex_child_stop;
 mod receipts;
+mod send_now;
 
 use super::Partial;
 use crate::driver::{Out, Protocol, Say};
@@ -20,6 +21,9 @@ struct Owner {
     identity: Mutex<String>,
     ended: Mutex<Vec<String>>,
     emitted: Mutex<Vec<Emit>>,
+    /// The raw text sent. None: no client asked for it.
+    raw: Mutex<Option<Vec<crate::event::Delta>>>,
+    delta_published: tokio::sync::Notify,
     locked_delta_producer: OnceLock<Weak<Live>>,
     delta_registry: OnceLock<Weak<crate::Inner>>,
 }
@@ -36,6 +40,14 @@ impl Host for Owner {
     }
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
+    }
+    fn wants_raw_deltas(&self) -> bool {
+        self.raw.lock().expect("fixture raw text").is_some()
+    }
+    fn emit_raw_delta(&self, delta: crate::event::Delta) {
+        if let Some(raw) = self.raw.lock().expect("fixture raw text").as_mut() {
+            raw.push(delta);
+        }
     }
     fn emit(&self, emit: Emit) {
         if matches!(emit, Emit::Delta(_))
@@ -54,7 +66,11 @@ impl Host for Owner {
                 "the host can access the registry on emission"
             );
         }
+        let delta = matches!(emit, Emit::Delta(_));
         self.emitted.lock().expect("fixture emissions").push(emit);
+        if delta {
+            self.delta_published.notify_one();
+        }
     }
 }
 struct Silent;
@@ -719,3 +735,6 @@ fn a_published_word_satisfies_its_reconnect_resend() {
         .collect();
     assert_eq!(deltas, [("reply", "One more", None)]);
 }
+
+#[path = "service_page_tests.rs"]
+mod service_page;

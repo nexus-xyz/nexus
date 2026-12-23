@@ -1,7 +1,8 @@
 //! What this computer keeps about a theme's layout, in the app's own settings file (`paths.rs`):
 //!
 //! - `themeLayout`: false once the person reset the layout to Nexus's own (`layout.theme`); absent is on.
-//! - `themeDomains`: the domains the person opened from the palette, which a theme's browser may then open on start.
+//! - `themePages`: the person's answers about a theme's web page on this computer, each for one theme as written and one
+//!   page: `{ theme, hash, url, agreed }`. Agreed, the page opens as the theme's layout says; Not now, it stays closed.
 //!
 //! And, for trying a layout before Gateway carries one, `theme-layout.json` beside that file.
 
@@ -12,9 +13,9 @@ use serde_json::Value;
 use crate::paths;
 
 const ON: &str = "themeLayout";
-const DOMAINS: &str = "themeDomains";
-/// The most domains kept: the oldest goes first.
-const DOMAINS_MAX: usize = 32;
+const PAGES: &str = "themePages";
+/// The most answers kept: the oldest goes first.
+const PAGES_MAX: usize = 32;
 
 /// `layout_on` in memory, since views read it as they draw: not read yet, off or on.
 static LAYOUT_ON: AtomicU8 = AtomicU8::new(UNREAD);
@@ -49,24 +50,37 @@ pub fn save_layout_on(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The domains the person allowed.
-pub fn domains() -> Vec<String> {
-    paths::stored_setting(DOMAINS)
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
+fn answers() -> Vec<Value> {
+    match paths::stored_setting(PAGES) {
+        Some(Value::Array(list)) => list,
+        _ => Vec::new(),
+    }
 }
 
-/// Allow `domain` from now on.
-pub fn allow_domain(domain: &str) -> Result<(), String> {
-    let mut kept = domains();
-    if kept.iter().any(|kept| kept == domain) {
-        return Ok(());
-    }
-    kept.push(domain.to_string());
-    let start = kept.len().saturating_sub(DOMAINS_MAX);
-    let kept = kept.split_off(start);
+fn is_page(entry: &Value, theme: &str) -> bool {
+    entry.get("theme").and_then(Value::as_str) == Some(theme)
+}
+
+/// The person's answer about theme `theme`, as written (`hash`), opening `url`: `Some(true)` agreed, `Some(false)` Not
+/// now, `None` not asked yet on this computer.
+pub fn page_answer(theme: &str, hash: &str, url: &str) -> Option<bool> {
+    answers()
+        .iter()
+        .find(|entry| {
+            is_page(entry, theme)
+                && entry.get("hash").and_then(Value::as_str) == Some(hash)
+                && entry.get("url").and_then(Value::as_str) == Some(url)
+        })
+        .and_then(|entry| entry.get("agreed")?.as_bool())
+}
+
+/// Keep the person's answer about `theme`, in place of any earlier one about it.
+pub fn save_page_answer(theme: &str, hash: &str, url: &str, agreed: bool) -> Result<(), String> {
+    let mut kept: Vec<Value> = answers().into_iter().filter(|entry| !is_page(entry, theme)).collect();
+    kept.push(serde_json::json!({ "theme": theme, "hash": hash, "url": url, "agreed": agreed }));
+    let kept = kept.split_off(kept.len().saturating_sub(PAGES_MAX));
     paths::try_update_app_settings(|stored| {
-        stored.insert(DOMAINS.into(), Value::from(kept));
+        stored.insert(PAGES.into(), Value::from(kept));
     })
 }
 

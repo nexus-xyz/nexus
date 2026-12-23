@@ -1,0 +1,25 @@
+{
+  "name": "sign-in-engine",
+  "about": "A Nexus app signs the engine of its computer in to an organization, and again to another. The call has no idempotency key. A missing or empty field gets invalid_request with its name. A third-party app cannot call it.",
+  "covers": ["signIn", "access", "errors"],
+  "needs": ["ownComputer", "thirdParty"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "org": "acme"}}},
+    {"expect": {"id": 1, "error": {"code": "invalid_request", "param": "token"}}},
+    {"send": {"id": 2, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "token": "nx_first", "org": ""}}},
+    {"expect": {"id": 2, "error": {"code": "invalid_request", "param": "org"}}},
+    {"send": {"id": 3, "call": "signInEngine", "args": {"gateway": "", "token": "nx_first", "org": "acme"}}},
+    {"expect": {"id": 3, "error": {"code": "invalid_request", "param": "gateway"}}},
+    {"send": {"id": 4, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "token": "nx_first", "org": "acme"}}},
+    {"expect": {"id": 4, "ok": {}}},
+    {"send": {"id": 5, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "token": "nx_second", "org": "other"}}},
+    {"expect": {"id": 5, "ok": {}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:appToken", "client": {"name": "third-party", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 6, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "token": "nx_third", "org": "acme"}}},
+    {"expect": {"id": 6, "error": {"type": "permission_error", "code": "client_scope"}}}
+  ]
+}

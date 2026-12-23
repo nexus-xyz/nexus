@@ -77,6 +77,23 @@ fn notices(s: &Setup, id: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "muse")]
+#[tokio::test]
+async fn a_muse_schedule_refuses_a_mode_it_does_not_offer() {
+    let s = setup("schedule-muse-mode", bounded());
+    let mut input = input(&s.project, When::Manual);
+    input.agent = SessionAgent::Muse;
+    input.permission_mode = PermissionMode::Default;
+    let view = s.workbench.save_schedule(None, input, None).expect("saved schedule");
+    let id = view.schedule.id;
+    let refusal = "Muse Code does not offer Manual. Choose Plan, Accept edits, Auto, Bypass permissions.";
+    assert_eq!(s.workbench.run_schedule_now(&id).await.err().as_deref(), Some(refusal));
+    let runs = saved(&s, &id).schedule.runs;
+    assert_eq!(runs[0].note.as_deref(), Some(refusal));
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert!(s.host.launches.lock().expect("launches").is_empty());
+}
+
 #[tokio::test]
 async fn a_due_run_starts_a_session_the_way_a_person_does_and_only_once() {
     let s = setup("schedule-due", bounded());
@@ -392,7 +409,7 @@ async fn the_webhook_starts_a_run_only_with_its_schedules_token() {
     let events = wait_for(&s.workbench, &thread_id, |e| !users(e).is_empty()).await;
     let first = &users(&events)[0].0;
     assert!(
-        first.contains("<webhook-payload>\n{\"ref\": \"main\"}\n</webhook-payload>"),
+        first.contains("<webhook-payload-") && first.contains(">\n{\"ref\": \"main\"}\n</webhook-payload-"),
         "{first}"
     );
     // Past the daily cap: refused, and in the schedule's runs.
@@ -495,6 +512,20 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         .schedule
         .id;
     assert_eq!(s.workbench.schedules_for(&lead.id).map(|list| list.len()), Ok(2));
+    // `list_schedules` shows the person's schedule too, with whether each is on and its next run.
+    let listed = s.workbench.listed_for(&lead.id).unwrap_or_else(|e| panic!("{e}"));
+    let row = |id: &str| {
+        listed
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} listed"))
+    };
+    assert_eq!(row(&person)["addedBy"], "person");
+    assert_eq!(row(&view.schedule.id)["addedBy"], "agent");
+    assert_eq!(row(&view.schedule.id)["waitsForPerson"], true);
+    assert_eq!(row(&view.schedule.id)["enabled"], false);
+    assert!(row(&person).get("nextRunAt").is_some());
     let refused = s.workbench.unschedule_for(&lead.id, &person).err().map(|e| e.code);
     assert_eq!(refused, Some(OrchCode::NotYourSession));
     assert_eq!(s.workbench.unschedule_for(&lead.id, &view.schedule.id), Ok(()));

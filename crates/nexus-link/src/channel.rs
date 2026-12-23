@@ -109,6 +109,21 @@ impl Link {
             })
             .await;
     }
+
+    /// Closes the link of a phone that asked to turn Remote control on (`auth.ask`): `bye{remote_control_off}` with
+    /// `asked`, whether the computer's person sees the question now, then the close code.
+    pub async fn close_asked(self, asked: bool) {
+        use crate::message::Bye;
+        let bye = serde_json::json!({"type": "bye", "reason": Bye::RemoteControlOff.reason(), "asked": asked});
+        let _ = self.outbox.send(Out::Doc(bye)).await;
+        let _ = self
+            .outbox
+            .send(Out::Close {
+                code: Bye::RemoteControlOff.code(),
+                reason: Bye::RemoteControlOff.reason().into(),
+            })
+            .await;
+    }
 }
 
 /// A verified link and the peer's `auth`: its device, features and resume request.
@@ -208,6 +223,8 @@ pub async fn accept<S: Socket>(
             // The computer offers its features in `hello`.
             features: Vec::new(),
             resume: None,
+            client: None,
+            ask: None,
         });
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
@@ -261,6 +278,8 @@ pub async fn connect<S: Socket>(
             sig: auth::b64(&sign(&auth::auth_message(Side::Phone, &hash))),
             features,
             resume,
+            client: None,
+            ask: None,
         });
         if !send_message(&mut socket, &mut transport, &mine).await {
             return Err(Failure::Closed);
@@ -303,7 +322,7 @@ fn now_ms() -> i64 {
 fn run<S: Socket>(socket: S, transport: Transport) -> Link {
     let (inbound, inbox) = mpsc::channel(256);
     let (outbox, outbound) = mpsc::channel(256);
-    tokio::spawn(pump(socket, transport, Joiner::default(), inbound, outbound));
+    nexus_task::spawn(pump(socket, transport, Joiner::default(), inbound, outbound));
     Link { inbox, outbox }
 }
 

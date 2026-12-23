@@ -1,5 +1,31 @@
 use super::*;
 
+#[tokio::test]
+async fn a_slow_git_name_does_not_delay_reading_the_email() {
+    let started = std::cell::Cell::new(0);
+    let release = tokio::sync::Notify::new();
+    let read = |key| {
+        let (started, release) = (&started, &release);
+        async move {
+            started.set(started.get() + 1);
+            match key {
+                "user.name" => {
+                    release.notified().await;
+                    None
+                }
+                "user.email" => Some("dev@example.com".into()),
+                _ => panic!("unexpected Git key: {key}"),
+            }
+        }
+    };
+    let identity = git_identity(read);
+    tokio::pin!(identity);
+    assert!(futures::poll!(&mut identity).is_pending());
+    assert_eq!(started.get(), 2, "both reads must start before the name returns");
+    release.notify_one();
+    assert_eq!(identity.await, (None, Some("dev@example.com".into())));
+}
+
 #[test]
 fn times_parse_as_unix_ms() {
     assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));

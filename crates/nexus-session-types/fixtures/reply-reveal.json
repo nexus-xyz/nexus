@@ -1,0 +1,267 @@
+{
+  "about": "How a streamed reply shows, by the \"Show replies\" setting. A test starts one message, plays the steps in order, and after each step compares what shows at `at` (ms), and when to look again (null: no clock). A step adds text (`add`), gives the whole text again (`text`), ends the message (`end`), or only looks. Each case plays once per mode.",
+  "setting": {"key": "replyStreaming", "default": "paragraph", "ids": ["paragraph", "whole", "word"], "unknown": ["token", "Paragraph", ""]},
+  "cases": [
+    {
+      "name": "a blank line ends a paragraph",
+      "steps": [
+        {"at": 0, "add": "First para", "paragraph": ["", 800], "whole": ["", null], "word": ["First para", null]},
+        {"at": 400, "add": "graph.\n", "paragraph": ["", 1200], "whole": ["", null], "word": ["First paragraph.\n", null]},
+        {"at": 800, "add": "\nSecond", "paragraph": ["First paragraph.\n\n", 1600], "whole": ["", null], "word": ["First paragraph.\n\nSecond", null]},
+        {"at": 1200, "add": " one", "paragraph": ["First paragraph.\n\n", 2000], "whole": ["", null], "word": ["First paragraph.\n\nSecond one", null]},
+        {"at": 1300, "end": true, "paragraph": ["First paragraph.\n\nSecond one", null], "whole": ["First paragraph.\n\nSecond one", null], "word": ["First paragraph.\n\nSecond one", null]}
+      ]
+    },
+    {
+      "name": "Japanese text, and an emoji that arrives in two pieces",
+      "steps": [
+        {"at": 0, "add": "こんにちは", "paragraph": ["", 800], "whole": ["", null], "word": ["こんにちは", null]},
+        {"at": 400, "add": "世界。\n\n👩", "paragraph": ["こんにちは世界。\n\n", 1200], "whole": ["", null], "word": ["こんにちは世界。\n\n👩", null]},
+        {"at": 800, "add": "\u200d💻 絵", "paragraph": ["こんにちは世界。\n\n", 1600], "whole": ["", null], "word": ["こんにちは世界。\n\n👩\u200d💻 絵", null]},
+        {"at": 900, "end": true, "paragraph": ["こんにちは世界。\n\n👩\u200d💻 絵", null], "whole": ["こんにちは世界。\n\n👩\u200d💻 絵", null], "word": ["こんにちは世界。\n\n👩\u200d💻 絵", null]}
+      ]
+    },
+    {
+      "name": "nothing shows before the first paragraph ends",
+      "steps": [
+        {"at": 0, "add": "Just one line", "paragraph": ["", 800], "whole": ["", null], "word": ["Just one line", null]},
+        {"at": 400, "add": " still going", "paragraph": ["", 1200], "whole": ["", null], "word": ["Just one line still going", null]},
+        {"at": 500, "end": true, "paragraph": ["Just one line still going", null], "whole": ["Just one line still going", null], "word": ["Just one line still going", null]}
+      ]
+    },
+    {
+      "name": "a code fence holds until it closes",
+      "steps": [
+        {"at": 0, "add": "Run this:\n\n", "paragraph": ["Run this:\n\n", null], "whole": ["", null], "word": ["Run this:\n\n", null]},
+        {"at": 400, "add": "```sh\nnpm test\n", "paragraph": ["Run this:\n\n", 1200], "whole": ["", null], "word": ["Run this:\n\n```sh\nnpm test\n", null]},
+        {"at": 800, "add": "\nnpm run lint\n", "paragraph": ["Run this:\n\n", 1600], "whole": ["", null], "word": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n", null]},
+        {"at": 1200, "add": "```\n", "paragraph": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\n", null], "whole": ["", null], "word": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\n", null]},
+        {"at": 1600, "add": "After.", "paragraph": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\n", 2400], "whole": ["", null], "word": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\nAfter.", null]},
+        {"at": 1700, "end": true, "paragraph": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\nAfter.", null], "whole": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\nAfter.", null], "word": ["Run this:\n\n```sh\nnpm test\n\nnpm run lint\n```\nAfter.", null]}
+      ]
+    },
+    {
+      "name": "inline backticks open no fence",
+      "steps": [
+        {"at": 0, "add": "```npm test``` runs.\n", "paragraph": ["", 800], "whole": ["", null], "word": ["```npm test``` runs.\n", null]},
+        {"at": 400, "add": "\nNext", "paragraph": ["```npm test``` runs.\n\n", 1200], "whole": ["", null], "word": ["```npm test``` runs.\n\nNext", null]},
+        {"at": 500, "end": true, "paragraph": ["```npm test``` runs.\n\nNext", null], "whole": ["```npm test``` runs.\n\nNext", null], "word": ["```npm test``` runs.\n\nNext", null]}
+      ]
+    },
+    {
+      "name": "a fence inside a list item ends with the item",
+      "steps": [
+        {"at": 0, "add": "- ```sh\n", "paragraph": ["", 800], "whole": ["", null], "word": ["- ```sh\n", null]},
+        {"at": 400, "add": "  ls\n", "paragraph": ["", 1200], "whole": ["", null], "word": ["- ```sh\n  ls\n", null]},
+        {"at": 800, "add": "Done\n", "paragraph": ["", 1600], "whole": ["", null], "word": ["- ```sh\n  ls\nDone\n", null]},
+        {"at": 1200, "add": "\nMore", "paragraph": ["- ```sh\n  ls\nDone\n\n", 2000], "whole": ["", null], "word": ["- ```sh\n  ls\nDone\n\nMore", null]},
+        {"at": 1300, "end": true, "paragraph": ["- ```sh\n  ls\nDone\n\nMore", null], "whole": ["- ```sh\n  ls\nDone\n\nMore", null], "word": ["- ```sh\n  ls\nDone\n\nMore", null]}
+      ]
+    },
+    {
+      "name": "each list item is a boundary",
+      "steps": [
+        {"at": 0, "add": "Steps:\n", "paragraph": ["", 800], "whole": ["", null], "word": ["Steps:\n", null]},
+        {"at": 400, "add": "- one\n", "paragraph": ["Steps:\n", 1200], "whole": ["", null], "word": ["Steps:\n- one\n", null]},
+        {"at": 800, "add": "- tw", "paragraph": ["Steps:\n- one\n", 1600], "whole": ["", null], "word": ["Steps:\n- one\n- tw", null]},
+        {"at": 1200, "add": "o\n- th", "paragraph": ["Steps:\n- one\n- two\n", 2000], "whole": ["", null], "word": ["Steps:\n- one\n- two\n- th", null]},
+        {"at": 1600, "add": "ree", "paragraph": ["Steps:\n- one\n- two\n", 2400], "whole": ["", null], "word": ["Steps:\n- one\n- two\n- three", null]},
+        {"at": 1700, "end": true, "paragraph": ["Steps:\n- one\n- two\n- three", null], "whole": ["Steps:\n- one\n- two\n- three", null], "word": ["Steps:\n- one\n- two\n- three", null]}
+      ]
+    },
+    {
+      "name": "a bare list marker is not an item yet",
+      "steps": [
+        {"at": 0, "add": "Intro\n- ", "paragraph": ["", 800], "whole": ["", null], "word": ["Intro\n- ", null]},
+        {"at": 100, "end": true, "paragraph": ["Intro\n- ", null], "whole": ["Intro\n- ", null], "word": ["Intro\n- ", null]}
+      ]
+    },
+    {
+      "name": "a numbered item with text is an item",
+      "steps": [
+        {"at": 0, "add": "Intro\n1. x", "paragraph": ["Intro\n", 800], "whole": ["", null], "word": ["Intro\n1. x", null]},
+        {"at": 100, "end": true, "paragraph": ["Intro\n1. x", null], "whole": ["Intro\n1. x", null], "word": ["Intro\n1. x", null]}
+      ]
+    },
+    {
+      "name": "a heading starts a new paragraph",
+      "steps": [
+        {"at": 0, "add": "Some text\n", "paragraph": ["", 800], "whole": ["", null], "word": ["Some text\n", null]},
+        {"at": 400, "add": "## Next\n", "paragraph": ["Some text\n", 1200], "whole": ["", null], "word": ["Some text\n## Next\n", null]},
+        {"at": 800, "add": "Body", "paragraph": ["Some text\n", 1600], "whole": ["", null], "word": ["Some text\n## Next\nBody", null]},
+        {"at": 900, "end": true, "paragraph": ["Some text\n## Next\nBody", null], "whole": ["Some text\n## Next\nBody", null], "word": ["Some text\n## Next\nBody", null]}
+      ]
+    },
+    {
+      "name": "a heading waits for its content",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "## Plan\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n## Plan\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n", 1600], "whole": ["", null], "word": ["Intro.\n\n## Plan\n\n", null]},
+        {"at": 1200, "add": "Do it.\n", "paragraph": ["Intro.\n\n", 2000], "whole": ["", null], "word": ["Intro.\n\n## Plan\n\nDo it.\n", null]},
+        {"at": 1600, "add": "\nNext", "paragraph": ["Intro.\n\n## Plan\n\nDo it.\n\n", 2400], "whole": ["", null], "word": ["Intro.\n\n## Plan\n\nDo it.\n\nNext", null]},
+        {"at": 1700, "end": true, "paragraph": ["Intro.\n\n## Plan\n\nDo it.\n\nNext", null], "whole": ["Intro.\n\n## Plan\n\nDo it.\n\nNext", null], "word": ["Intro.\n\n## Plan\n\nDo it.\n\nNext", null]}
+      ]
+    },
+    {
+      "name": "a bold title waits for its content",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "**Next steps:**\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n**Next steps:**\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n", 1600], "whole": ["", null], "word": ["Intro.\n\n**Next steps:**\n\n", null]},
+        {"at": 1200, "add": "- one\n", "paragraph": ["Intro.\n\n", 2000], "whole": ["", null], "word": ["Intro.\n\n**Next steps:**\n\n- one\n", null]},
+        {"at": 1600, "add": "- two", "paragraph": ["Intro.\n\n**Next steps:**\n\n- one\n", 2400], "whole": ["", null], "word": ["Intro.\n\n**Next steps:**\n\n- one\n- two", null]},
+        {"at": 1700, "end": true, "paragraph": ["Intro.\n\n**Next steps:**\n\n- one\n- two", null], "whole": ["Intro.\n\n**Next steps:**\n\n- one\n- two", null], "word": ["Intro.\n\n**Next steps:**\n\n- one\n- two", null]}
+      ]
+    },
+    {
+      "name": "a title waits: \"**Next steps:**\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "**Next steps:**\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n**Next steps:**\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n", 1600], "whole": ["", null], "word": ["Intro.\n\n**Next steps:**\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n**Next steps:**\n\n", null], "whole": ["Intro.\n\n**Next steps:**\n\n", null], "word": ["Intro.\n\n**Next steps:**\n\n", null]}
+      ]
+    },
+    {
+      "name": "a title waits: \"**Next steps**:\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "**Next steps**:\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n**Next steps**:\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n", 1600], "whole": ["", null], "word": ["Intro.\n\n**Next steps**:\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n**Next steps**:\n\n", null], "whole": ["Intro.\n\n**Next steps**:\n\n", null], "word": ["Intro.\n\n**Next steps**:\n\n", null]}
+      ]
+    },
+    {
+      "name": "a title waits: \"### Plan\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "### Plan\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n### Plan\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n", 1600], "whole": ["", null], "word": ["Intro.\n\n### Plan\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n### Plan\n\n", null], "whole": ["Intro.\n\n### Plan\n\n", null], "word": ["Intro.\n\n### Plan\n\n", null]}
+      ]
+    },
+    {
+      "name": "a title waits: \"   #\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "   #\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n   #\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n", 1600], "whole": ["", null], "word": ["Intro.\n\n   #\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n   #\n\n", null], "whole": ["Intro.\n\n   #\n\n", null], "word": ["Intro.\n\n   #\n\n", null]}
+      ]
+    },
+    {
+      "name": "not a title: \"**bold** and more\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "**bold** and more\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n**bold** and more\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n**bold** and more\n\n", null], "whole": ["", null], "word": ["Intro.\n\n**bold** and more\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n**bold** and more\n\n", null], "whole": ["Intro.\n\n**bold** and more\n\n", null], "word": ["Intro.\n\n**bold** and more\n\n", null]}
+      ]
+    },
+    {
+      "name": "not a title: \"****\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "****\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n****\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n****\n\n", null], "whole": ["", null], "word": ["Intro.\n\n****\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n****\n\n", null], "whole": ["Intro.\n\n****\n\n", null], "word": ["Intro.\n\n****\n\n", null]}
+      ]
+    },
+    {
+      "name": "not a title: \"#hashtag\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "#hashtag\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n#hashtag\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n#hashtag\n\n", null], "whole": ["", null], "word": ["Intro.\n\n#hashtag\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n#hashtag\n\n", null], "whole": ["Intro.\n\n#hashtag\n\n", null], "word": ["Intro.\n\n#hashtag\n\n", null]}
+      ]
+    },
+    {
+      "name": "not a title: \"    # code\"",
+      "steps": [
+        {"at": 0, "add": "Intro.\n\n", "paragraph": ["Intro.\n\n", null], "whole": ["", null], "word": ["Intro.\n\n", null]},
+        {"at": 400, "add": "    # code\n", "paragraph": ["Intro.\n\n", 1200], "whole": ["", null], "word": ["Intro.\n\n    # code\n", null]},
+        {"at": 800, "add": "\n", "paragraph": ["Intro.\n\n    # code\n\n", null], "whole": ["", null], "word": ["Intro.\n\n    # code\n\n", null]},
+        {"at": 900, "end": true, "paragraph": ["Intro.\n\n    # code\n\n", null], "whole": ["Intro.\n\n    # code\n\n", null], "word": ["Intro.\n\n    # code\n\n", null]}
+      ]
+    },
+    {
+      "name": "text shows at most every 400 ms",
+      "steps": [
+        {"at": 0, "add": "A.\n\n", "paragraph": ["A.\n\n", null], "whole": ["", null], "word": ["A.\n\n", null]},
+        {"at": 100, "add": "B.\n\n", "paragraph": ["A.\n\n", 900], "whole": ["", null], "word": ["A.\n\nB.\n\n", null]},
+        {"at": 400, "add": "C", "paragraph": ["A.\n\nB.\n\n", 1200], "whole": ["", null], "word": ["A.\n\nB.\n\nC", null]}
+      ]
+    },
+    {
+      "name": "held text shows after 800 ms without new text",
+      "steps": [
+        {"at": 0, "add": "Looking at", "paragraph": ["", 800], "whole": ["", null], "word": ["Looking at", null]},
+        {"at": 300, "add": " the code", "paragraph": ["", 1100], "whole": ["", null], "word": ["Looking at the code", null]},
+        {"at": 1099, "paragraph": ["", 1100], "whole": ["", null], "word": ["Looking at the code", null]},
+        {"at": 1100, "paragraph": ["Looking at the code", null], "whole": ["", null], "word": ["Looking at the code", null]},
+        {"at": 1500, "add": "\n\nNow", "paragraph": ["Looking at the code\n\n", 2300], "whole": ["", null], "word": ["Looking at the code\n\nNow", null]}
+      ]
+    },
+    {
+      "name": "what an idle flush showed is not taken back",
+      "steps": [
+        {"at": 0, "add": "A.\n\nHalf a", "paragraph": ["A.\n\n", 800], "whole": ["", null], "word": ["A.\n\nHalf a", null]},
+        {"at": 800, "paragraph": ["A.\n\nHalf a", null], "whole": ["", null], "word": ["A.\n\nHalf a", null]},
+        {"at": 1200, "add": " line", "paragraph": ["A.\n\nHalf a", 2000], "whole": ["", null], "word": ["A.\n\nHalf a line", null]}
+      ]
+    },
+    {
+      "name": "a rewrite replaces what shows",
+      "steps": [
+        {"at": 0, "add": "A.\n\nB", "paragraph": ["A.\n\n", 800], "whole": ["", null], "word": ["A.\n\nB", null]},
+        {"at": 400, "text": "Z.\n\nB", "paragraph": ["Z.\n\n", 1200], "whole": ["", null], "word": ["Z.\n\nB", null]}
+      ]
+    },
+    {
+      "name": "a paragraph shows as soon as it is whole",
+      "steps": [
+        {"at": 0, "add": "One", "paragraph": ["", 800], "whole": ["", null], "word": ["One", null]},
+        {"at": 0, "add": ".\n\nTwo", "paragraph": ["One.\n\n", 800], "whole": ["", null], "word": ["One.\n\nTwo", null]}
+      ]
+    },
+    {
+      "name": "a reply joined midway shows its paragraphs at once and the rest after 800 ms",
+      "steps": [
+        {"at": 5000, "add": "A.\n\nB", "paragraph": ["A.\n\n", 5800], "whole": ["", null], "word": ["A.\n\nB", null]},
+        {"at": 5800, "paragraph": ["A.\n\nB", null], "whole": ["", null], "word": ["A.\n\nB", null]}
+      ]
+    },
+    {
+      "name": "a reconnect with the same text keeps what shows",
+      "steps": [
+        {"at": 0, "add": "A.\n\nB", "paragraph": ["A.\n\n", 800], "whole": ["", null], "word": ["A.\n\nB", null]},
+        {"at": 500, "text": "A.\n\nB", "paragraph": ["A.\n\n", 1300], "whole": ["", null], "word": ["A.\n\nB", null]}
+      ]
+    },
+    {
+      "name": "a stopped reply shows what was written",
+      "steps": [
+        {"at": 0, "add": "One.\n\nTwo", "paragraph": ["One.\n\n", 800], "whole": ["", null], "word": ["One.\n\nTwo", null]},
+        {"at": 100, "end": true, "paragraph": ["One.\n\nTwo", null], "whole": ["One.\n\nTwo", null], "word": ["One.\n\nTwo", null]}
+      ]
+    },
+    {
+      "name": "whole mode never shows on a clock",
+      "steps": [
+        {"at": 0, "add": "One.\n\nTwo", "paragraph": ["One.\n\n", 800], "whole": ["", null], "word": ["One.\n\nTwo", null]},
+        {"at": 8000, "paragraph": ["One.\n\nTwo", null], "whole": ["", null], "word": ["One.\n\nTwo", null]}
+      ]
+    }
+  ],
+  "modeChange": {
+    "about": "The mode can change while a reply streams. It applies from the next text.",
+    "steps": [
+      {"at": 0, "mode": "paragraph", "add": "Half", "shows": ["", 800]},
+      {"at": 100, "mode": "word", "add": " more", "shows": ["Half more", null]},
+      {"at": 200, "mode": "whole", "add": " text", "shows": ["Half more", null]},
+      {"at": 600, "mode": "paragraph", "add": ".\n\nNext", "shows": ["Half more text.\n\n", 1400]}
+    ]
+  }
+}

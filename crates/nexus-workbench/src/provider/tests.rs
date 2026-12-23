@@ -1,3 +1,5 @@
+// Most of these tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use super::*;
 use crate::agent_launch::SessionKeyPolicy;
 use crate::agent_launch::{Catalog, model_key, plan_of};

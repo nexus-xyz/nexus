@@ -1,4 +1,6 @@
 //! Actual PTYs and the public terminal API, driven with isolated fake agent runtimes.
+// Most of these tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use crate::support;
 use nexus_workbench::Config;
 use nexus_workbench::event::PermissionMode;
@@ -387,7 +389,7 @@ async fn changing_sign_in_revokes_a_read_already_waiting_for_output() {
     let workbench = s.workbench.clone();
     let caller = thread.clone();
     let id = command["id"].clone();
-    let waiting = tokio::spawn(async move {
+    let waiting = nexus_task::spawn(async move {
         workbench
             .terminal(&caller, "read", json!({"id":id,"wait_ms":1000}), false)
             .await

@@ -64,12 +64,13 @@ pub struct ProviderSettingsStore {
 
 /// Read the app's current saved providers in the process that will launch the agent.
 pub async fn read_for_launch() -> Result<ProviderSettings, String> {
-    tokio::task::spawn_blocking(read_saved_providers)
+    nexus_task::spawn_blocking(read_saved_providers)
         .await
         .map_err(|_| "Nexus could not read the provider settings.".to_string())?
 }
 
-fn read_saved_providers() -> Result<ProviderSettings, String> {
+/// The saved providers, read from the settings file now.
+pub fn read_saved_providers() -> Result<ProviderSettings, String> {
     let dir = crate::settings::config_dir().ok_or("This computer has no app configuration folder.")?;
     ProviderSettingsStore::in_config(&dir)
         .read()

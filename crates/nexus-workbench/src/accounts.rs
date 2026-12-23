@@ -15,7 +15,10 @@
 //! keeps its own one, with the person's instructions and skills, and gets the account's token in its environment.
 //! Its id starts with `c_`. [`list`] leaves it out, and no session moves to or from it on its own ([`crate::rotate`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use nexus_local_agents::remove_env_var;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +54,15 @@ pub fn account_variable(agent: SessionAgent) -> Option<&'static str> {
         SessionKind::Coding(coding) => coding.entry().profile.var,
         SessionKind::Nexus => Some("NEXUS_CONFIG_DIR"),
         SessionKind::Acp => None,
+    }
+}
+
+/// Sets the selected account's profile in a child's environment.
+/// On Windows, clear other spellings before inserting the selected path.
+pub fn set_account_dir_env(env: &mut HashMap<String, String>, agent: SessionAgent, dir: &Path) {
+    if let Some(name) = account_variable(agent) {
+        remove_env_var(env, name);
+        env.insert(name.into(), dir.to_string_lossy().into_owned());
     }
 }
 
@@ -339,7 +351,9 @@ pub(crate) fn missing_login(agent: SessionAgent, dir: &Path) -> bool {
 /// A new account of `agent` in `root`, sharing what `home` (the agent's own folder) has. It is signed out until the
 /// agent's login runs with its folder.
 pub fn add(root: &Path, agent: SessionAgent, home: &Path) -> Result<String> {
-    crate::local_acp::require_builtin(agent)?;
+    if !harness(agent).creates_account_dirs() {
+        return Err("Account folders are unavailable for this agent.".into());
+    }
     let id = format!("a_{}", crate::now_ms());
     let parent = root.join(agent.as_str());
     let dir = parent.join(&id);
@@ -449,6 +463,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nexus-accounts-{name}-{}", crate::now_ms()));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
         dir
+    }
+
+    #[test]
+    fn custom_acp_account_creation_is_refused_before_creating_a_directory() {
+        let dir = tempfile::tempdir().expect("test directory");
+        let root = dir.path().join("accounts");
+        let refusal = add(&root, SessionAgent::Acp, dir.path()).expect_err("custom ACP has no account folders");
+        assert!(refusal.contains("Account folders"));
+        assert!(!root.exists());
+
+        let id = add(&root, SessionAgent::Nexus, dir.path()).expect("built-in fallback account");
+        assert!(root.join("nexus").join(id).is_dir());
     }
 
     #[test]

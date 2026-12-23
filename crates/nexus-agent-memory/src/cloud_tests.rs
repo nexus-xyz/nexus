@@ -321,7 +321,13 @@ fn the_copy_is_bounded_and_says_what_it_left_out() {
 
     let machine = Store::new(tmp.path().join("machine"));
     machine.install_copy(&copy).unwrap();
-    assert_eq!(machine.copy_mark(), Some(CopyMark { left_out: 22 }));
+    assert_eq!(
+        machine.copy_mark(),
+        Some(CopyMark {
+            left_out: 22,
+            ..CopyMark::default()
+        })
+    );
     let cloud = cloud_session(machine.root(), &clone);
     let listed = cloud.call("recall", &json!({})).unwrap();
     assert_eq!(listed["leftOut"], 22);
@@ -409,6 +415,25 @@ fn an_empty_copy_removes_the_notes() {
     let never = Store::new(tmp.path().join("never"));
     never.remove_copy().unwrap();
     assert!(!never.root().exists());
+}
+
+#[test]
+fn a_fresh_copy_drops_the_startup_prompts_of_the_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = laptop(tmp.path());
+    let note = store.remember(Scope::Shared, agent(), "Deleted later").unwrap();
+    let machine = Store::new(tmp.path().join("machine"));
+    machine
+        .install_copy(&store.cloud_notes(None, Sharing::Shared).unwrap().unwrap())
+        .unwrap();
+    let prompt = machine.prompt_file("Notes: Deleted later").unwrap();
+
+    store.forget(None, Sharing::Shared, note.id).unwrap();
+    store.remember(Scope::Shared, agent(), "Still here").unwrap();
+    machine
+        .install_copy(&store.cloud_notes(None, Sharing::Shared).unwrap().unwrap())
+        .unwrap();
+    assert!(!prompt.exists(), "the old copy's prompt is gone");
 }
 
 #[test]

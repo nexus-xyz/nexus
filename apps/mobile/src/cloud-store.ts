@@ -17,6 +17,8 @@ const LATEST_READS = 12;
  */
 export interface CloudView {
   availability: "unknown" | "ready" | "off" | "error";
+  /** Only a successful first page supplies start choices. Cached rows and older pages do not. */
+  enabledCloudAgents?: readonly string[];
   rows: CloudListRow[];
   error?: string;
   loading: boolean;
@@ -61,10 +63,12 @@ export async function readCloud(core: CoreClient, held: CloudView, signal: Abort
     listed(core.cloudMachines(signal).then(({ machines }) => machines)),
   ]);
   const failed = [sessions, machines].find((list): list is Extract<Listed<unknown>, { ok: false }> => !list.ok && !list.off);
-  if (failed) return { view: { ...held, availability: held.availability === "ready" ? "ready" : "error", error: cloudError(failed.error), loading: false } };
+  // An older Gateway omits the list. An empty list enables none. A failed read must not reuse old choices.
+  const enabledCloudAgents = sessions.ok ? sessions.value.enabledCloudAgents ?? ["claude", "codex"] : undefined;
+  if (failed) return { view: { ...held, enabledCloudAgents, availability: held.availability === "ready" ? "ready" : "error", error: cloudError(failed.error), loading: false } };
   const lists: Lists = { pages: sessions.ok ? refreshedPages(pages, sessions.value) : undefined, machines: machines.ok ? machines.value : [] };
   const rows = await withLatest(core, lists.pages?.sessions ?? [], lists.machines, signal);
-  return { view: { availability: sessions.ok ? "ready" : "off", rows, loading: false, hasMore: moreCursor(lists.pages) !== null, loadingMore: false }, lists };
+  return { view: { availability: sessions.ok ? "ready" : "off", enabledCloudAgents, rows, loading: false, hasMore: moreCursor(lists.pages) !== null, loadingMore: false }, lists };
 }
 
 type Cache<T> = { load: () => T | undefined; save: (value: T) => void };

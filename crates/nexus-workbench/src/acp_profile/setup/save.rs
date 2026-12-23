@@ -35,7 +35,7 @@ impl<O: Clone> Proposals<O> {
         let result = (|| {
             review.preview.declaration().map_err(SaveError::Retryable)?;
             let local = LocalProfile::new(profile, values).map_err(SaveError::Retryable)?;
-            let draft = profiles.review_new(owner.scope, local)?;
+            let draft = profiles.review_new(owner.scope, local, review.preview.icon.clone())?;
             if !review.preview.matches(owner, draft.review()) {
                 return Err(SaveError::PreviewChanged);
             }
@@ -80,7 +80,7 @@ impl<O: Clone> Proposals<O> {
         let Some(reservation) = acceptance else {
             return Err(result.err().unwrap_or(SaveError::Stale));
         };
-        let id = prepared.commit(reservation?).map_err(SaveError::Retryable)?;
+        let id = prepared.commit(reservation?)?;
         Ok((id, origin))
     }
 }

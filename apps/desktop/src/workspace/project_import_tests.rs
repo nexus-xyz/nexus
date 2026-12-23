@@ -12,6 +12,7 @@ use serde_json::json;
 use super::Workspace;
 use super::project_import_run::{ImportSheet, Phase};
 use crate::models::project_create::Owner;
+use crate::models::project_import::Outcome;
 use crate::models::project_writes::StepState;
 use crate::projects_mode::Mode;
 
@@ -54,9 +55,15 @@ fn sheet(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Im
     })
 }
 
-fn run(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    let sheet = sheet(workspace, cx);
-    sheet.update_in(cx, |sheet, _, cx| sheet.run(cx));
+/// Press the sheet's Import button, or Retry once it finished, as the person does (#2069 item 5).
+fn run(_workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    draw(cx);
+    let button = cx
+        .debug_bounds("import-run")
+        .or_else(|| cx.debug_bounds("import-retry"))
+        .expect("the Import or Retry button");
+    cx.simulate_click(button.center(), gpui_kit::Modifiers::none());
     cx.run_until_parked();
 }
 
@@ -83,8 +90,22 @@ fn import_links_makes_keeps_and_retries_only_the_failed_row(cx: &mut TestAppCont
         assert_eq!(rows, ["shared-ui", "checkout", "notes", "dotfiles"]);
         assert_eq!(sheet.checked.len(), 3, "what moves starts checked; dotfiles stays");
     });
-    // shared-ui is in two projects: the person picks Payments API. notes is only theirs.
+    // D142: shared-ui is in two projects, so nothing is picked for it, and Import waits for the person: the button
+    // does nothing, and neither does the sheet's own run behind it.
+    run(&workspace, cx);
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).update_in(cx, |sheet, _, cx| sheet.run(cx));
+    cx.run_until_parked();
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| {
+        assert_eq!(
+            (sheet.phase, sheet.pick("shared-ui"), sheet.unpicked()),
+            (Phase::Review, None, 1)
+        );
+    });
+    // The person picks Payments API, the second of the two. notes is only theirs.
     sheet(&workspace, cx).update_in(cx, |sheet, _, cx| {
+        sheet.cycle_pick("shared-ui", cx);
         sheet.cycle_pick("shared-ui", cx);
         sheet.set_owner("notes", Owner::Personal, cx);
     });
@@ -272,8 +293,140 @@ fn offline_import_is_off(cx: &mut TestAppContext) {
     open_sheet(&workspace, cx);
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, PROBE_PATH, offline(), cx);
+    // Every row has its pick, so only being offline keeps Import off.
+    sheet(&workspace, cx).update_in(cx, |sheet, _, cx| sheet.cycle_pick("shared-ui", cx));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.unpicked(), 0));
     run(&workspace, cx);
     assert!(!writes(&backend, PROBE_PATH));
     sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
     assert!(drawn(cx, "import-note"));
+}
+
+/// #2069 item 2: the Gateway list changes while the sheet is open. The rows follow the new list, the person's
+/// choices stay where they still apply, and a row whose picked project left waits for a new pick.
+#[gpui_kit::test]
+fn a_list_read_while_the_sheet_is_open_plans_it_again(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    start(&workspace, &backend, "import-refresh", computer(), cx);
+    answer(&backend, LINKED_REPOS, Ok(linked()), cx);
+    open_sheet(&workspace, cx);
+    // The person picks Payments API for shared-ui, and leaves notes out.
+    sheet(&workspace, cx).update_in(cx, |sheet, _, cx| {
+        sheet.cycle_pick("shared-ui", cx);
+        sheet.cycle_pick("shared-ui", cx);
+        sheet.toggle_row("notes", cx);
+        assert_eq!(sheet.pick("shared-ui").as_deref(), Some("pay"));
+    });
+    // Payments API leaves the list; Infra now lists shared-ui and checkout.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(
+        &backend,
+        PROBE_PATH,
+        Ok(json!({"data": [
+            {"id": "web", "name": "Web App", "role": "admin", "ownerKind": "org",
+             "repos": [{"repoKey": "github:1", "fullName": "acme/web"}, {"repoKey": "github:5", "fullName": "acme/shared-ui"}]},
+            {"id": "infra", "name": "Infra", "role": "admin", "ownerKind": "org",
+             "repos": [{"repoKey": "github:5", "fullName": "acme/shared-ui"}, {"repoKey": "github:7", "fullName": "acme/checkout"}]}
+        ]})),
+        cx,
+    );
+    sheet(&workspace, cx).read_with(cx, |sheet, _| {
+        let row = |local: &str| {
+            sheet
+                .plan
+                .rows
+                .iter()
+                .find(|row| row.local == local)
+                .unwrap()
+                .outcome
+                .clone()
+        };
+        assert_eq!(
+            row("checkout"),
+            Outcome::Link {
+                choices: vec![("infra".into(), "Infra".into())],
+                several: false
+            },
+            "checkout's repo is in Infra now"
+        );
+        assert_eq!(sheet.pick("shared-ui"), None, "Payments API left");
+        assert_eq!(sheet.unpicked(), 1);
+        assert!(sheet.checked.contains("checkout") && sheet.checked.contains("shared-ui"));
+        assert!(!sheet.checked.contains("notes"), "the person left notes out");
+    });
+    // Import waits for the new pick.
+    run(&workspace, cx);
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
+    // Judge round 1, item 1: Infra leaves too, so Web App is shared-ui's only project. The person never chose it, so
+    // the row still waits, and its picker asks for the pick.
+    workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
+    answer(
+        &backend,
+        PROBE_PATH,
+        Ok(json!({"data": [
+            {"id": "web", "name": "Web App", "role": "admin", "ownerKind": "org",
+             "repos": [{"repoKey": "github:1", "fullName": "acme/web"}, {"repoKey": "github:5", "fullName": "acme/shared-ui"}]}
+        ]})),
+        cx,
+    );
+    sheet(&workspace, cx).read_with(cx, |sheet, _| {
+        assert_eq!((sheet.pick("shared-ui"), sheet.unpicked()), (None, 1));
+    });
+    assert!(drawn(cx, "import-pick-label: Pick Web App"));
+    run(&workspace, cx);
+    assert!(!writes(&backend, PROBE_PATH));
+    sheet(&workspace, cx).read_with(cx, |sheet, _| assert_eq!(sheet.phase, Phase::Review));
+}
+
+/// Judge round 1, item 2: a rename's answer changes the loaded list without a new read. The open sheet's picker
+/// names the project as it is now.
+#[gpui_kit::test]
+fn a_rename_while_the_sheet_is_open_shows_on_its_picker(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    start(
+        &workspace,
+        &backend,
+        "import-rename",
+        vec![folder("shared-ui", Some("git@github.com:acme/shared-ui.git"))],
+        cx,
+    );
+    workspace.update_in(cx, |workspace, _, cx| workspace.hide_gateway_project("pay", true, cx));
+    answer(&backend, LINKED_REPOS, Ok(linked()), cx);
+    open_sheet(&workspace, cx);
+    assert!(drawn(cx, "import-pick-label: Pick Web App"));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.rename_gateway_project("web", "Web Platform".into(), cx)
+    });
+    write(
+        &backend,
+        &nexus_client::projects::one("web"),
+        Ok(json!({"id": "web", "name": "Web Platform", "ownerKind": "org", "repos": []})),
+        cx,
+    );
+    assert!(drawn(cx, "import-pick-label: Pick Web Platform"));
+}
+
+/// #2069 item 4, drawn: a repository in one shown and one hidden project names the shown one on its picker, with the
+/// cue that it takes a click; once picked, the cue goes.
+#[gpui_kit::test]
+fn the_picker_names_the_one_shown_project_and_shows_its_cue(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    start(
+        &workspace,
+        &backend,
+        "import-cue",
+        vec![folder("shared-ui", Some("git@github.com:acme/shared-ui.git"))],
+        cx,
+    );
+    workspace.update_in(cx, |workspace, _, cx| workspace.hide_gateway_project("pay", true, cx));
+    answer(&backend, LINKED_REPOS, Ok(linked()), cx);
+    open_sheet(&workspace, cx);
+    assert!(drawn(cx, "import-pick-label: Pick Web App"));
+    assert!(drawn(cx, "import-pick-cue"));
+    let picker = cx.debug_bounds("import-pick").expect("the picker");
+    cx.simulate_click(picker.center(), gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(drawn(cx, "import-pick-label: Web App"));
+    assert!(!drawn(cx, "import-pick-cue"), "one choice, picked: nothing to change");
 }

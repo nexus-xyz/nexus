@@ -92,11 +92,13 @@ fn a_turn_waiting_for_an_approval_holds_the_machine() {
     live.state().pending.insert(
         "r1".into(),
         Asked {
+            deny_only: false,
             tool: "Bash".into(),
             input: json!({ "command": "make deploy" }),
             owner: None,
             tool_use_id: None,
             at: now_ms(),
+            ui: None,
         },
     );
     let lease = wb.lease();
@@ -106,8 +108,12 @@ fn a_turn_waiting_for_an_approval_holds_the_machine() {
     let refused = wb
         .reserve(Reserve::Sleep)
         .expect_err("a stop would expire the approval");
-    assert_eq!(refused.0, lease);
-    assert_eq!(refused.to_string(), "busy: Work still holds this machine (approval).");
+    // The same claims. The refusal reads the clock again, so its `now` may be a millisecond later.
+    assert_eq!(refused.0.claims(), lease.claims());
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: an agent waits for your answer."
+    );
     assert_eq!(wb.idle_holds().get("t"), Some(&idle_hold::Hold::Working));
     // The app's keep-awake reads it as its session's turn, as before.
     let holds = wb.holds();
@@ -135,11 +141,13 @@ fn a_question_holds_a_cloud_machine_for_its_answer_wait_and_a_hold_until_its_end
     live.state().pending.insert(
         "r1".into(),
         Asked {
+            deny_only: false,
             tool: "Bash".into(),
             input: json!({ "command": "make deploy" }),
             owner: None,
             tool_use_id: None,
             at: asked,
+            ui: None,
         },
     );
     let lease = wb.lease();
@@ -156,7 +164,13 @@ fn a_question_holds_a_cloud_machine_for_its_answer_wait_and_a_hold_until_its_end
         .expect("held");
     let lease = wb.lease();
     assert_eq!(lease.held_until(), Some(hold.until));
-    assert!(wb.reserve(Reserve::Sleep).is_err());
+    // The person who pressed Sleep is told what holds the machine for a sleep: the hold, not the question past its
+    // answer wait.
+    let refused = wb.reserve(Reserve::Sleep).expect_err("the hold refuses a sleep");
+    assert_eq!(
+        refused.to_string(),
+        "busy: This machine is still in use: someone asked to keep it awake."
+    );
     awake.release(now_ms()).expect("released");
     assert!(wb.reserve(Reserve::Sleep).is_ok());
 }
@@ -178,6 +192,64 @@ fn a_reservation_keeps_new_work_out_until_it_runs_out() {
     assert!(wb.reserve(Reserve::Sleep).is_ok());
 }
 
+/// A cloud machine slept a minute before a scheduled run, so the run waited for a wake. A run holds the machine from
+/// [`SCHEDULE_AHEAD`] before its time to [`SCHEDULE_LATE`] past it, and nothing outside that window.
+#[test]
+fn a_run_due_soon_holds_the_machine_only_within_its_window() {
+    let at = 1_000_000_000;
+    let (ahead, late) = (SCHEDULE_AHEAD.as_millis() as i64, SCHEDULE_LATE.as_millis() as i64);
+    assert_eq!(
+        schedule_claim(at, at - ahead - 1),
+        None,
+        "Gateway wakes it for a run further off"
+    );
+    let first = schedule_claim(at, at - ahead).expect("the window opens");
+    assert_eq!((first.work, first.until), (Work::Schedule, Some(at + late)));
+    assert!(
+        schedule_claim(at, at + late - 1).is_some(),
+        "the tick has not started it yet"
+    );
+    assert_eq!(
+        schedule_claim(at, at + late),
+        None,
+        "a run that never started lets the machine go"
+    );
+}
+
+/// A run due soon refuses a sleep, but not a host's replacement: nothing runs yet, and the new host starts it. Only a
+/// cloud machine's lease has it: a computer's own sleep is the app's keep-awake setting.
+#[test]
+fn a_run_due_soon_holds_a_cloud_machine_against_a_sleep_only() {
+    use crate::schedules::{ScheduleInput, When};
+    let (wb, _live) = fixture();
+    let project = wb.projects().expect("projects").remove(0).id;
+    let input = ScheduleInput {
+        project_id: project,
+        title: None,
+        prompt: "Triage the new issues".into(),
+        agent: crate::event::SessionAgent::Claude,
+        model: None,
+        permission_mode: crate::event::PermissionMode::AcceptEdits,
+        effort: None,
+        via: crate::event::Via::Subscription,
+        worktree: true,
+        when: When::Interval {
+            minutes: crate::schedules::when::MIN_INTERVAL_MINUTES,
+        },
+        enabled: true,
+        max_runs_per_day: None,
+        catch_up: true,
+    };
+    wb.save_schedule(None, input, None).expect("saved");
+    assert!(!wb.lease().held(), "a computer's run holds nothing");
+    let dir = tempfile::tempdir().expect("a folder");
+    let awake = crate::machine_awake::MachineAwake::load(&dir.path().join("keep-awake.json"));
+    wb.set_machine_awake(Arc::new(awake));
+    assert_eq!(works(&wb.lease()), vec![Work::Schedule]);
+    assert!(wb.reserve(Reserve::Sleep).is_err());
+    assert!(wb.reserve(Reserve::Update).is_ok());
+}
+
 /// The machine's setup holds it and refuses a stop. `host_status` leaves it out: the app reads the setup on its own
 /// (`wb_cloud_setup`), and replaces the host as soon as the setup ends.
 #[test]
@@ -197,4 +269,37 @@ fn the_machines_setup_holds_it_and_is_reported_on_its_own() {
     assert!(wb.reserve(Reserve::Update).is_err());
     running.store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(wb.reserve(Reserve::Update).is_ok());
+}
+
+#[test]
+fn an_incomplete_approval_stays_pending_until_denied() {
+    use crate::event::{DENY_ONLY_APPROVAL_FEATURE, Decision, WbEvent};
+
+    let (wb, live) = fixture();
+    wb.handle(
+        "t",
+        &live,
+        Out::Event(WbEvent::Approval {
+            request_id: "incomplete".into(),
+            tool_use_id: None,
+            tool: "Tool request".into(),
+            input: serde_json::Value::Null,
+            description: Some("The agent did not send what will run.".into()),
+            suggestions: Vec::new(),
+            parent: None,
+            feature: Some(DENY_ONLY_APPROVAL_FEATURE.into()),
+        }),
+    )
+    .expect("the incomplete request is pending");
+    assert!(live.state().pending.contains_key("incomplete"));
+    for decision in [Decision::Allow, Decision::AllowSession] {
+        let error = wb
+            .approve("t", "incomplete", decision, None, None, None)
+            .expect_err("an incomplete request cannot be allowed");
+        assert!(error.contains("You can deny it."), "{error}");
+        assert!(live.state().pending.contains_key("incomplete"));
+    }
+    wb.approve("t", "incomplete", Decision::Deny, None, None, None)
+        .expect("Deny closes the incomplete request");
+    assert!(!live.state().pending.contains_key("incomplete"));
 }

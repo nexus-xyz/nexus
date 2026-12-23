@@ -85,6 +85,8 @@ python3 apps/desktop/scripts/architecture_check.py
 ```
 
 If a count must grow, raise the baseline with `--update` and say why in the pull request.
+The check also limits the size of the session engine, `crates/nexus-workbench`.
+`--update` only lowers those limits. Raise one by hand in `architecture_baseline.json`.
 
 ## Run and write tests
 

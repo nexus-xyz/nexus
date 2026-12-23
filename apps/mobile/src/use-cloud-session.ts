@@ -2,8 +2,10 @@ import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CoreClie
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState } from "react-native";
+import type { CoreSession, OpenCoreSession, SessionCommands, StreamingText } from "./core-session";
 import { cloudError, cloudResting, cloudRows, historyAfter, nextHistory, sessionMissing, type CloudRow } from "./cloud-sessions";
 
+const NONE: readonly StreamingText[] = [];
 const PAGE_SIZE = 100;
 const POLL_MS = 5_000;
 /** How often a session at rest is read: stopped, failed or asleep, only a message wakes it. */
@@ -43,8 +45,11 @@ export async function ownerOf(core: Pick<CoreClient, "cloudSession" | "cloudSess
  * or every 30 while it rests. A desktop session's machine (`cm_…`) polls as it always did. After the first read, a read
  * asks only for the events after the last one held. `thread` names a desktop machine's thread.
  * `row` is what the list says of it: where it runs, and whether its machine is up.
+ * With `openCore`, the new events of a session Gateway started come over the core protocol (`core-session.ts`), once a
+ * first read found its history, with the text that streams and the commands. While that is not up, or this Gateway does
+ * not have it, the events are read as said above.
  */
-export function useCloudSession(core: CoreClient, id: string, thread?: string) {
+export function useCloudSession(core: CoreClient, id: string, thread?: string, openCore?: OpenCoreSession) {
   const [session, setSession] = useState<Session>();
   const [machine, setMachine] = useState<CloudMachine>();
   const [error, setError] = useState("");
@@ -59,6 +64,11 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const refreshNow = useRef<() => void>(() => undefined);
   // Follows the session again once it is open after it stopped: set while the screen is in front.
   const followNow = useRef<() => void>(() => undefined);
+  // The session over the core protocol, set while it carries the events; nothing else reads them then.
+  const [commands, setCommands] = useState<SessionCommands>();
+  const [streaming, setStreaming] = useState<readonly StreamingText[]>([]);
+  const coreLive = useRef(false);
+  const followCore = useRef<() => void>(() => undefined);
   // The page shown, for the next read's `after`. Set with the page, so a read right after another sees it.
   const held = useRef<CloudHistoryEventPage | undefined>(undefined);
   // The session shown, and when Gateway last changed it: a read that started before a stream event keeps that event.
@@ -113,6 +123,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   /** Reads the events of `machineId`'s thread `threadId` that the screen does not hold yet. */
   const readEvents = async (signal: AbortSignal, machineId: string | null, threadId: string | null) => {
     if (!machineId || !threadId) { showHistory(undefined); return; }
+    if (coreLive.current && historyAfter(held.current, machineId, threadId) !== undefined) return;
     try {
       const after = historyAfter(held.current, machineId, threadId);
       let latest = await core.cloudHistoryEvents(machineId, threadId, after === undefined ? { limit: PAGE_SIZE } : { after, limit: PAGE_SIZE }, signal);
@@ -120,7 +131,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       if (!signal.aborted && after !== undefined && latest.lastSeq !== null && (latest.events.at(-1)?.seq ?? after) !== latest.lastSeq) {
         latest = await core.cloudHistoryEvents(machineId, threadId, { limit: PAGE_SIZE }, signal);
       }
-      if (!signal.aborted) { updateHistory(latest); setHistoryError(""); }
+      if (!signal.aborted) { updateHistory(latest); setHistoryError(""); followCore.current(); }
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
@@ -294,16 +305,67 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       retry = setTimeout(() => void follow(), wait);
     };
 
+    let session: { key: string; live: CoreSession } | undefined;
+    // This Gateway does not serve the session over the core protocol: not asked again while the screen stays in front.
+    let coreRefused = false;
+    const setLive = (live: CoreSession | undefined) => {
+      coreLive.current = !!live;
+      setCommands(live);
+    };
+    const leaveCore = () => {
+      session?.live.close();
+      session = undefined;
+      setLive(undefined);
+      setStreaming(NONE);
+    };
+
+    /** Follows the session over the core protocol from the last event held. */
+    followCore.current = () => {
+      const from = held.current;
+      if (!openCore || !canStream || coreRefused || !active() || !from?.enabled) return;
+      const key = `${from.machineId}:${from.threadId}`;
+      if (session?.key === key) return;
+      leaveCore();
+      const opened = openCore(id, from.events.at(-1)?.seq ?? 0, {
+        events: (events, fresh) => {
+          if (!held.current) return;
+          if (fresh) showHistory({ ...held.current, events: [], firstSeq: null, lastSeq: null });
+          if (!events.length) return;
+          const { machineId, threadId, firstSeq } = held.current;
+          updateHistory({ machineId, threadId, enabled: true, firstSeq: firstSeq ?? events[0]!.seq, lastSeq: events.at(-1)!.seq, events });
+          setHistoryError("");
+        },
+        text: setStreaming,
+        live: (live) => {
+          setLive(live ? opened : undefined);
+          // The announcements were left to this connection: read what came as it dropped.
+          if (!live) void poll();
+        },
+        refused: () => {
+          coreRefused = true;
+          const wasLive = coreLive.current;
+          leaveCore();
+          if (wasLive) void poll();
+        },
+      });
+      if (opened) session = { key, live: opened };
+      else coreRefused = true;
+    };
+
     refreshNow.current = () => { void poll(); };
     followNow.current = () => { void follow(); };
     void poll();
     if (canStream) void follow();
     const listener = AppState.addEventListener("change", () => {
       if (AppState.currentState === "active") { void poll(); void follow(); }
-      else { clearTimeout(timer); timer = undefined; clearTimeout(retry); stream?.abort(); }
+      else { clearTimeout(timer); timer = undefined; clearTimeout(retry); stream?.abort(); leaveCore(); }
     });
-    return () => { controller.abort(); clearTimeout(timer); clearTimeout(retry); listener.remove(); followNow.current = () => undefined; };
-  }, [read, readHistory, showSession, core, id, canStream]));
+    return () => {
+      controller.abort(); clearTimeout(timer); clearTimeout(retry); listener.remove(); leaveCore();
+      followNow.current = () => undefined;
+      followCore.current = () => undefined;
+    };
+  }, [read, readHistory, showSession, core, id, canStream, openCore]));
 
   const before = page?.events[0]?.seq;
   const more = before !== undefined && page?.firstSeq != null && before > page.firstSeq;
@@ -326,5 +388,5 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const base = found ? (byMachine ? cloudRows([], [{ ...machine!, sessionId: machine!.sessionId ?? page?.threadId ?? null }])[0] : cloudRows([session!], [])[0]) : undefined;
   // The thread the history was read from is the one the person steers.
   const row: CloudRow | undefined = base ? { ...base, threadId: page?.threadId ?? base.threadId, machineId: page?.machineId ?? base.machineId } : undefined;
-  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh, pollCount, applySleep };
+  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh, pollCount, applySleep, commands, streaming: commands ? streaming : NONE };
 }

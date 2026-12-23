@@ -56,7 +56,7 @@ export default function Inbox() {
           cache.save(page.items);
           setError(null);
         })
-        .catch((e: Error) => setError(e.message))
+        .catch((e: Error) => setError(e.message?.trim() || "Couldn't load Inbox"))
         .finally(() => setLoading(false)),
     [artifacts, cache],
   );
@@ -131,7 +131,9 @@ export default function Inbox() {
         contentContainerStyle={items.length ? undefined : styles.grow}
         ListHeaderComponent={error ? <Text style={[styles.error, { color: theme.danger }]}>{error}</Text> : undefined}
         ListFooterComponent={cursor ? <ActivityIndicator style={styles.more} color={theme.muted} /> : undefined}
-        ListEmptyComponent={loading ? <ActivityIndicator style={styles.more} color={theme.muted} /> : <CaughtUp theme={theme} org={orgName} />}
+        ListEmptyComponent={
+          loading ? <ActivityIndicator style={styles.more} color={theme.muted} /> : error === null ? <CaughtUp theme={theme} org={orgName} /> : undefined
+        }
         renderItem={({ item }) => <InboxRow item={item} theme={theme} onPress={() => open(item)} onDone={() => done(item)} />}
       />
     </>

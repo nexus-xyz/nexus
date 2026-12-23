@@ -6,6 +6,7 @@
 //! The backend is `nexus_workbench::session_sync::slot`'s, as the app resolves its own: one per sign-in and device, built
 //! in the background, dropped at once for another. With no device key, nothing syncs.
 
+use nexus_task::SpawnBoxed;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -29,6 +30,14 @@ impl LocalSync {
     /// Where the content keys' store is.
     pub fn keys_at(&self, path: PathBuf) {
         *self.keys.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+    }
+
+    /// Whether the app handed over a device key: session sync is on.
+    pub fn on(&self) -> bool {
+        self.device
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
     }
 
     /// The device key of the app's sign-in, as text; None when the app syncs nothing. A key that is not one counts as
@@ -61,7 +70,7 @@ impl LocalSync {
         self.slot.current(
             &slot::sign_in(&scope, &format!("{identity}\n{fingerprint}")),
             |task| {
-                runtime.spawn(task);
+                runtime.spawn_boxed(task);
             },
             move || {
                 Box::pin(async move {

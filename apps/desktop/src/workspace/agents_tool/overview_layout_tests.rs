@@ -236,6 +236,7 @@ fn a_waiting_agent_gets_a_card_above_the_tree(cx: &mut TestAppContext) {
         description: None,
         suggestions: vec![],
         parent: Some("child".into()),
+        feature: None,
     };
     let (_, cx) = overview(vec![agent("child", "Check the contract"), approval], cx);
     assert!(cx.debug_bounds("needs-you").is_some(), "a waiting agent has a card");

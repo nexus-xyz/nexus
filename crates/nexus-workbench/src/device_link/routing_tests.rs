@@ -26,7 +26,7 @@ use crate::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, L
 use crate::store::Store;
 use crate::{Config, Emit, Launch, LaunchRequest, ProcessEnd, Result, Workbench};
 
-struct NoAgents;
+pub(super) struct NoAgents;
 
 impl crate::Host for NoAgents {
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
@@ -52,7 +52,8 @@ impl ContentKey for Key {
     }
 }
 
-struct Account(Identity);
+/// The person's account. `.1`: whether the organization lets its people open sessions in a browser.
+struct Account(Identity, bool);
 
 impl Backend for Account {
     fn identity(&self) -> &Identity {
@@ -83,6 +84,14 @@ impl Backend for Account {
     fn supports_control(&self) -> bool {
         true
     }
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        let allowed = self.1;
+        Box::pin(async move { Ok(allowed) })
+    }
+    /// The person's directory holds one phone: `dev_phone`.
+    fn link_phone<'a>(&'a self, device: &'a str, _: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(async move { (device == "dev_phone").then_some([7; 32]) })
+    }
 }
 
 /// The hosting run's agent: it must never be asked to do another run's work.
@@ -101,7 +110,7 @@ impl Performer for Agent {
     }
 }
 
-fn identity() -> Identity {
+pub(super) fn identity() -> Identity {
     Identity {
         scope: "gw|org".into(),
         user: "person-a".into(),
@@ -110,7 +119,7 @@ fn identity() -> Identity {
 
 fn state() -> State {
     State {
-        backend: Arc::new(Account(identity())),
+        backend: Arc::new(Account(identity(), true)),
         access: LinkAccess {
             gateway: "https://gw.example".into(),
             tenant_id: "org".into(),
@@ -130,6 +139,8 @@ fn state() -> State {
         },
         switch: true,
         enabled: true,
+        allows: true,
+        asks: false,
         untrusted: false,
     }
 }
@@ -174,7 +185,7 @@ async fn answered(phone: &mut mpsc::Receiver<Out>) -> Message {
     }
 }
 
-fn workbench() -> Workbench {
+pub(super) fn workbench() -> Workbench {
     Workbench::new(
         Store::in_memory().expect("store"),
         Arc::new(NoAgents),
@@ -187,7 +198,7 @@ fn workbench() -> Workbench {
 }
 
 /// A machine with nothing installed: the request below never gets that far.
-struct Bare;
+pub(super) struct Bare;
 
 impl crate::api::Machine for Bare {
     fn tool_path(&self) -> String {
@@ -239,6 +250,7 @@ async fn a_cli_host_hands_another_runs_thread_to_that_run() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     };
     let host = Host::new(Arc::new(run));
     assert_eq!(
@@ -253,7 +265,7 @@ async fn a_cli_host_hands_another_runs_thread_to_that_run() {
     let _ = std::fs::remove_dir_all(&dir);
     let (stop_tx, stop) = watch::channel(false);
     let reply: nexus_link::local::Reply = Arc::new(|_, _| Box::pin(async {}));
-    let serving = tokio::spawn({
+    let serving = nexus_task::spawn({
         let (hub, dir) = (host.hub.clone(), dir.clone());
         async move { hub.serve(&dir, reply, stop).await }
     });
@@ -356,7 +368,7 @@ async fn a_backlog_larger_than_the_outbox_waits_and_arrives_whole() {
     let (outbox, mut phone, _to_computer) = session(1);
     let send = super::peer::link_send(outbox);
     const BACKLOG: i64 = 300;
-    let sending = tokio::spawn(async move {
+    let sending = nexus_task::spawn(async move {
         for t in 0..BACKLOG {
             assert!(send(Message::Pong { t }).await, "the link is up");
         }
@@ -399,6 +411,7 @@ async fn the_hello_names_the_direct_path_over_tls_beside_the_plain_one() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     };
     let host = Host::new(Arc::new(run));
     let state = state();
@@ -449,6 +462,7 @@ async fn a_gateway_that_does_not_answer_is_not_a_sign_out() {
         computer: PathBuf::from("/nonexistent/computer.sqlite3"),
         machine: None,
         void: Default::default(),
+        leasing: Default::default(),
     }));
     host.set_state(Err(Absent::Unreachable));
     assert_eq!(host.link_state(), LinkState::error("network"));
@@ -460,4 +474,211 @@ async fn a_gateway_that_does_not_answer_is_not_a_sign_out() {
     assert_eq!(ended(Some(&linked), Err(Absent::Unreachable)), Some(Bye::ShuttingDown));
     assert_eq!(ended(Some(&linked), Err(Absent::SignedOut)), Some(Bye::SignedOut));
     assert_eq!(ended(None, Err(Absent::Unreachable)), None, "no phone was linked");
+}
+
+/// A verified holder controls this computer over the link only with a yes given here. Without one it hears
+/// `not_allowed` and the computer asks the person; a browser also needs the organization's "Open sessions in a browser".
+#[tokio::test]
+async fn the_link_lets_in_only_a_device_allowed_here_and_a_browser_only_while_the_org_allows_browsers() {
+    use nexus_link::message::{BROWSER, Bye};
+    let wb = workbench();
+    let host = Host::new(Arc::new(ThreadRun {
+        wb: wb.clone(),
+        performer: Arc::new(Agent::default()),
+        local: "local-a".into(),
+        sync_id: "thread-a".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+        leasing: Default::default(),
+    }));
+    let me = identity();
+    wb.store().set_control_enabled(&me, true).expect("on");
+    let open = state();
+    let asked = || {
+        wb.store()
+            .control_asks(&me, crate::now_ms())
+            .expect("asks")
+            .into_iter()
+            .map(|ask| (ask.device_id, ask.client))
+            .collect::<Vec<_>>()
+    };
+
+    // No grant: refused, and the computer asks about the browser.
+    assert_eq!(
+        host.admits(&open, "dev_web", Some(BROWSER)).await,
+        Some(Bye::NotAllowed)
+    );
+    assert_eq!(asked(), [("dev_web".to_string(), Some(BROWSER.to_string()))]);
+    // The person allows it here: it may control this computer.
+    wb.store()
+        .control_allow(&me, "dev_web", crate::now_ms())
+        .expect("allowed");
+    assert_eq!(host.admits(&open, "dev_web", Some(BROWSER)).await, None);
+    assert!(asked().is_empty());
+    // The organization keeps sessions out of browsers: refused, even when it stops saying it is one.
+    let closed = State {
+        backend: Arc::new(Account(identity(), false)),
+        ..state()
+    };
+    assert_eq!(host.admits(&closed, "dev_web", Some(BROWSER)).await, Some(Bye::Policy));
+    assert_eq!(host.admits(&closed, "dev_web", None).await, Some(Bye::Policy));
+    // A phone with a grant is not a browser.
+    wb.store()
+        .control_allow(&me, "dev_phone", crate::now_ms())
+        .expect("allowed");
+    assert_eq!(host.admits(&closed, "dev_phone", None).await, None);
+    // Removed here: refused again, and it does not ask.
+    wb.store().control_revoke(&me, "dev_web").expect("removed");
+    assert_eq!(
+        host.admits(&open, "dev_web", Some(BROWSER)).await,
+        Some(Bye::NotAllowed)
+    );
+    assert!(asked().is_empty());
+}
+
+/// The relay is the default: with Remote control on, the direct listener opens no port until the person turns on the
+/// same-network switch, and stops when Remote control is off or no one is signed in.
+#[test]
+fn the_direct_listener_runs_only_once_the_same_network_switch_is_on() {
+    let wb = workbench();
+    let taking_phones = state();
+    assert!(
+        !super::host::listens(Some(&taking_phones), wb.same_network()),
+        "no listener by default"
+    );
+    wb.set_same_network(true).expect("switch on");
+    assert!(super::host::listens(Some(&taking_phones), wb.same_network()));
+    let remote_control_off = State {
+        enabled: false,
+        ..state()
+    };
+    assert!(!super::host::listens(Some(&remote_control_off), wb.same_network()));
+    assert!(!super::host::listens(None, wb.same_network()), "signed out");
+    wb.set_same_network(false).expect("switch off");
+    assert!(!super::host::listens(Some(&taking_phones), wb.same_network()));
+}
+
+/// A verified phone's link as the host gets it: `auth` with `ask`, and the phone's messages already sent on it. Returns
+/// what the computer sends back once the host is done with it.
+async fn served(host: &Arc<Host>, device: &str, ask: Option<&str>) -> Vec<Out> {
+    let (to_computer, inbox) = mpsc::channel(16);
+    let (outbox, mut from_computer) = mpsc::channel(16);
+    // A phone that sends a request without waiting: the ask path never reads it.
+    let request = json!({"type": "request", "n": 1, "id": "r1", "request": {"kind": "describeProjects"}});
+    to_computer.send(request).await.expect("sent");
+    let accepted = Accepted {
+        device: device.into(),
+        auth: Auth {
+            device: device.into(),
+            ask: ask.map(String::from),
+            ..Auth::default()
+        },
+        link: Link { inbox, outbox },
+    };
+    tokio::time::timeout(Duration::from_secs(10), host.clone().serve_peer(accepted))
+        .await
+        .expect("the host lets the link go");
+    let mut out = Vec::new();
+    while let Ok(next) = from_computer.try_recv() {
+        out.push(next);
+    }
+    out
+}
+
+fn bye(reason: &str, asked: Option<bool>, code: u16) -> Vec<Out> {
+    let mut doc = json!({"type": "bye", "reason": reason});
+    if let Some(asked) = asked {
+        doc["asked"] = json!(asked);
+    }
+    vec![
+        Out::Doc(doc),
+        Out::Close {
+            code,
+            reason: reason.into(),
+        },
+    ]
+}
+
+/// With Remote control off, a computer that takes asks keeps its link open for one thing: a phone of the person's may
+/// ask to turn Remote control on. It hears a `bye` alone, with whether the person sees the question, at most once in
+/// ten minutes. Nothing it sends is read and it hears no `hello`. A phone that does not ask hears that Remote control
+/// is off; under an organization that forbids remote control, every phone hears `policy` and nothing is asked. A
+/// device that is not one of the person's verified holders (another account's, or one revoked) never gets that far.
+#[tokio::test]
+async fn with_remote_control_off_a_phone_may_only_ask_to_turn_it_on() {
+    use nexus_link::message::TURN_ON;
+    let wb = workbench();
+    let host = Host::new(Arc::new(ThreadRun {
+        wb: wb.clone(),
+        performer: Arc::new(Agent::default()),
+        local: "local-a".into(),
+        sync_id: "thread-a".into(),
+        computer: PathBuf::from("/nonexistent/computer.sqlite3"),
+        machine: None,
+        void: Default::default(),
+        leasing: Default::default(),
+    }));
+    let me = identity();
+    let shown = || {
+        let asks = wb.store().turn_on_asks(&me, crate::now_ms()).expect("asks");
+        asks.into_iter()
+            .map(|ask| (ask.device_id, ask.shown_at))
+            .collect::<Vec<_>>()
+    };
+    let off = State {
+        switch: false,
+        enabled: false,
+        asks: true,
+        ..state()
+    };
+    host.set_state(Ok(off.clone()));
+    assert!(host.responder().is_some(), "the ask path takes the handshake");
+    assert!(host.phone_key("dev_phone", None).await.is_some());
+    assert!(
+        host.phone_key("dev_stranger", None).await.is_none(),
+        "not a verified holder of the person's: refused at the handshake"
+    );
+
+    assert_eq!(
+        served(&host, "dev_phone", Some(TURN_ON)).await,
+        bye("remote_control_off", Some(true), 4003)
+    );
+    let first = shown();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0, "dev_phone");
+    assert_eq!(
+        served(&host, "dev_phone", Some(TURN_ON)).await,
+        bye("remote_control_off", Some(true), 4003),
+        "the question still shows"
+    );
+    assert_eq!(shown(), first, "and is not shown anew within ten minutes");
+    assert!(host.peers.lock().expect("peers").is_empty(), "no phone is linked");
+
+    assert_eq!(
+        served(&host, "dev_tablet", None).await,
+        bye("remote_control_off", None, 4003),
+        "a phone that does not ask"
+    );
+    wb.store().control_revoke(&me, "dev_old").expect("removed");
+    assert_eq!(
+        served(&host, "dev_old", Some(TURN_ON)).await,
+        bye("remote_control_off", Some(false), 4003),
+        "a device removed here asks nothing"
+    );
+
+    host.set_state(Ok(State {
+        allows: false,
+        ..off.clone()
+    }));
+    assert_eq!(
+        served(&host, "dev_tablet", Some(TURN_ON)).await,
+        bye("policy", None, 4004)
+    );
+    assert_eq!(shown(), first, "nothing asked under a forbidding policy");
+
+    // Without the ask path (a CLI run, the switch on, or this computer not trusted) Remote control off takes no phone.
+    host.set_state(Ok(State { asks: false, ..off }));
+    assert!(host.responder().is_none());
+    assert!(host.phone_key("dev_phone", None).await.is_none());
 }

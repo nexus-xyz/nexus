@@ -52,10 +52,11 @@ impl<'a> Turns<'a> {
             _ => None,
         };
         self.wb.custom_acp_history().publish_scoped(self.run, || {
-            let send = || self.output.send(event).is_ok();
+            let send = || {
+                let _ = self.output.send(event);
+            };
             if let Some(id) = approval {
-                // Admission and publication are atomic. Take the owner gate before the approval gate.
-                self.approvals.publish(id, send);
+                self.approvals.publish(&id, send);
             } else {
                 send();
             }
@@ -120,7 +121,13 @@ impl<'a> Turns<'a> {
                 let id = Uuid::new_v4().to_string();
                 let driver_id = std::mem::replace(request_id, id.clone());
                 self.expire(driver_id.clone())?;
-                let seq = self.save(&event, ThreadStatus::Approval)?;
+                let seq = self.wb.custom_acp_history().append_live_then(
+                    self.run,
+                    now_ms(),
+                    &event,
+                    ThreadStatus::Approval,
+                    || self.approvals.register(id.clone()),
+                )?;
                 self.pending.insert(driver_id, id);
                 self.emit(LocalEvent::Recorded { seq, event });
                 Ok(())
@@ -205,15 +212,16 @@ impl<'a> Turns<'a> {
             .find_map(|(driver_id, id)| (id == request_id).then_some(driver_id.as_str()))
     }
 
-    pub(super) fn decide(&mut self, driver_id: &str, dispatched: super::DispatchedApproval) -> LiveResult<()> {
+    pub(super) async fn decide(&mut self, driver_id: &str, dispatched: super::DispatchedApproval) -> LiveResult<()> {
         let request_id = self.pending.remove(driver_id).expect("dispatch has a pending approval");
         self.approvals.expire(&request_id);
         self.dispatched = Some(dispatched);
         let dispatched = self.dispatched.as_ref().expect("the approval reply reached the pipe");
-        let (seq, event) =
-            self.wb
-                .custom_acp_history()
-                .append_dispatched_approval(self.run, dispatched, self.status())?;
+        let (seq, event) = self
+            .wb
+            .custom_acp_history()
+            .append_dispatched_approval(self.run, dispatched, self.status())
+            .await?;
         self.dispatched = None;
         self.emit(LocalEvent::Recorded { seq, event });
         Ok(())

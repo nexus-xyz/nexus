@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dc2ea3e9c6ec0229a90312a1ac9ebb4c393c854a7f92ccb42d6034d02261f65b # shrinks to text = "{\"version\":1,\"name\":\"Q\",\"description\":\"a\\u007f\",\"dark\":{\"nx-bg\":\"#101820\"}}"
+cc cb2441ce82784ee53b30141dd13288c5ef641ccf6d82c3a77c8de7535e34d88e # shrinks to input = Object {"version": Number(1), "name": String("Quiet Harbor"), "description": String("Calm blues."), "light": Object {"nx-bg": String("#ffffff"), "nx-fg": String("#1C1C1E")}, "dark": Object {"nx-bg": String("rgb(16 24 32)")}, "layout": Object {"focus": Object {"tool": String("browser"), "width": Number(0.5), "openOnStart": Bool(true), "url": String("https://example.com/start\\3c")}, "sidePane": Object {"tabs": Array [String("changes"), String("files"), String("browser"), String("terminal"), String("artifacts"), String("agents"), String("side-chat")]}, "sidebar": Array [String("assistant"), String("new-session"), String("search"), String("inbox"), String("artifacts"), String("more")]}}
+cc 4683fd428becf4536fed42b7062843ab526356e85bd2f406e0bc83f9cbea3b9f # shrinks to input = Object {"light": Object {"main": String("#FBFBFC"), "text": String("#1C1C1E"), "hover": String("#00000010")}, "dark": Object {"main": String("#18181A")}, "layout": Object {"focus": Object {"tool": String("browser"), "width": Number(0.5), "openOnStart": Bool(true), "url": String("https://example.com/start\\3c")}, "sidePane": Object {"tabs": Array [String("changes"), String("files"), String("browser"), String("terminal"), String("artifacts"), String("agents"), String("side-chat")]}, "sidebar": Array [String("assistant"), String("new-session"), String("search"), String("inbox"), String("artifacts"), String("more")]}}

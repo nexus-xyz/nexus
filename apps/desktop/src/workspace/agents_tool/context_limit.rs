@@ -1,7 +1,7 @@
 //! Last reported autocompact limits, folded from Nexus's own session events.
 //! A prompt alone never confirms a setting. Vendor settings files are not read.
 
-use nexus_workbench::event::{SessionAgent, StoredEvent, TurnStatus, WbEvent};
+use nexus_workbench::event::{SessionAgent, SessionAgentExt, StoredEvent, TurnStatus, WbEvent};
 use std::collections::HashMap;
 
 #[derive(Clone, Default)]

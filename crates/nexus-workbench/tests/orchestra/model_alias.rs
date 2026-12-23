@@ -1,13 +1,17 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::api::{AgentInfo, Api, Machine};
+use nexus_workbench::schedules::When;
+use nexus_workbench::schedules::agents::AgentSchedule;
 use nexus_workbench::session_choice::Preference;
 
-use super::support::{bounded, new_root, root, setup_with_workbench};
+use super::support::{bounded, new_root, root, setup_with_workbench, until_stopped};
 use super::{
     Config, Lead, SessionAgent, done, endpoint, json, launched, post, result_data, stream_result, thread, timing,
     tool_answer, tool_call,
@@ -16,6 +20,7 @@ use super::{
 #[derive(Default)]
 struct Catalog {
     probes: Mutex<HashMap<SessionAgent, usize>>,
+    upgraded: AtomicBool,
 }
 
 #[tokio::test]
@@ -64,10 +69,11 @@ impl Machine for Catalog {
     }
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
+        let upgraded = agent == SessionAgent::Antigravity && self.upgraded.load(Ordering::Relaxed);
         AgentInfo {
             agent,
-            path: None,
-            version: Some("1.5.10".into()),
+            path: (agent == SessionAgent::Antigravity).then(|| "/bin/agy".into()),
+            version: Some(if upgraded { "1.5.11" } else { "1.5.10" }.into()),
             models: None,
             problem: None,
         }
@@ -77,14 +83,17 @@ impl Machine for Catalog {
         Box::pin(async { true })
     }
 
-    fn discover_models(&self, agent: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
+    fn discover_models(&self, agent: &AgentInfo, _: &str) -> BoxFuture<'static, Result<Option<Vec<Model>>, String>> {
         *self
             .probes
             .lock()
             .expect("probe counts")
             .entry(agent.agent)
             .or_default() += 1;
-        let rows: &[(&str, &str)] = if agent.agent == SessionAgent::Antigravity {
+        let upgraded = agent.version.as_deref() == Some("1.5.11");
+        let rows: &[(&str, &str)] = if upgraded {
+            &[("gemini-5-neon", "Gemini 5 Neon")]
+        } else if agent.agent == SessionAgent::Antigravity {
             &[
                 ("gemini-4-neon", "Gemini 4 Neon"),
                 ("gemini-3-flash", "Gemini 3 Flash"),
@@ -108,8 +117,65 @@ impl Machine for Catalog {
                 fast: false,
             })
             .collect();
-        Box::pin(async move { Some(models) })
+        Box::pin(async move {
+            if upgraded {
+                tokio::time::sleep(Duration::from_secs(21)).await;
+            }
+            Ok(Some(models))
+        })
     }
+}
+
+#[tokio::test]
+async fn a_schedule_never_uses_the_previous_version_model_on_timeout() {
+    let machine = Arc::new(Catalog::default());
+    let s = setup_with_workbench(
+        "schedule-model-timeout",
+        bounded(),
+        true,
+        |config| Config {
+            subsession_agents: nexus_workbench::SubsessionAgents::all(),
+            ..config
+        },
+        |store, host, config| {
+            Api::open(store, host, config, machine.clone())
+                .expect("catalog API")
+                .workbench()
+                .clone()
+        },
+    );
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let request = AgentSchedule {
+        prompt: "Check the build".into(),
+        title: None,
+        when: When::Interval { minutes: 30 },
+        agent: Some(SessionAgent::Antigravity),
+        model: Some("neon".into()),
+        permission_mode: None,
+        max_runs_per_day: None,
+        catch_up: None,
+    };
+    let schedule = || s.workbench.schedule_for(&lead.id, request.clone());
+    let first = schedule().await.expect("initial schedule");
+    assert_eq!(first.schedule.model.as_deref(), Some("gemini-4-neon"));
+
+    // Paused time skips ahead only while no blocking task runs. On Windows, tokio reads a live agent's pipes on blocking
+    // threads, so the lead's agent must end first, or the discovery's sleep never ends and the test hangs.
+    s.workbench.stop(&lead.id).expect("stop the lead");
+    until_stopped(&s.workbench, &lead.id).await;
+    machine.upgraded.store(true, Ordering::Relaxed);
+    tokio::time::pause();
+    let pending = schedule().await.expect("schedule during discovery");
+    let refreshed = schedule().await.expect("schedule after discovery");
+    tokio::time::resume();
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+    assert_eq!(pending.schedule.model.as_deref(), Some("neon"));
+    assert_eq!(refreshed.schedule.model.as_deref(), Some("gemini-5-neon"));
+    assert_eq!(
+        machine.probes.lock().expect("probe counts")[&SessionAgent::Antigravity],
+        2
+    );
 }
 
 #[tokio::test]

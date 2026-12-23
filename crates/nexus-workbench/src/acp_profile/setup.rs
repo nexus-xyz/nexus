@@ -1,6 +1,8 @@
 //! Agent input enters through validation. The local person reviews the resulting declaration.
 
-use super::{Declaration, LocalScope, Profile, Review, ToolGroup, policy};
+use super::{
+    Declaration, LocalScope, Profile, ProfileConflict, Profiles, Review, ToolGroup, policy, registry::conflict,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -12,11 +14,19 @@ pub use save::SaveReview;
 pub struct Proposal {
     profile: Profile,
     digest: [u8; 32],
+    submitted_json: String,
 }
 
 impl Proposal {
     pub(crate) fn requires_environment(&self) -> bool {
         !self.profile.environment_names().is_empty()
+    }
+
+    /// Check the caller's saved profiles before entering the in-memory review queue.
+    pub fn conflict(&self, owner: OwnerEpoch, profiles: &Profiles) -> Option<ProfileConflict> {
+        let resolved = policy::resolve(self.profile.command()).ok();
+        let saved = profiles.approved_profiles(owner.scope).map(|(_, profile)| profile);
+        conflict::find(&self.profile, resolved.as_deref(), saved)
     }
 }
 
@@ -24,7 +34,7 @@ pub fn validate(json: &str) -> Result<Proposal, String> {
     let profile = Profile::parse(json).map_err(|error| {
         // The portable import diagnostic can name an unknown key supplied by the caller.
         if error.starts_with("unknown field ") {
-            return "Remove unknown fields. Use version, name, protocol, command, args, env, and nexusTools. In nexusTools, use enabled and groups.".into();
+            return "Remove unknown fields. Use version, name, protocol, command, args, env, icon, and nexusTools. In nexusTools, use enabled and groups.".into();
         }
         error
     })?;
@@ -34,6 +44,7 @@ pub fn validate(json: &str) -> Result<Proposal, String> {
     Ok(Proposal {
         profile,
         digest: Sha256::digest(normalized).into(),
+        submitted_json: json.to_owned(),
     })
 }
 
@@ -65,7 +76,7 @@ use queue::Generation;
 pub(super) use queue::Reservation;
 pub use queue::{Proposals, ReviewReservation, SaveError, Ticket};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use queue::MAX_DECISIONS_PER_EPOCH;
 
 fn resolve(profile: &Profile) -> Result<Declaration, &'static str> {
@@ -94,14 +105,21 @@ impl ProposalReview {
 pub struct Preview {
     owner: OwnerEpoch,
     name: String,
+    submitted_json: String,
     environment_names: Vec<String>,
     requested_groups: Vec<ToolGroup>,
     declaration: Result<Declaration, &'static str>,
+    icon: super::IconPreview,
 }
 
 impl Preview {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The validated profile text as submitted. It carries environment names only.
+    pub fn submitted_json(&self) -> &str {
+        &self.submitted_json
     }
 
     pub fn environment_names(&self) -> &[String] {
@@ -110,6 +128,10 @@ impl Preview {
 
     pub fn requested_groups(&self) -> &[ToolGroup] {
         &self.requested_groups
+    }
+
+    pub fn icon(&self) -> &super::IconPreview {
+        &self.icon
     }
 
     /// Environment values are absent. Display the requested names separately.

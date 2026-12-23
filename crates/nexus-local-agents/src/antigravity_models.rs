@@ -21,14 +21,14 @@ pub(crate) fn has_full_acp_catalog(version: Option<&str>) -> bool {
 /// None when agy did not list its models ([`crate::antigravity_models`]): it is older than 1.1.12,
 /// signed out, or did not answer in time. The session then runs agy's default model.
 pub async fn discover(program: &Path, path: &str, version: Option<&str>) -> Option<Vec<Model>> {
-    discover_with_env(program, path, version, None).await
+    discover_with_env(program, path, version, None).await.ok().flatten()
 }
 pub(crate) async fn discover_with_env(
     program: &Path,
     path: &str,
     version: Option<&str>,
     env: Option<&HashMap<String, String>>,
-) -> Option<Vec<Model>> {
+) -> std::io::Result<Option<Vec<Model>>> {
     let mut env = env.cloned().unwrap_or_else(|| std::env::vars().collect());
     env.insert("PATH".into(), path.into());
     let cwd = env
@@ -36,10 +36,12 @@ pub(crate) async fn discover_with_env(
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let (program, asked) = (program.to_path_buf(), version.map(String::from));
-    let listed = tokio::task::spawn_blocking(move || crate::antigravity_models(&program, asked.as_deref(), &env, &cwd))
-        .await
-        .ok()??;
-    Some(fold(&listed, !has_full_acp_catalog(version)))
+    let Ok(listed) =
+        nexus_task::spawn_blocking(move || crate::try_antigravity_models(&program, asked.as_deref(), &env, &cwd)).await
+    else {
+        return Ok(None);
+    };
+    Ok(listed?.map(|listed| fold(&listed, !has_full_acp_catalog(version))))
 }
 
 /// agy's listed `(id, label)` pairs as the picker's models, in agy's order. Ids that differ only by a `-low`, `-medium`,

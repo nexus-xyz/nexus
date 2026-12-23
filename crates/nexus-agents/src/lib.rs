@@ -2,7 +2,7 @@
 //! closed [`Agent`] enum names them in ids, serde and dispatch. Each agent's type implements [`AgentT`], which gives
 //! its plain facts, its [`AgentEntry`].
 //!
-//! A session's agent is the workbench's `SessionAgent` (`nexus-workbench/src/event.rs`). It adds Nexus's own agent,
+//! A session's agent is the workbench's `SessionAgent` (`nexus-session-types/src/event.rs`). It adds Nexus's own agent,
 //! which only sessions run.
 //!
 //! A domain crate defines its own trait the same way, implements it for each agent's type, and reaches the
@@ -10,9 +10,11 @@
 //! for the new type. Each agent is one file under `src/agents/`; copy the nearest sibling to add one.
 
 mod agents;
+mod effort;
 mod entry;
 
-pub use agents::{Antigravity, Claude, Codex, Grok, Opencode};
+pub use agents::{Antigravity, Claude, Codex, Copilot, Grok, Muse, Opencode, Vibe};
+pub use effort::Effort;
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
 
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,7 @@ macro_rules! agents {
     ($d:tt $($(#[$listed:meta])* $agent:ident,)+) => {
         /// A coding agent, as `nexus <agent>` names it. Its id ([`Agent::as_str`]) names it in the API, in policies,
         /// in sessions and in stored rows, and serde writes the same id. A session's agent is the workbench's
-        /// `SessionAgent` (`nexus-workbench/src/event.rs`). It adds Nexus's own agent, which only sessions run.
+        /// `SessionAgent` (`nexus-session-types/src/event.rs`). It adds Nexus's own agent, which only sessions run.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(rename_all = "lowercase")]
         pub enum Agent {
@@ -38,6 +40,11 @@ macro_rules! agents {
             /// [`Agent::from_command`], [`Agent::ids`] and [`Agent::commands`] read this list, so an agent left out of it
             /// is not offered, listed or launched.
             pub const ALL: [Agent; [$($(#[$listed])* stringify!($agent)),+].len()] = [$($(#[$listed])* Agent::$agent),+];
+
+            /// Look up a display name, including agents excluded from this build's catalog.
+            pub fn from_display_name(name: &str) -> Option<Self> {
+                [$(Agent::$agent),+].into_iter().find(|agent| agent.entry().identity.name == name)
+            }
         }
 
         /// The value of a domain's trait for an agent: `of!(agent, dyn GatewayAgent)` is the
@@ -61,9 +68,15 @@ agents! { $
     Codex,
     Antigravity,
     Opencode,
-    // Desktop and the CLI enable the `grok` feature by default.
+    // Desktop and the CLI enable Grok, Muse Code and Mistral Vibe by default.
     #[cfg(feature = "grok")]
     Grok,
+    #[cfg(feature = "copilot")]
+    Copilot,
+    #[cfg(feature = "vibe")]
+    Vibe,
+    #[cfg(feature = "muse")]
+    Muse,
 }
 
 /// The trait every coding agent's type implements in this crate (`src/agents/<agent>.rs`): it gives that agent's
@@ -86,15 +99,46 @@ impl Agent {
         self.install_command_on(Platform::current())
     }
 
+    /// The installer to show a person, to copy into their own terminal. The app runs [`Self::local_install_command`]
+    /// itself; on Windows that one is written for `cmd.exe` (`^|`), which PowerShell does not read. This one has the
+    /// vendor's quoted form, which works typed into either.
+    pub fn copy_install_command(self) -> &'static str {
+        self.copy_install_command_on(Platform::current())
+    }
+
+    fn copy_install_command_on(self, platform: Option<Platform>) -> &'static str {
+        match (self, platform) {
+            (Self::Claude, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://claude.ai/install.ps1 | iex\""
+            }
+            (Self::Codex, Some(Platform::Windows)) => {
+                "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""
+            }
+            (Self::Muse, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm https://dev.meta.ai/install.ps1 | iex\""
+            }
+            (Self::Vibe, Some(Platform::Windows)) if cfg!(feature = "vibe") => {
+                r#"powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex; & (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\bin\uv.exe') tool install --python 3.14 mistral-vibe""#
+            }
+            _ => self.install_command_on(platform),
+        }
+    }
+
     fn install_command_on(self, platform: Option<Platform>) -> &'static str {
         match (self, platform) {
             // Grok 1.0.92, Getting Started, "Windows (PowerShell)": https://docs.x.ai/build/overview
             (Self::Grok, Some(Platform::Windows)) => "irm https://x.ai/cli/install.ps1 | iex",
+            // https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli
+            (Self::Copilot, Some(Platform::Windows)) => "winget install GitHub.Copilot",
             // Windows runs a command in `cmd.exe` (`/C`), where `|` pipes to a program, not to PowerShell: each
             // command below starts `powershell` itself and escapes the pipe (`^|`) for `cmd.exe`.
             // Claude Code, "Install on native Windows", "Windows PowerShell": https://code.claude.com/docs/en/setup
             (Self::Claude, Some(Platform::Windows)) => {
                 "powershell -NoProfile -ExecutionPolicy Bypass -Command irm https://claude.ai/install.ps1 ^| iex"
+            }
+            // https://dev.meta.ai/docs/muse-code#install
+            (Self::Muse, Some(Platform::Windows)) => {
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command irm https://dev.meta.ai/install.ps1 ^| iex"
             }
             // Codex's own installer: it needs no Node.js, unlike `npm install -g @openai/codex`, which stays the
             // command for a server (`Install::command`). `CODEX_NON_INTERACTIVE` skips its "Start Codex now?" question.
@@ -102,6 +146,11 @@ impl Agent {
             (Self::Codex, Some(Platform::Windows)) => concat!(
                 "set CODEX_NON_INTERACTIVE=true&& powershell -NoProfile -ExecutionPolicy Bypass -Command ",
                 "irm https://chatgpt.com/codex/install.ps1 ^| iex"
+            ),
+            // https://docs.mistral.ai/vibe/code/cli#install-the-vibe-cli
+            (Self::Vibe, Some(Platform::Windows)) if cfg!(feature = "vibe") => concat!(
+                "powershell -NoProfile -ExecutionPolicy Bypass -Command irm https://astral.sh/uv/install.ps1 ^| iex",
+                r#" && "%USERPROFILE%\.local\bin\uv.exe" tool install --python 3.14 mistral-vibe"#
             ),
             (Self::Codex, _) => "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=true sh",
             _ => self.entry().install.command,
@@ -184,9 +233,7 @@ impl std::fmt::Display for Agent {
 mod tests {
     use super::*;
 
-    /// Each variant's place in [`Agent::ALL`]. `agents!` writes `ALL` from the enum's own list; this pins the order
-    /// Gateway's catalog lists them in. The match lists every variant, so a new one does not build here until it has a
-    /// place.
+    /// Each variant's place with all catalog features on. The match forces every new agent to take a place.
     fn place(agent: Agent) -> usize {
         match agent {
             Agent::Claude => 0,
@@ -194,11 +241,18 @@ mod tests {
             Agent::Antigravity => 2,
             Agent::Opencode => 3,
             Agent::Grok => 4,
+            Agent::Copilot => 5,
+            Agent::Vibe => 6,
+            Agent::Muse => 7,
         }
     }
 
     #[test]
-    fn grok_installer_matches_the_local_shell() {
+    fn grok_and_copilot_installers_match_the_local_shell() {
+        assert_eq!(
+            Agent::Copilot.install_command_on(Some(Platform::Windows)),
+            "winget install GitHub.Copilot"
+        );
         assert_eq!(
             Agent::Grok.install_command_on(Some(Platform::Windows)),
             "irm https://x.ai/cli/install.ps1 | iex"
@@ -213,7 +267,13 @@ mod tests {
 
     #[test]
     fn windows_installs_run_in_cmd_not_bash() {
-        for agent in [Agent::Claude, Agent::Codex] {
+        for agent in [
+            Agent::Claude,
+            Agent::Codex,
+            Agent::Muse,
+            #[cfg(feature = "vibe")]
+            Agent::Vibe,
+        ] {
             let windows = agent.install_command_on(Some(Platform::Windows));
             assert_ne!(windows, agent.install_command_on(Some(Platform::MacOs)), "{agent}");
             assert!(windows.contains("powershell "), "{windows}");
@@ -231,6 +291,37 @@ mod tests {
     }
 
     #[test]
+    fn the_command_to_copy_has_no_cmd_escape_and_the_one_the_app_runs_is_unchanged() {
+        for agent in [Agent::Claude, Agent::Codex, Agent::Muse] {
+            let copy = agent.copy_install_command_on(Some(Platform::Windows));
+            // Typed into PowerShell or cmd, the pipe is inside the quotes.
+            assert!(
+                !copy.contains('^') && copy.contains("\"irm https://") && copy.ends_with("| iex\""),
+                "{copy}"
+            );
+            assert!(agent.install_command_on(Some(Platform::Windows)).contains("^| iex"));
+            for platform in [Platform::MacOs, Platform::Linux] {
+                assert_eq!(
+                    agent.copy_install_command_on(Some(platform)),
+                    agent.install_command_on(Some(platform))
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "vibe")]
+    #[test]
+    fn the_vibe_windows_commands_install_the_uv_package() {
+        let copy = Agent::Vibe.copy_install_command_on(Some(Platform::Windows));
+        assert!(copy.contains(r#"-Command "irm https://astral.sh/uv/install.ps1 | iex;"#));
+        assert!(!copy.contains("^|"));
+        let run = Agent::Vibe.install_command_on(Some(Platform::Windows));
+        for command in [copy, run] {
+            assert!(command.contains("tool install --python 3.14 mistral-vibe"));
+        }
+    }
+
+    #[test]
     fn codex_installs_without_node_on_this_computer() {
         for platform in [Platform::MacOs, Platform::Linux, Platform::Windows] {
             assert!(!Agent::Codex.install_command_on(Some(platform)).contains("npm"));
@@ -239,8 +330,7 @@ mod tests {
 
     #[test]
     fn all_lists_every_variant() {
-        let places: Vec<usize> = Agent::ALL.map(place).to_vec();
-        assert_eq!(places, (0..Agent::ALL.len()).collect::<Vec<_>>());
+        assert!(Agent::ALL.map(place).windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(Agent::ALL[place(Agent::Antigravity)], Agent::Antigravity);
     }
 
@@ -265,7 +355,13 @@ mod tests {
                 "antigravity",
                 "opencode",
                 #[cfg(feature = "grok")]
-                "grok"
+                "grok",
+                #[cfg(feature = "copilot")]
+                "copilot",
+                #[cfg(feature = "vibe")]
+                "vibe",
+                #[cfg(feature = "muse")]
+                "muse",
             ]
         );
     }
@@ -281,18 +377,29 @@ mod tests {
         assert_eq!(Agent::from_command("antigravity"), None);
         assert_eq!(Agent::parse_named("cursor"), None);
         assert_eq!(Agent::parse_named("cursor-agent"), None);
-        #[cfg(feature = "grok")]
-        {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode|grok");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode|grok");
-        }
-        #[cfg(not(feature = "grok"))]
-        {
-            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|opencode");
-            assert_eq!(Agent::commands("|"), "claude|codex|agy|opencode");
-            assert_eq!(Agent::setup_commands("|"), "claude|codex|agy|opencode");
-            assert_eq!(Agent::parse("grok"), None);
-            assert_eq!(Agent::from_command("grok"), None);
+        let expected = if cfg!(feature = "grok") {
+            "claude|codex|agy|opencode|grok"
+        } else {
+            "claude|codex|agy|opencode"
+        };
+        assert_eq!(Agent::commands("|"), expected);
+        assert_eq!(Agent::setup_commands("|"), expected);
+    }
+
+    #[test]
+    fn catalog_features_gate_parsing_but_keep_serde_ids() {
+        for (agent, id, enabled) in [
+            (Agent::Grok, "grok", cfg!(feature = "grok")),
+            (Agent::Copilot, "copilot", cfg!(feature = "copilot")),
+            (Agent::Vibe, "vibe", cfg!(feature = "vibe")),
+            (Agent::Muse, "muse", cfg!(feature = "muse")),
+        ] {
+            assert_eq!(Agent::parse(id), enabled.then_some(agent), "{id}");
+            assert_eq!(Agent::from_command(id), enabled.then_some(agent), "{id}");
+            assert_eq!(
+                serde_json::from_value::<Agent>(serde_json::json!(id)).expect("stable serde id"),
+                agent
+            );
         }
     }
 
@@ -376,8 +483,8 @@ mod tests {
             }
             assert_eq!(parts, [1; PARTS.len()], "each part once in {}", path.display());
         }
-        // Grok keeps its file without the `grok` feature, which only leaves it out of `ALL`.
-        let agents = Agent::ALL.len() + usize::from(!cfg!(feature = "grok"));
+        // Features control listing. Every variant keeps its file in every build.
+        let agents = place(Agent::Muse) + 1;
         assert_eq!(read, agents, "one file per agent in {}", dir.display());
     }
 }

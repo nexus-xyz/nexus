@@ -28,6 +28,7 @@ use crate::shortcut_label;
 use crate::side::browser::{Browser, BrowserEvent, RetainedBrowser};
 use crate::side::changes::{Changes, ChangesEvent};
 use crate::side::files::Files;
+use crate::side::folder::Folder;
 use crate::side::shared_terminals::SharedTerminals;
 use crate::side::terminals::{RetainedTerminalSet, TerminalSet, TerminalSetEvent};
 use crate::ui::tooltip::Tip as _;
@@ -1088,7 +1089,12 @@ impl Workspace {
                 project,
             });
         }
-        crate::side::Place::Here(self.scope_folder(scope))
+        let workspace = match (scope, &self.runner) {
+            (Scope::Session(id), Some(runner)) => Some(runner.workspace(id)),
+            _ => None,
+        };
+        let folder = self.scope_folder(scope);
+        crate::side::Place::Here(folder.map(|folder| Folder::of_session(folder, workspace)))
     }
 
     /// The scope's folder: a session's or a project's, else (or when it is not known) the home folder.

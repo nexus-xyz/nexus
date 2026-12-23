@@ -175,6 +175,9 @@ pub struct AutoLink {
     pub repo_key: String,
     pub local_project_id: String,
     pub manual: bool,
+    /// A pick's revision in the groups file, 0 for an automatic link or a pick not saved yet. A change of revision
+    /// alone is a change, so the window sends the pick again ([`crate::gateway_projects::ProjectsMode::link`]).
+    pub rev: u64,
 }
 
 /// The Gateway project a folder belongs to: the one the person put it in (`picks`, local id to Gateway id) while that
@@ -213,6 +216,7 @@ pub fn auto_links(
                 repo_key: remotes_key(&folder.remotes).unwrap_or_default(),
                 local_project_id: folder.id.clone(),
                 manual,
+                rev: 0,
             })
         })
         .collect()

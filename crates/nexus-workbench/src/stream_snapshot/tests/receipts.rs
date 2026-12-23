@@ -187,3 +187,68 @@ async fn exact_notice_before_person_receipts_stay_separate() {
     state.unreserved_steers.ended_turn();
     assert!(!state.unreserved_steers.crossed_result);
 }
+
+const OWN_RESULT: Out = Out::OwnTurnResult {
+    duration_ms: 0,
+    error: None,
+    interrupted: false,
+};
+
+#[tokio::test]
+async fn an_own_result_leaves_the_persons_turn_open() {
+    let (wb, _, live) = fixture();
+    live.state().initialized = true;
+    let cause = crate::steered_notices::TurnCause::Message(crate::StartKind::Person, None);
+    assert!(
+        wb.begin_turn("side", &live, false, None, true, cause)
+            .expect("person's turn")
+    );
+    let turn = live.state().turns[0].id.clone();
+    wb.handle("side", &live, OWN_RESULT).expect("automatic result");
+    assert_eq!(live.state().turns[0].id, turn);
+    wb.handle(
+        "side",
+        &live,
+        Out::Result {
+            total_cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            interrupted: false,
+            context_window: None,
+        },
+    )
+    .expect("person's result");
+    assert!(live.state().turns.is_empty());
+    assert_eq!(
+        wb.record("side").expect("thread").summary.status,
+        crate::event::ThreadStatus::Idle
+    );
+}
+
+#[tokio::test]
+async fn an_own_turn_settles_with_or_without_a_receipt() {
+    for confirm in [false, true] {
+        let (wb, _, live) = fixture();
+        live.state().initialized = true;
+        wb.handle("side", &live, Out::OwnTurnStarted).expect("automatic start");
+        assert!(live.state().turns[0].spontaneous);
+        if confirm {
+            live.state().unread.push_back((PERSON_RECEIPT_SEQ, "follow-up".into()));
+            wb.handle(
+                "side",
+                &live,
+                Out::InputConfirmed {
+                    origins: vec![InputOrigin::Message(PERSON_RECEIPT_SEQ)],
+                },
+            )
+            .expect("confirmed input");
+            assert!(!live.state().turns[0].spontaneous);
+        }
+        wb.handle("side", &live, OWN_RESULT).expect("automatic result");
+        assert!(live.state().turns.is_empty());
+        assert_eq!(
+            wb.record("side").expect("thread").summary.status,
+            crate::event::ThreadStatus::Idle
+        );
+    }
+}

@@ -163,6 +163,7 @@ fn approval(seq: i64, request_id: &str, rules: &[serde_json::Value]) -> nexus_wo
                 })
                 .collect(),
             parent: None,
+            feature: None,
         },
     }
 }

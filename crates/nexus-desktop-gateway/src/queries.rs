@@ -1,6 +1,7 @@
 //! Saved reads and local writes share bounded freshness and credential guards.
 use super::{Gateway, Verb};
 use nexus_client::Client;
+use nexus_task::SpawnBoxed;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -38,6 +39,7 @@ impl ReadVersion {
 
 pub(super) struct Reply {
     pub answer: nexus_client::Result<Value>,
+    pub etag: Option<String>,
     pub version: (Arc<AtomicU64>, u64),
     pub cache_version: u64,
 }
@@ -56,6 +58,8 @@ struct Call {
     finished: Arc<AtomicBool>,
     /// A write's own `Idempotency-Key`, kept by its caller across tries; None takes the client's fresh one.
     key: Option<String>,
+    /// A keyed write's own `If-Match`: the version its caller showed, which wins over the client's cached tag.
+    if_match: Option<String>,
 }
 impl Call {
     fn invalidate(&self) {
@@ -67,6 +71,7 @@ impl Call {
     fn failed(&self, message: &str) -> Reply {
         Reply {
             answer: Err(nexus_client::Transport::Other(message.into()).into()),
+            etag: None,
             version: (self.version.epoch.clone(), self.version.epoch.load(Ordering::SeqCst)),
             cache_version: self.cache_version.load(Ordering::SeqCst),
         }
@@ -113,8 +118,12 @@ impl Call {
             return self.failed("The signed-in account changed.");
         }
         let body = self.body.clone().unwrap_or_else(|| json!({}));
+        let mut etag = None;
         let answer = match (&self.key, self.verb) {
-            (_, Verb::Get) => self.client.get(&self.path).await,
+            (_, Verb::Get) => self.client.get_with_etag(&self.path).await.map(|(answer, tag)| {
+                etag = tag;
+                answer
+            }),
             (Some(key), verb) => {
                 let method = match verb {
                     Verb::Post => nexus_client::Method::POST,
@@ -123,8 +132,11 @@ impl Call {
                     _ => nexus_client::Method::DELETE,
                 };
                 let body = (verb != Verb::Delete).then_some(body);
-                let header = [("idempotency-key".to_string(), key.clone())];
-                self.client.call_with(method, &self.path, &header, body).await
+                let mut headers = vec![("idempotency-key".to_string(), key.clone())];
+                if let Some(tag) = &self.if_match {
+                    headers.push(("if-match".to_string(), tag.clone()));
+                }
+                self.client.call_with(method, &self.path, &headers, body).await
             }
             (None, Verb::Post) => self.client.post(&self.path, body).await,
             (None, Verb::Put) => self.client.put(&self.path, body).await,
@@ -147,6 +159,7 @@ impl Call {
         }
         Reply {
             answer,
+            etag,
             version: (self.version.epoch.clone(), version),
             cache_version,
         }
@@ -255,6 +268,7 @@ impl Gateway {
             block_reads,
             finished: Arc::new(AtomicBool::new(false)),
             key: None,
+            if_match: None,
         };
         if verb != Verb::Get {
             call.begin();
@@ -265,7 +279,7 @@ impl Gateway {
     pub fn preload_session(&self, id: String) {
         let path = nexus_client::chat::session(&id);
         let call = self.prepare(Verb::Get, path, None);
-        self.inner.runtime.spawn(async move {
+        self.inner.runtime.spawn_boxed(async move {
             let saved =
                 crate::warm_cache::key(&call.client, &call.path).is_some_and(|key| call.cache.get(&key).is_some());
             if !saved {
@@ -297,13 +311,26 @@ impl Gateway {
         body: Option<Value>,
         key: Option<String>,
     ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
+        self.request_result_matched(verb, path, body, key, None)
+    }
+
+    /// [`Self::request_result_keyed`] with an explicit `If-Match` for a keyed write.
+    pub(super) fn request_result_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: Option<String>,
+        if_match: Option<String>,
+    ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
         let mut call = self.prepare(verb, path, body);
         call.key = key.filter(|_| verb != Verb::Get);
+        call.if_match = if_match.filter(|_| call.key.is_some());
         #[cfg(any(test, feature = "test-support"))]
         let offline = self.inner.offline.load(Ordering::SeqCst);
         #[cfg(not(any(test, feature = "test-support")))]
         let offline = false;
-        let first = (!offline).then(|| self.inner.runtime.spawn(call.clone().execute()));
+        let first = (!offline).then(|| self.inner.runtime.spawn_boxed(call.clone().execute()));
         let runtime = self.inner.runtime.clone();
         async move {
             let Some(mut task) = first else {
@@ -329,7 +356,7 @@ impl Gateway {
                         return call.failed("The data changed while refreshing. Try again.");
                     }
                     retries -= 1;
-                    task = runtime.spawn(call.clone().execute());
+                    task = runtime.spawn_boxed(call.clone().execute());
                     continue;
                 }
                 return result;
@@ -391,6 +418,27 @@ mod tests {
             runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(50), &mut answer).await });
         assert!(waited.is_err(), "no answer, not even a failed one");
         assert_eq!(runtime.metrics().num_alive_tasks(), 0, "nothing was sent");
+    }
+
+    #[test]
+    fn a_queued_versioned_read_cannot_return_a_later_accounts_tag() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (gateway, _) = Gateway::at(
+            runtime.handle().clone(),
+            &format!("http://{}", listener.local_addr().unwrap()),
+        );
+        gateway.set_token(Some("first".into()));
+        let account = crate::account::AccountGateway::fixture(Arc::new(gateway.clone()));
+        let request = account.read_versioned(nexus_client::connectors::CHAT_WRITES.into());
+        gateway.set_token(Some("second".into()));
+        assert!(runtime.block_on(request).is_err());
+        assert!(!account.current());
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[test]

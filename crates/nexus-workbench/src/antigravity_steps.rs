@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use crate::antigravity_usage::open;
 use crate::protobuf::{Fields, Malformed, Wire};
 
+pub mod live;
+
 /// `step_type` of the person's prompt. Its text is 19.2.
 const PROMPT: i64 = 14;
 /// `step_type` of a model reply. 20.1 is its text, 20.3 its thinking and 20.7 its tool calls.
@@ -33,13 +35,17 @@ pub enum Status {
 }
 
 impl Status {
+    const DONE: i64 = 3;
+    const BACKGROUND: i64 = 6;
+    const FAILED: i64 = 7;
+
     /// The status of a settled step. `None` for one agy may still write (generating, waiting for the person) or a
     /// status this reader does not know.
     fn settled(code: i64) -> Option<Status> {
         match code {
-            3 => Some(Status::Done),
-            6 => Some(Status::Background),
-            7 => Some(Status::Failed),
+            Self::DONE => Some(Status::Done),
+            Self::BACKGROUND => Some(Status::Background),
+            Self::FAILED => Some(Status::Failed),
             _ => None,
         }
     }

@@ -69,6 +69,10 @@ pub(super) struct AccountStates {
     loaded: bool,
     /// The organizations of `GET /v1/orgs`, as the switcher last read them.
     pub(super) orgs: Vec<Org>,
+    /// Why the switcher's last read of them failed.
+    pub(super) orgs_error: Option<SharedString>,
+    /// The scroll of the new design's list of them (`sidebar_rail_account.rs`).
+    pub(super) orgs_scroll: ScrollHandle,
     /// The Assistant view the person had open when they switched, to open on the new account.
     land: Option<PageId>,
     /// The account the switch leaves, by its key, and its entry in the list.

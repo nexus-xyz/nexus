@@ -1,71 +1,102 @@
-//! Sessions the session server holds: sealed sync goes on beside it until Gateway says every phone reads the session
-//! server (`viewersReady`), and takes them back alone when Gateway refuses the `serve` socket.
+//! Sessions the session server holds. In an organization that is not end-to-end, sealed sync goes on beside it with
+//! usage only, except for a team session. An end-to-end organization, or one Gateway has not named, keeps sealed sync.
 use super::*;
 
-#[tokio::test]
-async fn a_served_session_keeps_sealing_until_every_phone_reads_the_session_server() {
-    let f = Fixture::new();
-    f.thread("a");
-    f.event("a", "one");
-    f.backend.controls.store(true, Ordering::SeqCst);
-    f.backend.gateway_trust.store(true, Ordering::SeqCst);
-    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
-    let identity = f.backend.identity.clone();
-    let sync_id = f.target("a").sync_id;
-    f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");
-    f.wb.store().confirm_served(&identity, &sync_id).expect("confirmed");
-    assert_eq!(
-        f.wb.sync_sessions_once().await.confirmed_events,
-        1,
-        "Gateway has not said a word: some phone may read only sealed sync"
-    );
-
-    // Gateway says every phone reads the session server: sealed sync leaves the session alone.
-    f.wb.set_viewers_ready(&identity, true);
-    f.event("a", "two");
-    f.ready();
-    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 0);
-
-    // The serve socket deleted its sealed copy, then a phone that reads only sealed sync signed in: Gateway takes its
-    // word back, and the session seals again, whole, under a new id.
-    f.backend.delete(&sync_id).await.expect("sealed copy gone");
-    f.wb.store().mark_sealed_deleted(&identity, &sync_id).expect("marked");
-    f.wb.set_viewers_ready(&identity, false);
-    f.ready();
-    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 2);
-    let new = f.target("a").sync_id;
-    assert_ne!(new, sync_id);
-    let kept = f.wb.store().kept(&identity).expect("kept");
-    assert_eq!(kept[0].server_id, sync_id, "the session server's copy keeps its id");
-    assert!(!kept[0].sealed_deleted);
-    assert!(f.wb.has_thread("a"), "never deleted as if deleted elsewhere");
+/// Whether every event Gateway stored for `sync_id` is sealed.
+fn sealed(f: &Fixture, sync_id: &str) -> Vec<bool> {
+    let server = f.backend.server.lock().expect("server");
+    server.logs[sync_id]
+        .iter()
+        .map(|event| event.sealed.is_some())
+        .collect()
 }
 
 #[tokio::test]
-async fn sealed_sync_goes_on_while_gateway_s_store_is_full() {
+async fn only_an_organization_that_is_not_end_to_end_uploads_usage_only() {
+    for (end_to_end, sealed_content) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let f = Fixture::new();
+        f.thread("a");
+        f.event("a", "one");
+        if let Some(end_to_end) = end_to_end {
+            f.wb.set_end_to_end_org(&f.backend.identity, end_to_end);
+        }
+        let report = f.wb.sync_sessions_once().await;
+        assert!(report.failures.is_empty(), "{end_to_end:?}: {report:?}");
+        assert_eq!(
+            report.confirmed_events, 1,
+            "{end_to_end:?}: usage still reaches Gateway"
+        );
+        assert_eq!(
+            sealed(&f, &f.target("a").sync_id),
+            vec![sealed_content],
+            "{end_to_end:?}"
+        );
+        let keys = f.backend.key_calls.load(Ordering::SeqCst);
+        assert_eq!(
+            keys > 0,
+            sealed_content,
+            "{end_to_end:?}: a key only with sealed content"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_team_session_keeps_sealed_content_where_the_organization_is_not_end_to_end() {
     let f = Fixture::new();
     f.thread("a");
     f.event("a", "one");
-    f.backend.controls.store(true, Ordering::SeqCst);
-    f.backend.gateway_trust.store(true, Ordering::SeqCst);
-    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
-    let identity = f.backend.identity.clone();
-    f.wb.set_viewers_ready(&identity, true);
-    let sync_id = f.target("a").sync_id;
-
-    // The socket took the session, and Gateway has not said it holds it.
-    f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");
+    f.wb.set_end_to_end_org(&f.backend.identity, false);
+    f.backend.team.store(true, Ordering::SeqCst);
     assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
+    assert_eq!(sealed(&f, &f.target("a").sync_id), vec![true]);
+}
 
-    // Gateway's store is full: its sealed copy is still there, so sealed sync takes the new event.
-    f.wb.store().confirm_served(&identity, &sync_id).expect("confirmed");
-    let full = crate::device_link::serve::tagged(&identity, "store_full");
-    f.wb.store()
-        .set_link_setting(crate::device_link::serve::STATE_KEY, &full)
-        .expect("full");
-    f.event("a", "two");
+#[tokio::test]
+async fn sealed_rows_staged_before_the_session_server_took_the_thread_go_as_usage_only() {
+    let f = Fixture::new();
+    f.thread("a");
+    f.event("a", "one");
+    // The upload fails before Gateway stores it: the sealed batch stays staged.
+    f.backend.fault(Fault::Before);
+    f.wb.sync_sessions_once().await;
+    assert!(f.wb.store().sync_pending("a").expect("outbox").is_some());
+
+    f.wb.set_end_to_end_org(&f.backend.identity, false);
     f.ready();
-    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert_eq!(report.confirmed_events, 1);
+    assert_eq!(sealed(&f, &f.target("a").sync_id), vec![false]);
+}
+
+#[tokio::test]
+async fn no_key_moves_where_the_organization_is_not_end_to_end() {
+    let f = Fixture::new();
+    f.thread("a");
+    f.event("a", "one");
+    assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1, "sealed first");
+    let sync_id = f.target("a").sync_id;
+    *f.backend.forwardable.lock().expect("plan") = vec![sync_id.clone()];
+    *f.backend.lacking.lock().expect("lacking") = vec![sync_id];
+    f.backend.gained.store(1, Ordering::SeqCst);
+    f.wb.set_end_to_end_org(&f.backend.identity, false);
+    f.ready();
+    let keys = f.backend.key_calls.load(Ordering::SeqCst);
+
+    f.wb.sync_sessions_once().await;
+    f.wb.forward_keys_once().await;
+    assert_eq!(
+        f.backend.key_calls.load(Ordering::SeqCst),
+        keys,
+        "no backfill and no key wave"
+    );
+    assert_eq!(f.backend.plans.load(Ordering::SeqCst), 0, "no forwarding");
+    let device = ApprovalDevice {
+        id: "dev_phone".into(),
+        encryption_key: "e".into(),
+        signing_key: "s".into(),
+    };
+    assert!(f.wb.approval_keys(device).await.is_none(), "an approval carries no key");
 }
 
 #[tokio::test]
@@ -132,7 +163,6 @@ async fn turning_remote_control_off_gives_held_sessions_back_to_sealed_sync() {
     let identity = f.backend.identity.clone();
     let sync_id = f.target("a").sync_id;
     f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");
-    f.wb.store().confirm_served(&identity, &sync_id).expect("confirmed");
     assert_eq!(f.wb.sync_sessions_once().await.confirmed_events, 1);
 
     // Its sealed copy was never deleted, so it goes on under the same id.
@@ -151,7 +181,7 @@ async fn a_queued_sealed_upload_skips_a_session_whose_sealed_copy_went_meanwhile
     f.event("a", "one");
     let identity = f.backend.identity.clone();
     let target = f.target("a");
-    // A pass chose the session; the session server took it whole and deleted its sealed copy before it ran.
+    // A pass chose the session; an older version of the session server deleted its sealed copy before it ran.
     f.wb.store().keep_served(&identity, &target.sync_id, "a").expect("kept");
     f.wb.store()
         .mark_sealed_deleted(&identity, &target.sync_id)

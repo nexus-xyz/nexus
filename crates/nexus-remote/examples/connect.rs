@@ -18,6 +18,8 @@ use serde_json::json;
 struct Print;
 
 impl Sink for Print {
+    fn retire_draft(&self, _thread: &str, _target: nexus_workbench::draft_boundary::DraftTarget<'_>) {}
+
     fn push(&self, push: &Pushed) {
         println!("push {}", push.event);
     }
@@ -53,7 +55,7 @@ async fn main() {
         },
         fetch: None,
     };
-    let remote = Remote::start(Arc::new(SshLink { installer }), Arc::new(Print), Backoff::default());
+    let remote = Remote::start(Arc::new(SshLink::new(installer)), Arc::new(Print), Backoff::default());
     connected(&remote).await;
     println!(
         "overview {}",

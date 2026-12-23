@@ -11,6 +11,9 @@ use nexus_workbench::claude_trust::ClaudeTrust;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::scripts::ProjectScript;
 
+use crate::core_workspace::save_project_commands;
+
+use super::local_projects::update;
 use super::{Answer, GpuiHost, Sweeps, ask, sweep_once};
 use nexus_remote::engine::Engine;
 
@@ -210,10 +213,36 @@ impl Projects {
         })
     }
 
+    /// The person's answer about a device that controls, or asks to control, this computer.
+    pub fn answer_controller(
+        &self,
+        device_id: String,
+        answer: nexus_workbench::session_sync::control_ask::ControllerAnswer,
+    ) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.answer_controller(device_id, answer).await
+        })
+    }
+
+    /// "Not now" on a phone's ask to turn Remote control on: that phone's asks show nothing for an hour.
+    pub fn dismiss_turn_on_ask(&self, device_id: String) -> Answer<nexus_workbench::session_sync::control::Settings> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.dismiss_turn_on_ask(device_id).await
+        })
+    }
+
     /// Set the setup script (blank takes it away); answers with what was saved.
     pub fn set_setup(&self, project: String, script: String) -> Answer<Option<String>> {
         let script = Some(script.trim().to_string()).filter(|script| !script.is_empty());
+        let logs = self.host.session_logs.clone();
         ask(&self.api, &self.runtime, move |api| async move {
+            // A blank script takes it away.
+            let args = update(project.clone(), |args| {
+                args.setup = Some(script.clone().unwrap_or_default())
+            });
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|project| project.setup);
+            }
             api.project_setup_set(project, script).await
         })
     }
@@ -227,14 +256,27 @@ impl Projects {
 
     /// Replace the commands; the workbench refuses a list it could not run and says why.
     pub fn set_scripts(&self, project: String, scripts: Vec<ProjectScript>) -> Answer<Vec<ProjectScript>> {
+        let engine = self.host.session_logs.client();
         ask(&self.api, &self.runtime, move |api| async move {
+            if let Some(engine) = engine
+                && let Some(saved) = save_project_commands(engine, project.clone(), scripts.clone()).await
+            {
+                return saved.map_err(String::from);
+            }
             api.project_scripts_set(project, scripts).await
         })
     }
 
     /// Pin or unpin, archive or bring back; None leaves that one as it is.
     pub fn update(&self, project: String, pinned: Option<bool>, archived: Option<bool>) -> Answer<()> {
+        let logs = self.host.session_logs.clone();
         ask(&self.api, &self.runtime, move |api| async move {
+            let args = update(project.clone(), |args| {
+                (args.pinned, args.archived) = (pinned, archived)
+            });
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(drop);
+            }
             api.project_update(project, pinned, archived).await
         })
     }
@@ -305,7 +347,7 @@ impl Projects {
     pub fn clean_up_now(&self) -> Answer<LastCleanup> {
         let (host, sweeps, settings) = (self.host.clone(), self.sweeps.clone(), self.settings.clone());
         ask(&self.api, &self.runtime, move |api| async move {
-            let rules = tokio::task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
+            let rules = nexus_task::spawn_blocking(move || settings().worktree_cleanup.unwrap_or_default())
                 .await
                 .unwrap_or_default();
             if !rules.any() {

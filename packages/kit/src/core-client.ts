@@ -33,8 +33,6 @@ import type {
   E2eDevice,
   RegisterDeviceRequest,
   RevokeDeviceRequest,
-  DeviceNoticesResponse,
-  DismissNoticeRequest,
   DeviceReset,
   DeviceResetResponse,
   CancelDeviceResetRequest,
@@ -182,6 +180,7 @@ import type {
   OrgBudgetChange,
   BillingResponse,
   ReferralList,
+  MissionList,
   BillingStatementResponse,
   BuyCreditsResponse,
   BillingOperation,
@@ -246,9 +245,12 @@ import type {
   VoiceToken,
   Whoami,
 } from "./api";
-import { Etags, needsIfMatch, readPathOf } from "./if-match";
+import { newIdempotencyKey } from "./idempotency-key";
+import { Etags, needsIfMatch, readPathOf, readsFirst } from "./if-match";
 import type { SearchQuery, SearchResponse } from "./search";
 import { readServerConsent, SESSION_SERVER_VIEWER, type ServerConsent, type ServerEventPage, type ServerSessionPage } from "./session-server-protocol";
+
+export { newIdempotencyKey } from "./idempotency-key";
 
 export type Fetch = (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -355,7 +357,7 @@ export function createCoreClient(options: CoreClientOptions) {
     if (body !== undefined && !raw) headers["content-type"] = "application/json";
     const write = method !== "GET" && method !== "HEAD";
     if (write && (requestId || options.idempotency)) headers["idempotency-key"] = requestId?.trim() || newIdempotencyKey();
-    if (etags && needsIfMatch(method, path) && !Object.keys(headers).some((name) => name.toLowerCase() === "if-match")) {
+    if (etags && needsIfMatch(method, path) && readsFirst(path) && !Object.keys(headers).some((name) => name.toLowerCase() === "if-match")) {
       // Never read by this client: read it now, so the edit names a version. A failed read leaves the edit without one.
       if (etags.get(path) === undefined) await (await send("GET", readPathOf(path), undefined, undefined, timeoutMs, signal)).text().catch(() => "");
       const version = etags.get(path);
@@ -679,6 +681,13 @@ export function createCoreClient(options: CoreClientOptions) {
      * operation this client has no method for.
      */
     request: call,
+    /**
+     * One exchange as `request` sends it (key, headers, retries, versions), answered whole and never thrown for its
+     * status: for a caller that reads every answer itself, such as project memory's sync (`project-memory-client.ts`).
+     * A dropped connection still throws.
+     */
+    exchange: (method: string, path: string, init: { body?: unknown; idempotencyKey?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) =>
+      send(method, path, init.body, init.idempotencyKey, undefined, init.signal, init.headers),
     apps: () => call<AppList>("GET", "/v1/apps"),
     app: (id: string) => call<App>("GET", `/v1/apps/${encodeURIComponent(id)}`),
     setAppCap: (id: string, body: SetAppCapRequest) => call<App>("PUT", `/v1/apps/${encodeURIComponent(id)}/cap`, body),
@@ -788,10 +797,6 @@ export function createCoreClient(options: CoreClientOptions) {
     recoverE2eDevice: (body: RecoverDeviceRequest) => call<E2eDevice>("POST", "/v1/devices/recover", body),
     approveE2eDevice: (id: string, body: ApproveDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/approve`, body),
     revokeE2eDevice: (id: string, body: RevokeDeviceRequest) => call<E2eDevice>("POST", `/v1/devices/${encodeURIComponent(id)}/revoke`, body),
-    /** The devices you added lately, newest first, for your other devices to confirm or remove. */
-    e2eNotices: (signal?: AbortSignal) => call<DeviceNoticesResponse>("GET", "/v1/devices/notices", undefined, undefined, signal),
-    /** "It was me": hides the notice of device `id`, signed by an older trusted device (`noticeDismissMessage`). */
-    dismissE2eNotice: (id: string, body: DismissNoticeRequest) => call<void>("POST", `/v1/devices/${encodeURIComponent(id)}/notice/dismiss`, body),
     /** The open reset of your devices that an admin started, or null. */
     e2eDeviceReset: (signal?: AbortSignal) => call<DeviceResetResponse>("GET", "/v1/devices/reset", undefined, undefined, signal),
     /** Cancels the open reset, signed by one of your trusted devices (`resetCancelMessage`). */
@@ -850,7 +855,13 @@ export function createCoreClient(options: CoreClientOptions) {
      */
     cloudSessions: async (query: SessionListQuery = {}, signal?: AbortSignal): Promise<SessionPage> => {
       const page = await call<SessionList>("GET", `/v1/sessions${search({ ...query })}`, undefined, undefined, signal);
-      return { sessions: page.sessions, nextCursor: page.nextCursor ?? null };
+      if (!Array.isArray(page?.sessions)) throw new CoreError(502, "Could not read the Cloud session list.");
+      const { sessions, enabledCloudAgents, nextCursor = null } = page;
+      if (enabledCloudAgents === undefined) return { sessions, nextCursor };
+      if (!Array.isArray(enabledCloudAgents) || enabledCloudAgents.some((id) => typeof id !== "string")) {
+        throw new CoreError(502, "Could not read the enabled Cloud agents.");
+      }
+      return { sessions, nextCursor, enabledCloudAgents };
     },
     /** Start a cloud coding agent session. Always sends `Idempotency-Key`. */
     createCloudSession: (body: CreateSession, options: { idempotencyKey?: string; githubToken?: string; githubAccount?: string; signal?: AbortSignal } = {}) =>
@@ -928,6 +939,14 @@ export function createCoreClient(options: CoreClientOptions) {
       if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
       if (options.client) headers["x-nexus-client"] = options.client;
       return open(`${base.replace(/^http/, "ws")}/v1/cloud/machines/${encodeURIComponent(machineId)}/connect`, headers);
+    },
+    /**
+     * The core protocol's socket (`GET /v1/core`). `open` gets its address and the token, which goes in the hello and
+     * never in the address.
+     */
+    coreConnect: <T>(open: (url: string, token: string) => T): T => {
+      if (!/^https?:\/\//.test(base) || !options.apiKey) throw new Error("The core protocol needs the Gateway's full address and a sign-in.");
+      return open(`${base.replace(/^http/, "ws")}/v1/core`, options.apiKey);
     },
     /**
      * A private link to a port on your cloud machine (a dev server's preview, until the machine sleeps), or to its
@@ -1198,6 +1217,8 @@ export function createCoreClient(options: CoreClientOptions) {
     plansCatalog: (signal?: AbortSignal) => call<unknown>("GET", "/v1/plans/catalog", undefined, undefined, signal),
     /** Rust gateway, everyone: your referral code and the people who joined through it, a page at a time (a Gateway without it answers 404). */
     referrals: (cursor?: string) => call<ReferralList>("GET", `/v1/referrals${search({ cursor })}`),
+    /** Rust gateway, everyone: your missions, and the discount they unlock when you joined through a person's link (a Gateway without it answers 404). */
+    missions: () => call<MissionList>("GET", "/v1/missions"),
     /** Rust gateway, owners: a Stripe Checkout link that saves a card; open `url` before `expiresAt`. */
     startPaymentMethodSetup: () => call<PaymentMethodSetupResponse>("POST", "/v1/billing/payment-method"),
     /** The same card setup as a form inside Nexus UI's billing page; Stripe's own page when Gateway can't. */
@@ -1609,12 +1630,6 @@ async function* chatEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Cha
     }
     if (done) break;
   }
-}
-
-/** A fresh idempotency key: a UUID where the runtime has `crypto.randomUUID`, else time and randomness (React Native). */
-export function newIdempotencyKey(): string {
-  const random = globalThis.crypto?.randomUUID?.();
-  return random ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
 /**

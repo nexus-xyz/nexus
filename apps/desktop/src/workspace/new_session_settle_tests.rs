@@ -38,7 +38,7 @@ fn a_new_session_opened_before_the_first_read_settles_when_the_read_lands(cx: &m
     workspace.update(cx, |workspace, cx| {
         workspace.code_scope = Some("scope".into());
         workspace.code_list.loaded = false;
-        workspace.new_session_unsettled = true;
+        workspace.home_load.unsettled = true;
         workspace.view = View::NewCode;
         workspace.cloud_ui.on = false;
         // Opened as a project session; with no project on this computer it settles on No project.
@@ -48,7 +48,7 @@ fn a_new_session_opened_before_the_first_read_settles_when_the_read_lands(cx: &m
     cx.executor().run_until_parked();
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.code_list.loaded, "the read landed");
-        assert!(!workspace.new_session_unsettled, "the read settled the New session");
+        assert!(!workspace.home_load.unsettled, "the read settled the New session");
         assert!(
             workspace.code_form.plain,
             "no project here: New session opens with No project"

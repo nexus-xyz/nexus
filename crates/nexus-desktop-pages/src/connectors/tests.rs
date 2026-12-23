@@ -295,6 +295,55 @@ fn a_row_says_one_status_or_offers_connect() {
 }
 
 #[test]
+fn a_refresh_replaces_catalog_labels_and_searchable_tasks() {
+    let entry = |item: Value| {
+        let catalog = parse_connectors(&json!({"connectors": [item]}));
+        card(&catalog[0], &[], None, Rights::default())
+    };
+    let displayed = entry(json!({
+        "name": "archive", "displayName": " Paper Trail ", "category": "Documents",
+        "description": "A long introduction.", "purpose": "Look up notes.",
+        "operations": [{"name": "pages_find", "summary": "Locate receipts from last year"}]
+    }));
+    assert_eq!(displayed.name, "Paper Trail");
+    assert_eq!(displayed.line, "Look up notes.");
+    assert!(matches_filter(&displayed, "  receipts   DOCUMENTS trail "));
+    assert!(matches_filter(&displayed, "archive pages_find"));
+    assert!(!matches_filter(&displayed, "receipts invoices"));
+
+    let updated = entry(json!({"name": "archive", "displayName": " ", "purpose": 3, "description": "Index files."}));
+    assert_eq!(updated.name, "Archive");
+    assert!(matches_filter(&updated, "index files"));
+    assert!(!matches_filter(&updated, "receipts"));
+    assert!(!matches_filter(&updated, "documents"));
+}
+
+#[test]
+fn suspended_accounts_do_not_show_a_connected_check() {
+    let connector = &parse_connectors(&json!({"connectors":[{"name":"archive","connects":["user"]}]}))[0];
+    let held = parse_connections(&json!({"connections":[{
+        "connector":"archive", "scope":"user", "account":"one", "suspended":true
+    }]}));
+    let rights = Rights {
+        own: true,
+        manage: false,
+    };
+    let item = card(connector, &held, None, rights);
+    assert_ne!(row_status(&item, rights).unwrap().tone, Tone::On);
+    assert!(!quick_connect(&item, rights));
+    assert_ne!(item.statuses[0].tone, Tone::On);
+    let mut working = held[0].clone();
+    working.account = "two".into();
+    working.suspended = false;
+    let mixed = card(connector, &[working, held[0].clone()], None, rights);
+    assert_eq!(row_status(&mixed, rights), Some(status("1 of 2 suspended", Tone::Warn)));
+    let mut org = held[0].clone();
+    org.scope = "org".into();
+    let shared = card(connector, &[org], None, rights);
+    assert_eq!(org_status(&shared).unwrap().tone, Tone::Off);
+}
+
+#[test]
 fn the_filter_matches_a_name_an_id_or_a_line() {
     let member = Rights {
         manage: false,
@@ -311,6 +360,7 @@ fn the_filter_matches_a_name_an_id_or_a_line() {
 
 #[test]
 fn every_gateway_connector_has_a_logo_but_three() {
+    assert!(view::service_mark("google-drive").is_some());
     // The Gateway's connectors, by their catalogue ids.
     let ids = [
         "airtable",
@@ -372,6 +422,7 @@ fn short_lines_names_and_refusals() {
     assert_eq!(connector_name("acme_wiki-tool"), "Acme Wiki Tool");
     assert_eq!(segment("git/hub"), "git%2Fhub");
     assert_eq!(team_list(" web, ,data "), vec!["web", "data"]);
+    assert_eq!(team_list("web, web"), vec!["web"]);
     assert_eq!(
         plain("only the org's owners or admins can change connectors (policy.manage)"),
         ADMINS_ONLY
@@ -415,10 +466,16 @@ fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_
     // Jira's organization account is the organization's page's, not the person's.
     let jira = &shelves[1].1[0];
     assert!(jira.org.is_empty() && jira.mine.is_empty());
-    // A person who may not connect their own sees a usable connector as served by the organization.
+    // A connector that accepts personal accounts does not prove the organization provides an account.
     let reader = Rights::default();
-    let shelves = mine_shelves(&connectors[..1], &[], reader);
-    assert_eq!(shelves[0].0, Shelf::Shared);
+    for connector in &connectors[..2] {
+        let shelves = mine_shelves(std::slice::from_ref(connector), &connections, reader);
+        assert_eq!(shelves[0].0, Shelf::Restricted);
+        assert!(shelves[0].1[0].mine.is_empty());
+        assert!(!quick_connect(&shelves[0].1[0], reader));
+    }
+    let managed = parse_connectors(&json!({"connectors":[{"name":"internal", "usable":true,"connects":[]}]}));
+    assert_eq!(mine_shelves(&managed, &[], reader)[0].0, Shelf::Shared);
     assert!(Shelf::Shared.folds() && Shelf::Unavailable.folds() && !Shelf::Ready.folds());
 }
 
@@ -456,6 +513,9 @@ fn each_answer_says_what_it_means() {
         "Everyone can use it. People without their own account, and runs for no person, use Acme's account."
     );
     assert!(level_consequence(&chosen("disabled", true), "Acme").starts_with("Nobody chose yet"));
+    let mut scoped = chosen("available", false);
+    scoped.teams = vec!["web".into()];
+    assert!(level_consequence(&scoped, "Acme").contains("selected teams"));
     assert_eq!(
         availability_status(&chosen("available", false)).label,
         "People connect their own"

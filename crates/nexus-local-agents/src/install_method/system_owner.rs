@@ -11,7 +11,7 @@ type QueryOutput = (Option<i32>, String, String);
 fn query(program: &str, args: &[&OsStr]) -> Option<QueryOutput> {
     let mut command = crate::command(Path::new(program));
     command.args(args).env("LC_ALL", "C");
-    crate::run_with_deadline(command, QUERY_TIMEOUT)
+    crate::run_with_deadline(command, std::time::Instant::now() + QUERY_TIMEOUT)
 }
 
 pub(super) fn system_owner(path: &Path) -> Ownership {

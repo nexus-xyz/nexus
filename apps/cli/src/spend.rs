@@ -25,7 +25,7 @@ pub fn spend_calls_command(rest: &[String], cmd: &Cmd) -> Result<Option<i32>> {
                 None,
             );
         }
-        let query = exports::filters(cmd, exports::SPEND_FILTERS, None);
+        let query = exports::filters(cmd, exports::SPEND_FILTERS, None, None);
         return exports::write_file(cmd, "/v1/spend/calls/export", format, &query).map(Some);
     }
     if exports::given(cmd, "by") {

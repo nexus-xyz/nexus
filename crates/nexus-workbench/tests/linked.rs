@@ -795,6 +795,12 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => {}
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => unreachable!("not among the agents this test runs"),
             SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }
@@ -842,6 +848,26 @@ async fn u4_mode_clamp_reaches_grandchildren() {
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }
+}
+
+#[tokio::test]
+async fn a_codex_child_does_not_inherit_persistent() {
+    let s = setup("persistent", bounded());
+    let lead = root(
+        &s,
+        NewThread {
+            agent: SessionAgent::Codex,
+            effort: Some(Effort::Persistent),
+            permission_mode: PermissionMode::Default,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    assert_eq!(lead.effort, Some(Effort::Persistent));
+    let done = finished_child(&s, &lead.id, child(SessionAgent::Codex, "Review it")).await;
+    assert_eq!(done.effort, None);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]

@@ -493,6 +493,7 @@ impl Workspace {
         if !self.detach_live_chat(cx) {
             self.chat_queue_leave(cx);
         }
+        self.unfollow_gateway_chat(cx);
         self.open_chat.edit_head(cx, |head| {
             head.leave();
             head.set_archived(false);

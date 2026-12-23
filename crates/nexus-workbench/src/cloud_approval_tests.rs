@@ -1,3 +1,5 @@
+// The streaming tests run on Unix only: their imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use futures::StreamExt;
 
 use super::*;
@@ -37,8 +39,11 @@ fn offers_only_claudes_own_approval_page() {
 }
 
 #[test]
-fn an_event_never_prints_its_token() {
+fn an_event_never_prints_its_token_or_url() {
     assert_eq!(format!("{:?}", Event::Approved(TOKEN.into())), "Approved(…)");
+    let link = "https://claude.com/cai/oauth/authorize?state=private";
+    assert_eq!(format!("{:?}", Event::Link(link.into())), "Link(…)");
+    assert_eq!(format!("{:?}", Event::OpenBrowser(link.into())), "OpenBrowser(…)");
 }
 
 /// A fake `claude` through `/bin/sh`: `script` is what it does when called as `claude setup-token`.
@@ -82,11 +87,34 @@ fn a_terminal_approval_hands_over_its_link_then_its_token() {
 
 #[cfg(unix)]
 #[test]
-fn an_approval_that_ends_without_a_token_failed() {
+fn an_approval_that_ends_without_a_token_says_how() {
     assert_eq!(
-        events(fake("echo declined; exit 1", Duration::from_secs(20))),
-        vec![Event::Ended(End::Failed)]
+        events(fake(
+            "echo 'OAuth error: access_denied'; exit 1",
+            Duration::from_secs(20)
+        )),
+        vec![Event::Ended(End::Declined)]
     );
+    assert_eq!(
+        events(fake(
+            "echo 'Request failed with status code 500'; exit 1",
+            Duration::from_secs(20)
+        )),
+        vec![Event::Ended(End::Failed("Request failed with status code 500".into()))]
+    );
+}
+
+#[test]
+fn an_ended_screen_tells_a_decline_from_a_failure() {
+    assert_eq!(
+        ended("\u{1b}[1mOAuth error:\u{1b}[0m access_denied\r\n"),
+        Err(End::Declined)
+    );
+    assert_eq!(
+        ended("Opening browser\r\nError: listen EACCES: permission denied 127.0.0.1\r\n\r\n"),
+        Err(End::Failed("Error: listen EACCES: permission denied 127.0.0.1".into()))
+    );
+    assert_eq!(ended(""), Err(End::Failed(String::new())));
 }
 
 #[cfg(unix)]

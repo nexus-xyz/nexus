@@ -7,10 +7,6 @@ use super::{AgentUi, ServerSetup};
 pub(super) struct Opencode;
 
 impl AgentUi for Opencode {
-    fn brand_slug(&self) -> &'static str {
-        "opencode"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-opencode"
     }
