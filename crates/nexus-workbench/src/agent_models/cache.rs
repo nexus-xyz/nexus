@@ -126,11 +126,10 @@ impl Cache {
             return Ok(entry.clone().with_current_info(info));
         }
 
-        info.models = self
-            .machine
-            .discover_models(&info, &path)
-            .await
-            .filter(|models| !models.is_empty());
+        match self.machine.discover_models(&info, &path).await {
+            Ok(models) => info.models = models.filter(|models| !models.is_empty()),
+            Err(error) => info.problem = Some(error),
+        }
         let finished = Instant::now();
         if info.models.is_none() {
             // Keep retrying cold discovery so a new sign-in can populate the picker immediately.
@@ -149,6 +148,16 @@ impl Cache {
         Ok(entry)
     }
 
+    /// `agent` as it is installed now, with the models already read from it. It never waits for a read of them.
+    pub(crate) async fn known(&self, agent: SessionAgent) -> Result<AgentInfo> {
+        let machine = self.machine.clone();
+        let mut info = nexus_task::spawn_blocking(move || machine.agent(agent))
+            .await
+            .map_err(|error| error.to_string())?;
+        info.models = self.compatible(&info).and_then(|entry| entry.info.models);
+        Ok(info)
+    }
+
     /// Report the whole list as each agent finishes so a slow agent does not hold back other choices.
     pub(crate) async fn each(&self, mut landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
         let mut agents: Vec<_> = SessionAgent::ALL
@@ -158,12 +167,15 @@ impl Cache {
                     .map_or_else(|| unavailable(agent), |entry| entry.info)
             })
             .collect();
-        let publish_partial = SessionAgent::ALL
-            .into_iter()
-            .any(|agent| agent.coding().is_some() && self.fresh(agent, TTL).is_none());
+        let publish_partial = SessionAgent::ALL.into_iter().any(|agent| {
+            agent.coding().is_some() && harness(agent).reads_model_catalog() && self.fresh(agent, TTL).is_none()
+        });
         let mut pending = futures::stream::FuturesUnordered::new();
         for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
             pending.push(async move {
+                if !harness(agent).reads_model_catalog() {
+                    return (at, Ok(None));
+                }
                 // Agents have their own discovery timeouts. This backstop keeps a hung probe from blocking the form.
                 let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL, None)).await;
                 (at, read.ok().transpose())

@@ -125,6 +125,41 @@ fn fixture_with(store: Store, host: Arc<Quiet>) -> (Workbench, Arc<Live>) {
     (workbench, live)
 }
 
+#[cfg(feature = "vibe")]
+#[test]
+fn refusing_vibes_default_keeps_the_paired_thinking_level() {
+    use crate::event::{Effort, SessionAgent};
+    let (workbench, _) = fixture();
+    let (mut live, _input) = test_live(Quiet::default());
+    Arc::get_mut(&mut live).expect("fixture owns the live session").agent = SessionAgent::Vibe;
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live);
+    workbench
+        .change("t", |record| {
+            record.summary.agent = SessionAgent::Vibe;
+            record.summary.model = Some("chosen".into());
+            record.summary.effort = Some(Effort::High);
+        })
+        .expect("model choice");
+
+    let result = workbench.update(
+        "t",
+        crate::ThreadPatch {
+            model: Some(None),
+            effort: Some(Some(Effort::Low)),
+            ..Default::default()
+        },
+    );
+    assert!(result.is_err());
+    let summary = workbench.record("t").expect("session").summary;
+    assert_eq!(summary.model.as_deref(), Some("chosen"));
+    assert_eq!(summary.effort, Some(Effort::High));
+}
+
 fn user_input(text: &str) -> Say {
     Say::User {
         text: text.into(),
@@ -438,6 +473,7 @@ async fn an_approval_on_a_reaped_run_is_done_and_stays_pending_for_cleanup() {
             owner: None,
             tool_use_id: None,
             at: 0,
+            ui: None,
         },
     );
     live.mark_reaped();
@@ -461,6 +497,212 @@ async fn a_reaped_run_asks_nothing_and_its_task_stop_is_done() {
     // The task ended with its agent: nothing is left to stop, and nothing is asked.
     assert_eq!(workbench.task_stop("t", "task").await, Ok(()));
     assert!(live.state().task_asks.is_empty());
+}
+
+#[tokio::test]
+async fn an_acp_tightening_refused_live_is_saved_when_the_agent_exits() {
+    use crate::event::PermissionMode::{BypassPermissions, Default};
+
+    let (workbench, _) = fixture();
+    workbench
+        .change("t", |record| record.summary.permission_mode = BypassPermissions)
+        .expect("save initial mode");
+    let (live, mut input) = test_live(crate::acp::test_mode_option_driver(BypassPermissions));
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+
+    assert!(
+        workbench
+            .tell_change("t", &live, crate::Change::Mode(Default), |request| {
+                Say::Mode { request, mode: Default }
+            })
+            .expect("request a stricter mode")
+    );
+    let crate::Input::Line(set) = input.try_recv().expect("read the agent request") else {
+        panic!("expected an ACP request")
+    };
+    let id = serde_json::from_str::<serde_json::Value>(&set).expect("parse the agent request")["id"].clone();
+    let reply = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"refused"}});
+    let out = live.read_output(Some(&reply.to_string()));
+    assert!(out.contains(&Out::Close));
+    assert!(!out.iter().any(|out| matches!(out, Out::Ack { .. })));
+    workbench.outs("t", &live, out).expect("handle the refused mode");
+    workbench.finish("t", &live, (0, None), Instant::now()).await;
+
+    assert_eq!(
+        workbench
+            .record("t")
+            .expect("read the saved mode")
+            .summary
+            .permission_mode,
+        Default
+    );
+}
+
+#[tokio::test]
+async fn acp_context_readings_are_paced_and_never_replaced_by_usage_rows() {
+    let (workbench, _) = fixture();
+    let protocol = crate::title::hide(Box::new(crate::acp::test_context_usage_driver(false)));
+    let (live, _input) = crate::test_live::live_in(protocol, "scope-a");
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+    let reading = || {
+        let summary = workbench.record("t").expect("read session summary").summary;
+        (summary.context_tokens, summary.context_window)
+    };
+    let call = || Out::Call {
+        model: "fixture".into(),
+        usage: Usage {
+            input_tokens: 700,
+            output_tokens: 20,
+            ..Usage::default()
+        },
+        parent: None,
+    };
+
+    workbench.handle("t", &live, call()).expect("handle fixture output");
+    assert_eq!(reading(), (None, None));
+    let activity = live.state().last_activity;
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: Some(20),
+                size: Some(70),
+            },
+        )
+        .expect("handle fixture output");
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: None,
+                size: Some(100),
+            },
+        )
+        .expect("handle fixture output");
+    assert_eq!(live.state().last_activity, activity);
+    assert_eq!(reading(), (None, None));
+
+    live.state().usage_written = Some(Instant::now() - crate::USAGE_EVERY);
+    workbench
+        .flush_context_when_due("t", &live)
+        .await
+        .expect("flush context when due");
+    assert_eq!(reading(), (Some(20), Some(100)));
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: Some(8),
+                size: None,
+            },
+        )
+        .expect("handle fixture output");
+    workbench.handle("t", &live, call()).expect("handle fixture output");
+    assert_eq!(reading(), (Some(20), Some(100)));
+
+    live.state().usage_written = Some(Instant::now() - crate::USAGE_EVERY);
+    workbench
+        .flush_context_when_due("t", &live)
+        .await
+        .expect("flush context when due");
+    assert_eq!(reading(), (Some(8), Some(100)));
+    assert_eq!(live.state().turns.len(), 1);
+}
+
+#[tokio::test]
+async fn an_idle_context_reading_does_not_resurface_the_session() {
+    let (workbench, _) = fixture();
+    let (live, _input) = test_live(crate::acp::test_context_usage_driver(false));
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+    let before = workbench.record("t").expect("read session summary").summary;
+
+    workbench
+        .handle(
+            "t",
+            &live,
+            Out::ContextUsage {
+                used: Some(12),
+                size: Some(100),
+            },
+        )
+        .expect("handle fixture output");
+
+    let after = workbench.record("t").expect("read session summary").summary;
+    assert_eq!((after.context_tokens, after.context_window), (Some(12), Some(100)));
+    assert_eq!((after.updated_at, after.status), (before.updated_at, before.status));
+    assert!(live.state().turns.is_empty());
+}
+
+#[cfg(feature = "vibe")]
+#[tokio::test]
+async fn a_vibe_mode_refusal_keeps_the_sessions_mode_and_reports_it() {
+    use crate::event::{PermissionMode, SessionAgent, Via};
+
+    let (workbench, _) = fixture();
+    workbench
+        .change("t", |record| {
+            record.summary.agent = SessionAgent::Vibe;
+            record.summary.via = Via::Subscription;
+            record.summary.permission_mode = PermissionMode::BypassPermissions;
+        })
+        .expect("set up Vibe session");
+    let (mut live, mut input) = test_live(crate::acp::test_vibe_driver());
+    let run = Arc::get_mut(&mut live).expect("new live run");
+    run.agent = SessionAgent::Vibe;
+    run.started_mode = PermissionMode::BypassPermissions;
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live.clone());
+
+    let pending = workbench
+        .update(
+            "t",
+            crate::ThreadPatch {
+                permission_mode: Some(PermissionMode::Default),
+                ..Default::default()
+            },
+        )
+        .expect("request Default mode");
+    assert_eq!(pending.permission_mode, PermissionMode::BypassPermissions);
+    assert!(input.try_recv().is_err(), "an unavailable mode must not be sent");
+
+    let summary = workbench
+        .threads()
+        .expect("session summaries")
+        .pop()
+        .expect("Vibe session");
+    assert_eq!(summary.permission_mode, PermissionMode::BypassPermissions);
+    assert!(summary.pending.is_none());
+    assert!(
+        workbench
+            .events("t", 0)
+            .expect("session events")
+            .iter()
+            .any(|row| matches!(&row.event,
+        WbEvent::Notice { text, .. }
+            if text == "Mistral Vibe did not take the new permission mode and keeps its current one."))
+    );
 }
 
 #[tokio::test]
@@ -503,4 +745,39 @@ async fn quitting_after_the_carrier_was_sent_keeps_the_inbox_message_delivered()
     assert_eq!(message.delivered_seq, Some(seq));
 }
 
+/// The agent refused a message for its turn and runs it as the next one, and a notice may still open a turn. Send now on
+/// a queued message then puts it behind that reserved turn. In front of it, the reserved turn would come up after the
+/// message's own, with nothing left for the agent to do: a turn that never ends.
+#[tokio::test]
+async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
+    use crate::steered_notices::{NoticeKind, TurnCause};
+    let (workbench, live) = fixture();
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+    }
+    for cause in [TurnCause::Ordinary, TurnCause::DriverInput(None)] {
+        workbench
+            .begin_turn("t", &live, false, None, true, cause)
+            .expect("open or reserve a turn");
+    }
+    let reserved = live.state().turns.back().map(|turn| turn.id.clone());
+    let mut seqs = vec![];
+    for text in ["first", "second"] {
+        workbench.queue("t", text).await.expect("queue a message");
+        seqs.extend(live.state().turns.back().and_then(|turn| turn.seq));
+    }
+    live.state()
+        .steered_notices
+        .push("notice".into(), NoticeKind::Other, None, None, Instant::now());
+    workbench.queue_steer("t", seqs[1]).expect("send the second now");
+
+    let state = live.state();
+    assert_eq!(state.turns.get(1).map(|turn| turn.id.clone()), reserved);
+    let waiting: Vec<_> = state.turns.iter().filter_map(|turn| turn.seq).collect();
+    assert_eq!(waiting, [seqs[1], seqs[0]]);
+}
+
 mod shutdown;
+mod turn_rules;

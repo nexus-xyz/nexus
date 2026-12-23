@@ -1,0 +1,266 @@
+{
+  "about": "How a new session starts. The desktop's New session form and the engine's start resolver both run these cases, so neither changes a rule alone. A case's facts replace the base facts of the same name. `picks` is what the person last chose, as the desktop saves it.",
+  "facts": {
+    "agents": [{"agent": "claude", "installed": true, "models": [{"id": "opus", "name": "opus", "efforts": ["low", "medium", "high"]}, {"id": "sonnet", "name": "sonnet", "efforts": ["low", "high"]}]}, {"agent": "codex", "installed": true, "models": [{"id": "gpt-6.2", "name": "gpt-6.2", "efforts": ["low", "medium", "high", "xhigh"]}]}, {"agent": "opencode", "installed": true, "models": [{"id": "acme/coder-1", "name": "acme/coder-1", "efforts": []}]}, {"agent": "antigravity", "installed": true, "models": [{"id": "gemini-4", "name": "gemini-4", "efforts": ["low", "high"]}]}],
+    "gatewayModels": [{"id": "zai/glm-5.3", "name": "zai/glm-5.3", "efforts": []}],
+    "plansAllowed": true,
+    "access": {"agents": [{"agent": "claude", "route": "gateway", "from": "default", "routes": [{"route": "gateway", "available": true}, {"route": "subscription", "available": true}]}, {"agent": "codex", "route": "gateway", "from": "default", "routes": [{"route": "gateway", "available": true}, {"route": "subscription", "available": true}]}, {"agent": "opencode", "route": "gateway", "from": "default", "routes": [{"route": "gateway", "available": true}, {"route": "subscription", "available": true}]}]},
+    "signedIn": [],
+    "signedOut": false,
+    "providers": [],
+    "onCloudMachine": false,
+    "cloud": true,
+    "project": {"git": true, "bases": ["origin/trunk", "main", "feature"], "remotes": ["https://github.com/acme/web"], "inGateway": false}
+  },
+  "cases": [
+    {
+      "name": "nothing picked starts Claude on Auto permissions, in a worktree from main",
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "the last picks fill everything in",
+      "picks": {"agent": "codex", "mode": "plan", "workspace": "folder", "models": {"codex": {"model": "gpt-6.2", "effort": "xhigh"}, "claude": {"model": "opus", "effort": "low"}}, "via": {"codex": "subscription"}},
+      "starts": {"where": "local", "agent": "codex", "model": "gpt-6.2", "effort": "xhigh", "mode": "plan", "provider": "subscription:codex:own", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "a project's settings win over the last picks",
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}},
+      "defaults": {"agent": "codex", "model": "gpt-6.2", "mode": "acceptEdits", "workspace": "folder"},
+      "starts": {"where": "local", "agent": "codex", "model": "gpt-6.2", "effort": "high", "mode": "acceptEdits", "provider": "nexus", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "a project's model drops the effort last used with another model",
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}},
+      "defaults": {"agent": "claude", "model": "sonnet"},
+      "starts": {"where": "local", "agent": "claude", "model": "sonnet", "effort": null, "mode": "plan", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a project's agent with no model starts on the organization's default model",
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}},
+      "defaults": {"agent": "claude"},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "plan", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "the project's runs-on setting does not move a new session",
+      "defaults": {"runsOn": "cloud"},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a saved agent that is not installed stays",
+      "facts": {"agents": [{"agent": "claude", "installed": true, "models": [{"id": "opus", "name": "opus", "efforts": ["low", "medium", "high"]}, {"id": "sonnet", "name": "sonnet", "efforts": ["low", "high"]}]}, {"agent": "codex", "installed": false, "models": []}]},
+      "picks": {"agent": "codex"},
+      "starts": {"where": "local", "agent": "codex", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a saved agent this build does not know is no pick",
+      "picks": {"agent": "someday"},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "with Claude missing, a first run takes the first installed agent",
+      "facts": {"agents": [{"agent": "claude", "installed": false, "models": []}, {"agent": "codex", "installed": true, "models": [{"id": "gpt-6.2", "name": "gpt-6.2", "efforts": ["low", "medium", "high", "xhigh"]}]}]},
+      "starts": {"where": "local", "agent": "codex", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a saved model that the agent's list lacks stays",
+      "picks": {"agent": "claude", "models": {"claude": {"model": "opus-next", "effort": "high"}}},
+      "starts": {"where": "local", "agent": "claude", "model": "opus-next", "effort": "high", "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "Auto takes no effort",
+      "picks": {"agent": "claude", "models": {"claude": {"model": "auto", "effort": "high"}}},
+      "starts": {"where": "local", "agent": "claude", "model": "auto", "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "Auto across agents runs the last agent on Auto, on the person's plan",
+      "picks": {"agent": "codex", "autoAny": true, "models": {"codex": {"model": "gpt-6.2", "effort": "high"}}, "via": {"codex": "nexus"}},
+      "starts": {"where": "local", "agent": "codex", "model": "auto", "effort": null, "mode": "auto", "provider": "subscription:codex:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "Auto across agents runs on the organization with plans off",
+      "facts": {"plansAllowed": false},
+      "picks": {"agent": "claude", "autoAny": true},
+      "starts": {"where": "local", "agent": "claude", "model": "auto", "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a project's agent ends Auto across agents",
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}, "autoAny": true},
+      "defaults": {"agent": "claude", "model": "opus"},
+      "starts": {"where": "local", "agent": "claude", "model": "opus", "effort": "low", "mode": "plan", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "plans off sends a saved plan pick to the organization",
+      "facts": {"plansAllowed": false},
+      "picks": {"agent": "claude", "via": {"claude": "subscription"}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "the plan pays when the organization has no key for the agent",
+      "facts": {"access": {"agents": [{"agent": "claude", "route": "gateway", "from": "default", "routes": [{"route": "gateway", "available": false}, {"route": "subscription", "available": true}]}]}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "subscription:claude:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a saved route preference on Gateway wins",
+      "facts": {"access": {"agents": [{"agent": "claude", "route": "subscription", "from": "preference", "routes": [{"route": "gateway", "available": true}, {"route": "subscription", "available": true}]}]}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "subscription:claude:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "with no answer from Gateway the organization pays",
+      "facts": {"access": null},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "Antigravity runs on its own plan only",
+      "picks": {"agent": "antigravity", "via": {"antigravity": "nexus"}},
+      "starts": {"where": "local", "agent": "antigravity", "model": null, "effort": null, "mode": "auto", "provider": "subscription:antigravity:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "Nexus's own agent runs on the organization only",
+      "picks": {"agent": "nexus", "via": {"nexus": "subscription"}},
+      "starts": {"where": "local", "agent": "nexus", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "signed out, the agent's own plan pays",
+      "facts": {"signedOut": true, "plansAllowed": false, "access": null},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "subscription:claude:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a saved provider works in the project's folder",
+      "facts": {"signedOut": true, "plansAllowed": false, "access": null, "providers": [{"id": "key:1", "name": "My key", "agents": ["claude"]}]},
+      "intent": {"provider": "key:1"},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "key:1", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "a saved server with one model runs it",
+      "feature": "opencode",
+      "facts": {"signedOut": true, "plansAllowed": false, "access": null, "providers": [{"id": "server:1", "name": "My server", "agents": ["opencode"], "models": ["llama"]}]},
+      "intent": {"agent": "opencode", "provider": "server:1"},
+      "starts": {"where": "local", "agent": "opencode", "model": "llama", "effort": null, "mode": "default", "provider": "server:1", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "OpenCode drops a model that its route does not list, with its effort",
+      "feature": "opencode",
+      "picks": {"agent": "opencode", "models": {"opencode": {"model": "acme/coder-1", "effort": "high"}}, "via": {"opencode": "nexus"}},
+      "starts": {"where": "local", "agent": "opencode", "model": null, "effort": null, "mode": "default", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "OpenCode keeps its own provider's model on its own plan",
+      "feature": "opencode",
+      "picks": {"agent": "opencode", "models": {"opencode": {"model": "acme/coder-1"}}, "via": {"opencode": "subscription"}},
+      "starts": {"where": "local", "agent": "opencode", "model": "acme/coder-1", "effort": null, "mode": "default", "provider": "subscription:opencode:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "Grok keeps a permission pick of its own",
+      "feature": "grok",
+      "facts": {"agents": [{"agent": "claude", "installed": true, "models": [{"id": "opus", "name": "opus", "efforts": ["low", "medium", "high"]}, {"id": "sonnet", "name": "sonnet", "efforts": ["low", "high"]}]}, {"agent": "codex", "installed": true, "models": [{"id": "gpt-6.2", "name": "gpt-6.2", "efforts": ["low", "medium", "high", "xhigh"]}]}, {"agent": "opencode", "installed": true, "models": [{"id": "acme/coder-1", "name": "acme/coder-1", "efforts": []}]}, {"agent": "antigravity", "installed": true, "models": [{"id": "gemini-4", "name": "gemini-4", "efforts": ["low", "high"]}]}, {"agent": "grok", "installed": true, "models": []}]},
+      "picks": {"agent": "grok", "mode": "bypassPermissions", "agentModes": {"grok": "plan"}},
+      "starts": {"where": "local", "agent": "grok", "model": null, "effort": null, "mode": "plan", "provider": "subscription:grok:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a mode the agent does not offer gives its default",
+      "feature": "grok",
+      "facts": {"agents": [{"agent": "claude", "installed": true, "models": [{"id": "opus", "name": "opus", "efforts": ["low", "medium", "high"]}, {"id": "sonnet", "name": "sonnet", "efforts": ["low", "high"]}]}, {"agent": "codex", "installed": true, "models": [{"id": "gpt-6.2", "name": "gpt-6.2", "efforts": ["low", "medium", "high", "xhigh"]}]}, {"agent": "opencode", "installed": true, "models": [{"id": "acme/coder-1", "name": "acme/coder-1", "efforts": []}]}, {"agent": "antigravity", "installed": true, "models": [{"id": "gemini-4", "name": "gemini-4", "efforts": ["low", "high"]}]}, {"agent": "grok", "installed": true, "models": []}]},
+      "picks": {"agent": "grok", "agentModes": {"grok": "plan"}},
+      "defaults": {"mode": "bypassPermissions"},
+      "starts": {"where": "local", "agent": "grok", "model": null, "effort": null, "mode": "default", "provider": "subscription:grok:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "another agent brings its own last model, effort and payer",
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}, "via": {"codex": "subscription"}},
+      "intent": {"agent": "codex"},
+      "starts": {"where": "local", "agent": "codex", "model": "gpt-6.2", "effort": "high", "mode": "plan", "provider": "subscription:codex:own", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "another model keeps an effort it has",
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}},
+      "intent": {"model": "sonnet"},
+      "starts": {"where": "local", "agent": "claude", "model": "sonnet", "effort": "low", "mode": "plan", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "another model drops an effort it lacks",
+      "picks": {"agent": "claude", "models": {"claude": {"model": "opus", "effort": "medium"}}},
+      "intent": {"model": "sonnet"},
+      "starts": {"where": "local", "agent": "claude", "model": "sonnet", "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "asked values win over the project and the last picks",
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}},
+      "defaults": {"agent": "codex", "mode": "acceptEdits", "workspace": "folder"},
+      "intent": {"agent": "claude", "model": "opus", "effort": "high", "mode": "bypassPermissions", "provider": "subscription:claude:own", "worktree": true, "base": "feature"},
+      "starts": {"where": "local", "agent": "claude", "model": "opus", "effort": "high", "mode": "bypassPermissions", "provider": "subscription:claude:own", "worktree": true, "base": "feature", "review": null}
+    },
+    {
+      "name": "origin/main comes before main",
+      "facts": {"project": {"git": true, "bases": ["origin/trunk", "main", "origin/main"], "remotes": ["https://github.com/acme/web"], "inGateway": false}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "origin/main", "review": null}
+    },
+    {
+      "name": "a repository without main starts from its own default",
+      "facts": {"project": {"git": true, "bases": ["origin/trunk", "feature"], "remotes": ["https://github.com/acme/web"], "inGateway": false}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "origin/trunk", "review": null}
+    },
+    {
+      "name": "a folder that is not a repository has no worktree",
+      "facts": {"project": {"git": false, "bases": [], "remotes": [], "inGateway": false}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "a repository with no commit works in its folder",
+      "facts": {"project": {"git": true, "bases": [], "remotes": ["https://github.com/acme/web"], "inGateway": false}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "a pull request review has a worktree of its own and no base",
+      "picks": {"workspace": "folder"},
+      "intent": {"review": "https://github.com/acme/web/pull/7"},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": null, "review": 7}
+    },
+    {
+      "name": "another session's cloud machine always gives a worktree",
+      "facts": {"onCloudMachine": true},
+      "picks": {"workspace": "folder"},
+      "starts": {"where": "cloud", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "a Gateway project's session runs in the cloud",
+      "facts": {"project": {"git": true, "bases": ["origin/trunk", "main", "feature"], "remotes": ["https://github.com/acme/web"], "inGateway": true}},
+      "starts": {"where": "cloud", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "the cloud keeps the picks and drops the workspace",
+      "facts": {"project": {"git": true, "bases": ["origin/trunk", "main", "feature"], "remotes": ["https://github.com/acme/web"], "inGateway": true}},
+      "picks": {"agent": "claude", "mode": "plan", "workspace": "worktree", "models": {"claude": {"model": "opus", "effort": "low"}, "codex": {"model": "gpt-6.2", "effort": "high"}}},
+      "starts": {"where": "cloud", "agent": "claude", "model": "opus", "effort": "low", "mode": "plan", "provider": "nexus", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "this computer stays when the person set it for the project",
+      "facts": {"project": {"git": true, "bases": ["origin/trunk", "main", "feature"], "remotes": ["https://github.com/acme/web"], "inGateway": true}},
+      "keptPlace": {"kind": "local"},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "this computer runs it when the cloud cannot",
+      "facts": {"cloud": false, "project": {"git": true, "bases": ["origin/trunk", "main", "feature"], "remotes": ["https://github.com/acme/web"], "inGateway": true}},
+      "starts": {"where": "local", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": true, "base": "main", "review": null}
+    },
+    {
+      "name": "asked for the cloud, a folder's session goes there",
+      "intent": {"where": {"kind": "cloud"}},
+      "starts": {"where": "cloud", "agent": "claude", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "Codex on a cloud machine runs on the plan this computer has",
+      "facts": {"signedIn": ["codex"]},
+      "picks": {"agent": "codex"},
+      "intent": {"where": {"kind": "cloud"}},
+      "starts": {"where": "cloud", "agent": "codex", "model": null, "effort": null, "mode": "auto", "provider": "subscription:codex:own", "worktree": false, "base": null, "review": null}
+    },
+    {
+      "name": "Codex on a cloud machine runs on the organization with no plan here",
+      "facts": {"access": {"agents": [{"agent": "codex", "route": "gateway", "from": "default", "routes": [{"route": "gateway", "available": false}, {"route": "subscription", "available": true}]}]}},
+      "picks": {"agent": "codex"},
+      "intent": {"where": {"kind": "cloud"}},
+      "starts": {"where": "cloud", "agent": "codex", "model": null, "effort": null, "mode": "auto", "provider": "nexus", "worktree": false, "base": null, "review": null}
+    }
+  ]
+}

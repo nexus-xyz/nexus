@@ -795,6 +795,12 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => {}
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => unreachable!("not among the agents this test runs"),
             SessionAgent::Acp => unreachable!("custom sessions cannot be linked"),
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }

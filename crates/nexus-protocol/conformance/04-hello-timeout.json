@@ -1,0 +1,12 @@
+{
+  "name": "hello-timeout",
+  "about": "A connection that sends no hello within 10 seconds closes with 1008.",
+  "covers": ["hello", "closeCodes"],
+  "needs": ["clock"],
+  "steps": [
+    {"advance": 9000},
+    {"expectQuiet": null},
+    {"advance": 1001},
+    {"expectClose": 1008}
+  ]
+}

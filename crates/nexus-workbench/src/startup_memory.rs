@@ -93,23 +93,28 @@ impl SessionPrompt {
         (self.channel == Channel::Metadata).then_some(self.text)
     }
 
-    #[cfg(feature = "opencode")]
-    fn file(&self) -> Option<&str> {
+    #[cfg(any(feature = "opencode", feature = "vibe"))]
+    pub(crate) fn file(&self) -> Option<&str> {
         (self.channel == Channel::File).then_some(&self.text)
     }
 }
 
-pub(crate) fn inline_prompt(instructions: Instructions, memory: Option<&str>, after: Option<&str>) -> Option<String> {
+pub(crate) fn inline_prompt(
+    instructions: Instructions,
+    memory: Option<&str>,
+    after: Option<&str>,
+    terminal: bool,
+) -> Option<String> {
     if !matches!(instructions, Instructions::All { .. }) {
         if after.is_some() {
             eprintln!("nexus-workbench: agent instruction channel does not take inline launch instructions");
         }
         return None;
     }
-    if memory.is_none() && after.is_none() {
+    if terminal && memory.is_none() && after.is_none() {
         return None;
     }
-    let mut prompt = driver::instructions();
+    let mut prompt = driver::instructions_with_terminal(terminal);
     append(&mut prompt, memory);
     append(&mut prompt, after);
     Some(prompt)

@@ -430,7 +430,7 @@ impl SideChat {
             }
             let after = self.events.last().map_or(0, |event| event.seq);
             self.events.extend(events.into_iter().filter(|event| event.seq > after));
-            self.blocks = own_blocks(&self.events, self.summary.created_at);
+            self.blocks = own_blocks(&self.events, self.summary.created_at, self.summary.agent);
             self.history
                 .versions
                 .set_groups(own_versions(&self.events, self.summary.created_at));
@@ -628,12 +628,13 @@ impl SideChat {
 }
 
 /// The side panel shows its own conversation; copied parent history only informs the agent.
-fn own_blocks(events: &[StoredEvent], since: i64) -> Vec<Block> {
-    code::blocks_at(
+fn own_blocks(events: &[StoredEvent], since: i64, agent: nexus_workbench::event::SessionAgent) -> Vec<Block> {
+    code::blocks_at_for_agent(
         events
             .iter()
             .filter(|s| s.at >= since)
             .map(|s| (s.seq, s.at, s.event.clone())),
+        Some(agent),
     )
 }
 

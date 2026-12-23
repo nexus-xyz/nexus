@@ -24,7 +24,7 @@ use gpui_kit::*;
 use super::artifact_chip_menu::ArtifactActions;
 use super::{PLACEHOLDER, View, Workspace};
 use crate::attachments::{self, Target};
-use crate::code::{self, Status};
+use crate::code::Status;
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
@@ -685,7 +685,7 @@ impl Workspace {
                 let chat = matches!(self.view, View::Chat);
                 frame.child(drop_overlay(
                     if chat {
-                        tr("Drop images or files to attach them")
+                        tr(nexus_desktop_ui::message_file::DROP_LABEL)
                     } else {
                         tr("Drop files to attach them")
                     },
@@ -772,7 +772,7 @@ impl Workspace {
         }
         match &self.view {
             View::Code(view) => activity_of(
-                code::pending_approval(&view.blocks).is_some(),
+                view.dock.permissions.waiting(&view.blocks).is_some(),
                 self.code_session().map(|session| session.status),
                 Start::of(view.pending.as_ref()),
                 false,
@@ -903,6 +903,9 @@ impl Workspace {
                     tr("Enter queues for after this turn · {now} sends now")
                         .replace("{now}", super::send_now::force_keys())
                         .into()
+                } else if self.open_session_asleep() {
+                    // Only a sent message or Wake starts the machine (`cloud_asleep.rs`).
+                    tr("Reply to the agent. Sending wakes the machine.")
                 } else {
                     tr("Reply to the agent")
                 }
@@ -1231,43 +1234,10 @@ impl Workspace {
         let two_rows = self.composer.state(cx).layout.strip.two_rows;
         // Stacked, the spacer no longer sits beside the where line, so its room says nothing about it.
         let fits = fits && !two_rows;
-        Some(
-            h_flex()
-                .debug_selector(|| "composer-strip".into())
-                .w_full()
-                .min_h(px(28.))
-                .pt(px(6.))
-                .px(px(4.))
-                .gap(px(2.))
-                .when(two_rows, |strip| strip.flex_wrap())
-                // The left half stays in the tree when it is empty, so the chips keep their place as a new chat
-                // becomes an open one.
-                .child(
-                    h_flex()
-                        .debug_selector(|| "composer-strip-where".into())
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .when(two_rows, |half| half.w_full())
-                        .children(left),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w(px(super::where_fit::SPACER_MIN))
-                        .when(fits, |spacer| {
-                            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .debug_selector(|| "composer-strip-who".into())
-                        .flex_none()
-                        .gap(px(2.))
-                        .children(right),
-                )
-                .into_any_element(),
-        )
+        let spacer = div().when(fits, |spacer| {
+            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
+        });
+        Some(super::composer_strip::strip_row(left, spacer, right, two_rows).into_any_element())
     }
 
     /// The session's model, effort and mode chips. In a sub-agent's view they are the lead's: shown, not changed from

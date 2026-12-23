@@ -78,9 +78,14 @@ impl Setup {
 
     /// A workbench on the store, as a host that starts (again).
     pub(crate) fn open(&self, resume_cut_turns: bool) -> Workbench {
+        self.open_in("gw|org", resume_cut_turns)
+    }
+
+    /// [`Setup::open`] in `scope`: a service that starts before it knows whose sessions to show.
+    pub(crate) fn open_in(&self, scope: &str, resume_cut_turns: bool) -> Workbench {
         let store = Store::open(&self.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
         let config = Config {
-            scope: "gw|org".into(),
+            scope: scope.into(),
             worktrees: Some(self.root.join("worktrees")),
             shell: nexus_workbench::process::Shell::sh(),
             resume_cut_turns,
@@ -307,6 +312,46 @@ async fn a_cut_turn_that_does_not_resume_gets_a_last_end() {
     assert_eq!(
         (&ended["state"], &ended["reason"]),
         (&json!("ended"), &json!("not_resumed")),
+        "{ended}"
+    );
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A service that starts in another scope leaves the cut turn alone: the pass for the session's own scope resumes it,
+/// and a second pass for that scope does not end it as not resumed while it runs.
+#[tokio::test]
+async fn a_cut_turn_waits_for_its_own_scope_to_resume() {
+    let (s, workbench) = Setup::new("cut-scope");
+    let id = s.owned(&workbench).await;
+    send(&workbench, &id, "slow", false, "m_1").await.expect("send");
+    wait_for(&s, &id, |rows| of_kind(rows, "turnStart").len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    workbench.shutdown_machine().await;
+    drop(workbench);
+
+    let workbench = s.open_in("local", true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    workbench.set_scope("gw|org");
+    workbench.resume_cut_turns();
+    workbench.resume_cut_turns();
+    let rows = wait_for(&s, &id, |rows| ends(rows).len() == 3).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        marks(&s.rows(&id)),
+        [
+            mark("user", "m_1", None, None),
+            mark("turnStart", "m_1", None, None),
+            mark("turnEnd", "m_1", Some(true), None),
+            mark("turnStart", "m_1", None, None),
+            mark("turnEnd", "m_1", Some(false), None),
+        ],
+        "{rows:#?}"
+    );
+    let ended = workbench.input_status(&id, "m_1", false).expect("status");
+    assert_eq!(
+        (&ended["state"], &ended["status"]),
+        (&json!("ended"), &json!("completed")),
         "{ended}"
     );
     workbench.shutdown().await;

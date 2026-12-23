@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
 use crate::acp::{AppDiscovery, AppHttp, Driver, ModeMapping, Profile, ProfileKind, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
@@ -36,12 +36,15 @@ pub(crate) fn stdio_args() -> Vec<String> {
 }
 
 static APP_HTTP: AppHttp = AppHttp {
+    #[cfg(not(feature = "grok"))]
+    prepare: None,
+    #[cfg(feature = "grok")]
     prepare: Some(|_, spawn| {
         Box::pin(async {
             let mut probe = super::acp_http::probe_spawn(spawn);
             nexus_local_agents::grok::subscription_env(&mut probe.env);
-            super::acp_http::check_http(&probe)
-                .await
+            super::acp_http::check_http(crate::event::SessionAgent::Grok, &probe)
+                .await?
                 .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
         })
     }),
@@ -111,12 +114,18 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             })
         },
         confirm_opening: true,
+        listed_only: false,
         accepts_unreported_opening: true,
     }),
     auto: None,
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "reasoning_effort",
+        observed: None,
         value: nexus_local_agents::grok::reasoning_effort,
         unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
     }),
@@ -125,6 +134,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
     tool_session_failure: Some(session_failure::notice),
     wait_for_tool_kind: true,
+    lists_every_change: false,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
 };
@@ -184,13 +194,6 @@ impl Harness for Grok {
             local_only: true,
             deny_reason_as_message: true,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "Grok does not offer task stop in Nexus.",
-            cannot_background: "Grok does not offer background controls in Nexus.",
         }
     }
 

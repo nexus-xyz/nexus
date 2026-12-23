@@ -305,6 +305,7 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
         }
+        self.allow_nexus(&parent, child.agent)?;
         let ceiling = self.cloud_parent_checks(&parent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {
@@ -378,6 +379,18 @@ impl Workbench {
     /// The parent's cloud children, oldest first.
     pub fn cloud_children(&self, parent_id: &str) -> crate::Result<Vec<CloudChild>> {
         self.store().cloud_children(parent_id)
+    }
+
+    /// Forgets cloud child `id` when this computer holds it only as its row: no session in the store has that id.
+    /// The app files that row under its parent (`code::cloud_children::adopt`), so it stays there until it goes.
+    /// The app's Delete and Archive reach this through `wb_thread_delete` once the child's machine is gone. False when
+    /// `id` is a session of the store, or no cloud child.
+    pub(crate) fn forget_cloud_child(&self, id: &str) -> crate::Result<bool> {
+        let store = self.store();
+        if store.thread(id)?.is_some() {
+            return Ok(false);
+        }
+        store.delete_cloud_child(id)
     }
 }
 

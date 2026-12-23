@@ -113,10 +113,12 @@ mod project_editor;
 pub use nexus_desktop_sessions::project_host;
 /// Settings › Providers, whose rows a setup line opens (`anchor`, `key_added`).
 pub mod providers;
+mod referral_program;
 mod referrals;
 mod repositories;
 mod row;
 mod schedules;
+pub use schedules::focus_schedule;
 mod servers;
 mod shared_memory;
 pub mod skills;
@@ -135,6 +137,9 @@ pub use cloud::{CloudAccountSaved, CloudRevision, CloudSetupChanged, GITHUB_ANCH
 pub use connectors::{authorize_url, oauth_request, row_anchor, usable_accounts};
 #[cfg_attr(test, allow(unused_imports))] // The workspace calls it outside tests.
 pub use devices::register_this_computer;
+pub use keep_awake::show_cloud_tab;
+/// A schedule's times in words, for a schedule's approval card too.
+pub use schedules::describe_when;
 
 /// A page of Nexus UI that the app can show (`nexus-desktop-models`).
 pub use crate::models::page_id::PageId;
@@ -250,6 +255,8 @@ pub struct CodeAccess {
     /// Settings › Devices' approval: this computer's session keys sealed for the device it approves
     /// (`CodeRunner::approval_keys`). None without a runner.
     pub approval_keys: Option<ApprovalKeysFn>,
+    /// Opens a bot's page by id: where a schedule that moved to a local bot runs now (Settings › Schedules).
+    pub open_bot: Option<Rc<dyn Fn(String, &mut App)>>,
 }
 
 /// [`CodeAccess::approval_keys`].
@@ -364,7 +371,7 @@ impl PageExt for PageId {
             PageId::Servers => servers::NATIVE,
             PageId::Cloud => cloud::NATIVE,
             PageId::DesktopApp => desktop_app::NATIVE,
-            PageId::KeepAwake => true,
+            PageId::KeepAwake | PageId::Schedules => true,
             PageId::LocalSessions => local_sessions::NATIVE,
             PageId::SharedMemory => true,
             PageId::Privacy => privacy::NATIVE,
@@ -468,6 +475,7 @@ impl PageExt for PageId {
             ),
             Self::DesktopApp => Device(|_, ctx, window, cx| desktop_app::build(ctx, window, cx)),
             Self::KeepAwake => Mixed(|_, device, account, window, cx| keep_awake::build(device, account, window, cx)),
+            Self::Schedules => Mixed(|_, device, account, window, cx| schedules::build(device, account, window, cx)),
             Self::LocalSessions => Device(|_, ctx, window, cx| local_sessions::build(ctx, window, cx)),
             Self::SharedMemory => Device(|_, ctx, _, cx| shared_memory::build(ctx, cx)),
             Self::Privacy => Mixed(|_, ctx, account, window, cx| privacy::build(ctx, account, window, cx)),

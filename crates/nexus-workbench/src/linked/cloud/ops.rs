@@ -69,6 +69,7 @@ impl CloudView {
             base: None,
             changes: None,
             tests: crate::branch_changes::tests_line(&text),
+            started_by_person: false,
             seq,
         };
         Some((result, turn.is_none()))
@@ -158,6 +159,7 @@ impl Workbench {
         let child = self
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
+        self.allow_nexus(&parent, child.agent)?;
         self.sessions()?
             .message(child.id, format!("{lead}{text}"))
             .await
@@ -174,10 +176,12 @@ impl Workbench {
         let child = self
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
+        self.allow_nexus(&parent, child.agent)?;
         let sessions = self.sessions()?;
         let before = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
         let parent = self.orchestrating_parent(parent_id)?;
         self.check_plan_mutation(&parent, "stop subsessions")?;
+        self.allow_nexus(&parent, child.agent)?;
         sessions.stop(child.id).await.map_err(refusal_error)?;
         Ok(!before.state.ended())
     }

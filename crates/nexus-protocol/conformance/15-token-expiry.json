@@ -1,0 +1,16 @@
+{
+  "name": "token-expiry",
+  "about": "The hello names when the token ends. At that time the server closes with 4001.",
+  "covers": ["closeCodes", "hello"],
+  "needs": ["clock"],
+  "setup": {"tokenExpiresMs": 60000},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"advance": 59000},
+    {"send": {"id": 1, "call": "ping"}},
+    {"expect": {"id": 1, "ok": {"now": "$time"}}},
+    {"advance": 1000},
+    {"expectClose": 4001}
+  ]
+}

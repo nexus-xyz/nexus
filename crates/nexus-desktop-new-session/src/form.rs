@@ -7,13 +7,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_agents::modes::{local_plan_agent, mode_for_agent};
+use nexus_desktop_agents::modes::local_plan_agent;
 use nexus_desktop_models::effort;
 use nexus_desktop_sessions::code_run::{AgentAccess, Payer};
 use nexus_desktop_ui::palette::Palette;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
-use nexus_workbench::harness::EVERY_MODE;
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
+use nexus_workbench::start_resolver::rules::{self, Paying, mode_preference_agent};
 use serde_json::{Value, json};
 
 /// How many models Pinned holds: one per digit, 1 to 9.
@@ -21,21 +21,6 @@ pub const PINNED_MAX: usize = 9;
 
 /// The model panel's rows use the same policy for clicks, keys and shortcuts.
 pub type LaunchRow = nexus_desktop_models::code_picker::Row<SessionAgent>;
-
-/// Agents with every mode share a preference. A smaller set gets its own pick.
-pub fn mode_preference_agent(agent: SessionAgent) -> Option<SessionAgent> {
-    let offered = nexus_workbench::harness::harness(agent).offered_modes();
-    EVERY_MODE.iter().any(|mode| !offered.contains(mode)).then_some(agent)
-}
-
-pub fn plan_only(agent: SessionAgent) -> bool {
-    agent
-        .coding()
-        .is_some_and(|agent| agent.entry().billing.gateway.is_none())
-        && nexus_workbench::cloud_agent::cloud_agent(agent)
-            .refused(Via::Nexus)
-            .is_some()
-}
 
 /// One group of an agent's rows in the model panel: where it lists and the models it lists there.
 pub struct PickerGroup {
@@ -85,6 +70,8 @@ pub struct LaunchList {
     pub session: Option<(SessionAgent, Option<String>)>,
     pub searching: bool,
     pub plain: bool,
+    /// The agent whose models the empty list waits for: it has not listed them yet, or did not answer in time.
+    pub unread: Option<&'static str>,
 }
 
 impl LaunchList {
@@ -514,25 +501,14 @@ impl CodeForm {
     /// Another project starts on its own workspace: a pull request picked is the old repository's.
     pub fn apply_workspace(&mut self, defaults: &ProjectDefaults) {
         self.review.clear();
-        self.worktree = match defaults.workspace {
-            Some(workspace) => workspace == WorksIn::Worktree,
-            None => match self.remembered["workspace"].as_str() {
-                Some("folder") => false,
-                Some("worktree") => true,
-                _ => CodeForm::default().worktree,
-            },
-        };
+        self.worktree = rules::saved_worktree(&self.remembered, defaults).0;
     }
 
     pub fn apply_defaults(&mut self, defaults: ProjectDefaults) {
         self.profile_picker.explicit = false;
         let first = CodeForm::default();
-        let remembered = &self.remembered;
-        let agent = defaults
-            .agent
-            .filter(|agent| agent.supported_on_current_platform())
-            .or_else(|| remembered["agent"].as_str().and_then(SessionAgent::parse))
-            .filter(|agent| agent.supported_on_current_platform())
+        let agent = rules::saved_agent(&self.remembered, &defaults)
+            .map(|(agent, _)| agent)
             .filter(|agent| !self.local_subscription || local_plan_agent(*agent))
             .unwrap_or(if self.local_subscription {
                 self.agent
@@ -579,46 +555,26 @@ impl CodeForm {
     /// agents are read.
     pub fn take_installed_default(&mut self, installed: impl Fn(SessionAgent) -> Option<bool>) -> bool {
         let first = CodeForm::default().agent;
-        let chosen = self.defaults.agent.is_some()
-            || self.remembered["agent"]
-                .as_str()
-                .and_then(SessionAgent::parse)
-                .is_some();
-        if chosen || self.agent != first || self.provider.is_some() || installed(first) != Some(false) {
+        let chosen = rules::saved_agent(&self.remembered, &self.defaults).is_some();
+        if chosen || self.agent != first || self.provider.is_some() {
             return false;
         }
-        let ready = SessionAgent::ALL
-            .into_iter()
-            .filter(|agent| !matches!(agent, SessionAgent::Claude | SessionAgent::Nexus))
-            .filter(|agent| agent.supported_on_current_platform())
-            .find(|agent| installed(*agent) == Some(true));
-        let Some(agent) = ready else { return false };
+        let agent = rules::first_agent(installed);
+        if agent == first {
+            return false;
+        }
         self.take_agent(agent);
         true
     }
 
     pub fn saved_mode(&self, agent: SessionAgent) -> PermissionMode {
-        let saved = match mode_preference_agent(agent) {
-            Some(agent) => &self.remembered["agentModes"][agent.as_str()],
-            None => &self.remembered["mode"],
-        };
-        let preferred = self
-            .defaults
-            .mode
-            .or_else(|| saved.as_str().and_then(PermissionMode::parse));
-        mode_for_agent(agent, preferred)
+        rules::saved_mode(&self.remembered, &self.defaults, agent).0
     }
 
     /// The model and effort `take_agent` restores for `agent`.
     pub fn saved_pair(&self, agent: SessionAgent) -> (Option<String>, Option<Effort>) {
-        let pair = &self.remembered["models"][agent.as_str()];
-        let (model, keep_effort) = self.defaults.model_for(agent, pair["model"].as_str().map(String::from));
-        let mut effort = pair["effort"].as_str().and_then(Effort::parse).filter(|_| keep_effort);
-        if model.as_deref().is_some_and(effort::is_auto) {
-            effort =
-                effort::effort_after_model_change(agent, &[], model.as_deref(), effort::ModelEffort::Unlinked(effort));
-        }
-        (model, effort)
+        let saved = rules::saved_model(&self.remembered, &self.defaults, agent);
+        (saved.model, saved.effort)
     }
 
     /// The payer pick `take_agent` restores for `agent`.
@@ -640,19 +596,22 @@ impl CodeForm {
     /// pays on that route. Read from the row's agent, not the picked one, as the two can differ.
     pub fn row_pay(&self, agent: SessionAgent, org: &str) -> RowPay {
         let pick = self.via_for(agent);
-        let via = match &self.access {
-            // Antigravity has no Gateway route: its plan, or nothing.
-            _ if plan_only(agent) => Via::Subscription,
-            // Nexus's own agent is no coding agent: it runs on Gateway only.
-            _ if agent == SessionAgent::Nexus || !self.plans_allowed() => Via::Nexus,
-            Some(access) => pick.unwrap_or_else(|| access.default_via(agent)),
-            None => Via::Nexus,
-        };
+        let via = rules::usual_payer(agent, &self.paying(pick)).0;
         let payer = self
             .access
             .as_ref()
             .map_or(Payer::Checking, |access| access.payer(agent, via, org).0);
         RowPay { pick, via, payer }
+    }
+
+    /// What decides who pays for a session on this computer when `picked` is the person's pick.
+    pub fn paying(&self, picked: Option<Via>) -> Paying<'_> {
+        Paying {
+            plans_allowed: self.plans_allowed(),
+            access: self.access.as_ref().and_then(|access| access.answer.as_ref()),
+            picked,
+            ..Paying::default()
+        }
     }
 
     /// Whether this organization has opted out of repeated provider handoff notices.
@@ -909,24 +868,12 @@ impl CodeForm {
                 Via::Subscription
             };
         }
-        // Nexus's own agent is no coding agent: it runs on Gateway only.
-        if self.agent == SessionAgent::Nexus {
-            return Via::Nexus;
-        }
-        // Antigravity has no Gateway route; with plans off, the launch says so.
-        if plan_only(self.agent) {
-            return Via::Subscription;
-        }
-        if self.auto_any {
-            return self.across_via();
-        }
-        let Some(access) = self.access.as_ref().filter(|access| access.subscriptions) else {
-            return Via::Nexus;
+        let once = Paying {
+            plans_allowed: self.plans_allowed() && !self.api_once,
+            any_agent: self.auto_any,
+            ..self.paying(self.via)
         };
-        if self.api_once {
-            return Via::Nexus;
-        }
-        self.via.unwrap_or_else(|| access.default_via(self.agent))
+        rules::usual_payer(self.agent, &once).0
     }
 }
 

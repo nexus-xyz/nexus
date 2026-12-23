@@ -304,6 +304,17 @@ impl Engine {
         }
     }
 
+    /// "Not now" on a phone's ask to turn Remote control on.
+    pub async fn dismiss_turn_on_ask(
+        &self,
+        device_id: String,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_remote_control_ask_dismiss", json!({"deviceId": device_id})).await,
+            None => self.api.dismiss_turn_on_ask(device_id).await,
+        }
+    }
+
     /// Before sign-out: Gateway forgets this computer's Remote control yes, and the next sign-in asks again.
     pub async fn remote_control_sign_out(&self) -> Result<(), String> {
         match &self.service {
@@ -334,6 +345,11 @@ impl Engine {
     /// The connection to the service, when the commands go there.
     pub fn remote(&self) -> Option<&Remote> {
         self.service.as_ref()
+    }
+
+    /// The app's own commands, while the app holds the store. None: the service does.
+    pub fn own(&self) -> Option<&Arc<Api>> {
+        self.service.is_none().then_some(&self.api)
     }
 
     /// The app's workbench: the store's when the app holds it, else one in memory.
@@ -1115,17 +1131,19 @@ impl Engine {
         &self,
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
-        valid: &(dyn Fn() -> bool + Send + Sync),
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
+        valid: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "gateway": gateway, "links": links });
-                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(valid))
+                let args = json!({ "gateway": gateway, "links": links, "drops": drops });
+                Self::relay_guarded::<Value>(remote, "wb_project_links_set", args, Some(&*valid))
                     .await
                     .map(drop)
             }
             None if !valid() => Err("This command's original source authority expired.".into()),
-            None => self.api.project_links_set(gateway, links).await,
+            // Asked again on the database worker: the window may leave the account while the write waits for one.
+            None => self.api.project_links_set_while(gateway, links, drops, valid).await,
         }
     }
 
@@ -1279,6 +1297,14 @@ impl Engine {
         }
     }
 
+    /// Turns the schedule off, whatever its project's state: never on.
+    pub async fn schedule_pause(&self, schedule_id: String) -> Result<ScheduleView, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_schedule_pause", json!({ "scheduleId": schedule_id })).await,
+            None => self.api.schedule_pause(schedule_id).await,
+        }
+    }
+
     pub async fn schedule_run(&self, schedule_id: &str) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_schedule_run", json!({ "scheduleId": schedule_id })).await,
@@ -1299,3 +1325,5 @@ impl Engine {
 
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_tests;

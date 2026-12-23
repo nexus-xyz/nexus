@@ -14,9 +14,7 @@ const TEAM_E2E: &str = "crates/nexus-workbench/src/session_sync/gateway_e2e/team
 
 /// Wire names Gateway sends only under the vendor's name: the file that reads it and the quoted literal, with `{}` for
 /// the vendor. Each is a follow-up: Gateway sends a neutral name, the app reads it, the row goes.
-const WIRE_NAMES: [(&str, &str); 8] = [
-    // `GET /v1/orgs`: the provider's organization id, Nexus UI's URL segment when the organization has no slug.
-    ("src/workspace/org_menu.rs", "\"{}OrgId\""),
+const WIRE_NAMES: [(&str, &str); 7] = [
     // An audit event's actor key when the provider's webhook made the change.
     ("src/pages/audit.rs", "\"{}\""),
     // Team sharing's end-to-end test signs people in the way Nexus UI's server does: its trusted identity headers and
