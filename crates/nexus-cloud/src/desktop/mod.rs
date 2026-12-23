@@ -133,6 +133,9 @@ pub const ASLEEP: &str = "Asleep";
 /// wake, not as a new machine.
 pub const WAKING: &str = "Waking the machine";
 
+/// The step a wake says while the machine still goes to sleep: it can wake only after that.
+pub const STOPPING: &str = "Waiting for it to finish going to sleep";
+
 /// The step a start says while it waits out an error that heals (a 502, a sandbox still starting, a lost network).
 pub const RECONNECTING: &str = "Reconnecting";
 
@@ -2950,6 +2953,10 @@ impl Inner {
                 return;
             };
             match progress {
+                Progress::Stopping => {
+                    inner.step(Steps::Wake, &machine_id, CloudStep::Start, STOPPING);
+                    inner.set_state(&machine_id, CloudState::Stopping, None, None);
+                }
                 Progress::Waking => {
                     inner.step(Steps::Wake, &machine_id, CloudStep::Start, WAKING);
                     inner.set_state(&machine_id, CloudState::Starting, None, None);
