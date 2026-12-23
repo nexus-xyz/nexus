@@ -46,6 +46,13 @@ export type AnswerSessionPromptArgs = {
   decision: Decision;
   /** Words for the agent, such as why the person said no. */
   message?: string | null;
+  /**
+   * What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it
+   * has none. Each value lists the choices, or the person's own words. Every question needs an answer.
+   */
+  answers?: {
+    [key: string]: string[];
+  } | null;
   idempotencyKey: string;
 };
 
