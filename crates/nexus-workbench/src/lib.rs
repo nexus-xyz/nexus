@@ -2068,7 +2068,7 @@ earlier turn of this conversation. The changes made in the turns after it are go
 them.)";
 
 /// The most of a diff shown at once.
-const MAX_DIFF: usize = 2 << 20;
+pub const MAX_DIFF: usize = 2 << 20;
 
 /// A session's folder as git sees it (the session's git panel).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
