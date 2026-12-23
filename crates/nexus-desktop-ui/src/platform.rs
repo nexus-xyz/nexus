@@ -105,6 +105,7 @@ pub(crate) mod file_glyph {
     pub(crate) fn draw(glyph: Glyph, size: Pixels, palette: Palette) -> AnyElement {
         crate::buttons::glyph(glyph, palette.icon).size(size).into_any_element()
     }
+}
 
 /// A page has no `file://` paths to read: a browser hands copied files over as their bytes.
 #[cfg(target_family = "wasm")]
