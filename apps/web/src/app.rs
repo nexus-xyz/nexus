@@ -944,6 +944,7 @@ impl NexusWeb {
         match (&self.open.id, self.start_project(cx)) {
             (Some(id), _) if self.open.code => Subject::Code(id.clone()),
             (None, Some(project)) => Subject::NewCode(project.id.clone()),
+            (None, None) if self.starts_session(cx) => Subject::NewCode(String::new()),
             (id, _) => Subject::Chat(id.clone()),
         }
     }

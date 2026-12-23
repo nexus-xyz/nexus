@@ -2594,7 +2594,8 @@
       "type": "object",
       "properties": {
         "project": {
-          "type": "string"
+          "type": "string",
+          "description": "The project's id. Empty: no project, so the session starts in an empty folder. Only a server that lists\n`noProject` takes that."
         },
         "text": {
           "type": "string",
@@ -2916,7 +2917,8 @@
         "agentWork",
         "sessionDetails",
         "projectSettings",
-        "folders"
+        "folders",
+        "noProject"
       ],
       "x-nexus-open": true
     },
@@ -7003,7 +7005,8 @@
       "type": "object",
       "properties": {
         "project": {
-          "type": "string"
+          "type": "string",
+          "description": "The project's id. Empty: no project, so the session starts in an empty folder. Only a server that lists\n`noProject` takes that."
         },
         "text": {
           "type": "string",

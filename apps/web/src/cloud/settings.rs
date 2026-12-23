@@ -96,7 +96,7 @@ pub enum Subject {
     Chat(Option<String>),
     /// An open Code session.
     Code(String),
-    /// The next new Code session, in this project.
+    /// The next new Code session, in this project. Empty: in none.
     NewCode(String),
 }
 
@@ -396,7 +396,11 @@ impl Cloud {
     fn question(&self, subject: &Subject) -> Option<Question> {
         let project = match subject {
             Subject::Chat(_) => return None,
-            Subject::Code(id) => self.row(id)?.project.clone()?,
+            // One without a project has what a start without one has, when the server offers that.
+            Subject::Code(id) => match self.row(id)?.project.clone() {
+                None if !self.starts_without_project() => return None,
+                project => project.unwrap_or_default(),
+            },
             Subject::NewCode(project) => project.clone(),
         };
         let Settings { agent, model, .. } = self.settings(subject);

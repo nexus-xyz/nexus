@@ -100,6 +100,8 @@ open_enum! {
         SessionDetails = "sessionDetails",
         ProjectSettings = "projectSettings",
         Folders = "folders",
+        /// A session can start without a project: `project` is empty in the intent, and `null` in the row.
+        NoProject = "noProject",
     }
 }
 
