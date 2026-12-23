@@ -207,6 +207,23 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             side::file_view::DeletePdfNote,
             Some(side::file_view::NOTE_KEYS_CONTEXT),
         ),
+        // The Pen and the Eraser (toggles), and taking back the last stroke drawn or rubbed out, on the page; never
+        // while a card's words are being typed, where the letters are words and ⌘Z the editor's own.
+        KeyBinding::new(
+            side::file_view::PEN_KEYS,
+            side::file_view::PdfPenTool,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
+        KeyBinding::new(
+            side::file_view::ERASER_KEYS,
+            side::file_view::PdfEraserTool,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
+        KeyBinding::new(
+            side::file_view::UNDO_INK_KEYS,
+            side::file_view::UndoPdfInk,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -880,6 +897,42 @@ mod tests {
                 bindings.iter().all(|binding| !binding.action().partial_eq(action)),
                 "outside a PDF {keys} is not the PDF's"
             );
+        }
+    }
+
+    /// P and E take up the Pen and the Eraser and ⌘Z takes ink back on a PDF's page; typing into a note card, the
+    /// letters are words and ⌘Z the editor's own; outside a PDF none of them is the PDF's.
+    #[test]
+    fn the_ink_keys_work_on_a_pdfs_page_but_not_while_a_note_card_is_typed_in() {
+        let session_keys = workspace::key_bindings::bindings(&nexus_desktop_core::key_bindings::Bindings::new());
+        let keymap = Keymap::new(key_bindings().into_iter().chain(session_keys).collect());
+        let stack = |contexts: &[&str]| -> Vec<KeyContext> {
+            contexts
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect()
+        };
+        let keys: [(&str, &dyn Action); 3] = [
+            (side::file_view::PEN_KEYS, &side::file_view::PdfPenTool),
+            (side::file_view::ERASER_KEYS, &side::file_view::PdfEraserTool),
+            (side::file_view::UNDO_INK_KEYS, &side::file_view::UndoPdfInk),
+        ];
+        for (keys, action) in keys {
+            let stroke = [Keystroke::parse(keys).unwrap()];
+            let runs = |contexts: &[&str]| {
+                let (bindings, _) = keymap.bindings_for_input(&stroke, &stack(contexts));
+                bindings.iter().any(|binding| binding.action().partial_eq(action))
+            };
+            assert!(runs(&["Workspace", "FileView", "PdfPage"]), "{keys} on the page");
+            assert!(
+                !runs(&["Workspace", "FileView", "PdfPage", "PdfNoteEditor"]),
+                "{keys} typing into a card"
+            );
+            assert!(
+                !runs(&["Workspace", "FileView", "PdfPage", "PdfNoteEditor", "Input"]),
+                "{keys} in a card's text box"
+            );
+            assert!(!runs(&["Workspace", "FileView"]), "{keys} outside a PDF");
         }
     }
 

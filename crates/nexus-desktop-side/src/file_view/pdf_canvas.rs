@@ -623,6 +623,7 @@ impl FileView {
             return;
         };
         let mut gone = pdf.take_page_images();
+        gone.append(&mut pdf.notes.ink.take_images());
         if let Some(canvas) = pdf.canvas.as_mut() {
             canvas.shown.clear();
             canvas.preview = None;
@@ -1484,7 +1485,7 @@ pub(super) fn element(
         .key_context("PdfPage");
     let page_document = pdf_flags::with_note_keys(page_document, cx);
     let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx);
-    let page_document = pdf_cards::with_note_keys(page_document, cx)
+    let page_document = pdf_ink::with_ink_keys(pdf_cards::with_note_keys(page_document, cx), cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -1493,13 +1494,14 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape ends a note's drag or typing, closes a link's preview or a menu, drops a note's tool or selection, else
-        // the find bar; with none of them it goes on.
+        // Escape cancels a stroke being drawn, ends a note's drag or typing, closes a link's or a flag's preview or a
+        // menu, drops a note's tool or selection, else the find bar; with none of them it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.escape_note_edit(window, cx)
+            if this.cancel_ink(cx)
+                || this.escape_note_edit(window, cx)
                 || (this.close_preview(cx) | this.close_flag_preview(cx) | this.close_pdf_menus(cx))
                 || this.escape_note_tools(window, cx)
             {

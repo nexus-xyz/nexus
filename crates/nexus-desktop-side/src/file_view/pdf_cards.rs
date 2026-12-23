@@ -791,7 +791,11 @@ pub(super) fn card(
             ),
         None => words.child(card.text.clone()),
     };
-    body = body.child(words).children(card_ink(card, scale, ink));
+    body = body
+        .child(words)
+        .children(card_ink(card, scale, ink))
+        // The Pen or the Eraser in hand over a card typed in draws on it, or rubs its ink out (`pdf_ink.rs`).
+        .children(super::pdf_ink::card_surface(pdf, note, scale, cx));
     if state != CardState::Resting {
         body = body.child(
             div()
@@ -937,30 +941,21 @@ fn paint_grip(bounds: Bounds<Pixels>, ink: Hsla, window: &mut Window) {
     }
 }
 
-/// A card's ink, each stroke a line through its points (card points, at `scale`).
+/// A card's ink, each stroke a curve through its points (card points, at `scale`), as the pen draws it on a page. A card
+/// holds a few strokes: paths, no bitmap.
 fn card_ink(card: &Card, scale: f32, ink: Hsla) -> Option<AnyElement> {
     if card.ink.strokes.is_empty() {
         return None;
     }
     let strokes = card.ink.strokes.clone();
-    let width = (card.ink.width * scale).max(1.);
+    let width = (card.ink.width * scale).max(0.75);
     Some(
         gpui_kit::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
+                let at = |[x, y]: [f32; 2]| point(bounds.origin.x + px(x * scale), bounds.origin.y + px(y * scale));
                 for stroke in &strokes {
-                    let mut line = PathBuilder::stroke(px(width));
-                    let mut points = stroke
-                        .iter()
-                        .map(|[x, y]| point(bounds.origin.x + px(x * scale), bounds.origin.y + px(y * scale)));
-                    let Some(first) = points.next() else {
-                        continue;
-                    };
-                    line.move_to(first);
-                    for next in points {
-                        line.line_to(next);
-                    }
-                    if let Ok(path) = line.build() {
+                    if let Some(path) = super::pdf_ink::stroke_path(stroke, at, width) {
                         window.paint_path(path, ink);
                     }
                 }
