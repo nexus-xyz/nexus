@@ -42,6 +42,8 @@ impl DraftStore {
 pub enum DraftSource {
     InProcess,
     BackgroundService,
+    /// This computer's engine, over the core protocol: the app's own workbench or the background service.
+    Engine,
     Machine(String),
     /// Gateway, over the core protocol, for a session on this machine.
     Core(String),
@@ -50,7 +52,7 @@ pub enum DraftSource {
 impl DraftSource {
     pub fn store(&self) -> DraftStore {
         match self {
-            Self::InProcess | Self::BackgroundService => DraftStore::Local,
+            Self::InProcess | Self::BackgroundService | Self::Engine => DraftStore::Local,
             Self::Machine(id) | Self::Core(id) => DraftStore::Machine(id.clone()),
         }
     }
