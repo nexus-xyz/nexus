@@ -185,6 +185,9 @@ export class Gateway {
   file(req, res, route) {
     this.files.push(route);
     if (route === "/favicon.ico") { res.writeHead(204); return res.end(); }
+    // nexus.inc's /app/<org> opens the organization where it lives: all of these at the root.
+    const org = this.orgs.find((one) => route === `/app/${one.slug}`);
+    if (org) { res.writeHead(307, { location: `/${org.slug}` }); return res.end(); }
     let file = path.join(this.dist, route);
     const page = !path.extname(route);
     if (page) file = path.join(this.dist, "index.html");
