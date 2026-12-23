@@ -163,7 +163,7 @@ impl ConnectorsPage {
         }
         if let Some(abilities) = self.render_abilities(
             card,
-            "Changes run only with a write grant, set per module.",
+            "Modules need write grants. Changes from chat need separate permission and confirmation.",
             palette,
             cx,
         ) {
@@ -263,17 +263,19 @@ impl ConnectorsPage {
             ))),
             Some(Load::Ready(enabled)) => {
                 let enabled = *enabled;
-                let detail = if enabled {
-                    "Agents in chat may change things. Each connector chooses which operations."
+                let detail = if self.chat_editor.saved.is_none() {
+                    "Cannot verify this policy version. Refresh before you edit it."
+                } else if enabled {
+                    "People must confirm each allowed change. Module grants are separate."
                 } else {
-                    "Agents in chat change nothing. Modules still write with their grants."
+                    "Chat cannot make changes. Module grants still apply."
                 };
-                let busy = self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some();
+                let busy = !self.may_edit_chat() || self.chat_editor.review.is_some();
                 let switch = ui::switch("chat-writes", enabled, busy, palette);
                 let switch = if busy {
                     switch
                 } else {
-                    switch.on_click(cx.listener(move |this, _, _, cx| this.set_chat(!enabled, cx)))
+                    switch.on_click(cx.listener(|this, _, _, cx| this.review_chat(cx)))
                 };
                 Some(ui::setting_row("Changes from chat", detail, switch, palette))
             }
@@ -295,7 +297,7 @@ impl ConnectorsPage {
             _ => None,
         };
         v_flex()
-            .child(ui::group_head("What agents may change", palette))
+            .child(ui::group_head("Chat and module permissions", palette))
             .child(ui::group(
                 [
                     chat.map(IntoElement::into_any_element),
@@ -303,6 +305,7 @@ impl ConnectorsPage {
                 ],
                 palette,
             ))
+            .children(self.render_chat_review(palette, cx))
             .children(notice)
     }
 }

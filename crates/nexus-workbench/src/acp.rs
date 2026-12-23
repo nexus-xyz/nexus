@@ -190,9 +190,12 @@ pub struct ToolPresentation {
     pub output: fn(&Value) -> Option<Vec<String>>,
 }
 
+pub(crate) const LIVE_DEFAULT_MODEL_REFUSAL: &str = "This session cannot switch to the default model.";
+
 pub struct ThinkingLevels {
     pub option: &'static str,
     pub listed_only: bool,
+    pub observed: Option<fn(&str) -> Option<Effort>>,
     pub value: fn(Effort) -> Option<&'static str>,
     pub unsupported: Cow<'static, str>,
 }
@@ -744,7 +747,7 @@ impl Driver {
         } else {
             DefaultSource::Model
         };
-        self.refresh_levels(result, level_source);
+        let levels = self.refresh_levels(result, level_source);
         let listed_modes = Driver::offered_modes(result);
         self.auto_offered = self.profile.auto.as_ref().and_then(|auto| {
             listed_modes
@@ -791,6 +794,7 @@ impl Driver {
             model: self.model.clone(),
             version: self.version.clone(),
         }];
+        out.extend(levels);
         if let Some(context) = self
             .opening_context
             .take()
@@ -1326,7 +1330,7 @@ impl Driver {
             ) => {
                 let result = match error {
                     None => {
-                        self.level_taken(model_revision, &result);
+                        permission_updates.extend(self.level_taken(model_revision, &result));
                         Ok(())
                     }
                     Some(error) => {
@@ -1360,7 +1364,7 @@ impl Driver {
                 error,
             ) => {
                 let outcome = if error.is_none() {
-                    self.model_taken(id, model, &result, config_update);
+                    permission_updates.extend(self.model_taken(id, model, &result, config_update));
                     ModelOutcome::Taken
                 } else {
                     ModelOutcome::Refused
@@ -2098,8 +2102,9 @@ impl Driver {
                     return permission_updates;
                 }
                 if kind == Some("config_option_update") {
-                    self.config_updated(update);
-                    return permission_updates;
+                    let mut out = permission_updates;
+                    out.extend(self.config_updated(update));
+                    return out;
                 }
                 if !permission_updates.is_empty() {
                     return permission_updates;
@@ -2325,10 +2330,12 @@ impl Protocol for Driver {
                 }]
             }
             // Back to the default: the agent's own default, once it named it; a conversation not open yet opens on it.
-            Say::Model { request, model: None } if self.session.is_some() && !self.live_default_model => {
+            Say::Model { request, model: None }
+                if (self.session.is_some() || self.resume) && !self.live_default_model =>
+            {
                 vec![Out::Ack {
                     request_id: request,
-                    error: Some("This session cannot switch to the default model.".into()),
+                    error: Some(LIVE_DEFAULT_MODEL_REFUSAL.into()),
                 }]
             }
             Say::Model { request, model: None } => {

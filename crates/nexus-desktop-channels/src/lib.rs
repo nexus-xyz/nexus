@@ -12,6 +12,7 @@ mod nexus;
 mod platform;
 mod position;
 mod sessions;
+mod spoken;
 mod unread;
 mod view;
 
@@ -36,6 +37,7 @@ use platform::start;
 use std::{collections::HashMap, rc::Rc};
 
 pub use members::Members;
+pub use spoken::{Said, Spoken};
 pub use view::Region;
 
 /// The window or page Channels shows in.

@@ -74,21 +74,7 @@ pub(super) fn value_label(choices: &[Sharing]) -> Option<&'static str> {
     })
 }
 
-/// A choice's radio: a ring, filled with a dot when chosen.
-pub(super) fn radio(on: bool, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .size(px(14.))
-        .rounded_full()
-        .border(px(1.5))
-        .border_color(if on { palette.foreground } else { palette.icon })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(on, |ring| {
-            ring.child(div().size(px(6.)).rounded_full().bg(palette.foreground))
-        })
-}
+pub(super) use crate::pages::ui::radio;
 
 #[cfg(test)]
 mod tests {

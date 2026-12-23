@@ -207,6 +207,19 @@ impl Workbench {
         token
     }
 
+    /// The person's undo of the change `token` names, which the agent of session `caller` made.
+    pub fn undo_session_action(&self, caller: &str, token: &str) -> Result<Value, OrchError> {
+        if !self
+            .app_undos()
+            .kept
+            .get(token)
+            .is_some_and(|kept| kept.caller == caller)
+        {
+            return Err(gone());
+        }
+        self.undo_app_action(token, None)
+    }
+
     /// Undoes the change `token` names, once: for the session that made it (`caller`), or for the person (None). Each
     /// step runs as an action of its own, so a session the person no longer owns is refused.
     pub fn undo_app_action(&self, token: &str, caller: Option<&str>) -> Result<Value, OrchError> {

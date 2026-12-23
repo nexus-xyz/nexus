@@ -161,6 +161,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::SessionLifecycle,
         Feature::RelatedSessions,
         Feature::SessionCards,
+        Feature::SessionRequests,
         Feature::WorkspaceExtras,
         Feature::SessionDetails,
     ];

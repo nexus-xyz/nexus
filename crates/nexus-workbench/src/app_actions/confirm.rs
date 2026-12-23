@@ -23,6 +23,9 @@ pub use nexus_session_types::app_actions::ActionRequest;
 
 pub mod mcp;
 
+/// Why an answer is refused: the request has one, or it closed.
+pub(crate) const NOT_WAITING: &str = "That request is no longer waiting.";
+
 /// What Approve does.
 enum Ask {
     Action {
@@ -255,7 +258,7 @@ impl Workbench {
                 .waiting
                 .iter()
                 .position(|w| w.caller == thread_id && w.request.id == request && self.in_scope(&w.scope))
-                .ok_or("That request is no longer waiting.")?;
+                .ok_or(NOT_WAITING)?;
             requests.waiting.remove(at)
         };
         self.emit_summary(thread_id);
