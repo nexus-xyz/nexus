@@ -16,7 +16,7 @@ use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
 use nexus_desktop_sidebar::org_menu::OrgMenu;
 use nexus_desktop_sidebar::panel::{self, Panel};
-use nexus_desktop_sidebar::rows::place_row;
+use nexus_desktop_sidebar::rows::{icon_button, menu_row, place_row};
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_ui::buttons::{focusable, glyph};
@@ -241,7 +241,7 @@ impl NexusWeb {
             }))
             // An open channel takes Escape and its find key first, as on Desktop.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.shell.has_menu() && this.channels.key(&event.keystroke, window, cx) {
+                if !this.shell.has_menu() && !this.settings.open && this.channels.key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -256,14 +256,16 @@ impl NexusWeb {
                             let mut style = StyleRefinement::default();
                             style.size.width = Some(px(width).into());
                             style.size.height = Some(relative(1.).into());
-                            row.child(
-                                panel::frame().w(px(width + frost::GUTTER)).child(
-                                    panel::frame_content(width)
-                                        .child(self.shell.sidebar.clone().cached(style))
-                                        .child(self.shell.marks.clone())
-                                        .child(self.shell.edge_cue.clone()),
-                                ),
-                            )
+                            let content = panel::frame_content(width);
+                            let content = if self.settings.open {
+                                content.child(self.render_settings_list(width, palette, cx))
+                            } else {
+                                content
+                                    .child(self.shell.sidebar.clone().cached(style))
+                                    .child(self.shell.marks.clone())
+                                    .child(self.shell.edge_cue.clone())
+                            };
+                            row.child(panel::frame().w(px(width + frost::GUTTER)).child(content))
                         })
                         .children(columns),
                 ),
@@ -333,7 +335,7 @@ impl NexusWeb {
         let side = !covers && self.side(cx).is_some();
         let heading = self.channels.heading().filter(|_| !covers);
         let assistant = self.render_assistant_head(palette, cx).filter(|_| !covers);
-        let chat = !covers && !self.chat_covered();
+        let chat = !covers && !self.covered();
         let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
@@ -370,7 +372,7 @@ impl NexusWeb {
 
     /// The side pane of the open session, while it is open.
     fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
-        let code = self.code.as_ref().filter(|_| !self.chat_covered())?;
+        let code = self.code.as_ref().filter(|_| !self.covered())?;
         code.read(cx).side()
     }
 
@@ -460,7 +462,7 @@ impl NexusWeb {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let new_selected = self.open().id.is_none() && !self.chat_covered();
+        let new_selected = self.open().id.is_none() && !self.covered();
         let new_session = place_row(
             "new-session",
             Lucide::SquarePen,
@@ -517,8 +519,7 @@ impl NexusWeb {
         })
     }
 
-    /// The person at the foot, as Desktop's: their row opens their menu, which signs out. The browser has no settings
-    /// page yet, so the gear beside it is left out.
+    /// The person at the foot, as Desktop's: their row opens their menu, and the gear beside it opens Settings.
     fn render_person(
         &self,
         name: SharedString,
@@ -537,14 +538,20 @@ impl NexusWeb {
         } else {
             tr("Sign out")
         };
-        panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
-            let sign_out = nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
-            let menu = panel::person_menu(sidebar_width(window), palette).child(focusable(sign_out, palette).on_click(
-                cx.listener(|this, _, _, cx| {
+        let gear = focusable(icon_button("settings", Lucide::Settings, palette), palette)
+            .debug_selector(|| "open-settings".into())
+            .aria_label(tr("Settings"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+        panel::person_foot(row, gear).when(self.shell.person_menu, |foot| {
+            let settings = menu_row("menu-settings", Lucide::Settings, tr("Settings"), palette);
+            let settings = focusable(settings, palette).on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+            let sign_out = menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
+            let menu = panel::person_menu(sidebar_width(window), palette)
+                .child(settings)
+                .child(focusable(sign_out, palette).on_click(cx.listener(|this, _, _, cx| {
                     this.shell.person_menu = false;
                     this.sign_out(cx);
-                }),
-            ));
+                })));
             foot.child(
                 div().absolute().top_0().left(px(8.)).child(
                     deferred(
@@ -564,7 +571,7 @@ impl NexusWeb {
 /// The names the sidebar shows.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Names {
-    person: SharedString,
+    pub(crate) person: SharedString,
     pub(crate) organization: SharedString,
     /// The person's own account, which wears a person's mark for a company's initials.
     pub(crate) personal: bool,
