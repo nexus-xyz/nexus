@@ -235,6 +235,55 @@ fn a_new_org_account_cannot_confirm_a_personal_reconnect(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_manual_refresh_keeps_the_return_check_but_revoked_access_stops_it(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    let reload = |cx: &mut TestAppContext, own: bool| {
+        let rights = if own {
+            json!(["connections.manage_own"])
+        } else {
+            json!([])
+        };
+        answer(gateway.take("/v1/tenants/me"), json!({"permissions":rights}), cx);
+        answer(
+            gateway.take("/v1/connectors"),
+            json!({"connectors":[{"name":"github","connects":["user"],"usable":true,"oauth":true}]}),
+            cx,
+        );
+        if own {
+            answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+        }
+    };
+    reload(cx, true);
+    page.update(cx, |page, cx| page.start_oauth("github".into(), "user", cx));
+    answer(
+        gateway.take(&nexus_client::connectors::oauth("github")),
+        json!({"authorizeUrl":"https://example.test/consent"}),
+        cx,
+    );
+    answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+    page.update(cx, |page, cx| page.load(cx));
+    reload(cx, true);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    let pending = gateway.take("/v1/connections");
+    page.update(cx, |page, cx| page.load(cx));
+    reload(cx, false);
+    answer(
+        pending,
+        json!({"connections":[{"connector":"github","scope":"user","account":"late","status":"active"}]}),
+        cx,
+    );
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()));
+    assert!(gateway.pending.lock().unwrap().is_empty());
+    page.read_with(cx, |page, _| {
+        assert!(matches!(&page.connections, Load::Ready(items) if items.is_empty()))
+    });
+}
+
+#[gpui_kit::test]
 fn an_unanswered_account_check_expires_without_claiming_success(cx: &mut TestAppContext) {
     use std::time::Duration;
     let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);

@@ -77,10 +77,15 @@ impl ConnectorsPage {
         }
         let revision = self.revision;
         self.accounts_revision += 1;
+        let baseline = self.accounts_revision;
         let request = self.ctx.gateway.query(nexus_client::connectors::CONNECTIONS.into());
         fetch(cx, request, move |page, answer, cx| {
             if page.revision != revision || !page.ctx.gateway.current() {
                 page.busy = None;
+                return;
+            }
+            if page.accounts_revision != baseline {
+                page.done(&connector, Err("The account list changed. Start sign-in again.".into()));
                 return;
             }
             crate::external_link::open(&url, cx);
@@ -99,7 +104,8 @@ impl ConnectorsPage {
 
     fn watch_oauth(&mut self, check: ReturnCheck, cx: &mut Context<Self>) {
         let deadline = cx.background_executor().now() + TIMEOUT;
-        let revision = self.revision;
+        let scope = check.scope;
+        let authorized = move |page: &Self| matches!(page.me, Load::Ready(rights) if rights.own && (scope == "user" || rights.manage));
         self._oauth_poll = cx.spawn(async move |page, cx| {
             use futures::future::{Either, select};
             let mut delay = EVERY;
@@ -111,18 +117,26 @@ impl ConnectorsPage {
                 if left.is_zero() {
                     break;
                 }
-                let Ok(Some((epoch, request))) = page.update(cx, |page, _| {
-                    if page.revision != revision || !page.ctx.gateway.current() {
+                // Refresh changes the page revision. Keep the original deadline and wait for fresh rights.
+                let Ok(Some(request)) = page.update(cx, |page, _| {
+                    if !page.ctx.gateway.current() {
+                        return None;
+                    }
+                    if matches!(page.me, Load::Loading) || matches!(page.connections, Load::Loading) {
+                        return Some(None);
+                    }
+                    if !authorized(page) {
                         return None;
                     }
                     page.accounts_revision += 1;
-                    Some((
+                    Some(Some((
                         page.accounts_revision,
                         page.ctx.gateway.query(nexus_client::connectors::CONNECTIONS.into()),
-                    ))
+                    )))
                 }) else {
                     return;
                 };
+                let Some((epoch, request)) = request else { continue };
                 let Either::Left((answer, _)) = select(request, cx.background_executor().timer(left)).await else {
                     break;
                 };
@@ -130,11 +144,14 @@ impl ConnectorsPage {
                     break;
                 }
                 let result = page.update(cx, |page, cx| {
-                    if page.revision != revision || !page.ctx.gateway.current() {
+                    if !page.ctx.gateway.current() {
                         return true;
                     }
                     if page.accounts_revision != epoch {
                         return false;
+                    }
+                    if !authorized(page) {
+                        return true;
                     }
                     let answer = answer.and_then(|raw| snapshot(&raw));
                     let active = answer.as_ref().is_ok_and(|items| check.confirmed(items));
@@ -159,7 +176,7 @@ impl ConnectorsPage {
                 }
             }
             let _ = page.update(cx, |page, cx| {
-                if page.revision == revision && page.ctx.gateway.current() {
+                if authorized(page) && page.ctx.gateway.current() {
                     page.notice = Some((
                         check.connector,
                         Err("Could not confirm the account. Refresh to check again.".into()),

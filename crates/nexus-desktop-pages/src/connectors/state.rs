@@ -84,7 +84,6 @@ impl ConnectorsPage {
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
         self.accounts_revision += 1;
-        self._oauth_poll = Task::ready(());
         self.me = Load::Loading;
         self.gallery.shelves = Default::default();
         self.refresh_errors.clear();
