@@ -494,7 +494,7 @@ impl VoicePane {
             Heard::Words(words) => self.notes.heard(!words.trim().is_empty()),
             Heard::Turn(said) => {
                 self.notes.heard(false);
-                if !self.call.muted() && self.status_now(said, cx) {
+                if !self.call.muted() && (self.aside_beside_card(said, cx) || self.status_now(said, cx)) {
                     return;
                 }
                 // "Read the rest" shares words with the closing line just said: it is the person's, not its echo.
@@ -587,6 +587,21 @@ impl VoicePane {
         };
         self.act(cx, |call, _| {
             call.note(turn, &line);
+        });
+        true
+    }
+
+    /// "Status" or "say more" while a card waits on its spoken answer: said beside the card, never taken as its
+    /// answer. Whether they were.
+    fn aside_beside_card(&mut self, words: &str, cx: &mut Context<Self>) -> bool {
+        if !self.call.card_waits() {
+            return false;
+        }
+        let Some(lines) = self.notes.beside_card(words) else {
+            return false;
+        };
+        self.act(cx, |call, _| {
+            call.beside_card(&lines);
         });
         true
     }

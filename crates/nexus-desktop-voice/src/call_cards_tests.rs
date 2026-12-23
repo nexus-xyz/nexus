@@ -87,6 +87,70 @@ fn a_low_risk_card_is_read_back_and_a_clear_verb_approves_it() {
     assert_eq!(call.state(), VoiceState::Thinking, "the agent goes on");
 }
 
+/// Listening --aside--> Speaking the aside --said--> Listening again: "status" or "say more" never answers the card.
+#[test]
+fn an_aside_while_a_card_waits_is_said_beside_it_and_the_card_still_listens() {
+    let mut call = asked(true);
+    shown(&mut call, &question("req-1", "Which database?"));
+    assert!(call.card_waits());
+    assert!(call.beside_card(&["Running the tests.".into()]));
+    let commands = call.take_commands();
+    assert!(sent(&commands).is_empty(), "{commands:?}");
+    assert!(commands.contains(&says("Running the tests.")), "{commands:?}");
+    assert!(!call.card_waits(), "not while it speaks");
+    call.spoken(1, T0 + 1_500);
+    assert_eq!(call.state(), VoiceState::NeedsYou);
+    assert!(call.card_waits());
+    assert!(
+        call.beside_card(&[]),
+        "an aside with nothing to say is still not the answer"
+    );
+    assert!(call.take_commands().is_empty());
+    call.heard_turn("Postgres.", T0 + 2_000);
+    assert_eq!(
+        sent(&call.take_commands()),
+        [("req-1".into(), CardAnswer::Text("Postgres.".into()))]
+    );
+}
+
+/// With no card waiting, an aside is not taken here.
+#[test]
+fn beside_card_takes_nothing_without_a_waiting_card() {
+    let mut call = asked(true);
+    assert!(!call.card_waits());
+    assert!(!call.beside_card(&["Running the tests.".into()]));
+    assert!(call.take_commands().is_empty());
+}
+
+/// Thinking --note--> Speaking --card--> (read-back queued) --note said--> Speaking the read-back --said--> Listening.
+#[test]
+fn a_card_during_a_progress_note_is_read_back_after_it_and_binds_only_then() {
+    let mut call = asked(true);
+    assert!(call.note(1, "The tests ran."));
+    call.take_commands();
+    let card = bash("req-1", "cargo test");
+    call.card(1, Some(&card));
+    let during = call.take_commands();
+    assert!(
+        !during.contains(&says(&cards::read_back(&card))),
+        "the note is not talked over: {during:?}"
+    );
+    assert!(!call.card_waits());
+    call.spoken(1, T0 + 500);
+    assert_eq!(
+        call.take_commands(),
+        [says(&cards::read_back(&card)), Command::Finish { turn: 1 }]
+    );
+    assert!(!call.card_waits(), "words bind once the read-back is said");
+    call.spoken(1, T0 + 1_000);
+    assert!(call.card_waits());
+    call.heard_turn("Approve.", T0 + 1_500);
+    assert_eq!(
+        sent(&call.take_commands()),
+        [("req-1".into(), CardAnswer::Allow { confirm: false })]
+    );
+}
+
 /// Listening --"deny"--> Answered.
 #[test]
 fn deny_denies() {
