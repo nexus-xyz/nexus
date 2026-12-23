@@ -28,6 +28,10 @@ const OFFERED: &[&str] = &[
     "watchAccount",
     "listProjects",
     "addProject",
+    "listFolders",
+    "getProjectSettings",
+    "updateProject",
+    "removeProject",
     "signInEngine",
     "listSessions",
     "watchSessions",
@@ -69,6 +73,13 @@ const OFFERED: &[&str] = &[
     "changeSessionPullRequests",
     "getProjectCommands",
     "setProjectCommands",
+    "changeTask",
+    "readTaskOutput",
+    "compactSession",
+    "getSessionConnection",
+    "stopSessionSetup",
+    "restoreSessionFiles",
+    "changeSessionWorktree",
     "listTerminals",
     "openTerminal",
     "watchTerminal",
@@ -237,6 +248,10 @@ impl FakeServer {
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getProjectCommands" => self.commands(args),
+            "readTaskOutput" => self.task_output(args),
+            "getSessionConnection" => self.session_connection(args),
+            "listFolders" => self.list_folders(args),
+            "getProjectSettings" => self.project_settings(args),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -284,6 +299,11 @@ impl FakeServer {
                 });
                 Ok(json!({"turn": id, "queued": false}))
             }
+            "changeTask" => self.change_task(args),
+            "compactSession" => self.compact(args),
+            "stopSessionSetup" => self.stop_setup(args),
+            "restoreSessionFiles" => self.restore_files(args, after),
+            "changeSessionWorktree" => self.change_worktree(args),
             "changeQueuedMessage" => self.change_queued(args, after),
             "interruptSession" => self.stop_turn(args, after),
             "addSessionCard" => {
@@ -463,6 +483,8 @@ impl FakeServer {
             "startFromSession" => self.start_from(args, after),
             "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
+            "updateProject" => self.update_project(args),
+            "removeProject" => self.remove_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
             "writeSessionUpload" => self.write_upload(args, after),
