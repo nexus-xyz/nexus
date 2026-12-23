@@ -2027,6 +2027,38 @@ fn focus_reading_drops_the_header_and_ends_the_toolbar_with_exit_while_the_view_
     assert!(cx.debug_bounds("pdf-exit-focus").is_none());
 }
 
+#[gpui_kit::test]
+fn escape_in_the_page_field_closes_only_the_field_and_the_next_one_goes_on(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), outlined_pdf()).unwrap();
+    let (view, cx) = open_drawn(dir.path(), "book.pdf", 720., cx);
+    let takes = |view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| view.read(cx).pdf_takes_escape(window, cx))
+    };
+    view.update_in(cx, |view, window, cx| view.focus_pdf(window, cx));
+    assert!(!takes(&view, cx), "a bare page leaves Escape to the window");
+    view.update_in(cx, |view, window, cx| view.start_goto(window, cx));
+    cx.run_until_parked();
+    assert!(takes(&view, cx), "the open page field keeps Escape");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        view.update(cx, |view, _| pdf_of(view).goto.is_none()),
+        "Escape closed the field"
+    );
+    assert!(!takes(&view, cx), "the second Escape is the window's");
+    // Find stays ahead of nothing here: with both open, the field in focus closes first and find stays.
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| view.start_goto(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.update(cx, |view, _| pdf_of(view).goto.is_none() && pdf_of(view).find.open));
+    assert!(takes(&view, cx), "the find bar still holds the next Escape");
+}
+
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
 fn one_page(view: &mut FileView) {
     if let State::Ready {

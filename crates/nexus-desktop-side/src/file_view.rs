@@ -2052,6 +2052,22 @@ impl FileView {
         cx.notify();
     }
 
+    /// Escape in the go-to-page field: close it without jumping, and give the page the keys back. Answers whether the
+    /// field was open.
+    pub(super) fn close_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pdf) = self.pdf_mut() else {
+            return false;
+        };
+        if pdf.goto.take().is_none() {
+            return false;
+        }
+        if let Some(focus) = &pdf.focus {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// Enter follows a printed label or page number. Leaving the field cancels the jump.
     fn start_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready {
@@ -2203,8 +2219,9 @@ impl FileView {
     }
 
     /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
-    /// field, the find bar; from the contents' filter, text to clear or a sidebar over the pages to close. The window's
-    /// own Escape (leaving focus reading, putting a maximized Workbench back) waits for these.
+    /// field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
+    /// sidebar over the pages to close. The window's own Escape (leaving focus reading, putting a maximized Workbench
+    /// back) waits for these.
     pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -2223,6 +2240,7 @@ impl FileView {
         let contents = &pdf.contents;
         (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
             || (pdf.find.open && (page || find))
+            || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
                 && (contents.filtering() || contents.overlays(self.width)))
     }
