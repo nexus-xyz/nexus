@@ -43,6 +43,14 @@ export class Gateway {
     this.made = 0;
     /** What nexus.inc's page tells the app: where its session and sign-out are. */
     this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
+    /** The person's accounts (`GET /v1/orgs`), the one the last sign-in was for, and how often the list was read. */
+    this.orgs = [
+      { id: "t_acme", slug: "acme", name: "Acme", kind: "company", role: "member" },
+      { id: "t_beta", slug: "beta-labs", name: "Beta Labs", kind: "company", role: "admin" },
+      { id: "t_sam", slug: "sam", name: "Sam Rivera", kind: "personal", role: "owner" },
+    ];
+    this.org = "acme";
+    this.orgReads = 0;
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
     /** Sign-ins ended early, on another device. Gateway refuses each call at once, and closes the connection only at its next check. */
@@ -118,15 +126,20 @@ export class Gateway {
     if (route === "/app/api/session") {
       await sleep(this.session.delayMs);
       if (this.session.status !== 200) return json(this.session.status, this.session.body ?? {});
-      return json(200, { token: `token-${this.token++}`, tenant: { name: "Acme", slug: body?.org ?? "acme" } });
+      this.org = body?.org ?? "acme";
+      return json(200, { token: `token-${this.token++}`, tenant: { name: "Acme", slug: this.org } });
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
     // The server searches the web with an engine of its own, and the organization allows it.
     if (route === "/v1/orgs/settings") return json(200, { "webSearch.engine": "borrowed" });
+    if (route === "/v1/orgs") { this.orgReads += 1; return json(200, { orgs: this.orgs.map((org) => ({ ...org, current: org.slug === this.org })) }); }
     if (route === "/v1/skills") return json(200, { skills: [{ name: "review", description: "Reads a change and says what could go wrong." }, { name: "tone", description: "Writes the way you do." }] });
     if (route === "/v1/skill-library") return json(200, { skills: [{ name: "release-notes", description: "Turns merged changes into release notes.", scope: "org" }] });
-    if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
+    if (route === "/v1/tenants/me") {
+      const org = this.orgs.find((org) => org.slug === this.org) ?? { name: "Acme", kind: "company" };
+      return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: org.name, kind: org.kind } });
+    }
     if (route === "/v1/chat/sessions" && req.method === "POST") {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };
       this.core.add({ ...chat, row: { model: body?.model ?? null } });
