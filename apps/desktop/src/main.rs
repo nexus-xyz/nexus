@@ -145,9 +145,10 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!("shift-="), side::file_view::PdfZoomIn, Some("PdfPage")),
         KeyBinding::new(shortcut!("-"), side::file_view::PdfZoomOut, Some("PdfPage")),
         KeyBinding::new(shortcut!("0"), side::file_view::PdfActualSize, Some("PdfPage")),
-        // The next and previous note in page order (plain brackets: ⌘[ and ⌘] stay Back and Forward).
-        KeyBinding::new("]", side::file_view::NextNote, Some("PdfPage")),
-        KeyBinding::new("[", side::file_view::PreviousNote, Some("PdfPage")),
+        // The next and previous note in page order (plain brackets: ⌘[ and ⌘] stay Back and Forward), never while
+        // typing a note's words: `PdfNoteEditor` is the key context of the note card's text editor.
+        KeyBinding::new("]", side::file_view::NextNote, Some("PdfPage && !PdfNoteEditor")),
+        KeyBinding::new("[", side::file_view::PreviousNote, Some("PdfPage && !PdfNoteEditor")),
         KeyBinding::new(GO_BACK, side::file_view::PdfBack, Some("PdfPage")),
         KeyBinding::new(GO_FORWARD, side::file_view::PdfForward, Some("PdfPage")),
         // Its contents open and close from the page and from the contents' own filter.
@@ -781,6 +782,40 @@ mod tests {
                 .iter()
                 .all(|binding| !binding.action().partial_eq(&side::file_view::TogglePdfContents))
         );
+    }
+
+    /// ] and [ go to a PDF's next and previous note from its page, but type themselves while a note's words are typed
+    /// (the note card's editor, `PdfNoteEditor`).
+    #[test]
+    fn the_bracket_keys_go_through_the_notes_from_the_page_but_not_while_typing_a_note() {
+        let keymap = Keymap::new(key_bindings());
+        let keys: [(&str, &dyn Action); 2] = [("]", &side::file_view::NextNote), ("[", &side::file_view::PreviousNote)];
+        let runs = |keys: &'static str, action: &dyn Action, stack: &[&str]| {
+            let stack: Vec<KeyContext> = stack
+                .iter()
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect();
+            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+            bindings.iter().any(|binding| binding.action().partial_eq(action))
+        };
+        for (keys, action) in keys {
+            assert!(
+                runs(keys, action, &["Workspace", "FileView", "PdfPage"]),
+                "{keys} on the page"
+            );
+            assert!(
+                !runs(keys, action, &["Workspace", "FileView", "PdfPage", "PdfNoteEditor"]),
+                "{keys} typing a note"
+            );
+            assert!(
+                !runs(
+                    keys,
+                    action,
+                    &["Workspace", "FileView", "PdfPage", "PdfNoteEditor", "Input"]
+                ),
+                "{keys} in a note's text box"
+            );
+        }
     }
 
     /// ⌘F finds in a PDF, and ⌘G and ⇧⌘G go to its next and previous match (Ctrl off a Mac), from its page and from the
