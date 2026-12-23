@@ -75,6 +75,13 @@ impl ProjectCheck {
     pub(crate) fn check(&self) -> Result<(), String> {
         self.trust.check(&self.cwd, self.profile.as_deref())
     }
+
+    pub(crate) async fn check_on_worker(&self) -> Result<(), String> {
+        let project = self.clone();
+        nexus_task::spawn_blocking(move || project.check())
+            .await
+            .unwrap_or_else(|_| Err(hooks_refusal(None)))
+    }
 }
 
 fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {

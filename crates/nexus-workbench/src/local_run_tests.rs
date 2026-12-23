@@ -150,7 +150,18 @@ async fn exercise(path: PathTaken) {
         process::write_fake_script(
             &root.join("fake-agent"),
             r#"#!/bin/sh
-if [ "$1" = serve ]; then printf '%s\n' "$@" > "$HOME/agent-started"; fi
+[ "$1" = serve ] || exit 1
+if [ "$MUSE_NO_AUTO_UPDATE" = 1 ]; then
+    read -r line
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"1.5.1"},"schema":{"version":1}}}'
+    read -r line
+    read -r line
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"state":"accountLogin","credentialRequired":true}}'
+    read -r line
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"subscriptionActive":true,"tierName":"Test Plan"}}'
+else
+    printf '%s\n' "$@" > "$HOME/agent-started"
+fi
 "#,
         );
     }

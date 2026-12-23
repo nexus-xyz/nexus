@@ -96,6 +96,7 @@ fn opening(d: &mut Driver) -> Value {
 
 fn opening_at(d: &mut Driver, folder: &str) -> Value {
     let init = wires(&d.open()).remove(0);
+    d.child_ready();
     assert_eq!(
         init["params"]["capabilities"]["requestedCapabilities"],
         json!(["sessionMcp"])

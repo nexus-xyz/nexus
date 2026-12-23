@@ -56,6 +56,8 @@ nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents" }
 nexus-desktop-voice = { path = "../../crates/nexus-desktop-voice" }
 # The Mac chat bar (`src/chat_bar` before step 4 item 4).
 nexus-desktop-chat-bar = { path = "../../crates/nexus-desktop-chat-bar" }
+# How the search palette ranks, shared with the browser app.
+nexus-view-models = { path = "../../crates/nexus-view-models" }
 # The command tray (`src/command_tray` before step 4).
 nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
 nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer" }

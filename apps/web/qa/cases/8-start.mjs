@@ -88,6 +88,8 @@ export default {
     t.check((await app.draft()) === "Fix the sign-in page", `the message is back in the composer, got "${await app.draft()}"`);
     await t.shot("back");
     t.gateway.core.faults.length = 0;
+    // The start that failed is in the list too. Only the next one counts.
+    t.gateway.core.calls.length = 0;
     // At once: the page may not know the projects yet.
     await app.page.reload(); await app.drawn(); await app.focusComposer(); await app.page.keyboard.press("Enter");
     const started = await starts(t, app);

@@ -31,12 +31,13 @@ pub struct Choices {
 /// A request's row, and its card when it is the open one.
 pub struct Request<'a> {
     pub id: &'a str,
+    pub agent: Option<nexus_session_types::event::SessionAgent>,
     pub tool: &'a str,
     pub summary: &'a str,
     pub description: Option<&'a str>,
     pub input: &'a Value,
     /// The folder it runs in.
-    pub cwd: String,
+    pub cwd: Option<String>,
     /// Its answer is on its way.
     pub busy: bool,
     pub choices: Choices,
@@ -120,6 +121,7 @@ fn quick_actions(id: &str, busy: bool, choices: Choices, on: &OnRequest, palette
 pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (AnyElement, Option<AnyElement>) {
     let Request {
         id,
+        agent,
         tool,
         summary,
         description,
@@ -137,7 +139,9 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
     };
     let row = v_flex().w_full().gap(px(6.));
     let Some(open) = open else {
-        let row = row.child(head(None)).child(request_folder(id, cwd, palette));
+        let row = row
+            .child(head(None))
+            .children(cwd.map(|cwd| request_folder(id, cwd, palette)));
         return (row.into_any_element(), None);
     };
     let link = |name: &str, label: &'static str, act: RequestAct| {
@@ -150,8 +154,8 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
     let row = row
         .child(head(Some((open.mark, open.title))))
         .children(description.map(|reason| request_reason(id, reason.to_owned(), palette)))
-        .child(exact_request(id, payload(input), palette))
-        .child(request_folder(id, cwd, palette).pl(px(6.)).mt(px(0.)))
+        .child(exact_request(id, payload(agent, tool, input), palette))
+        .children(cwd.map(|cwd| request_folder(id, cwd, palette).pl(px(6.)).mt(px(0.))))
         .children(open.error.map(|error| request_error(id, error.to_owned(), palette)))
         .children(open.reason.map(|reason| reason_field(reason, palette)))
         // The rules menu and the reason are second steps, on one quiet line under the request.
