@@ -2,7 +2,7 @@
 //! The header and both editors use the same split. Narrow windows never overwrite a preference.
 use super::*;
 use crate::ui::tooltip::Tip as _;
-use nexus_desktop_core::pane_resize;
+use nexus_desktop_values::pane_resize;
 use std::time::Duration;
 
 pub(crate) struct Split {
@@ -14,7 +14,7 @@ pub(crate) struct Split {
 impl Split {
     pub(crate) fn new(cx: &mut Context<Channels>) -> Self {
         Self {
-            width: crate::paths::board_pane_width(),
+            width: crate::platform::board_pane_width(),
             focus: cx.focus_handle(),
             save: None,
         }
@@ -61,7 +61,7 @@ impl Channels {
         self.split.width = width;
         self.split.save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            crate::paths::save_board_pane_width(width);
+            crate::platform::save_board_pane_width(width);
         }));
         cx.notify();
     }
@@ -113,7 +113,9 @@ impl Channels {
 
 #[cfg(test)]
 mod tests {
-    use super::{Channels, Duration, Layout};
+    use super::Layout;
+    #[cfg(feature = "native")]
+    use super::{Channels, Duration};
 
     #[test]
     fn drag_keeps_both_composers_usable_and_preserves_the_choice_after_shrinking() {
@@ -156,6 +158,7 @@ mod tests {
         assert_eq!(wide.with_preference(Some(624.)).thread, 624.);
     }
 
+    #[cfg(feature = "native")]
     #[gpui_kit::test]
     fn double_click_restores_auto_width_without_touching_the_workbench(cx: &mut gpui_kit::TestAppContext) {
         let _settings = crate::paths::IsolatedAppSettings::new();

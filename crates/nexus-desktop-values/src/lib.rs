@@ -3,7 +3,9 @@
 
 pub mod chat_width;
 pub mod page_links;
+pub mod pane_resize;
 pub mod panel_motion;
+pub mod presence;
 mod title_bar;
 
 pub use title_bar::DoubleClick;

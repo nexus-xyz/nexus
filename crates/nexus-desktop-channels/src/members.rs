@@ -1,6 +1,6 @@
 //! Refresh names and mention handles in place when the workspace presence poll completes.
 use super::Session;
-use nexus_desktop_core::presence::Member;
+use nexus_desktop_values::presence::Member;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -50,15 +50,22 @@ impl Members {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AccountGateway;
-    use std::sync::Arc;
+    use crate::Account;
+    use std::rc::Rc;
+
+    struct SignedIn;
+    impl Account for SignedIn {
+        fn current(&self) -> bool {
+            true
+        }
+    }
 
     #[gpui_kit::test]
     fn a_late_snapshot_updates_an_existing_picker_and_removes_departed_members(cx: &mut gpui_kit::TestAppContext) {
         super::super::init_test_window(cx);
         let mut session = Session {
             board: nexus_board_client::Board::new("http://127.0.0.1/w/test", "fixture").expect("local client"),
-            gateway: AccountGateway::fixture(Arc::new(crate::gateway::Gateway::start().0)),
+            account: Rc::new(SignedIn),
             name: "Test".into(),
             own_name: "Me".into(),
             agent: false,
