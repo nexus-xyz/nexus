@@ -184,6 +184,9 @@ fn configured_tool(frame: &Value, mcp: &SessionMcp) -> Option<String> {
 fn present_permission(call: ApprovalCall<'_>) -> ApprovalPresentation {
     let raw = call.input;
     let request = call.frame;
+    let kind = request
+        .get("kind")
+        .map_or(call.kind, |kind| kind.as_str().unwrap_or_default());
     let Some(title) = request["title"].as_str().filter(|title| !title.trim().is_empty()) else {
         return incomplete_permission();
     };
@@ -195,7 +198,7 @@ fn present_permission(call: ApprovalCall<'_>) -> ApprovalPresentation {
     let tool = call
         .identified_tool
         .or(retained)
-        .filter(|name| *name != APP_ACTION || app_action_input(call.kind, raw));
+        .filter(|name| *name != APP_ACTION || app_action_input(kind, raw));
     if raw.is_null()
         || raw.as_object().is_some_and(serde_json::Map::is_empty)
         || raw.as_array().is_some_and(Vec::is_empty)
@@ -206,7 +209,7 @@ fn present_permission(call: ApprovalCall<'_>) -> ApprovalPresentation {
 
     let mut input = raw.clone();
     let has_field = |name| raw[name].as_str().is_some_and(|text| !text.trim().is_empty());
-    if call.kind == "execute" {
+    if kind == "execute" {
         use crate::tool_rows::{RequestFolder, request_folder};
 
         if !has_field("command") {
@@ -226,7 +229,7 @@ fn present_permission(call: ApprovalCall<'_>) -> ApprovalPresentation {
             }
             _ => return incomplete_permission(),
         }
-    } else if tool.is_none() && call.kind == "edit" && !(has_field("fileName") && has_field("diff")) {
+    } else if tool.is_none() && kind == "edit" && !(has_field("fileName") && has_field("diff")) {
         return incomplete_permission();
     }
     ApprovalPresentation {

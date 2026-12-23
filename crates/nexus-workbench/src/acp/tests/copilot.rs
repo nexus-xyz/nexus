@@ -211,6 +211,34 @@ fn an_execute_approval_needs_a_command_and_a_folder() {
     }
 }
 
+#[test]
+fn explicit_execute_approval_without_a_usable_call_id_needs_a_command() {
+    use crate::event::DENY_ONLY_APPROVAL_FEATURE;
+
+    let mut driver = approval_driver(PermissionMode::Default, &[]);
+    let mut call = json!({"title":"Build","kind":"execute","rawInput":{"cwd":"/work"}});
+    let absent = ask(&mut driver, "absent-id", call.clone());
+    assert_eq!(approval_feature(&absent), Some(DENY_ONLY_APPROVAL_FEATURE));
+
+    call["toolCallId"] = json!(42);
+    let invalid = ask(&mut driver, "invalid-id", call);
+    assert_eq!(approval_feature(&invalid), Some(DENY_ONLY_APPROVAL_FEATURE));
+}
+
+#[test]
+fn explicit_edit_approval_without_a_call_id_needs_a_diff() {
+    let mut driver = approval_driver(PermissionMode::Default, &[]);
+    let result = ask(
+        &mut driver,
+        "edit",
+        json!({"title":"Update file","kind":"edit","rawInput":{"fileName":"/work/one.txt"}}),
+    );
+    assert_eq!(
+        approval_feature(&result),
+        Some(crate::event::DENY_ONLY_APPROVAL_FEATURE)
+    );
+}
+
 fn approval_feature(result: &[Out]) -> Option<&str> {
     result.iter().find_map(|event| match event {
         Out::Event(WbEvent::Approval { feature, .. }) => feature.as_deref(),
