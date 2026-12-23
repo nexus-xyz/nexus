@@ -201,7 +201,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: SharedString, pa
 }
 
 /// A small tag beside who wrote a message: the agent a session runs, or a sub-agent's type.
-pub fn tag(text: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
+pub fn tag(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .flex_none()
         .px(px(6.))
