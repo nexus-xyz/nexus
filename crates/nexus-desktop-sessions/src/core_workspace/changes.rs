@@ -157,8 +157,16 @@ pub(super) fn write_file(patch: &mut String, file: &FileDiff) {
     }
     let _ = writeln!(patch, "--- {before}\n+++ {after}");
     for hunk in &file.hunks {
-        let (old, new) = ((hunk.old_start, hunk.old_lines), (hunk.new_start, hunk.new_lines));
-        let _ = write!(patch, "@@ -{},{} +{},{} @@", old.0, old.1, new.0, new.1);
+        // As git writes it: no count for one line.
+        let range = |start: u32, lines: u32| match lines {
+            1 => start.to_string(),
+            _ => format!("{start},{lines}"),
+        };
+        let (old, new) = (
+            range(hunk.old_start, hunk.old_lines),
+            range(hunk.new_start, hunk.new_lines),
+        );
+        let _ = write!(patch, "@@ -{old} +{new} @@");
         if let Some(heading) = &hunk.heading {
             let _ = write!(patch, " {heading}");
         }
