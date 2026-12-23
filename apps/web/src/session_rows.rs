@@ -19,6 +19,7 @@ use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::status_marks::status_mark;
 use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_protocol::rows::SessionKind;
 use nexus_session_types::code_sessions::Status;
 use nexus_session_types::event::SessionAgent;
 use nexus_view_models::sidebar::{Arrangement, DEFAULT_SECTION, Group, Row, project_key};
@@ -198,8 +199,9 @@ pub fn row(
             ))
             .child(hint(session.family.children.to_string(), palette))
     });
-    // The agent's logo, beside the state's mark.
-    let agent = session.agent.as_deref().and_then(SessionAgent::parse).map(|agent| {
+    // The agent's logo, beside the state's mark. An older session of Nexus itself has none, as on Desktop.
+    let agent = session.agent.as_deref().filter(|_| session.kind != SessionKind::Chat);
+    let agent = agent.and_then(SessionAgent::parse).map(|agent| {
         let selector = format!("session-agent-{}", session.id);
         state_slot(Some(maker_mark(agent.maker(), 12., palette))).debug_selector(move || selector)
     });
