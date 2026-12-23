@@ -80,6 +80,7 @@ impl State {
             mode: None,
             fast: None,
             idempotency_key: Client::new_key(),
+            ..ConfigureSessionArgs::default()
         };
         let mut message = SendSessionMessageArgs {
             session: session.clone(),

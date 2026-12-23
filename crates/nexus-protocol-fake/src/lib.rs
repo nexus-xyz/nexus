@@ -193,6 +193,7 @@ impl FakeServer {
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
                 Feature::CommandHistory,
+                Feature::SessionLifecycle,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

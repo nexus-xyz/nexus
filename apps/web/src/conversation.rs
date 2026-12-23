@@ -270,6 +270,7 @@ impl Conversation {
             mode: Some(mode.as_str().to_owned()),
             fast: None,
             idempotency_key: Client::new_key(),
+            ..ConfigureSessionArgs::default()
         };
         let answer = change::<ConfigureSession>(&client, args);
         self.say_refused(answer, cx);
