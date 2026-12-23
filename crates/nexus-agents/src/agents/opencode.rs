@@ -38,6 +38,7 @@ static OPENCODE: AgentEntry = AgentEntry {
         configured_provider: Some("OpenCode provider"),
         gateway: None,
         accepts_subscription_usage: true,
+        estimates_call_cost: true,
         plan_overrides: &[],
     },
     // https://opencode.ai/docs/config/

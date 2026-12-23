@@ -36,6 +36,7 @@ static CODEX: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: Some(GatewayBinding { provider: "openai" }),
         accepts_subscription_usage: true,
+        estimates_call_cost: true,
         plan_overrides: &["OPENAI_API_KEY"],
     },
     profile: Profile {

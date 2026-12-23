@@ -2397,6 +2397,10 @@ impl Protocol for Driver {
         self.startup_instructions = instructions;
     }
 
+    fn live_default_model_refusal(&self) -> Option<&'static str> {
+        (!self.live_default_model).then_some(LIVE_DEFAULT_MODEL_REFUSAL)
+    }
+
     fn app_http_capability(&mut self, probe: AppHttpProbe) {
         self.app_http_capability = Some(probe);
     }

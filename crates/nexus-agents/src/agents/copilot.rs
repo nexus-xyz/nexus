@@ -42,6 +42,7 @@ static COPILOT: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: None,
         accepts_subscription_usage: true,
+        estimates_call_cost: true,
         plan_overrides: &[
             "COPILOT_PROVIDER_BASE_URL",
             "COPILOT_PROVIDER_API_KEY",

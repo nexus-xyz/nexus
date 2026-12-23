@@ -537,6 +537,10 @@ pub trait Protocol: Send {
     fn agent_working_directory(&mut self, _path: &Path) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
+    /// Refusal to switch a live run to its default model, including before the conversation opens.
+    fn live_default_model_refusal(&self) -> Option<&'static str> {
+        None
+    }
     /// A saved server's native model reference must be active before the first prompt.
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
