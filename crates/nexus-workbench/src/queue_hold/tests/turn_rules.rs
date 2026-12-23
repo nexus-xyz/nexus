@@ -62,7 +62,7 @@ async fn a_queued_message_goes_through_its_states_and_breaks_no_rule() {
     .await
     .expect("the message goes out");
     assert_eq!(now(&live), (TurnState::Working, vec![]));
-    workbench.stop_live(&live, StopReason::Stop, None);
+    live.state().stop = Some(StopReason::Stop);
     assert_eq!(now(&live), (TurnState::Stopping, vec![]));
     workbench.finish("t", &live, (0, None), Instant::now()).await;
     assert_eq!(now(&live), (TurnState::Ended, vec![]));
