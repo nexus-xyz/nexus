@@ -1,12 +1,16 @@
-//! A project of this computer, changed over the core protocol: its name, its pin and archive, its setup script, and its
-//! end.
+//! A project of this computer over the core protocol: its start from a folder, its name, its pin and archive, its setup
+//! script, and its end.
 //!
 //! None from a function here means that the engine did not do it, so the caller goes the older way.
 
+use std::path::Path;
+
+use nexus_protocol::args::AddProjectArgs;
 use nexus_protocol::hello::Feature;
-use nexus_protocol::ops::{RemoveProject, UpdateProject};
+use nexus_protocol::ops::{AddProject, RemoveProject, UpdateProject};
 use nexus_protocol::project_settings::{ProjectSettings, RemoveProjectArgs, UpdateProjectArgs};
 use nexus_protocol_client::Client;
+use nexus_remote::engine::Engine;
 use serde_json::Value;
 
 use super::local_commands::change;
@@ -24,7 +28,44 @@ pub(super) fn update(id: String, fill: impl FnOnce(&mut UpdateProjectArgs)) -> U
     args
 }
 
+/// Adds the folder at `path`, which the person picked, and answers with the project's id. `still`: whether it may go out.
+pub(super) async fn add(
+    logs: &SessionLogs,
+    older: &Engine,
+    path: String,
+    still: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<String, String> {
+    match logs.add_project(&path, still).await {
+        Some(added) => added,
+        None => {
+            let added = older.project_add_guarded(path, true, Some(still)).await;
+            added.map(|project| project.id)
+        }
+    }
+}
+
 impl SessionLogs {
+    async fn add_project(
+        &self,
+        path: &str,
+        still: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Option<Result<String, String>> {
+        // The older way says what is wrong with any other path.
+        if !path.starts_with('~') && !Path::new(path).is_absolute() {
+            return None;
+        }
+        let args = AddProjectArgs {
+            folder: path.into(),
+            picked: true,
+            idempotency_key: Client::new_key(),
+        };
+        let client = self.client()?;
+        match change::<AddProject>(&client, &args, still).await {
+            Ok(added) => Some(Ok(added.project.id)),
+            Err(not) => refused(not),
+        }
+    }
+
     /// The connection to an engine that has these operations.
     fn projects(&self) -> Option<Client> {
         let offers = |client: &Client| {

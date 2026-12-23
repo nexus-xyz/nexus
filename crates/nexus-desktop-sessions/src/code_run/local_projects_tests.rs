@@ -70,6 +70,48 @@ async fn a_project_changes_and_goes_over_the_protocol() {
     assert!(folder.is_dir(), "the folder stays");
 }
 
+/// The person picked the folder, so its settings are trusted, as in the older way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_folder_becomes_a_project_over_the_protocol() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let app = App::new("projects-3");
+    app.serves(ReplyStreaming::Word);
+    let logs = app.logs();
+    until("the engine", || logs.client().is_some()).await;
+    let folder = |name: &str| {
+        let folder = app.folder().join(name);
+        std::fs::create_dir(&folder).expect("a folder");
+        folder.to_string_lossy().into_owned()
+    };
+
+    let id = logs
+        .add_project(&folder("picked"), &|| true)
+        .await
+        .expect("the engine did it");
+    let id = id.expect("a project");
+    let trust = app.api().workbench().claude_trust(&id).expect("an answer");
+    assert_eq!(trust.trusted, Some(true));
+    let again = logs
+        .add_project(&app.folder().join("picked").to_string_lossy(), &|| true)
+        .await;
+    assert_eq!(again, Some(Ok(id)));
+
+    let none = app.folder().join("none").to_string_lossy().into_owned();
+    let refused = logs
+        .add_project(&none, &|| true)
+        .await
+        .expect("an answer")
+        .expect_err("no folder");
+    assert_eq!(app.api().project_add(none, true).await.map(drop), Err(refused));
+
+    // The older way says why: this is no full path, and here the person went to another workspace.
+    assert_eq!(logs.add_project("picked", &|| true).await, None);
+    let late = folder("late");
+    assert_eq!(logs.add_project(&late, &|| false).await, None);
+    let projects = app.api().workbench().projects().expect("the projects");
+    assert!(projects.iter().all(|project| project.path != late), "nothing was added");
+}
+
 /// An engine from before this feature: nothing is sent to it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_older_engine_leaves_it_to_the_older_way() {
