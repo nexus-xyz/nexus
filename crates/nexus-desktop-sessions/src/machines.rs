@@ -39,6 +39,7 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 
 mod cloud_memory;
 mod core_calls;
+mod core_commands;
 mod core_log;
 mod core_place;
 mod core_queue;
@@ -1316,11 +1317,12 @@ impl Machines {
                 return answered;
             }
         };
-        let there = self.commands_there(machine);
+        let connected = self.has_feature(machine, nexus_workbench::terminal::FEATURE);
+        let there = self.commands_of(machine, thread, op, &args, connected);
         let (thread, op) = (thread.to_owned(), op.to_owned());
         self.runtime.spawn_boxed(async move {
-            if let Some((client, shells)) = there
-                && let Some(done) = shells.call(Some(client), &thread, &op, &args).await
+            if let Some((client, session, shells)) = there
+                && let Some(done) = shells.call(Some(client), &session, &op, &args).await
             {
                 let _ = answer.send(done);
                 return;
