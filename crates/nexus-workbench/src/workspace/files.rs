@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -12,13 +13,13 @@ use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::wire::Bytes;
 use nexus_protocol::workspace::{
     Encoding, EntryKind, FileEntry, FileMatch, ListSessionFilesAnswer, ReadSessionFileAnswer, SearchBy,
-    SearchSessionFilesAnswer, SearchSessionFilesArgs, WriteSessionFileAnswer, WriteSessionFileArgs,
+    SearchSessionFilesAnswer, SearchSessionFilesArgs, TextRange, WriteSessionFileAnswer, WriteSessionFileArgs,
 };
 use sha2::{Digest as _, Sha256};
 
 use super::path::{Inside, is_git, join, resolve};
 use super::{Found, Problem, page};
-use crate::git;
+use crate::{git, output_files, output_media};
 
 /// How long git may take to say which names it ignores. Past it, none is marked.
 const IGNORED_FOR: Duration = Duration::from_secs(5);
@@ -49,16 +50,26 @@ fn unreadable(path: &str, error: &std::io::Error) -> Problem {
     }
 }
 
-fn metadata(place: &Inside, path: &str) -> Found<Metadata> {
-    std::fs::metadata(&place.full).map_err(|error| unreadable(path, &error))
+fn metadata(full: &Path, path: &str) -> Found<Metadata> {
+    std::fs::metadata(full).map_err(|error| unreadable(path, &error))
 }
 
 /// The folder at `path`.
 fn folder(root: &Path, path: &str) -> Found<Inside> {
     let place = resolve(root, path)?;
-    match metadata(&place, path)?.is_dir() {
+    match metadata(&place.full, path)?.is_dir() {
         true => Ok(place),
         false => Err(Problem::argument("path", format!("{path} is not a folder."))),
+    }
+}
+
+fn kind_of(file: std::fs::FileType) -> EntryKind {
+    if file.is_symlink() {
+        EntryKind::Link
+    } else if file.is_dir() {
+        EntryKind::Folder
+    } else {
+        EntryKind::File
     }
 }
 
@@ -85,14 +96,7 @@ pub(super) fn list(root: &Path, path: &str, cursor: Option<&str>, size: usize) -
     let mut names: Vec<(String, EntryKind)> = read
         .flatten()
         .filter_map(|entry| {
-            let kind = entry.file_type().ok()?;
-            let kind = if kind.is_symlink() {
-                EntryKind::Link
-            } else if kind.is_dir() {
-                EntryKind::Folder
-            } else {
-                EntryKind::File
-            };
+            let kind = kind_of(entry.file_type().ok()?);
             Some((entry.file_name().to_string_lossy().into_owned(), kind))
         })
         .filter(|(name, _)| !is_git(name))
@@ -118,16 +122,48 @@ pub(super) fn list(root: &Path, path: &str, cursor: Option<&str>, size: usize) -
     })
 }
 
-/// A file a search looks at.
+/// Every file below the folder `path`, by path, and the folders that this does not go into.
+pub(super) fn list_below(root: &Path, path: &str, cursor: Option<&str>, size: usize) -> Found<ListSessionFilesAnswer> {
+    let all = below(&folder(root, path)?)?;
+    let folders: HashSet<String> = all.iter().filter(|it| it.folder).map(|it| it.path.clone()).collect();
+    // Git names some of what is in an ignored folder too.
+    let inside_one = |path: &str| path.match_indices('/').any(|(at, _)| folders.contains(&path[..at]));
+    let found = all.into_iter().filter_map(|it| {
+        if cursor.is_some_and(|cursor| it.path.as_str() <= cursor) || inside_one(&it.path) {
+            return None;
+        }
+        // What is gone from the disk and not yet from git is no file.
+        let kind = kind_of(root.join(&it.path).symlink_metadata().ok()?.file_type());
+        Some(FileEntry {
+            name: it.path.rsplit('/').next().unwrap_or_default().to_owned(),
+            path: it.path,
+            kind,
+            size: None,
+            ignored: it.ignored,
+        })
+    });
+    let (entries, next) = page(found, None, size, |entry| &entry.path);
+    Ok(ListSessionFilesAnswer { entries, next })
+}
+
+/// A file below a folder, or a folder that git does not go into.
 struct Candidate {
     /// From the session's folder.
     path: String,
     ignored: bool,
+    folder: bool,
 }
 
-/// The files in `folder`, by path. A folder that git ignores as a whole, such as `node_modules`, is left out: a search
-/// inside it names it.
+/// The files a search in `folder` looks at, by path. What is in a folder that git ignores as a whole, such as
+/// `node_modules`, is left out: a search inside it names it.
 fn candidates(folder: &Inside) -> Found<Vec<Candidate>> {
+    let mut files = below(folder)?;
+    files.retain(|file| !file.folder);
+    Ok(files)
+}
+
+/// What is below `folder`, by path.
+fn below(folder: &Inside) -> Found<Vec<Candidate>> {
     let dir = &folder.full;
     let mut files = Vec::new();
     let inside_ignored =
@@ -141,11 +177,13 @@ fn candidates(folder: &Inside) -> Found<Vec<Candidate>> {
             files.extend(
                 listed
                     .split('\0')
-                    // A name that ends with `/` is a folder: an ignored one, or another repository.
-                    .filter(|name| !name.is_empty() && !name.ends_with('/'))
+                    // `./` is the folder itself, when all in it is ignored.
+                    .filter(|name| !name.is_empty() && *name != "./")
                     .map(|name| Candidate {
-                        path: join(&folder.relative, name),
+                        path: join(&folder.relative, name.trim_end_matches('/')),
                         ignored,
+                        // An ignored folder, or another repository.
+                        folder: name.ends_with('/'),
                     }),
             );
             Ok(())
@@ -156,6 +194,7 @@ fn candidates(folder: &Inside) -> Found<Vec<Candidate>> {
         files.extend(crate::files::walk(dir).into_iter().map(|name| Candidate {
             path: join(&folder.relative, &name),
             ignored: inside_ignored,
+            folder: false,
         }));
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -169,16 +208,22 @@ pub(super) fn search(root: &Path, args: &SearchSessionFilesArgs, size: usize) ->
     let folder = folder(root, &args.path)?;
     match &args.by {
         SearchBy::Name => {
-            let query = args.query.to_lowercase();
+            let folded = |text: &str| match args.case_sensitive {
+                true => text.to_owned(),
+                false => text.to_lowercase(),
+            };
+            let query = folded(&args.query);
             // What is gone from the disk and not yet from git is no file.
-            let named = candidates(&folder)?.into_iter().filter(|file| {
-                file.path.to_lowercase().contains(&query) && root.join(&file.path).symlink_metadata().is_ok()
-            });
+            let named = candidates(&folder)?
+                .into_iter()
+                .filter(|file| folded(&file.path).contains(&query) && root.join(&file.path).symlink_metadata().is_ok());
             let (files, next) = page(named, args.cursor.as_deref(), size, |file| &file.path);
             let matches = files.into_iter().map(|file| FileMatch {
                 path: file.path,
                 line: None,
                 text: None,
+                column: None,
+                mark: None,
                 ignored: file.ignored,
             });
             Ok(SearchSessionFilesAnswer {
@@ -213,7 +258,7 @@ fn search_text(
     }
     let after = args.cursor.as_deref().map(text_cursor).transpose()?;
     let found = regex::bytes::RegexBuilder::new(&regex::escape(&args.query))
-        .case_insensitive(true)
+        .case_insensitive(!args.case_sensitive)
         .build()
         .map_err(|_| Problem::argument("query", "The text is too long."))?;
     let until = Instant::now() + SEARCH_FOR;
@@ -234,7 +279,7 @@ fn search_text(
         let Some(bytes) = searched(&root.join(&file.path)) else {
             continue;
         };
-        for (line, text) in lines_with(&found, &bytes) {
+        for (line, shown) in lines_with(&found, &bytes) {
             if line <= from {
                 continue;
             }
@@ -246,7 +291,9 @@ fn search_text(
             matches.push(FileMatch {
                 path: file.path.clone(),
                 line: Some(line),
-                text: Some(text),
+                text: Some(shown.text),
+                column: Some(shown.column),
+                mark: Some(shown.mark),
                 ignored: file.ignored,
             });
         }
@@ -266,7 +313,7 @@ fn searched(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Each line of `bytes` that holds what `found` finds, with its number.
-fn lines_with<'a>(found: &'a regex::bytes::Regex, bytes: &'a [u8]) -> impl Iterator<Item = (u32, String)> + 'a {
+fn lines_with<'a>(found: &'a regex::bytes::Regex, bytes: &'a [u8]) -> impl Iterator<Item = (u32, Shown)> + 'a {
     let mut at = 0;
     let mut line = 1;
     std::iter::from_fn(move || {
@@ -278,7 +325,7 @@ fn lines_with<'a>(found: &'a regex::bytes::Regex, bytes: &'a [u8]) -> impl Itera
             .map_or(0, |end| end + 1);
         let end = bytes[hit.start()..].iter().position(|byte| *byte == b'\n');
         let end = end.map_or(bytes.len(), |end| hit.start() + end);
-        let answer = (line, shown(&bytes[start..end], hit.start() - start));
+        let answer = (line, shown(&bytes[start..end], hit.start() - start..hit.end() - start));
         // The next line, or past the end: then there is no more to find.
         at = (end + 1).min(bytes.len());
         line += u32::from(end < bytes.len());
@@ -291,15 +338,37 @@ fn count_lines(bytes: &[u8]) -> u32 {
     u32::try_from(bytes.iter().filter(|byte| **byte == b'\n').count()).unwrap_or(u32::MAX)
 }
 
-/// A line as a match shows it: a long one from a little before the match, which starts at byte `hit`.
-fn shown(line: &[u8], hit: usize) -> String {
+/// A line as a match shows it.
+struct Shown {
+    text: String,
+    column: u32,
+    mark: TextRange,
+}
+
+fn units(text: impl Iterator<Item = char>) -> u32 {
+    u32::try_from(text.map(char::len_utf16).sum::<usize>()).unwrap_or(u32::MAX)
+}
+
+/// The line whose match is the bytes `hit`. A long one is shown from a little before the match.
+fn shown(line: &[u8], hit: Range<usize>) -> Shown {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    if line.len() <= LINE {
-        return String::from_utf8_lossy(line).into_owned();
+    let (start, end) = (hit.start.min(line.len()), hit.end.min(line.len()));
+    let before = String::from_utf8_lossy(&line[..start]);
+    let skipped = match line.len() <= LINE {
+        true => 0,
+        false => before.chars().count().saturating_sub(BEFORE_MATCH),
+    };
+    let text: String = String::from_utf8_lossy(line).chars().skip(skipped).take(LINE).collect();
+    let start_shown = units(before.chars().skip(skipped));
+    let length = units(String::from_utf8_lossy(&line[start..end]).chars());
+    Shown {
+        column: units(before.chars()).saturating_add(1),
+        mark: TextRange {
+            start: start_shown,
+            length: length.min(units(text.chars()).saturating_sub(start_shown)),
+        },
+        text,
     }
-    let before = String::from_utf8_lossy(&line[..hit.min(line.len())]);
-    let skipped = before.chars().count().saturating_sub(BEFORE_MATCH);
-    String::from_utf8_lossy(line).chars().skip(skipped).take(LINE).collect()
 }
 
 /// The hash of the last large file read, with what tells that the file is still the same.
@@ -323,20 +392,47 @@ fn hashed(file: &mut File) -> std::io::Result<(String, u64)> {
     }
 }
 
+/// What a file is by its name.
+fn media_type(path: &Path) -> Option<String> {
+    let office = || {
+        let kind = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "docx" => "wordprocessingml.document",
+            "xlsx" => "spreadsheetml.sheet",
+            "pptx" => "presentationml.presentation",
+            _ => return None,
+        };
+        Some(format!("application/vnd.openxmlformats-officedocument.{kind}"))
+    };
+    let known = output_files::named_media_type(path).or_else(|| output_media::media_type(path));
+    known.map(str::to_owned).or_else(office)
+}
+
 /// At most `length` bytes of the file `path` from byte `offset`.
 pub(super) fn read(root: &Path, path: &str, offset: u64, length: usize) -> Found<ReadSessionFileAnswer> {
-    let place = resolve(root, path)?;
-    let known = metadata(&place, path)?;
+    read_at(&resolve(root, path)?.full, path, offset, length)
+}
+
+/// [`read`] of a file that an answer names, wherever it is on this computer.
+pub(super) fn read_output(root: &Path, path: &str, offset: u64, length: usize) -> Found<ReadSessionFileAnswer> {
+    let full = output_files::resolve(root, path).map_err(|reason| match output_files::is_missing(&reason) {
+        true => Problem::no_file(path),
+        false => Problem::argument("path", reason),
+    })?;
+    read_at(&full, path, offset, length)
+}
+
+fn read_at(full: &Path, path: &str, offset: u64, length: usize) -> Found<ReadSessionFileAnswer> {
+    let known = metadata(full, path)?;
     if !known.is_file() {
         return Err(Problem::argument("path", format!("{path} is not a file.")));
     }
     let failed = |error: std::io::Error| unreadable(path, &error);
-    let mut file = File::open(&place.full).map_err(failed)?;
+    let mut file = File::open(full).map_err(failed)?;
     let modified = known.modified().ok().filter(|_| known.len() >= KEEP_HASH_FROM);
     let kept = modified.and_then(|modified| {
         let last = LAST_HASH.lock().ok()?;
         let (of, size, at, hash) = last.as_ref()?;
-        (*of == place.full && *size == known.len() && *at == modified).then(|| (hash.clone(), *size))
+        (*of == full && *size == known.len() && *at == modified).then(|| (hash.clone(), *size))
     });
     let (sha256, size) = match kept {
         Some(kept) => kept,
@@ -346,7 +442,7 @@ pub(super) fn read(root: &Path, path: &str, offset: u64, length: usize) -> Found
                 && size == known.len()
                 && let Ok(mut last) = LAST_HASH.lock()
             {
-                *last = Some((place.full.clone(), size, modified, hash.clone()));
+                *last = Some((full.to_path_buf(), size, modified, hash.clone()));
             }
             (hash, size)
         }
@@ -378,6 +474,7 @@ pub(super) fn read(root: &Path, path: &str, offset: u64, length: usize) -> Found
         sha256,
         // A file that got shorter while it was read ends here.
         next_offset: (next < size && !range.is_empty()).then_some(Bytes(next)),
+        media_type: media_type(full),
     })
 }
 

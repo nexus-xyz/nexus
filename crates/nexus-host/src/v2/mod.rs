@@ -48,6 +48,7 @@ use nexus_protocol::hello::{Feature, Limits, PROTOCOL_VERSION, ServerHello, Serv
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rows::{Place, PlaceKind};
 use nexus_protocol::wire::Time;
+use nexus_workbench::terminal::OUTPUT_LIMIT;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -72,12 +73,15 @@ pub(crate) fn limits(server: &Server) -> Limits {
         calls_per_minute: Some(CALLS_PER_MINUTE),
         ..Limits::default()
     };
-    match &server.shells {
-        Some(shells) => Limits {
-            terminal_kept_bytes: u32::try_from(shells.limits().buffer).ok(),
+    let shared = server.api.workbench().shares_commands().then_some(OUTPUT_LIMIT);
+    let shells = server.shells.as_ref().map(|shells| shells.limits().buffer);
+    match shells.into_iter().chain(shared).min() {
+        Some(kept) => Limits {
+            // The app's own service opens no shells: the app runs its own.
+            terminals: limits.terminals.filter(|_| shells.is_some()),
+            terminal_kept_bytes: u32::try_from(kept).ok(),
             ..limits
         },
-        // The app's own service: the app runs its own.
         None => Limits {
             terminals: None,
             terminal_output_bytes: None,
@@ -132,9 +136,13 @@ fn now() -> Time {
 fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
     let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
-    let mut features = vec![Feature::Sessions, Feature::Workspace];
-    if server.shells.is_some() {
+    let mut features = vec![Feature::Sessions, Feature::Workspace, Feature::FullWorkspace];
+    let shares = server.api.workbench().shares_commands();
+    if server.shells.is_some() || shares {
         features.push(Feature::Terminals);
+    }
+    if shares {
+        features.push(Feature::SharedCommands);
     }
     ServerHello {
         protocol: PROTOCOL_VERSION,

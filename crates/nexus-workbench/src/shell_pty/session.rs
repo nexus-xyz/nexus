@@ -27,6 +27,10 @@ pub enum Refusal {
     Full,
     /// It ended.
     Ended,
+    /// Its state does not allow this. The person reads why.
+    State(String),
+    /// The command or the title is no good.
+    Argument(String),
     Failed(String),
 }
 
@@ -68,6 +72,16 @@ fn terminal(id: &str, pty: &Pty) -> Terminal {
         head: Bytes(now.output.end()),
         created_at: wire_time(pty.created_at),
         exit_code: exit_code(&now),
+        command: pty.command.clone(),
+        reason: None,
+        folder: Some(pty.folder.to_string_lossy().into_owned()),
+        background: false,
+        stopping: false,
+        shared: false,
+        record: false,
+        bypass: None,
+        started_at: Some(wire_time(pty.created_at)),
+        ended_at: now.ended_at.map(wire_time),
     }
 }
 
@@ -162,12 +176,13 @@ impl Shells {
         mine.map(|(id, pty)| terminal(&id, &pty)).collect()
     }
 
-    /// Opens a shell of `session` in `folder`, when fewer than `most` of its shells run and the host has room.
+    /// Opens a shell of `session` in `folder`, or runs `command` in one, when fewer than `most` of its shells run and the host has room.
     pub fn open_terminal(
         &self,
         session: &str,
         folder: PathBuf,
         (cols, rows): (u16, u16),
+        command: Option<String>,
         most: usize,
     ) -> Result<Terminal> {
         self.reap();
@@ -183,6 +198,7 @@ impl Shells {
             thread_id: Some(session.to_owned()),
             cols,
             rows,
+            command,
             ..OpenArgs::default()
         };
         let (id, pty) = self.opened(folder, &args)?;
