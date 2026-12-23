@@ -189,6 +189,15 @@ Object.assign(cases, {
     t.check((whole.messages.at(-1)?.text?.length ?? 0) > 200, "the rest of the answer, which Gateway kept, shows without a reload");
   },
 
+  async "a browser that says it is offline and is not"(t) {
+    const ctx = await t.context();
+    // WebKit says so on some Linux computers with a working network.
+    await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, "onLine", { get: () => false }));
+    const app = await t.open("/acme/sessions/cs_1", { ctx });
+    const text = await app.until((x) => x.alert === "", 6000); await t.shot("works");
+    t.check(text.alert === "", `the connection works, so nothing is said, got "${text.alert}"`);
+  },
+
   async "slow network"(t) {
     t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 8000 });
     const app = await t.open("/acme");
