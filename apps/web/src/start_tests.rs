@@ -178,6 +178,7 @@ fn a_reload_gives_back_the_project_and_what_did_not_go_out(cx: &mut TestAppConte
     draw(cx);
     assert_eq!(shown(&app, cx)[0], "Fix the login", "it waits for the connection");
     assert_eq!(kept(cx).texts[""], "Fix the login\n\nThen the docs");
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
     server.settle(cx);
     let id = app.read_with(cx, |app, _| app.open().id.clone()).expect("it started");
     assert_eq!(kept(cx).texts[&id], "Then the docs", "the server has the first one");
