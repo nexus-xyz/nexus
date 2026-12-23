@@ -3,6 +3,7 @@
 //! nothing. Only the person's answer here turns Remote control on, through the same switch as Settings › Devices. A
 //! phone still needs its own grant here after that.
 
+use crate::hidden_chars::show_hidden;
 use crate::session_sync::control::{ControlAsk, Settings};
 use crate::session_sync::{Backend, ContentPolicy};
 use crate::{Result, Workbench};
@@ -16,7 +17,7 @@ impl ControlAsk {
     pub fn turn_on_title(&self) -> String {
         format!(
             "{} wants to use this computer",
-            self.name.as_deref().unwrap_or("Your phone")
+            show_hidden(self.name.as_deref().unwrap_or("Your phone"))
         )
     }
 }

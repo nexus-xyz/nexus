@@ -222,6 +222,10 @@ fn an_address_reads_its_conversation_and_a_write_waits_for_the_person(cx: &mut T
     let whole = vec![head(200, "text/event-stream"), event("done", reply), Chunk::End];
     service.send(ASK, whole, cx);
     assert_eq!(said(&app, cx).last().expect("the write"), "Send the note to Ana");
+    // A press right after the card came up approves nothing.
+    click("agent-approve", cx);
+    assert_eq!(service.calls(DECIDE), 0);
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
     click("agent-approve", cx);
     assert_eq!(service.calls(DECIDE), 1);
     let decided =

@@ -6165,6 +6165,7 @@ dependencies = [
  "nexus-desktop-settings",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
+ "nexus-session-types",
  "serde_json",
  "web-time",
 ]

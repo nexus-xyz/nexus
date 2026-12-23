@@ -4,6 +4,7 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_workbench::hidden_chars::show_hidden;
 use nexus_workbench::schedules::approval::ScheduleCard;
 use nexus_workbench::schedules::{Overlap, RUNS_WHILE_OPEN};
 
@@ -54,6 +55,9 @@ pub(super) fn rows(card: &ScheduleCard) -> Vec<(&'static str, String)> {
     if let Some(minutes) = card.timeout_minutes {
         rows.push(("Time limit", format!("Stopped after {minutes} minutes")));
     }
+    for (_, value) in &mut rows {
+        *value = show_hidden(value).into_owned();
+    }
     rows
 }
 
@@ -74,7 +78,11 @@ pub(super) fn render_schedule(
     });
     v_flex()
         .gap(px(4.))
-        .child(div().font_weight(FontWeight::MEDIUM).child(card.title.clone()))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child(show_hidden(&card.title).into_owned()),
+        )
         .children(facts)
         .child(
             h_flex()
@@ -118,7 +126,7 @@ pub(super) fn render_schedule(
                     .id("schedule-prompt-text")
                     .max_h(px(180.))
                     .overflow_y_scroll()
-                    .child(card.prompt.clone()),
+                    .child(show_hidden(&card.prompt).into_owned()),
             )
         })
 }
