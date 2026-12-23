@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use nexus_protocol::session::{Delta, SessionLive, StoredEvent};
+use nexus_protocol::session::{Delta, QueuedMessage, SessionLive, StoredEvent};
 use nexus_protocol::turns::Turn;
 use nexus_protocol::wire::Seq;
 
@@ -15,6 +15,7 @@ use crate::event::WbEvent;
 use crate::session_rows::{PageError, PageSize, current_turn, read_page};
 use crate::store::ThreadRecord;
 use crate::stream_snapshot::Message;
+use crate::waiting_words::WaitingWords;
 use crate::{Result, Sent, Workbench, delta_suffix};
 
 /// Something changed that a watch may have to tell its app ([`crate::Host::moved`]).
@@ -33,6 +34,8 @@ pub enum Moved {
 pub enum Feed {
     Events(Vec<StoredEvent>),
     Live(Box<SessionLive>),
+    /// The messages that wait changed: all of them now.
+    Queue(Vec<QueuedMessage>),
     Deltas(Vec<Delta>),
     /// The app has everything.
     Nothing,
@@ -49,6 +52,8 @@ pub struct SessionFeed {
     after: u64,
     /// The text sent of each message that still streams.
     sent: HashMap<DraftKey, Sent>,
+    /// The messages that wait, as the app knows them.
+    waiting: WaitingWords,
     /// The app has the live state.
     live: bool,
 }
@@ -81,16 +86,19 @@ impl SessionFeed {
                 self.forget_finished(&page.events);
                 return Ok(Feed::Events(page.events));
             }
+            // Before the log's head: a message that leaves the line after this moves the session, and is read again.
+            let line = workbench.waiting_line(&self.thread_id);
             let now = workbench.after_the_log(&record, !self.live)?;
             // An event was stored between the two reads: it goes before the text that follows it.
             if now.head > self.after {
                 continue;
             }
-            return Ok(self.say(now, text));
+            let queue_moved = self.waiting.update(workbench, &self.thread_id, now.head, line)?;
+            return Ok(self.say(now, queue_moved, text));
         }
     }
 
-    fn say(&mut self, now: Now, text: bool) -> Feed {
+    fn say(&mut self, now: Now, queue_moved: bool, text: bool) -> Feed {
         if let Some((prompts, turn)) = now.live {
             self.live = true;
             return Feed::Live(Box::new(SessionLive {
@@ -99,9 +107,11 @@ impl SessionFeed {
                 partials: self.deltas(now.messages),
                 prompts,
                 turn,
-                // This host does not say which messages wait. The row's `queued` counts them.
-                queue: None,
+                queue: Some(self.waiting.said.clone()),
             }));
+        }
+        if queue_moved {
+            return Feed::Queue(self.waiting.said.clone());
         }
         if !text {
             return Feed::Nothing;
@@ -184,6 +194,7 @@ impl Workbench {
             thread_id: thread_id.to_owned(),
             after,
             sent: HashMap::new(),
+            waiting: WaitingWords::default(),
             live: false,
         };
         Ok(Some((feed, Seq(head.unsigned_abs()))))

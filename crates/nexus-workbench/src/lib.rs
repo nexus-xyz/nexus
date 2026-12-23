@@ -226,6 +226,7 @@ pub mod ui_prompts;
 pub mod update_restart;
 pub mod usage;
 mod voice_call;
+mod waiting_words;
 pub mod wake;
 pub use nexus_session_types::work_folds;
 pub mod workspace;
@@ -6451,6 +6452,10 @@ impl Workbench {
             let at = Self::waiting(&mut state, seq)?;
             state.turns[at].editing = on;
         }
+        // No event says it, and an app that watches the queue shows it.
+        self.inner
+            .host
+            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.resume_queue(thread_id, &live, false)
     }
 
