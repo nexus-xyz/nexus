@@ -1,6 +1,6 @@
 //! Rewind, end and wake: what the app shows for each on a Code session, and what it sends.
 
-use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
 
@@ -46,12 +46,17 @@ fn press(selector: &'static str, server: &mut Server, cx: &mut VisualTestContext
     draw(cx);
 }
 
-/// Puts the pointer on the second message, which shows its actions.
-fn point_at_second(cx: &mut VisualTestContext) {
-    let at = cx.debug_bounds("rewind-5").expect("the action has its place");
-    cx.simulate_mouse_move(at.center() - point(px(0.), px(20.)), None, Modifiers::default());
+/// Puts the pointer on a message, by its place in the transcript, which shows its actions.
+fn point_at(item: &'static str, cx: &mut VisualTestContext) {
+    let at = cx.debug_bounds(item).expect("the message").center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    draw(cx);
     draw(cx);
 }
+
+/// The first and the second message.
+const FIRST: &str = "code-item-0";
+const SECOND: &str = "code-item-3";
 
 fn draft(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> String {
     app.read_with(cx, |app, cx| app.composer.read(cx).value().to_string())
@@ -60,13 +65,13 @@ fn draft(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> String {
 #[gpui_kit::test]
 fn a_rewind_asks_first_and_brings_the_message_back(cx: &mut TestAppContext) {
     let (app, mut server, cx) = open(&json!({}), cx);
-    point_at_second(cx);
+    point_at(SECOND, cx);
     press("rewind-5", &mut server, cx);
     assert!(server.calls("rewindSession").is_empty(), "it asks first");
     press("rewind-cancel", &mut server, cx);
     assert!(!is_drawn("rewind-confirm", cx) && server.calls("rewindSession").is_empty());
 
-    point_at_second(cx);
+    point_at(SECOND, cx);
     press("rewind-5", &mut server, cx);
     press("rewind-confirm", &mut server, cx);
     let calls = server.calls("rewindSession");
@@ -78,14 +83,17 @@ fn a_rewind_asks_first_and_brings_the_message_back(cx: &mut TestAppContext) {
     // The message is out of the conversation now: it cannot be the place to go back to again.
     server.emit_in("cs_c", json!({"kind": "rewind", "before": 5, "cursor": null}), cx);
     draw(cx);
-    assert!(!is_drawn("rewind-5", cx) && is_drawn("rewind-1", cx));
+    point_at(SECOND, cx);
+    assert!(!is_drawn("rewind-5", cx));
+    point_at(FIRST, cx);
+    assert!(is_drawn("rewind-1", cx));
 }
 
 #[gpui_kit::test]
 fn a_refused_rewind_says_why_and_leaves_the_composer(cx: &mut TestAppContext) {
     let (app, mut server, cx) = open(&json!({}), cx);
     server.refuses = Some(("rewindSession", "invalid_request"));
-    point_at_second(cx);
+    point_at(SECOND, cx);
     press("rewind-5", &mut server, cx);
     press("rewind-confirm", &mut server, cx);
     let code = app.read_with(cx, |app, _| app.code.clone()).expect("a Code session");
@@ -101,7 +109,7 @@ fn a_rewind_waits_for_the_agent(cx: &mut TestAppContext) {
     server.emit_in("cs_c", json!({"kind": "user", "text": "And a test"}), cx);
     server.emit_in("cs_c", json!({"kind": "turnStart", "turnId": "tu_3"}), cx);
     draw(cx);
-    point_at_second(cx);
+    point_at(SECOND, cx);
     press("rewind-5", &mut server, cx);
     assert!(!is_drawn("rewind-confirm", cx));
 }
@@ -133,6 +141,7 @@ fn ending_a_session_asks_first(cx: &mut TestAppContext) {
 fn an_ended_session_can_only_be_read(cx: &mut TestAppContext) {
     let (_, mut server, cx) = open(&json!({"state": "stopped"}), cx);
     assert!(is_drawn("session-ended", cx) && !is_drawn("send", cx));
+    point_at(SECOND, cx);
     assert!(!is_drawn("rewind-5", cx));
     open_menu(&mut server, cx);
     assert!(is_drawn("chat-delete", cx) && !is_drawn("chat-end", cx));
@@ -141,7 +150,14 @@ fn an_ended_session_can_only_be_read(cx: &mut TestAppContext) {
 /// What the app sent to bring the session of `listing` back.
 fn brought_back(listing: &Value, cx: &mut TestAppContext) -> Value {
     let (app, mut server, cx) = open(&json!({"listing": listing}), cx);
-    app.update(cx, |app, cx| app.toggle_row_menu("cs_c", cx));
+    // A session put aside is behind "Show more".
+    app.update(cx, |app, cx| {
+        let sidebar = app.shell.sidebar.clone();
+        sidebar.update(cx, |sb, _| {
+            _ = sb.section_show_all.insert(crate::chat_list::SECTION.into())
+        });
+        app.toggle_row_menu("cs_c", cx);
+    });
     draw(cx);
     if !is_drawn("chat-bring-back", cx) {
         return Value::Null;
