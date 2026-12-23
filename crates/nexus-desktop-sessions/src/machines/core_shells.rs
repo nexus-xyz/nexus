@@ -123,6 +123,8 @@ impl Machines {
             session: session.clone(),
             cols,
             rows,
+            command: None,
+            shared: false,
             idempotency_key: Client::new_key(),
         };
         let (me, machine) = (self.me.clone(), machine.to_owned());

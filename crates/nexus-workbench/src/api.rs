@@ -2718,6 +2718,15 @@ impl Api {
         self.wb.open_pull_request(thread_id, title, body, &path, footer).await
     }
 
+    /// As [`Self::pull_request`], for the core protocol: the pull request's address.
+    pub async fn open_session_pull_request(
+        &self,
+        args: nexus_protocol::workspace::OpenSessionPullRequestArgs,
+    ) -> crate::workspace::Found<nexus_protocol::workspace::OpenSessionPullRequestAnswer> {
+        let path = self.machine.tool_path();
+        self.wb.open_session_pull_request(args, &path).await
+    }
+
     /// The session's folder as git sees it (its git panel).
     pub async fn git_state(&self, thread_id: &str, repo: Option<&str>) -> Result<GitState> {
         self.wb.git_state(thread_id, repo).await

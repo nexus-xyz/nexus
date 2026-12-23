@@ -42,9 +42,13 @@ export interface SetupTool {
 export interface SetupWorkspace {
   /** The folder has a git repository. Absent: true. */
   repository?: boolean;
+  /** The folders right inside that have a repository of their own. Only with no `repository`. */
+  repositories?: string[];
   files?: Record<string, SetupFile>;
   /** Symbolic links: each path and its target, as the link holds it. */
   links?: Record<string, string>;
+  /** Text files outside the folder, by their path from it, such as `../report.md`. */
+  outside?: Record<string, string>;
 }
 
 /** What a file holds now (`text` or `base64`; neither: it was deleted) and what the last commit holds (`was`). */
@@ -59,6 +63,8 @@ export interface SetupFile {
 export interface SetupTerminal {
   id: string;
   kind: string;
+  /** The whole command, of a shared one. */
+  command?: string;
   state?: string;
   output?: string;
 }
