@@ -266,6 +266,12 @@ mod browser {
         Ok(nexus_client_core::account::read(&Fetch::signed_in(token)).await?)
     }
 
+    /// Whether the organization of `token` lets its chats search the web.
+    pub async fn web_search(token: &str) -> std::result::Result<bool, Failure> {
+        let settings = nexus_client_core::org::settings(&Fetch::signed_in(token)).await?;
+        Ok(nexus_client_core::org::web_search_offered(&settings))
+    }
+
     /// Whether this page's Gateway has no core protocol. A browser does not say why a WebSocket did not open, so this asks
     /// with a plain GET. It goes to the page's own address, as every other request does, also when the socket is
     /// elsewhere: a browser hides what another address answers. A server that does not answer tells nothing.
