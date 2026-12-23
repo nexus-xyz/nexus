@@ -84,7 +84,7 @@ export default {
 
   async "a change of a Code session that Gateway refuses"(t) {
     const app = await openCode(t);
-    t.gateway.core.fail("configureSession", 400, { times: 1 });
+    t.gateway.core.fail("configureSession", 503, { times: 1 });
     await app.focusComposer(); await keys(app, "Tab", "Enter");
     await app.page.keyboard.type("gpt-6.1 mini"); await keys(app, "Enter");
     const { alert } = await app.until((text) => text.alert !== "", 15_000); await app.quiet(); await t.shot("refused");
