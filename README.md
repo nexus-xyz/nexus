@@ -134,7 +134,7 @@ maps the repository, and the [contributor guide](docs/guides/contributing.md) sa
 | `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
 | `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |
 | `crates/` | The shared Rust crates. See [Crates](#crates). |
-| `vendor/` | Patched copies of GPUI's crates and `global-hotkey`. See [vendor/README.md](vendor/README.md). |
+| `vendor/` | Patched copies of GPUI's crates, `global-hotkey` and `alacritty_terminal`. See [vendor/README.md](vendor/README.md). |
 
 ## Build from source
 
