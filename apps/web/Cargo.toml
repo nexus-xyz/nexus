@@ -33,6 +33,10 @@ web-time = "=1.1.0"
 # Desktop's palette, tokens and widgets (`nexus-desktop-ui` builds for WebAssembly without its Code-session modules).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 nexus-desktop-values = { path = "../../crates/nexus-desktop-values" }
+# A Code session's transcript and the cards that ask the person, drawn as Desktop's session page draws them (`code/`).
+nexus-desktop-transcript = { path = "../../crates/nexus-desktop-transcript" }
+# The dock's room for a permission request over the composer.
+nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
 # Desktop's sidebar: its view, rows and panel, which the browser draws as Desktop does (`shell.rs`). Without `native`:
 # there is no computer to read here, and the tests on Linux run the code the browser runs.
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", default-features = false }
@@ -41,6 +45,8 @@ serde_json = { workspace = true }
 log = "=0.4.35"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+# Every agent a cloud session can run. Native builds hold `nexus-workbench`, which turns these on itself.
+nexus-session-types = { workspace = true, features = ["opencode", "grok"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"

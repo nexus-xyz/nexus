@@ -17,39 +17,17 @@ use nexus_workbench::event::{Sender, SessionAgent};
 use nexus_workbench::linked::results::ResultStatus;
 use nexus_workbench::session_results::ReadResult;
 
+use nexus_desktop_transcript::message_fold::{
+    LINE_HEIGHT, arrived_now, excerpt, facts, fold_head, foldable, icon_button, image_count, label, lines_count,
+    message_body, rail, session_title, tag, text_fold,
+};
+
 use super::subsession_card::rules::SubsessionCardAction;
 
-use super::{View, Workspace, disclosure, glyph, session_message_body};
+use super::{View, Workspace, glyph, session_message_body};
 use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
-use crate::ui::tooltip::Tip as _;
-
-/// How many lines of a folded message show under its row.
-const PREVIEW_LINES: usize = 2;
-
-/// A message's line height (`message_body`).
-const LINE_HEIGHT: f32 = 22.;
-
-/// The longest one-line message that shows whole, with no fold: about one row of the transcript's column.
-const FOLD_CHARS: usize = 160;
-
-/// A folded excerpt: the text as one paragraph, its line breaks and runs of spaces made single spaces. GPUI's
-/// `line_clamp` counts only the wraps inside one paragraph, and still lays out every line after a `\n`, so a clamp on
-/// the text as written shows all of it.
-fn excerpt(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// How many lines the text has as written, blank ones at its ends aside.
-fn line_count(text: &str) -> usize {
-    text.trim().lines().count()
-}
-
-/// Whether a message folds: it has more than one line, or more than about one row of text. A shorter one shows whole.
-fn foldable(text: &str) -> bool {
-    line_count(text) > 1 || text.trim().chars().count() > FOLD_CHARS
-}
 
 impl Workspace {
     /// The message `text` (event `seq`, sent at `at`, list row `ix`) that session `from` wrote into the session on
@@ -479,139 +457,6 @@ impl Workspace {
     }
 }
 
-/// A folded text under its row `head`: two lines of its excerpt, or all of it as written with its `images` once
-/// `open`. The excerpt is one paragraph clamped with an ellipsis, and its box is capped at two lines besides.
-fn text_fold(
-    key: i64,
-    head: Stateful<Div>,
-    text: &str,
-    open: bool,
-    images: Option<AnyElement>,
-    palette: Palette,
-) -> Div {
-    let preview = (!open).then(|| {
-        rail(palette)
-            .child(
-                message_body(excerpt(text), palette.muted)
-                    .line_clamp(PREVIEW_LINES)
-                    .text_ellipsis()
-                    .max_h(px(LINE_HEIGHT * PREVIEW_LINES as f32))
-                    .debug_selector(move || format!("session-message-preview-{key}")),
-            )
-            .into_any_element()
-    });
-    let full = open.then(|| {
-        rail(palette)
-            .pt(px(4.))
-            .gap(px(8.))
-            .child(
-                message_body(text.to_string(), palette.foreground)
-                    .debug_selector(move || format!("session-message-body-{key}")),
-            )
-            .children(images)
-            .into_any_element()
-    });
-    v_flex()
-        .w_full()
-        .debug_selector(move || format!("session-message-fold-{key}"))
-        .child(head)
-        // The preview gives way to the whole text as the row opens, and comes back as it closes.
-        .child(motion::reveal(("session-message-preview", key as u64), !open, preview))
-        .child(motion::reveal(("session-message-body", key as u64), open, full))
-}
-
-/// How soon after it was sent a message still pops in as it draws: later, it loaded with the session or scrolled back
-/// into view, and sits still.
-const ARRIVAL_WINDOW_MS: i64 = 1_500;
-
-/// Whether a message sent at `at` is landing now, at `now` (both ms since 1970).
-fn arrived_now(at: i64, now: i64) -> bool {
-    at > 0 && (0..ARRIVAL_WINDOW_MS).contains(&(now - at))
-}
-
-/// "8 lines": the lines a folded message holds, when it has more than one.
-fn lines_count(text: &str, palette: Palette) -> Option<Div> {
-    let lines = line_count(text);
-    (lines > 1).then(|| facts(tr("{count} lines").replace("{count}", &lines.to_string()), palette))
-}
-
-/// "2" beside an image mark: the images a folded message holds.
-fn image_count(count: usize, palette: Palette) -> Div {
-    h_flex()
-        .flex_none()
-        .gap(px(4.))
-        .child(glyph(Lucide::Image, palette.faint))
-        .child(facts(count.to_string(), palette))
-}
-
-/// Keyboard focus on a fold's row: Tab reaches it, and Enter or Space clicks it (GPUI synthesizes the click), with
-/// the focus ring inside its box.
-fn focusable(element: Stateful<Div>, palette: Palette) -> Stateful<Div> {
-    element
-        .tab_index(0)
-        .focus_visible(move |style| style.shadow(vec![palette.focus_ring_inside()]))
-}
-
-/// A fold's row: the hover fill fading under it, then its turning chevron. Its owner adds what it says. `open` is
-/// None for a message too short to fold: no chevron (its space stays, so the rows line up), no keyboard stop, no hand.
-fn fold_head(group: String, open: Option<bool>, palette: Palette) -> Stateful<Div> {
-    let id = SharedString::from(group);
-    let selector = id.to_string();
-    let row = h_flex().id(id.clone());
-    let row = if open.is_some() {
-        focusable(row, palette).cursor_pointer()
-    } else {
-        row
-    };
-    row.debug_selector(move || selector)
-        .group(id.clone())
-        .relative()
-        .w_full()
-        .min_h(px(28.))
-        .px(px(6.))
-        .mx(px(-6.))
-        .gap(px(8.))
-        .text_size(px(14.))
-        .child(motion::hover_fill(
-            SharedString::from(format!("{id}-fill")),
-            palette.hover,
-            8.,
-        ))
-        .child(match open {
-            Some(open) => {
-                disclosure(SharedString::from(format!("{id}-chevron")), open, palette.faint).into_any_element()
-            }
-            None => div().flex_none().size(px(14.)).into_any_element(),
-        })
-}
-
-/// What the row says: muted, and full ink under the pointer.
-fn label(text: SharedString, group: String, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .text_color(palette.muted)
-        .group_hover(SharedString::from(group), |style| style.text_color(palette.foreground))
-        .child(text)
-}
-
-/// A session's title: plain, one line, cut short when the column is narrow.
-fn session_title(title: &str, palette: Palette) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .text_color(palette.secondary)
-        .child(title.to_string())
-}
-
-/// The row's age or a child's ending, faint at its end.
-fn facts(text: String, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .text_size(px(13.))
-        .text_color(palette.faint)
-        .child(text)
-}
-
 /// How a child ended: a check when it finished, a red cross when it failed, a square when it was stopped, an alert
 /// in the needs-you hue when it stalled, and a clock in the waiting hue for a report sent while it still waits.
 fn status_mark(status: ResultStatus, palette: Palette) -> Icon {
@@ -624,60 +469,9 @@ fn status_mark(status: ResultStatus, palette: Palette) -> Icon {
     }
 }
 
-/// The rail an open fold's content hangs on: a 1 px line under the chevron, as sub-agents' rows hang.
-/// No `w_full()`: with its left margin that overflowed the column by 6.5 px. Every caller puts it in a
-/// `motion::reveal`, whose full-width box stretches it to the column.
-fn rail(palette: Palette) -> Div {
-    v_flex()
-        .ml(px(6.5))
-        .pl(px(15.5))
-        .border_l_1()
-        .border_color(palette.border)
-}
-
-/// A small square button on the row; its tooltip names it.
-fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: SharedString, palette: Palette) -> Stateful<Div> {
-    // Not a tab stop: it shows only under the pointer. The row itself takes the keyboard.
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(24.))
-        .rounded(px(6.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .active(|style| style.opacity(0.7))
-        .tip_icon(tip)
-        .child(glyph(icon, palette.faint))
-}
-
 /// The agent a session runs, as a small tag beside its title: a person sees which session is Claude and which Codex.
 fn agent_tag(agent: SessionAgent, palette: Palette) -> impl IntoElement {
     tag(super::code_dock::agent_name(agent), palette)
-}
-
-/// A small tag beside who wrote a message: the agent a session runs, or a sub-agent's type.
-fn tag(text: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .px(px(6.))
-        .rounded(px(4.))
-        .text_size(px(12.))
-        .bg(palette.hover)
-        .text_color(palette.muted)
-        .child(text.into())
-}
-
-/// The text as written, never as markup.
-fn message_body(text: String, color: Hsla) -> Div {
-    div()
-        .w_full()
-        .text_size(px(14.))
-        .line_height(px(LINE_HEIGHT))
-        .text_color(color)
-        .child(text)
 }
 
 /// Other sessions' messages in the agent inbox, drawn with this file's row helpers.

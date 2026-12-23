@@ -125,7 +125,7 @@ const SIGN_IN: &str = "/app/sign-in";
 /// nexus.inc's session route, when the boot data names none.
 const SESSION: &str = "/app/api/session";
 /// Gateway's core protocol, when the boot data names no address.
-const CORE: &str = "/v1/core";
+pub const CORE: &str = "/v1/core";
 /// nexus.inc's sign-out before its pages named one in their boot data.
 const LEGACY_SIGN_OUT: &str = "/app/gpui/sign-out";
 /// nexus.inc's way into the person's last workspace.
