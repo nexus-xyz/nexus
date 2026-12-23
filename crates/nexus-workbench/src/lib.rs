@@ -7142,6 +7142,13 @@ impl Workbench {
             Err(error) => return fail(self, UNSAVED.into(), Some(error)),
         }
         start_timing::mark("prepare");
+        #[cfg(feature = "muse")]
+        if agent == SessionAgent::Muse
+            && let Err(error) = muse::launch_refusal(request.via, request.provider.is_some())
+                .and_then(|()| driver::check_mode(agent, record.summary.permission_mode, None))
+        {
+            return fail(self, error, None);
+        }
 
         // A stop that came in while the launch was being prepared wins over the launch failing: the session reads as
         // stopped either way, not as an error the person did not cause.
@@ -7445,6 +7452,14 @@ impl Workbench {
                 .filter(|local| &local.id == provider && launch.nexus_session.is_none() && local_run.is_some())
                 .ok_or_else(|| "This computer did not prepare the session's saved provider.".to_string())
                 .and_then(|local| local.check_payer(required_payer))
+        } else if agent.coding() == Some(nexus_agents::Agent::Muse) {
+            // The final Muse probe runs inside the same sandbox as the session.
+            #[cfg(feature = "muse")]
+            {
+                muse::check_payer(required_payer)
+            }
+            #[cfg(not(feature = "muse"))]
+            unreachable!("Muse sessions require the muse feature")
         } else if local_run.is_some() {
             agent_launch::check_local_subscription(agent, required_payer, &launch.spawn).await
         } else {
@@ -7535,17 +7550,34 @@ impl Workbench {
             }
             live.protocol().project_trusted(check);
         }
+        let prepared = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox).await;
+        #[cfg(feature = "muse")]
+        if agent == SessionAgent::Muse {
+            let account = match &prepared {
+                Ok((start, _)) => muse::check_account(start).await,
+                Err(error) => muse::Account::NotChecked(error.to_string()),
+            };
+            if stopped(&live) {
+                drop(local_run.take());
+                return self
+                    .cancel_launch(&thread_id, &live, launch.nexus_session, &exited_tx)
+                    .await;
+            }
+            if !matches!(account, muse::Account::Subscription { .. }) {
+                drop(local_run.take());
+                self.end_unspawned(launch.nexus_session.clone()).await;
+                return fail(self, account.to_string(), None);
+            }
+        }
         let mut sandbox_notice = None;
-        let spawned = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox)
-            .await
-            .and_then(|(start, notice)| {
-                sandbox_notice = notice;
-                if live.saved_provider {
-                    local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
-                } else {
-                    tied_spawn::spawn_tied(&start)
-                }
-            });
+        let spawned = prepared.and_then(|(start, notice)| {
+            sandbox_notice = notice;
+            if live.saved_provider {
+                local_provider::while_allowed(self.inner.host.as_ref(), || tied_spawn::spawn_tied(&start))?
+            } else {
+                tied_spawn::spawn_tied(&start)
+            }
+        });
         start_timing::mark("spawn");
         let mut child = match spawned {
             Ok(child) => {
@@ -7664,6 +7696,7 @@ impl Workbench {
         if !stopped_before_input {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
+            live.protocol().child_ready();
             nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
                     match input {
@@ -8696,7 +8729,13 @@ impl Workbench {
             }
             Out::Reply(line) => live.send(line),
             Out::Close => {
-                live.state().explained = true;
+                let mut state = live.state();
+                state.explained = true;
+                #[cfg(feature = "muse")]
+                if live.agent == SessionAgent::Muse && !state.initialized && !state.reaped {
+                    // A Muse process stuck during startup may never read EOF.
+                    process::kill(state.pid);
+                }
                 let _ = live.tx.send(Input::Close);
             }
             Out::Cursor(at) => {

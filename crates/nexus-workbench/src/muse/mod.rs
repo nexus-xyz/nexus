@@ -16,41 +16,45 @@ pub use trust::ProjectCheck;
 pub(crate) use trust::{ProjectTrust, hooks_refusal, scan, turned_on};
 pub use wire::{Connection, Id, Message, RpcError};
 
-use std::collections::HashMap;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nexus_agents::Agent;
 use tokio::io::BufReader;
 
-use crate::agent_sandbox::{ProbeChild, ProbeEnd, spawn_probe};
-use crate::event::SessionAgent;
+use crate::agent_sandbox::{ProbeChild, ProbeEnd, spawn_prepared_probe};
+use crate::computer::BillingPayer;
+use crate::event::{SessionAgent, Via};
 use crate::process::Spawn;
 
-/// Run a model-free account check with the same billing environment as a subscription session.
-pub async fn check_account(program: &Path, cwd: &Path, env: HashMap<String, String>) -> Account {
-    check_within(program, cwd, env, Duration::from_secs(10)).await
+pub(crate) fn launch_refusal(via: Via, custom_provider: bool) -> Result<(), String> {
+    crate::harness::harness(SessionAgent::Muse).launch_refusal(via, None)?;
+    if custom_provider {
+        return Err("Muse Code runs on your local subscription only.".into());
+    }
+    Ok(())
 }
 
-async fn check_within(program: &Path, cwd: &Path, mut env: HashMap<String, String>, timeout: Duration) -> Account {
+pub(crate) fn check_payer(payer: Option<BillingPayer>) -> Result<(), String> {
+    match payer {
+        None | Some(BillingPayer::Plan) => Ok(()),
+        Some(_) => Err("This session's selected payer no longer matches its route.".into()),
+    }
+}
+
+/// Verify billing without opening a session. Use the spawn prepared for the actual run, including its sandbox.
+pub async fn check_account(spawn: &Spawn) -> Account {
+    check_within(spawn, Duration::from_secs(10)).await
+}
+
+async fn check_within(spawn: &Spawn, timeout: Duration) -> Account {
     let deadline = Instant::now() + timeout;
-    let overrides = Agent::Muse.entry().billing.plan_overrides;
-    env.retain(|name, _| {
-        !overrides
-            .iter()
-            .any(|&key| name == key || cfg!(windows) && name.eq_ignore_ascii_case(key))
-    });
-    // The probe stops the whole process group, which would also kill the launcher's background update.
-    env.insert("MUSE_NO_AUTO_UPDATE".into(), "1".into());
-    let spawn = Spawn {
-        program: program.into(),
-        args: vec!["serve".into()],
-        cwd: cwd.into(),
-        env,
-    };
+    let mut spawn = spawn.clone();
+    // Ending this short probe would also interrupt the launcher's background update.
+    const NO_UPDATE: &str = "MUSE_NO_AUTO_UPDATE";
+    nexus_local_agents::remove_env_var(&mut spawn.env, NO_UPDATE);
+    spawn.env.insert(NO_UPDATE.into(), "1".into());
     #[cfg(windows)]
     crate::agent_sandbox::install_windows_probe_jobs();
-    let mut child = match spawn_probe(&spawn, SessionAgent::Muse, deadline, ProbeEnd::Immediate).await {
+    let mut child = match spawn_prepared_probe(&spawn, deadline, ProbeEnd::Immediate) {
         Ok(child) => child,
         Err(error) => return Account::NotChecked(format!("Nexus could not start Muse Code. {error}")),
     };
@@ -87,3 +91,6 @@ async fn exchange(child: &mut ProbeChild) -> Account {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod launch_tests;

@@ -331,12 +331,16 @@ impl Driver {
 impl Protocol for Driver {
     fn open(&mut self) -> Vec<Out> {
         if let Err(error) = check_mode(SessionAgent::Muse, self.mode, None) {
-            return self.close(format!("{error} Choose Plan or another offered mode."));
+            return self.close(error);
         }
         if self.unsupported_history {
             return self.close("Muse Code sessions cannot fork or rewind. Start a new session.".into());
         }
         vec![self.request(Request::Initialize, "initialize", initialize::params(&["sessionMcp"]))]
+    }
+
+    fn child_ready(&mut self) {
+        self.setup.arm_deadline();
     }
 
     fn project_trusted(&mut self, check: ProjectCheck) {

@@ -528,6 +528,8 @@ pub trait Protocol: Send {
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
     fn open(&mut self) -> Vec<Out>;
+    /// The spawned child can now receive the queued input.
+    fn child_ready(&mut self) {}
     /// This protocol can run a steer as a new prompt without reserving its own turn.
     fn can_run_unreserved_steer(&self) -> bool {
         false
@@ -680,6 +682,17 @@ pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<Per
     let behavior = harness(agent);
     if behavior.offered_modes().contains(&mode) {
         return Ok(());
+    }
+    #[cfg(feature = "muse")]
+    if agent == SessionAgent::Muse {
+        let modes: Vec<_> = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions))
+            .into_iter()
+            .map(crate::connection_view::mode_label)
+            .collect();
+        return Err(format!(
+            "Muse Code does not offer Ask first. Choose {}.",
+            modes.join(", ")
+        ));
     }
     let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
     Err(auto_mode_refusal(behavior, mode, &within)
