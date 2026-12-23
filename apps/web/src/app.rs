@@ -199,7 +199,7 @@ impl NexusWeb {
                 InputEvent::PressEnter { .. } => {}
             },
         );
-        let model_menu = cx.new(|_| ModelMenu::new());
+        let model_menu = cx.new(|_| ModelMenu::default());
         let picks = cx.subscribe_in(&model_menu, window, Self::on_model_menu);
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
         let transcript = Transcript::new();

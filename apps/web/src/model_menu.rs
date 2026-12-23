@@ -103,6 +103,7 @@ struct Open {
     _typed: Subscription,
 }
 
+#[derive(Default)]
 pub struct ModelMenu {
     offer: Offer,
     open: Option<Open>,
@@ -111,13 +112,6 @@ pub struct ModelMenu {
 impl EventEmitter<Told> for ModelMenu {}
 
 impl ModelMenu {
-    pub fn new() -> ModelMenu {
-        ModelMenu {
-            offer: Offer::default(),
-            open: None,
-        }
-    }
-
     pub fn offer(&mut self, offer: Offer, cx: &mut Context<Self>) {
         if self.offer != offer {
             self.offer = offer;
@@ -275,15 +269,17 @@ impl Render for ModelMenu {
                         ),
                 ),
             );
-            div().child(veil).child(menu_layer(
-                motion::arrive(div().child(menu), "model-menu", 4.).into_any_element(),
-                Anchor::BottomRight,
-            ))
+            let menu = motion::arrive(div().child(menu), "model-menu", 4.).into_any_element();
+            // Each on its own: inside one box they would start under the chip, and the menu would cover it.
+            [
+                veil.into_any_element(),
+                menu_layer(menu, Anchor::BottomRight).into_any_element(),
+            ]
         });
         div()
             .relative()
             .min_w_0()
             .child(focusable(chip, palette))
-            .children(menu)
+            .children(menu.into_iter().flatten())
     }
 }
