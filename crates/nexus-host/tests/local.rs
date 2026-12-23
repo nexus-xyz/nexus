@@ -747,6 +747,53 @@ async fn a_service_with_no_app_finishes_its_turn_and_the_queued_message_before_i
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The computer restarts in the middle of a turn: the service stops with a message queued. It starts again with no
+/// sign-in, and the cut turn and then the message go on once the app hands one over. An app that connects again later
+/// starts nothing twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_the_services_stop_cut_goes_on_when_the_app_is_back() {
+    let root = common::root("svc-resume");
+    let gateway = Gateway::start().await;
+    let local = service(&root, &gateway.url, Duration::from_secs(600), None);
+    let _stop = StopService(local.clone());
+    let (app, mut heard, mut view) = connected(&local).await;
+    started(&root, &app, &mut heard, &mut view, "slow work", "text").await;
+    call(
+        &app,
+        "wb_send",
+        json!({ "threadId": view.thread, "text": "slow again", "images": [], "queued": true }),
+    )
+    .await;
+    assert_eq!(view.turn_ends(), 0, "the turn ended before the service stopped");
+    app.close();
+    let pid = local.running().unwrap_or_else(|| panic!("no service runs"));
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGTERM);
+    assert!(
+        all_end(&[pid], Duration::from_secs(20)).await,
+        "the service {pid} kept running"
+    );
+
+    let (app, mut heard, mut after) = connected(&local).await;
+    after.thread = view.thread.clone();
+    read_log(&app, &mut after).await;
+    until(&mut heard, &mut after, |v| v.turn_ends() == 3).await;
+    assert_eq!(
+        ends(&after),
+        ["interrupted", "completed", "completed"],
+        "{:?}",
+        after.kinds()
+    );
+    app.close();
+
+    let (app, _heard, mut again) = connected(&local).await;
+    again.thread = view.thread.clone();
+    read_log(&app, &mut again).await;
+    assert_eq!(ends(&again).len(), 3, "{:?}", again.kinds());
+    app.close();
+    drop(_stop);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A question that waits for the person holds the service well past its idle time, and the answer still reaches the
 /// agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
