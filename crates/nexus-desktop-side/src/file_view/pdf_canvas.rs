@@ -131,6 +131,11 @@ impl Canvas {
         self.sizes.len()
     }
 
+    /// Page `page`'s (from 1) height in points, for a place on it as a share of the page (the Notes list, the flags).
+    pub(super) fn page_height(&self, page: usize) -> Option<f32> {
+        self.sizes.get(page.checked_sub(1)?).map(|size| size.1)
+    }
+
     /// Bring the box `[left, top, right, bottom]` (points) of page `page` (from 0) into view, a third of the way down
     /// the view below the toolbar and across in it, unless it shows already there (find). `covered` is what else lies
     /// over the view (the find bar, in the view's pixels): a box under it does not show, and lands below it instead.
@@ -623,6 +628,7 @@ impl FileView {
             return;
         };
         let mut gone = pdf.take_page_images();
+        gone.append(&mut pdf.notes.ink.take_images());
         if let Some(canvas) = pdf.canvas.as_mut() {
             canvas.shown.clear();
             canvas.preview = None;
@@ -1020,6 +1026,9 @@ impl FileView {
                 .filter(|pressed| !dragged && link.as_ref() == Some(pressed));
             if let Some(target) = follow {
                 self.follow(target, cx);
+            } else if !dragged {
+                // A click on a highlight opens its popover (`pdf_passages.rs`).
+                self.click_passage(page, (x, y), position, cx);
             }
         }
         cx.notify();
@@ -1482,7 +1491,10 @@ pub(super) fn element(
             }
         })
         .key_context("PdfPage");
-    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx)
+    let page_document = pdf_flags::with_note_keys(page_document, cx);
+    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx);
+    let page_document = pdf_ink::with_ink_keys(pdf_cards::with_note_keys(page_document, cx), cx);
+    let page_document = pdf_passages::with_passage_keys(page_document, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -1491,15 +1503,9 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
+        // Escape in the order every layout keeps (`FileView::escape_on_page`); with nothing left it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
-            if this.close_preview(cx) | this.close_pdf_menus(cx) {
-                cx.stop_propagation();
-            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
-                this.close_find(window, cx);
+            if event.keystroke.key == "escape" && this.escape_on_page(window, cx) {
                 cx.stop_propagation();
             }
         }))

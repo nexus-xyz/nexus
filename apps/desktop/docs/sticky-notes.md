@@ -113,15 +113,41 @@ small `paths.json` remembers which bytes each path last had (the last 2,000 path
 by another app, a new version downloaded over it) carries the notes last kept for its path, and its passages are found
 again by their anchors. Notes are never forgotten for lack of room, unlike reading positions.
 
-Known limit: a file whose bytes change *and* that moves (edited in another app, then renamed) matches neither its
-bytes nor its path, and opens without its notes. A third key would close the gap: the first half of the PDF's `/ID`
-in its trailer, which a writer keeps across saves of the same document (not every producer writes one, and a few
-reuse it across documents, so it would only ever be a fallback after the bytes and the path).
+A file whose bytes change *and* that moves (edited in another app, then renamed) matches neither its bytes nor its
+path. The third key covers it: the first half of the PDF's `/ID` in its trailer, which a writer keeps across saves of
+the same document, is remembered with each path, and a file that matches neither bytes nor path carries the notes
+last kept for a file with the same `/ID`. Not every producer writes one, and a few reuse one across documents, so it
+is only ever a fallback after the bytes and the path; an `/ID` under 8 bytes or of one byte repeated (all zeros) is
+ignored, as is one written as a literal string rather than hex (writers use hex). Two different documents that share
+an `/ID` and neither bytes nor path would share notes: a known limit.
 
 Loading (hashing the bytes and reading the file) runs off the UI thread when the PDF opens; saving runs off it a
-second after the last change and at once when the PDF closes, writing a new file and renaming it over the old one. A
-damaged note is left out, never the rest. Each PDF keeps at most 5,000 notes, 20,000 bytes of words per card and
-200,000 ink points altogether (about 1.6 MB): a huge or damaged file loads its first notes only.
+second after the last change and at once when the PDF closes, writing a new file and renaming it over the old one.
+A file that cannot be read whole (damaged, cut short, written by another version, not text) is moved aside as
+`<key>.aside-<seconds>.json` and the PDF opens without notes; nothing is ever written over it. A damaged note is left
+out, never the rest: the file with it is moved aside the same way and the rest written back. A `paths.json` that
+cannot be read is moved aside too. Each PDF keeps at most 5,000 notes, 20,000 bytes of words per card and 200,000 ink
+points altogether (about 1.6 MB): a huge file loads its first notes only.
+
+Tested on generated PDFs (`pdf_notes_recovery_tests.rs`): the notes of every kind come back the same, at the same
+place on screen in Continuous, Book and One page, at several zooms, on Light, Sepia and Dark pages, and after the file
+is closed, moved to another folder and renamed. Passages of 3 to 30 words, kept through the store, are found again on
+changed copies of a generated text (about 7 pages at 11 pt; 2 pages for the slow near-match cases) at least as often as
+on the real PDFs above, and the tests hold them to those rates:
+
+| Case (generated) | Compared with | Found again | Where it was / exact words / near |
+| --- | --- | --- | --- |
+| Reopened (300) | Reopening, 100% | 100% | 300 / 0 / 0 |
+| The same text at 14 pt instead of 11 pt (300) | Word export 11 pt to 14 pt, 99.7% | 100% | 0 / 274 / 26 |
+| Every line three lines lower, under a running head (300) | Version 1 to 5, 94.3% | 100% | 0 / 290 / 10 |
+| A paragraph inserted halfway (300) | Version 1 to 5, 94.3% | 100% | 140 / 159 / 1 |
+| A paragraph inserted, saved again and moved: found by `/ID` (300) | Version 1 to 5, 94.3% | 100% | 125 / 175 / 0 |
+| A word changed in every other sentence (150) | Version 1 to 2, 82.3% | 99.3% | 1 / 72 / 76 |
+| An unrelated text, where a match is wrong (100) | Unrelated paper, 0.7% | 0% | |
+
+Every passage found was checked against where its words are in the copy: all in the right place (the tests allow the
+99.2% the design measured at worst). Generated text is kinder than a real revision, which rewrites and cuts: these
+rates check the anchors still work as measured, they do not replace the measurements on real PDFs.
 
 ## Export
 
@@ -255,6 +281,8 @@ These are defaults taken while the owner was away. Each is one constant or enum,
 | One system | A highlight is a passage note without a card; words give it a card | `pdf_notes::Note::is_highlight`; the mapping in `to_annotations` (Highlight vs Underline) |
 | Writing into the PDF | Not in this batch: notes are kept in Nexus only, beside `pdf-reading.json` | The export prototype; `pdf_notes::to_annotations` is the model it writes |
 | Sync and sharing | None: notes stay on this computer | `pdf_notes::folder` |
+| A notes file that cannot be read | Moved aside as `<key>.aside-<seconds>.json`, kept for good (never cleaned up) | `pdf_notes::keep_aside` |
+| The `/ID` key | A fallback after the bytes and the path; an `/ID` under 8 bytes, of one repeated byte or not in hex is ignored | `pdf_notes::id_of`, the order in `pdf_notes::load_from_id` |
 
 ## References
 
