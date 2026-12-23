@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use nexus_protocol::conformance::SetupTool;
 use serde_json::{Map, Value, json};
 
+use crate::queue::Message;
+use crate::related::Origin;
 use crate::terminals::Terminal;
 use crate::workspace::Workspace;
 
@@ -22,18 +24,21 @@ pub struct Session {
     pub turns: BTreeMap<String, Value>,
     /// The turn that runs now.
     pub running: Option<String>,
-    /// Turns that wait, in order.
-    pub queue: Vec<String>,
+    /// The messages that wait, in order.
+    pub(crate) queue: Vec<Message>,
+    /// A person sent a waiting message now: the queue goes on, however the turn ends.
+    pub(crate) now: bool,
     /// The last top-level text of each turn: its result.
     last_text: BTreeMap<String, String>,
     pub workspace: Workspace,
     pub terminals: Vec<Terminal>,
     pub tools: Vec<SetupTool>,
-    /// The messages that Gateway holds while the session's computer is offline: each turn and its text. Their turns are
-    /// in `queue` too.
-    pub held: Vec<(String, String)>,
+    /// The URLs of its linked pull requests, the latest last.
+    pub pull_requests: Vec<String>,
     /// Remote control does not include it: it stays on its computer.
     pub not_included: bool,
+    /// The session it comes from. None: a person started it.
+    pub(crate) origin: Option<Origin>,
 }
 
 impl Session {
@@ -46,12 +51,14 @@ impl Session {
             turns: BTreeMap::new(),
             running: None,
             queue: Vec::new(),
+            now: false,
             last_text: BTreeMap::new(),
             workspace,
             terminals: Vec::new(),
             tools: Vec::new(),
-            held: Vec::new(),
+            pull_requests: Vec::new(),
             not_included: false,
+            origin: None,
         }
     }
 
@@ -67,10 +74,24 @@ impl Session {
     /// The row with the counts this state gives.
     pub fn row(&self) -> Value {
         let mut row = self.row.clone();
+        // Only a list that asks for them has them.
+        row.remove("details");
         row.insert("busy".into(), self.running.is_some().into());
         row.insert("openPrompts".into(), self.prompts.len().into());
         row.insert("queued".into(), self.queue.len().into());
         Value::Object(row)
+    }
+
+    /// Where people put the session, when its row says it.
+    pub fn listing(&mut self) -> Option<&mut Map<String, Value>> {
+        self.row.get_mut("listing").and_then(Value::as_object_mut)
+    }
+
+    /// Back in the active list, when it was settled.
+    pub fn unsettle(&mut self) {
+        if let Some(listing) = self.listing() {
+            listing.insert("settled".into(), false.into());
+        }
     }
 
     pub fn prompts(&self) -> Value {
@@ -84,6 +105,12 @@ impl Session {
                 .map(|(id, text)| json!({"id": id, "text": text}))
                 .collect(),
         )
+    }
+
+    /// The messages that wait, as `sessionLive` and `sessionQueue` say them.
+    pub fn queue(&self) -> Value {
+        let said = |message: &Message| json!({"turn": message.id, "text": message.text, "held": message.held});
+        Value::Array(self.queue.iter().map(said).collect())
     }
 
     /// The turn that runs now, or null.
@@ -108,13 +135,28 @@ impl Session {
         if let Some(turn) = &turn {
             stored["turn"] = turn.clone().into();
         }
+        // A chat is kept as messages: the question is one, and the whole answer is the next. A tool that only started is
+        // in none yet.
+        let started = kind == "tool" && event.get("input") == Some(&json!({}));
+        if self.row.get("kind").is_some_and(|kind| kind == "chat") && event.get("turnId").is_none() && !started {
+            let message = match turn.as_ref().filter(|_| kind != "user") {
+                Some(turn) => format!("msg_{turn}"),
+                None => format!("msg_{}", self.head() + 1),
+            };
+            stored["messageId"] = message.into();
+        }
+        if matches!(kind.as_str(), "turnEnd" | "approval") {
+            self.row.insert("attentionAt".into(), at.into());
+        }
         match kind.as_str() {
             "turnStart" => {
                 let id = field("turnId");
                 self.turns
                     .insert(id.clone(), json!({"id": id, "state": "running", "startedAt": at}));
-                self.queue.retain(|queued| *queued != id);
+                self.queue.retain(|queued| queued.id != id);
                 self.running = Some(id);
+                self.row.remove("background");
+                self.unsettle();
             }
             "turnEnd" => self.end_turn(&field("turnId"), &event, at),
             "text" => {
@@ -127,7 +169,9 @@ impl Session {
                 }
             }
             "approval" => {
-                let summary = event.get("description").or_else(|| event.get("tool")).cloned();
+                // An agent that says no more than the tool's name writes `"description": null`.
+                let said = event.get("description").filter(|text| !text.is_null());
+                let summary = said.or_else(|| event.get("tool")).cloned();
                 let mut prompt = json!({
                     "requestId": field("requestId"),
                     "kind": "approval",
@@ -144,6 +188,12 @@ impl Session {
                     prompt["options"] = json!([{"decision": "deny", "label": "Deny"}]);
                 }
                 self.prompts.push((field("requestId"), prompt));
+                if let Some(listing) = self.listing() {
+                    listing.remove("snoozedUntil");
+                }
+            }
+            "modeChanged" => {
+                self.row.insert("mode".into(), field("mode").into());
             }
             "approvalResolved" => {
                 let id = field("requestId");

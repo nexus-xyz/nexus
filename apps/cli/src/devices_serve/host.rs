@@ -281,10 +281,8 @@ impl Host for ServeHost {
             let placement = Placement::CliServe {
                 configure: move |_, args| async move {
                     let mut env = env;
-                    if let Some(dir) = &request.account_dir
-                        && let Some(variable) = accounts::account_variable(request.agent)
-                    {
-                        env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                    if let Some(dir) = &request.account_dir {
+                        accounts::set_account_dir_env(&mut env, request.agent, dir);
                     }
                     Ok(HostSetup {
                         args,

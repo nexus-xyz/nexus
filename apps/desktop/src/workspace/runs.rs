@@ -428,8 +428,21 @@ impl Workspace {
     pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::on_code_events");
         // Streamed text alone: the open view draws it, and nothing is read again (`stream.rs`).
-        if events.iter().all(|event| matches!(event, CodeEvent::Streamed)) {
-            self.sync_stream(cx);
+        // The same for the open session's new events (`session_logs.rs`): only its transcript is read.
+        if events
+            .iter()
+            .all(|event| matches!(event, CodeEvent::Streamed | CodeEvent::SessionLog(_)))
+        {
+            let open = |id: &String| matches!(&self.view, View::Code(view) if view.id == *id);
+            if events
+                .iter()
+                .any(|event| matches!(event, CodeEvent::SessionLog(id) if open(id)))
+            {
+                self.read_code_transcript(cx);
+            }
+            if events.iter().any(|event| matches!(event, CodeEvent::Streamed)) {
+                self.sync_stream(cx);
+            }
             return;
         }
         if events.iter().all(|event| {
@@ -450,7 +463,10 @@ impl Workspace {
             match event {
                 // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
                 CodeEvent::Changed => self.queue_actions_answered(),
-                CodeEvent::Streamed | CodeEvent::LocalAcpAdmissionChanged | CodeEvent::LocalAcpHistoryChanged => {}
+                CodeEvent::Streamed
+                | CodeEvent::SessionLog(_)
+                | CodeEvent::LocalAcpAdmissionChanged
+                | CodeEvent::LocalAcpHistoryChanged => {}
                 // The machine took a message: the session's own state follows, and its queue row goes
                 // (`outgoing.rs`). The next message held here behind it goes.
                 CodeEvent::Sent { thread_id, message_id } => {
@@ -499,6 +515,7 @@ impl Workspace {
                     // Started from a section's "+": it goes in that section, even with New session opened again since.
                     self.file_section_start(&draft, &id);
                     if self.pending_created(&draft, &id, cx) {
+                        self.code_state.just_started = Some(id.clone());
                         self.rename_draft(&draft, &id, cx);
                         self.code_state.held_send.renamed(&draft, &id);
                     }
@@ -633,9 +650,15 @@ impl Workspace {
                 // Another command's failure (approve, stop, rename, the agents' list): a note. A start goes on.
                 // Its note passes: it answers one action, not what the person writes. A queued row's Send now or
                 // take back that failed can be pressed again (`queue_actions_answered`).
+                // A refused start's note says where the message goes and stays: the failure is a notice instead.
                 CodeEvent::Failed(error) => {
                     self.queue_actions_answered();
-                    self.composer.pass_note(error, cx);
+                    let shown = self.composer.state(cx).note.clone();
+                    if shown.is_some_and(|note| self.is_start_refusal(&note)) {
+                        self.show_notice(error, None, nexus_desktop_core::notice::NOTICE, cx);
+                    } else {
+                        self.composer.pass_note(error, cx);
+                    }
                 }
             }
         }

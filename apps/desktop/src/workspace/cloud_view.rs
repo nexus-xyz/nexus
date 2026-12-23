@@ -902,6 +902,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The cloud session the form describes, with its first message: the machine clones for itself, so it takes none of
+    /// the form's workspace choices.
+    pub(super) fn new_cloud_session(&self, text: String, attachments: crate::attachments::Draft) -> NewSession {
+        let form = &self.code_form;
+        let model = self.opencode_model(form.agent, form.model.clone());
+        let effort = form.effort.filter(|_| model == form.model);
+        NewSession {
+            project_id: String::new(),
+            agent: form.agent,
+            model,
+            permission_mode: form.mode.as_str().to_string(),
+            effort,
+            via: self.cloud_via(),
+            provider: None,
+            worktree: false,
+            review: None,
+            base: None,
+            text,
+            attachments,
+        }
+    }
+
     /// Start a cloud session with `prompt` (`startCloudSession`): the session view opens at once with its composer, the
     /// message waits in the transcript, its machine's line shows above the composer, and the session takes its id
     /// once its agent has the message.
@@ -940,23 +962,7 @@ impl Workspace {
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
         let prompt = attachments.take_artifacts(&prompt, self.gateway.url());
-        let form = &self.code_form;
-        let model = self.opencode_model(form.agent, form.model.clone());
-        let effort = form.effort.filter(|_| model == form.model);
-        let new = NewSession {
-            project_id: String::new(),
-            agent: form.agent,
-            model,
-            permission_mode: form.mode.as_str().to_string(),
-            effort,
-            via: self.cloud_via(),
-            provider: None,
-            worktree: false,
-            review: None,
-            base: None,
-            text: prompt,
-            attachments,
-        };
+        let new = self.new_cloud_session(prompt, attachments);
         // In a Cloud ready Gateway project, Gateway starts it with all the project's repositories. Outside one, it
         // starts it from the picked repository alone, or with no repository: an empty workspace.
         let run = match self.project_start(cx) {
@@ -1280,8 +1286,13 @@ impl Workspace {
             self.edit_pending(window, cx);
         } else if let Some(start) = &start {
             if !matches!(self.view, View::NewCode) {
-                self.composer
-                    .set_note(Some(format!("{line} Your messages are in New session.").into()), cx);
+                let note: SharedString = format!("{line} Your messages are in New session.").into();
+                // Marked as the refusal, so another failure in the same moment gives a notice and keeps this note.
+                self.cloud_ui.refusal_note = Some(RefusalNote {
+                    text: note.clone(),
+                    github: false,
+                });
+                self.composer.set_note(Some(note), cx);
             }
             self.keep_failed_start(start, Some(line), window, cx);
             return;
@@ -1289,7 +1300,10 @@ impl Workspace {
         self.show_start_refusal(line, window, cx);
     }
 
+    /// The note says the message runs here only when a folder here took it. With no copy here, the missing-folder
+    /// dialog asks where it goes, and nothing runs yet: the note gives the reason alone.
     fn show_start_refusal(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut here = false;
         // The message follows the session here: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
@@ -1300,6 +1314,7 @@ impl Workspace {
                 let missing = this
                     .cloud_ui
                     .run_here_after_refusal(&mut this.code_form, &this.projects, own);
+                here = missing.is_none();
                 if missing.is_some() {
                     this.set_missing(missing, None, window, cx);
                 }
@@ -1307,7 +1322,11 @@ impl Workspace {
             window,
             cx,
         );
-        let note: SharedString = format!("{line} It runs here now.").into();
+        let note: SharedString = if here {
+            format!("{line} It runs here now.").into()
+        } else {
+            line.clone().into()
+        };
         self.cloud_ui.refusal_note = Some(RefusalNote {
             text: note.clone(),
             github: github_setup_refusal(&line),
@@ -1602,7 +1621,8 @@ impl Workspace {
             return AsleepNote::Unread;
         };
         match self.machine_source.history(&machine.id, &view.id) {
-            Some(HistoryRead::Reading) => AsleepNote::Opening,
+            // Read (`Kept`) but not drawn yet, too: it has messages.
+            Some(HistoryRead::Reading | HistoryRead::Kept) => AsleepNote::Opening,
             // Not asked yet: the first read asks, once the cloud machines run here.
             None if self.machine_source.cloud_machines().is_some() => AsleepNote::Opening,
             Some(HistoryRead::Failed(error)) => AsleepNote::Failed(error.into()),
@@ -2000,6 +2020,12 @@ impl Workspace {
     /// The cloud machine holding session `session` (`machineForSession`), when one does.
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
         self.cloud_machine_of_session(session).map(|machine| machine.id.clone())
+    }
+
+    /// Whether session `session` is a cloud child whose machine is gone: Gateway's id, and no machine holds it. Its
+    /// row is only this computer's record of it (`code::cloud_children::adopt`): Delete and Archive forget that record.
+    pub(super) fn lost_cloud_child(&self, session: &str) -> bool {
+        nexus_client::sessions::valid_id(session) && self.cloud_machine_for(session).is_none()
     }
 
     /// The question about machines that may hold work on no remote, with its "anyway" action. The ones that end the

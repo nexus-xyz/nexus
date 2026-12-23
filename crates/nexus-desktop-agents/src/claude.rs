@@ -7,10 +7,6 @@ use super::{AgentUi, ServerSetup};
 pub(super) struct Claude;
 
 impl AgentUi for Claude {
-    fn brand_slug(&self) -> &'static str {
-        "anthropic"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-claude"
     }

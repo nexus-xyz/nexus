@@ -319,6 +319,17 @@ impl Engine {
         }
     }
 
+    /// "Not now" on a phone's ask to turn Remote control on.
+    pub async fn dismiss_turn_on_ask(
+        &self,
+        device_id: String,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_remote_control_ask_dismiss", json!({"deviceId": device_id})).await,
+            None => self.api.dismiss_turn_on_ask(device_id).await,
+        }
+    }
+
     /// Before sign-out: Gateway forgets this computer's Remote control yes, and the next sign-in asks again.
     pub async fn remote_control_sign_out(&self) -> Result<(), String> {
         match &self.service {
@@ -349,6 +360,11 @@ impl Engine {
     /// The connection to the service, when the commands go there.
     pub fn remote(&self) -> Option<&Remote> {
         self.service.as_ref()
+    }
+
+    /// The app's own commands, while the app holds the store. None: the service does.
+    pub fn own(&self) -> Option<&Arc<Api>> {
+        self.service.is_none().then_some(&self.api)
     }
 
     /// The app's workbench: the store's when the app holds it, else one in memory.
@@ -1317,6 +1333,14 @@ impl Engine {
                 .await
                 .map(drop),
             None => self.api.schedule_delete(schedule_id).await,
+        }
+    }
+
+    /// Turns the schedule off, whatever its project's state: never on.
+    pub async fn schedule_pause(&self, schedule_id: String) -> Result<ScheduleView, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_schedule_pause", json!({ "scheduleId": schedule_id })).await,
+            None => self.api.schedule_pause(schedule_id).await,
         }
     }
 

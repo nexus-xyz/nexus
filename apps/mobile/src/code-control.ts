@@ -7,7 +7,7 @@ import { LinkReplyError } from "@nexus/kit/link/device-link";
 import type { LinkControl } from "@nexus/kit/link/protocol";
 import { CommandFeed, commandFeed, type FeedChange } from "./command-feed";
 import type { ComputerLinks } from "./computer-links";
-import { policyText, refusedText } from "./computer-reasons";
+import { controlOffText, policyText, refusedText } from "./computer-reasons";
 import { transientError } from "./connection-errors";
 import { readDevices } from "./remote-cache";
 import { phoneTrustMode } from "./trust-pin";
@@ -188,7 +188,14 @@ export class CodeControlSession {
     this.unlinks.push(links.watch(computerId, this.threadId, Number.MAX_SAFE_INTEGER, { control: (control) => this.showLinkControl(control) }));
     let live = links.live(computerId);
     this.unlinks.push(links.subscribe(computerId, () => {
-      if (signal.aborted || live === links.live(computerId)) return;
+      if (signal.aborted) return;
+      if (live === links.live(computerId)) {
+        // The computer went away before it said its control state.
+        const { kind } = this.value.control;
+        const known = kind === "ready" || kind === "disabled" ? undefined : links.control(computerId, this.threadId);
+        if (known) this.showLinkControl(known);
+        return;
+      }
       live = links.live(computerId);
       if (live) {
         const known = links.control(computerId, this.threadId);
@@ -442,7 +449,9 @@ export class CodeControlSession {
     }
     try {
       if (!waits) {
-        this.set(slot, { kind: "failed", message: "Couldn't reach the computer. Try again." });
+        // The session's control state says why the computer takes no command, when it is off: say that, not "reach".
+        const control = this.value.control;
+        this.set(slot, { kind: "failed", message: control.kind === "disabled" ? controlOffText(control.reason) : "Couldn't reach the computer. Try again." });
         return;
       }
       const [computer, kept, thread] = await Promise.all([

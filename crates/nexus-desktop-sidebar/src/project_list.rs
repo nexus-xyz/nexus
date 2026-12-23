@@ -40,22 +40,14 @@ impl<T> Entry<'_, T> {
 }
 
 /// `entries`, in `merge`'s order, arranged by `order`: pinned first; in each part, the ones `order` does not name
-/// first, as they came, then the named ones in `order`'s order.
-pub fn arrange<'a, T>(entries: Vec<Entry<'a, T>>, order: &[String]) -> Vec<Entry<'a, T>> {
+/// first, as they came, then the named ones in `order`'s order. With no order yet, `entries` stay as they came: the
+/// Gateway's projects then keep the server's order, a pinned one too.
+pub fn arrange<'a, T>(mut entries: Vec<Entry<'a, T>>, order: &[String]) -> Vec<Entry<'a, T>> {
     if order.is_empty() {
         return entries;
     }
-    let mut keyed: Vec<((bool, usize), Entry<'a, T>)> = entries
-        .into_iter()
-        .map(|entry| {
-            let key = entry.key();
-            let rank = order.iter().position(|one| *one == key).map_or(0, |at| at + 1);
-            ((!entry.pinned(), rank), entry)
-        })
-        .collect();
-    // Stable: what `order` does not name keeps `merge`'s order.
-    keyed.sort_by_key(|(key, _)| *key);
-    keyed.into_iter().map(|(_, entry)| entry).collect()
+    nexus_view_models::lists::arrange(&mut entries, order, Entry::pinned, Entry::key);
+    entries
 }
 
 /// Where a repository sorts: pinned when one of its copies is, and when its newest copy of that kind was added.
@@ -218,5 +210,21 @@ mod tests {
     fn with_no_order_the_merged_order_stands() {
         let projects = [code("a", 1, false), code("b", 2, false)];
         assert_eq!(arranged(&projects, &[], &[]), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_pinned_gateway_project_moves_up_only_once_the_person_ordered_the_projects() {
+        let leads = [code("gw:a", 1, false), code("gw:pinned", 2, true)];
+        let entries = || -> Vec<Entry<'_, ()>> {
+            let group = |lead| RepoGroup {
+                lead,
+                members: Vec::new(),
+                sessions: Vec::new(),
+                gateway: true,
+            };
+            leads.iter().map(|lead| Entry::Code(group(lead))).collect()
+        };
+        assert_eq!(ids(&arrange(entries(), &[])), ["gw:a", "gw:pinned"]);
+        assert_eq!(ids(&arrange(entries(), &["gw:a".into()])), ["gw:pinned", "gw:a"]);
     }
 }

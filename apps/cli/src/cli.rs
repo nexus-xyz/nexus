@@ -344,6 +344,12 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         if words.first().map(String::as_str) == Some("start") && args.has("cloud") {
             return crate::sessions::start_cloud(words, ctx, config, args, json, style);
         }
+        if let Some(code) = crate::sessions::cloud_command(words, ctx, config, args, json, style)? {
+            return Ok(code);
+        }
+        if let Some(code) = crate::sessions::engine_command(words, ctx, config, args, json, style)? {
+            return Ok(code);
+        }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 
@@ -449,6 +455,8 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         Some("logout") => {
             // While the token still works, Gateway forgets a Remote control yes: signing out withdraws it.
             crate::remote_control::sign_out(ctx, config);
+            // It closes its sessions on Gateway as it stops.
+            crate::sessions::sign_out_of_engine(ctx);
             // Revoke the token on Gateway too (best effort). An API key from --with-token is only forgotten.
             let revoked = match (&config.api_key, config.kind.as_deref()) {
                 (Some(key), kind) if kind != Some("api") => cli_client(&config.url, Some(key))
@@ -3136,10 +3144,13 @@ mod tests {
     fn home_lists_linux_launchers_in_order() {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
-        #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "opencode", "grok"];
-        #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "opencode"];
+        let mut expected = vec!["claude", "codex", "agy", "opencode"];
+        if cfg!(feature = "grok") {
+            expected.push("grok");
+        }
+        if cfg!(feature = "copilot") && Agent::Copilot.entry().session.has_cli_launcher() {
+            expected.push("copilot");
+        }
         assert_eq!(commands, expected);
         assert_eq!(
             rows[3],

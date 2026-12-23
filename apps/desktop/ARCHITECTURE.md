@@ -221,6 +221,17 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      its rows, and the rules for its lists, drags, folds, find field and edge cue. Its window is its host
      (`host::SidebarHost`). The app draws the panel from the window's data and keeps the window's side of each action
      in `workspace/sidebar*.rs`.
+   - `nexus-desktop-channels` (`crates/nexus-desktop-channels`): done. A Board's channels, threads, direct messages and
+     the private Nexus pane. Its window is its host (`Host`). The app keeps the window's side in
+     `workspace/channels.rs`: whether the account has a Board, opening it, and where a message leads.
+   - `nexus-desktop-assistant` (`crates/nexus-desktop-assistant`): started. What the Assistant's conversation is drawn
+     with, for Desktop and the browser app: bubbles, time lines, the approval and Connect cards, quick replies and
+     session cards. The page (`pages::agent`) holds the state and makes the calls. The composer, tapbacks, the brief
+     and the other cards still sit in `nexus-desktop-pages`.
+   - `nexus-desktop-settings` (`crates/nexus-desktop-settings`): started. What Settings is drawn with, for Desktop and the
+     browser app: the frame's list and page, the pieces of a page (`pages::ui`), what happened to a change, "Show
+     replies" and "Reduce motion", and the map of every page and setting (`map.rs`) with its search. The window that shows
+     a setting holds its state and saves it. The other settings still sit in the app and in `nexus-desktop-pages`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

@@ -67,6 +67,9 @@ async function run(one, shared) {
     trial.wrong.push(`stopped: ${String(error.message ?? error).split("\n")[0]}`);
   }
   clearTimeout(limit);
+  // An icon the bundle leaves out draws nothing (web_icons, crates/nexus-desktop-ui/src/assets.rs). Only the console says it.
+  const absent = trial.app?.console.find((line) => line.includes("is not in the browser app's icons"));
+  if (absent) trial.wrong.push(absent);
   if (trial.wrong.length && trial.app) await trial.shot("failed").catch(() => {});
   const result = trial.wrong.length ? (one.missing ? "missing" : "fail") : "pass";
   console.log(`${result.padEnd(7)} ${one.id}${trial.wrong.map((text) => `\n          ${text}`).join("")}${Object.keys(trial.notes).length ? `\n          ${JSON.stringify(trial.notes)}` : ""}`);

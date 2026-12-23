@@ -759,6 +759,7 @@ impl Translator {
             description,
             suggestions,
             parent,
+            feature: None,
         })]
     }
 }
@@ -1908,6 +1909,29 @@ mod tests {
         assert!(
             matches!(out.as_slice(), [Out::Event(WbEvent::Approval { tool, input: actual, .. })]
             if tool == "AskUserQuestion" && actual == &input)
+        );
+    }
+
+    /// Claude Code has no ids: it reads each answer by the question's text, as one string.
+    #[test]
+    fn a_question_card_answers_each_question_by_its_text() {
+        let input =
+            json!({"questions": [{"question": "Which one?"}, {"question": "Which colours?", "multiSelect": true}]});
+        let told = |given: Option<Value>| -> Value {
+            let given = given.map(|given| serde_json::from_value(given).expect("answers"));
+            let answers = crate::session_commands::answers(&input, given.as_ref(), "The first");
+            let line: Value = serde_json::from_str(&allow("r1", &input, Some(&answers), None)).expect("a line");
+            line["response"]["response"]["updatedInput"]["answers"].clone()
+        };
+        assert_eq!(
+            told(None),
+            json!({"Which one?": "The first", "Which colours?": "The first"}),
+            "one text for all"
+        );
+        let given = json!({"Which one?": ["The second"], "Which colours?": ["Red", "Blue"]});
+        assert_eq!(
+            told(Some(given)),
+            json!({"Which one?": "The second", "Which colours?": "Red, Blue"})
         );
     }
 

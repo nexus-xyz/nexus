@@ -72,6 +72,20 @@ async fn end_relay_in(workbench: &Workbench, s: &Setup, lead: &str) {
     wait_for(workbench, lead, |e| turn_ends(e).len() > before).await;
 }
 
+async fn lead_call(s: &Setup, lead: &str) {
+    let calls = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter(|row| matches!(row.event, WbEvent::Usage { .. }))
+            .count()
+    };
+    let before = calls(&s.workbench.events(lead, 0).expect("lead events"));
+    trigger_with(s, "relay", "USAGE");
+    wait_for(&s.workbench, lead, |events| calls(events) > before).await;
+    // The usage row is written before the cap is updated. Wait for a later event from the same process.
+    relay(s, lead, "Lead call processed").await;
+}
+
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
@@ -356,16 +370,17 @@ async fn u7_background_calls_follow_the_halt() {
 /// which the person started, runs on, and only the person's next message to it resets the spend.
 #[tokio::test]
 async fn limits_spend_interrupts() {
-    // A child's turn costs 0.005 at list price: the second crosses the cap.
+    // The lead and first child each spend $0.005. The second child crosses the cap.
     let limits = Limits {
         crew_spend_usd: Some(0.013),
         ..bounded()
     };
     let s = setup("spend", limits);
     own_turns_wait(&s);
-    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let lead = root_at_work(&s, new_root(&s.project, "relay-usage-only Plan the release")).await;
     let a = start(&s, &lead.id, SessionAgent::Claude, "Surveyor", "bgagent Survey it").await;
     wait_for(&s.workbench, &a.id, |e| turn_ends(e).len() == 1).await;
+    lead_call(&s, &lead.id).await;
     let left = s
         .workbench
         .list_children(&lead.id)
@@ -437,19 +452,43 @@ async fn limits_spend_interrupts() {
 /// with no agent, instead of starting in the paused tree.
 #[tokio::test]
 async fn u5_paused_tree_starts_no_child() {
+    paused_tree_starts_no_child(true).await;
+}
+
+#[tokio::test]
+async fn u5_paused_tree_starts_no_child_when_spender_calls_first() {
+    paused_tree_starts_no_child(false).await;
+}
+
+async fn paused_tree_starts_no_child(lead_calls_first: bool) {
     let limits = Limits {
         crew_spend_usd: Some(0.009),
         ..bounded()
     };
-    let s = setup("u5", limits);
-    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let s = setup(&format!("u5-{lead_calls_first}"), limits);
+    let lead = root_at_work(&s, new_root(&s.project, "relay-usage-only Plan the release")).await;
+    if lead_calls_first {
+        lead_call(&s, &lead.id).await;
+    }
     hold_setups(&s);
     let waiting = start(&s, &lead.id, SessionAgent::Claude, "Waiter", "Build it").await;
     wait_for(&s.workbench, &waiting.id, in_setup).await;
     s.workbench
         .set_project_setup(&s.project, None)
         .unwrap_or_else(|e| panic!("{e}"));
-    let spender = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
+    // The unpriced child's call uses the catalog's highest rate and crosses the cap on its own.
+    let spender = s
+        .workbench
+        .start_child(
+            &lead.id,
+            StartChild {
+                title: Some("Builder".into()),
+                model: Some(UNPRICED.into()),
+                ..child(SessionAgent::Claude, "Build it")
+            },
+        )
+        .await
+        .expect("start spender");
     wait_for(&s.workbench, &spender.id, |e| turn_ends(e).len() == 1).await;
     until("the tree trips", || {
         s.workbench
@@ -457,6 +496,9 @@ async fn u5_paused_tree_starts_no_child() {
             .is_ok_and(|children| close(children.limits.spend_left_usd.expect("cap enabled"), 0.0))
     })
     .await;
+    if !lead_calls_first {
+        lead_call(&s, &lead.id).await;
+    }
     trigger(&s, "setup-go");
     wait_for(&s.workbench, &waiting.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
     assert_eq!(thread(&s.workbench, &waiting.id).status, ThreadStatus::Interrupted);
@@ -476,9 +518,10 @@ async fn an_unpriced_call_counts_at_the_top_price() {
         ..bounded()
     };
     let s = setup("top-price", limits);
-    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let lead = root_at_work(&s, new_root(&s.project, "relay-usage-only Plan the release")).await;
     let priced = start(&s, &lead.id, SessionAgent::Claude, "Builder", "Build it").await;
     wait_for(&s.workbench, &priced.id, |e| turn_ends(e).len() == 1).await;
+    lead_call(&s, &lead.id).await;
     let left = s
         .workbench
         .list_children(&lead.id)

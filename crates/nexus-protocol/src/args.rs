@@ -1,6 +1,8 @@
 //! Each operation's arguments and answer. A call that changes state carries `idempotencyKey`: a string the app
 //! makes, unique per person for 24 hours. The same key with the same arguments gets the first answer again.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -9,7 +11,7 @@ use crate::envelope::SubId;
 use crate::hello::Feature;
 use crate::open_enum;
 use crate::rows::{AgentModels, Org, Person, Project, SessionRow, SessionState};
-use crate::session::StoredEvent;
+use crate::session::{EventBody, StoredEvent};
 use crate::turns::{Decision, OpenPrompt, Turn};
 use crate::wire::{Seq, Time, Token};
 
@@ -67,6 +69,35 @@ pub struct ListProjectsAnswer {
     pub projects: Vec<Project>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AddProjectArgs {
+    /// The folder's full path on the engine's computer. `~` stands for the person's home folder.
+    pub folder: String,
+    /// The person picked this folder themselves, so the engine trusts it unless they said no before. Absent: it asks,
+    /// as for any folder. An app never sets it for a folder that an agent named. The engine takes it only from an app
+    /// on its own computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectAnswer {
+    pub project: Project,
+}
+
+/// Whose account the engine works for from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SignInEngineArgs {
+    /// Gateway's address, such as `https://gateway.example.com`.
+    pub gateway: String,
+    /// The person's Gateway token. The engine keeps it in memory only.
+    pub token: Token,
+    /// The organization's slug, or its id when it has no slug. New sessions belong to it.
+    pub org: String,
+}
+
 /// Which rows a list or a watch covers. Every filter is optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WatchSessionsArgs {
@@ -78,6 +109,9 @@ pub struct WatchSessionsArgs {
     /// `true`: only archived rows. `false`: only rows not archived. Absent: both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Each row has its `details`. Only for a server with the `sessionDetails` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub details: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -210,6 +244,14 @@ pub struct SendSessionMessageArgs {
     /// The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
+    /// A chat: the slug of the team that pays for the answer. Absent: the person's default.
+    /// Only for a server with the `chatSettings` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// A chat: whether the model may search the web, from this message's turn on. Absent: as it is.
+    /// Only for a server with the `chatSettings` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<bool>,
     pub idempotency_key: String,
 }
 
@@ -238,9 +280,19 @@ pub struct ChangeQueuedMessageArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueueChange {
-    Edit { text: String },
-    Move { position: u32 },
-    Hold { held: bool },
+    Edit {
+        text: String,
+        /// The `attachment` ids of uploads to add to the message. It keeps the ones it has.
+        /// Only for a server with the `sessionLifecycle` feature.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
+    Move {
+        position: u32,
+    },
+    Hold {
+        held: bool,
+    },
     SendNow,
     Cancel,
 }
@@ -254,6 +306,10 @@ pub struct AnswerSessionPromptArgs {
     /// Words for the agent, such as why the person said no.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it
+    /// has none. Each value lists the choices, or the person's own words. Every question needs an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<BTreeMap<String, Vec<String>>>,
     pub idempotency_key: String,
 }
 
@@ -267,16 +323,63 @@ pub struct SessionCommandArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct StopSessionArgs {
+    pub session: String,
+    /// The agent starts again with the next message, and the session's log says so.
+    /// Only for a server with the `sessionLifecycle` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<bool>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSessionArgs {
+    pub session: String,
+    /// The person agreed to lose work that is only in the session's folder. Without it, such work answers
+    /// `confirmation_required`. Only for a server with the `sessionLifecycle` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_uncommitted: Option<bool>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeleteSessionAnswer {
+    /// What could not be deleted from the disk, in words for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ConfigureSessionArgs {
     pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Empty: back to the agent's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Empty: back to the model's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Send this only when the row has `fast`: elsewhere `true` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    /// The agent that the person saw when they chose another. When the session has a third one now, nothing changes.
+    /// This field and the ones below are only for a server with the `sessionLifecycle` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_agent: Option<String>,
+    /// Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// The plan account that pays from the next turn on. Empty: the agent's own sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Whether the agent may start sessions of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<bool>,
     pub idempotency_key: String,
 }
 
@@ -292,6 +395,15 @@ pub struct RewindSessionArgs {
     pub session: String,
     /// The `user` event to go back to: its `seq`.
     pub to: Seq,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AddSessionCardArgs {
+    pub session: String,
+    /// The event to add: a `voiceCall`, or the `receipt` of a purchase.
+    pub card: EventBody,
     pub idempotency_key: String,
 }
 
@@ -326,6 +438,21 @@ pub struct UpdateSessionArgs {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Send this, `settled` and `snoozedUntil` only when the row has `listing`: an older server ignores them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    /// `false` brings the session back, and the merge of a pull request does not settle it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
+    /// A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<Time>,
+    /// Go on by itself when the plan's usage limit resets, or not. `true` needs a row whose `limited` has `resetsAt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_at_reset: Option<bool>,
+    /// Empty: no name. Send this only when the row has `name`: an older server ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub idempotency_key: String,
 }
 

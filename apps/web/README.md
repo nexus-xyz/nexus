@@ -5,8 +5,9 @@ WebAssembly and GPUI paints the whole page into one `<canvas>` with WebGPU, or W
 This crate is the first step toward one codebase for Desktop and the web: the same framework, components (gpui-kit),
 fonts and colors as Desktop, running as nexus.inc's signed-in workspace (`nexus.inc/<org>`, `nexus.inc/<org>/sessions/<id>`).
 
-It is early. Today it does chats: the sidebar lists your chats, a chat opens with its messages, and a message streams
-its answer from Gateway. Everything else in Desktop is not here yet ("What is left" below).
+It is early. Today it does chats, the Code sessions that run on cloud machines, and the organization's Channels. The
+sidebar lists them, one opens with its messages, and a message streams its answer from Gateway. Everything else in
+Desktop is not here yet ("Code sessions" and "What is left" below).
 
 Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
 shows the interface with made-up chats and a written answer, no account needed. "Build and run" below opens it this
@@ -21,7 +22,9 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
               │                                • /app/gpui-bundle/* → this bundle's static host
               │
               ├─ POST /app/api/session ─────── nexus.inc trades its session cookie for a Gateway token
-              └─ /v1/chat/... ──────────────── nexus.inc forwards /v1/* to Gateway
+              ├─ /app/api/board/<id>/* ─────── nexus.inc forwards to the organization's Board (Channels)
+              ├─ /v1/core ──────────────────── a WebSocket to Gateway: the chat list, chats, messages
+              └─ POST /v1/chat/sessions ────── nexus.inc forwards /v1/* to Gateway
 ```
 
 - **Served from nexus.inc, not its own domain.** Gateway answers browsers on nexus.inc's origin only (no CORS), and
@@ -31,12 +34,25 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   Sign out opens the page the boot data names (below). Away from nexus.inc (the link above) both go to nexus.inc.
   The app knows it is on nexus.inc's page by its `<meta name="nexus-base">` tag or its boot data, never by its host
   or path. So a preview or a local run of nexus.inc's web app signs in and out on its own origin.
+- **One connection.** The chat list, the open chat and every message go over the core protocol
+  (`docs/protocol`), with the clients Desktop shares: `nexus-protocol-client`, `nexus-session-store` and
+  `nexus-view-models`. Gateway sends each change, so the app never polls. Three calls stay HTTP, because the protocol
+  has none for them: a new chat (`POST /v1/chat/sessions`), who is signed in (`GET /v1/tenants/me`) and the people of
+  the organization, for Channels (`GET /v1/presence`).
+- **Channels are their own service, the Board.** The app talks to it with Desktop's client (`nexus-board-client`): its
+  requests, and one feed of events. The page names the Board's address on its own origin, so the person's token goes
+  only to nexus.inc, and only for the organization the address is of.
+- **A Gateway without the core protocol.** The app says "This server can't open Nexus on the web yet." and keeps trying.
+  It opens by itself once the server has the protocol. There is no second path.
 - **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
-  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token) and `signOut`
-  (`src/route.rs`, `Boot` and `Links`). A page with no boot data under a base path (an older page) signs out at
-  `<base>/sign-out`.
+  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token), `signOut`, `core`
+  (the core protocol's address, when it is not `/v1/core` on the page's origin), and `board` (a path on the page's
+  origin that ends with the organization's id; without it there are no Channels) (`src/route.rs`, `Boot` and
+  `Links`). A page with no boot data under a base path (an older page) signs out at `<base>/sign-out`.
 - **Single-threaded.** Multithreaded WebAssembly needs nightly Rust and cross-origin isolation headers on the page.
   Single-threaded builds on the repo's pinned Rust and needs neither.
+- **One account per address.** The switcher at the top of the sidebar reads the person's accounts (`GET /v1/orgs`). A
+  pick goes to the other account's address, and the page loads for it (`src/accounts.rs`).
 - **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
   crate depends on gpui-kit without it.
 
@@ -64,7 +80,7 @@ nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and 
 ## Addresses
 
 Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
-a chat (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
+a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/settings/preferences` for Settings (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
@@ -75,14 +91,21 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 
 - Messages are Markdown, drawn with gpui-kit's `TextView`: select and copy (Ctrl or Cmd + C), links open in a new tab.
 - Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
-- Enter sends and Shift + Enter starts a line. Each chat keeps its own unsent text while the page is open
-  (`src/composer.rs`).
+- Enter sends and Shift + Enter starts a line. While an answer comes, Enter puts the message in line and Escape stops
+  the answer. Each chat keeps its own unsent text, also over a reload or a new
+  sign-in in the same tab (`src/composer.rs`). A message that the server does not have yet comes back to the composer,
+  and what the person picked for the next session stays too: its project, model, reasoning and permissions.
 - Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
   the open chat.
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
   end shows.
+- The gear at the sidebar's foot opens Settings, drawn with Desktop's pieces (`src/settings.rs`). The app draws one page
+  so far, Preferences: "Reduce motion" and "Show replies", kept in this browser. The list has every other page of
+  Settings the person may see (`src/settings_pages.rs`), and those open nexus.inc's. At nexus.inc's root the gear opens
+  nexus.inc's own Settings until nexus.inc hands `/settings/preferences` over in its boot data (`owns`), so no setting
+  goes missing. The copy for screen readers names the page and the way in; it does not have the switches yet.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
-  in the composer.
+  in the composer, and Ctrl or Cmd + K everywhere.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
   opens on the list's column from the first frame; a chat's address on the chat.
 - An address that names someone else's organization says "You don't have access to <org>", with links to the
@@ -93,12 +116,73 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   each one the first time a page shows one of its characters (`src/fonts.rs`).
 - Arabic and Hebrew join and read right to left within a line. A message whose first letter is right to left aligns
   right, as `dir="auto"` does in a browser (`src/direction.rs`). The whole message follows its first letter: GPUI Kit's
-  Markdown view has no direction per paragraph yet. A right-to-left paragraph longer than one line still wraps at
-  the wrong place: GPUI wraps the glyphs in display order, not reading order.
+  Markdown view has no direction per paragraph yet.
 - GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
-- A failed request or a dropped answer says so in one sentence (`src/notice.rs`).
+- An answer goes on in Nexus, whoever watches: after another chat, a reload, sleep or a lost network, the app shows
+  the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
+- A new chat may search the web when its organization allows it, as on Desktop. The organization's connectors work in
+  every chat by themselves. Neither has a button in the composer.
+- Ctrl + K (Cmd + K on a Mac), or the button in the head, opens the search (`src/search.rs`). It finds sessions,
+  actions, and what `GET /v1/search` finds: words in chats, people, teams, artifacts and models. A session opens in the
+  app, and the rest opens on nexus.inc in a new tab. Settings and commands of Desktop's palette are not in it yet.
+- `/` in a chat lists the person's skills and their organization's. Arrows and Enter, Tab or a press pick one, and its
+  name goes into the message (`src/skills.rs`). There is no `@`: a Desktop chat has none either.
+- A message that did not go out returns to the composer. A failed answer offers "Try again".
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
+
+## Channels
+
+Desktop's own screens (`nexus-desktop-channels`), in the places Desktop gives them: the Board row and the channel list
+in the sidebar, the channel's name in the head, and its messages where the chat is. Reading, writing, threads,
+reactions, direct messages, files, search, groups and unread marks work as in Desktop (`src/channels.rs`).
+
+- The groups, the marks of what is read, and the width of the thread are kept in this browser. Desktop keeps its own.
+- Escape goes back to the chat, which kept its place.
+- "Start session" on a message opens a new chat with the message as a quote.
+
+Left out: the private Nexus pane beside a channel, which runs on code that does not build for the browser yet, and an
+address for each channel.
+
+## Code sessions
+
+A session on a cloud machine shows under its project and opens with Desktop's own views
+(`nexus-desktop-transcript`): the transcript, the permission, question and plan cards, and the to-do bar. A session on
+someone's computer never shows (`Cloud::listed`).
+
+- A card offers what the server lists for the request, and no more. The protocol has no "Always allow" yet, so there
+  is none here.
+- The dock says "Starting a machine" while the machine comes up. A machine that sleeps and one that is offline look the
+  same to the protocol, so one sentence covers both.
+- Rewind is beside Copy under each of the person's messages. It asks first. Then the message is back in the composer,
+  without its images: the server gives none back. Files stay as they are.
+- A session's menu in the sidebar ends it, after a question. An ended session can be read, and a line says so in the
+  composer's place.
+- A session that was snoozed or settled has "Unsnooze" or "Keep in list" in the same menu. A machine that sleeps has no
+  button: the protocol has no call for it, and a message wakes it.
+- A server that lists no projects gets every session under General.
+- A new session is a chat until the person picks a project under the composer, or presses "+" on one in the sidebar
+  (`src/start.rs`). In a project, the first message goes to Gateway with `createSession`, and starts a Code session on
+  a cloud machine of its own. The project stays picked for the next one. Both show only when Gateway offers Code
+  sessions and the person has a project.
+
+Left out, because what each one needs is not in the browser. A control that could not work is not drawn:
+
+- **The side pane:** it has Changes, against the base branch or the last commit, Files, to read, and Terminal, one shell
+  on the session's machine. Not in Changes: one turn's or one commit's changes, the commit box, the path filter, find
+  and comments on lines. It reads the diffs of 100 files, then says that it is cut short. Not in Files: editing, more
+  than one open file, pictures and documents, each file type's own icon, and files that were deleted. Not in Terminal:
+  more than one shell, a way to close one other than `exit`, the agent's shared commands, and Add to Chat. The browser
+  keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in Changes", opening a file
+  from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
+- **Starting work:** fast mode and who pays for a new Code session, images in its first message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
+  handoff.
+- **Changing a session:** fast mode, pinned models, Restore, Edit, Snooze and Settle.
+- **In the transcript:** find, the overview at the edge, the prompt pinned at the top, code highlighting, batches of
+  subsession results, file and artifact cards in a sent message, and what a turn cost.
+- **In the dock:** edit and reorder for messages that wait, the usage limit row, "Move to background", secret requests,
+  and "Allow always".
+- **In the sidebar:** pull request marks, the card on hover, and dragging a session.
 
 ## Loading
 
@@ -114,7 +198,7 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
   first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes. Under 640 px wide,
   `boot.js` shows the chat list's empty column on a home address (`data-list`), as the app's first frame does.
 - **Failures.** `boot.js` shows a panel with a Reload button when the bundle can't load (offline, say), when the browser
-  has neither WebGPU nor WebGL2, or after a panic (`lib.rs` reports it).
+  has neither WebGPU nor WebGL2, when the browser takes the graphics card away, or after a panic (`lib.rs` reports it).
 - **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
   on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
   CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
@@ -131,20 +215,35 @@ lints the WebAssembly build, runs them and builds the bundle.
 | File | What it is |
 | --- | --- |
 | `src/lib.rs` | Starts GPUI's web platform, loads the fonts, opens the window, reports panics to the page. |
-| `src/app.rs` | The one view and its state: the sign-in, the chats, the open chat. |
-| `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/app.rs` | The one view and its state: the sign-in, and what the window shows. |
+| `src/cloud.rs` | The connection, the chat list, and the chats opened last. |
+| `src/conversation.rs` | One live chat: its stored events, the answer that streams, what the person sent. |
+| `src/lines.rs` | A chat's events as the lines the transcript shows. |
+| `src/outbox.rs` | Messages on their way to Nexus. |
+| `src/health.rs` | What to say while Nexus is out of reach. |
+| `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message`, `composer_parts` and `composer_strip`. |
+| `src/model_menu.rs` | The composer's model picker: the chip, and its menu with a search. For a Code session it has the reasoning and the permissions too. |
+| `src/cloud/settings.rs` | What a session runs with, what there is to pick, and `configureSession`. |
+| `src/images.rs` | Images and data files in a chat's message: pasted, dropped or picked, shown as cards over the text, and uploaded before the message goes. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
+| `src/code/` | An open Code session: its log as Desktop's rows (`log.rs`, `rows.rs`), its cards and what they send (`cards.rs`, `asks.rs`). |
+| `src/queue.rs` | Stop, Queue and the messages that wait, while an answer comes. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
+| `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
+| `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
+| `src/channels.rs` | Channels: when they are offered, how they open and close, and who is signed in to them. |
+| `src/start.rs` | Starting a Code session: the project and the machine under a new chat's composer. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/direction.rs` | Which way a message reads: right-to-left messages align right. |
+| `src/mac_keys.rs` | The editing keys of a Mac, which a browser build of GPUI Kit lacks. |
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
-| `src/gateway.rs` | The browser's `fetch` as `nexus-client-core`'s transport, and the nexus.inc session token. |
-| `src/preview.rs` | The sample chats. |
+| `src/gateway.rs` | The nexus.inc session token, and the three HTTP calls, over the browser's `fetch`. |
+| `src/samples.rs` | The sample chats. |
 | `src/platform.rs` | The browser as the ui's platform: no local machine, CEF or microphone (WebAssembly only). |
 | `src/saved.rs` | The ui's choices (zoom, chat width, language, ...) in the page's `localStorage`. |
 | `qa/` | Scripted runs of the built app in a browser, against a fake Gateway (`qa/README.md`). |

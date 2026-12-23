@@ -172,7 +172,7 @@ fn ls_files(dir: &Path, limit: Duration, max: u64) -> Option<(Vec<u8>, bool)> {
 }
 
 /// The files under `dir` outside a repository, breadth first, stopping just past [`MAX_FILES`].
-fn walk(dir: &Path) -> Vec<String> {
+pub(crate) fn walk(dir: &Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut queue = std::collections::VecDeque::from([PathBuf::new()]);
     while let Some(relative) = queue.pop_front() {

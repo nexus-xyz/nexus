@@ -20,6 +20,8 @@ export interface ApprovalPreview {
   /** "+24 −9", "12 lines". */
   extra?: string;
   body?: PreviewBody;
+  /** A compact command can show its folder separately. */
+  folder?: string;
   /** The answers the card offers. A plan has no "always": approving it starts the work. */
   choices: { allow: string; deny: string; always: string | null };
 }
@@ -29,7 +31,30 @@ const MAX_INPUT = 4000;
 /** A diff's rows before "… more lines", as the timeline cuts one edit's (`code-timeline.ts`). */
 const MAX_ROWS = 60;
 
-export function approvalPreview(tool: string, raw: unknown): ApprovalPreview {
+const COMMAND_FIELDS = new Set(["command", "cmd", "Command", "CommandLine"]);
+const FOLDER_FIELDS = ["cwd", "workdir", "working_directory"];
+
+// Match the Desktop command formatter. The shared fixture checks both versions.
+function compactCommand(agent: string | undefined, tool: string, input: Record<string, unknown>): { command: string; folder?: string } | undefined {
+  const folders = FOLDER_FIELDS.filter((key) => Object.hasOwn(input, key)).map((key) => input[key]);
+  const folder = folders[0];
+  if (folders.length && (typeof folder !== "string" || folders.length > 2 || folders.some((value) => value !== folder))) return;
+  const fields = Object.entries(input).filter(([key, value]) => !(
+    FOLDER_FIELDS.includes(key) || key === "description" || key === "timeout"
+    || (agent === "claude" && tool === "Bash" && key === "run_in_background")
+    || (agent === "codex" && (
+      key === "timeout_ms" || key === "yield_time_ms" || key === "max_output_tokens" || key === "justification"
+      || (key === "environmentId" && value === "local")
+    ))
+  ));
+  if (fields.length !== 1) return;
+  const [key, command] = fields[0]!;
+  if (COMMAND_FIELDS.has(key) && typeof command === "string") {
+    return { command, folder: typeof folder === "string" ? folder : undefined };
+  }
+}
+
+export function approvalPreview(tool: string, raw: unknown, agent?: string): ApprovalPreview {
   const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
   if (tool === PLAN_TOOL) {
@@ -40,7 +65,15 @@ export function approvalPreview(tool: string, raw: unknown): ApprovalPreview {
   const choices = { allow: "Allow once", deny: "Deny", always: "Always allow" };
   switch (tool) {
     case "Bash":
-      return { ...head, detail: firstLine(text("command"), 80), body: text("command").trim() ? { kind: "command", text: text("command").trim() } : undefined, choices };
+    case "exec_command": {
+      const compact = compactCommand(agent, tool, input);
+      if (compact) {
+        const { command, folder } = compact;
+        return { ...head, detail: firstLine(command, 80), folder, body: { kind: "command", text: command }, choices };
+      }
+      const exact = JSON.stringify(raw ?? {}, null, 2);
+      return { ...head, body: exact === "{}" ? undefined : { kind: "input", text: exact }, choices };
+    }
     case "Edit":
       return { ...head, body: { kind: "diff", rows: diffRows(text("old_string"), text("new_string")) }, choices };
     case "Write":

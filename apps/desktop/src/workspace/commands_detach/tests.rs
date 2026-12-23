@@ -98,7 +98,7 @@ fn auxiliary_runs(source: &SourceStore) -> super::super::runs::Runs {
         Arc::new(move |name, _args| {
             let (send, read) = futures::channel::oneshot::channel();
             let answer = match name {
-                "wb_overview" => Ok(json!({"threads": threads, "projects": []})),
+                "wb_threads" => Ok(json!(threads)),
                 "wb_thread_events" => Ok(json!([])),
                 _ => Err(format!("No auxiliary fixture response for {name}")),
             };
@@ -169,6 +169,25 @@ fn draw(cx: &mut VisualTestContext) {
         window.simulate_next_frame(cx);
     });
     cx.run_until_parked();
+}
+#[gpui_kit::test]
+fn commands_of_the_background_service_show_in_this_window_and_stay_there(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let source = SourceStore::new(&probe);
+    let (workspace, _, cx) = setup(cx, &probe, &source);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.runner.as_ref().expect("a runner").fixture_served();
+        workspace
+            .commands_attached_source(THREAD, window.window_handle().window_id(), cx)
+            .expect("the Commands of a session that the service runs");
+        let refused = workspace
+            .detach_commands(window, cx)
+            .err()
+            .expect("a refusal")
+            .to_string();
+        assert!(refused.contains("stay in this window"), "{refused}");
+    });
 }
 #[gpui_kit::test]
 fn native_move_refocus_and_registered_close_restore_one_fresh_view(cx: &mut TestAppContext) {

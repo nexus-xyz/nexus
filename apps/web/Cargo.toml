@@ -19,34 +19,64 @@ crate-type = ["cdylib", "rlib"]
 # Without `web-threads` (on by default): GPUI's browser platform then builds without `wasm_thread`, which needs nightly
 # Rust, and the page needs no cross-origin isolation headers.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
-# Gateway's paths, answers, errors and chat stream, shared with Desktop; this crate adds the `fetch` transport.
+# Gateway's paths, answers and errors, shared with Desktop; this crate adds the `fetch` transport.
 nexus-client-core = { workspace = true }
+# The core protocol (`docs/protocol`): its types, its client in GPUI, what a session holds, and how it shows.
+nexus-protocol = { workspace = true }
+nexus-protocol-client = { workspace = true }
+nexus-desktop-protocol = { path = "../../crates/nexus-desktop-protocol" }
+nexus-session-store = { workspace = true }
+nexus-session-types = { workspace = true }
+nexus-view-models = { workspace = true }
+futures = { workspace = true }
+web-time = "=1.1.0"
 # Desktop's palette, tokens and widgets (`nexus-desktop-ui` builds for WebAssembly without its Code-session modules).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui" }
 nexus-desktop-values = { path = "../../crates/nexus-desktop-values" }
+# A Code session's transcript and the cards that ask the person, drawn as Desktop's session page draws them (`code/`).
+nexus-desktop-transcript = { path = "../../crates/nexus-desktop-transcript" }
+# The dock's room for a permission request over the composer.
+nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
 # Desktop's sidebar: its view, rows and panel, which the browser draws as Desktop does (`shell.rs`). Without `native`:
 # there is no computer to read here, and the tests on Linux run the code the browser runs.
+# What Settings is drawn with (`settings.rs`).
+nexus-desktop-settings = { path = "../../crates/nexus-desktop-settings" }
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", default-features = false }
+# Desktop's Channels and its client for the Board they are on (`channels.rs`). Without `native`, as the sidebar.
+nexus-desktop-channels = { path = "../../crates/nexus-desktop-channels", default-features = false }
+nexus-board-client = { path = "../../crates/nexus-board-client" }
+# New session's where line, its chips and the project menu's rows (`start.rs`). Without `native`, as the sidebar.
+nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session", default-features = false }
+# A shell's screen (`code/terminal.rs`), as Desktop's Terminal tab reads it. The protocol carries its bytes in base64.
+alacritty_terminal = "=0.26.0"
+base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = "=0.4.35"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-futures = { workspace = true }
+# Every agent a cloud session can run. Native builds hold `nexus-workbench`, which turns these on itself.
+nexus-session-types = { workspace = true, features = ["opencode", "grok"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
-web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "ReadableStream", "ReadableStreamDefaultReader", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage"] }
+web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage", "ClipboardEvent", "DataTransfer", "DragEvent", "HtmlInputElement", "FileList", "DataTransferItem", "DataTransferItemList", "File", "Blob", "BlobPropertyBag", "AddEventListenerOptions", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "ImageEncodeOptions", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d"] }
 # Randomness in the browser comes from `crypto.getRandomValues`. Each getrandom line the graph holds needs its flag.
 getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
 uuid = { version = "=1.28.0", features = ["js"] }
 
 [dev-dependencies]
+# The app's tests talk to the protocol's fake server.
+nexus-protocol-fake = { path = "../../crates/nexus-protocol-fake" }
 # The chat's tests draw it in GPUI's test window.
 gpui = { version = "=0.3.0", features = ["test-support"] }
 # fonts.rs checks each fallback font file against the content hash in its name.
 hex = { workspace = true }
 sha2 = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# reading_order_tests.rs shapes text with the browser's shaper; GPUI's test window shapes none.
+gpui_renderer_wgpu = "=0.3.0"
 
 [lints]
 workspace = true

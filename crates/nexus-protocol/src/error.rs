@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::open_enum;
 
 /// One error, as both servers and the REST API send it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorObject {
     /// The class of the error. Handle an unknown `code` by it.
     #[serde(rename = "type")]
@@ -119,6 +119,7 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The caller may not use this value for a new session. `param` names the field.",
     ),
+    code("name_taken", "invalid_request_error", "Another session has this name."),
     code(
         "engine_signed_out",
         "authentication_error",
@@ -232,6 +233,16 @@ pub const CODES: &[CodeInfo] = &[
         "confirmation_required",
         "permission_error",
         "The action needs the person to confirm.",
+    ),
+    code(
+        "action_not_found",
+        "not_found",
+        "This server offers no such app action.",
+    ),
+    code(
+        "policy_locked",
+        "permission_error",
+        "A managed policy holds this setting. The person cannot change it either.",
     ),
     code(
         "client_scope",

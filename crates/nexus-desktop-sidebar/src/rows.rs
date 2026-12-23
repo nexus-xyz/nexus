@@ -16,6 +16,8 @@ use nexus_desktop_ui::tooltip::Tip as _;
 use nexus_desktop_ui::{motion, tokens};
 use nexus_session_types::code_sessions::Status;
 
+use crate::session_tree::HANDOFF_CAPTION_HEIGHT;
+
 /// A picked row's fill: the primary tone, soft enough to keep the text readable, stronger than the open row's grey.
 /// Moved from the app's `workspace/sidebar_select.rs`.
 pub fn picked_fill(palette: Palette) -> Hsla {
@@ -256,6 +258,47 @@ pub fn group_head(title: impl Into<SharedString>, palette: Palette) -> Div {
     group_head_frame(palette).child(title)
 }
 
+/// A project's head (`project-<id>`), with nothing in it yet: the host puts in its folder, its name, its marks and its
+/// count. It fills under the pointer; a click on it is the host's (it folds the project).
+pub fn project_head(id: &str, palette: Palette) -> Stateful<Div> {
+    let selector = format!("project-{id}");
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .relative()
+        .h(px(ROW))
+        .px(px(8.))
+        .gap(px(8.))
+        .rounded(px(tokens::radius::CONTROL))
+        .text_size(px(ROW_TEXT))
+        .text_color(palette.secondary)
+        .cursor_pointer()
+        .hover(move |style| style.bg(palette.hover).text_color(palette.foreground))
+}
+
+/// How many sessions a project holds (`project-count-<id>`), at its head's right end.
+pub fn project_count(id: &str, total: usize, palette: Palette) -> Div {
+    let selector = format!("project-count-{id}");
+    div()
+        .debug_selector(move || selector)
+        .min_w(px(16.))
+        .flex_none()
+        .flex()
+        .justify_end()
+        .child(hint(total.to_string(), palette))
+}
+
+/// The line under a session that another one handed its work to (`from a Claude session`), under its title.
+pub fn handoff_caption(line: String, indent: f32, palette: Palette) -> Div {
+    div()
+        .pl(px(indent + 24.))
+        .h(px(HANDOFF_CAPTION_HEIGHT))
+        .line_height(px(HANDOFF_CAPTION_HEIGHT))
+        .text_size(px(11.))
+        .text_color(palette.faint)
+        .child(line)
+}
+
 /// The gap over a group head, between it and the list above.
 pub const HEAD_GAP: f32 = 10.;
 
@@ -310,23 +353,7 @@ pub fn state_text(status: Status, waiting: usize) -> Option<SharedString> {
 /// working, working outranks work left in the background, and that outranks a wake-up. None when none of them works,
 /// waits or is scheduled.
 pub fn loudest(statuses: impl IntoIterator<Item = Status>) -> Option<Status> {
-    let rank = |status: Status| match status {
-        Status::NeedsYou => 4,
-        Status::Running => 3,
-        Status::Background | Status::BackgroundUnread => 2,
-        Status::Scheduled | Status::ScheduledUnread => 1,
-        Status::Failed | Status::Idle => 0,
-    };
-    statuses
-        .into_iter()
-        .filter(|status| rank(*status) > 0)
-        .max_by_key(|status| rank(*status))
-        // A folded group says only that something runs behind it, not that a reply waits in one of its sessions.
-        .map(|status| match status {
-            Status::BackgroundUnread => Status::Background,
-            Status::ScheduledUnread => Status::Scheduled,
-            status => status,
-        })
+    nexus_session_types::attention::loudest(statuses.into_iter().map(Status::mark)).map(Status::from)
 }
 
 /// A place's shortcut at its row's end (canon `.nx-navrow .end`): one run of mono text, 12px, faint, with no space
@@ -334,7 +361,7 @@ pub fn loudest(statuses: impl IntoIterator<Item = Status>) -> Option<Status> {
 pub fn shortcut_hint(keys: &str, palette: Palette) -> impl IntoElement {
     div()
         .flex_none()
-        .font_family("monospace")
+        .font_family(nexus_desktop_ui::tokens::FIGURE_FONT)
         .text_size(px(12.))
         .text_color(palette.faint)
         .child(compact_keys(keys))
@@ -356,7 +383,7 @@ pub fn compact_keys(keys: &str) -> String {
 pub fn hint(text: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
     div()
         .flex_none()
-        .font_family("monospace")
+        .font_family(nexus_desktop_ui::tokens::FIGURE_FONT)
         .text_size(px(11.))
         .text_color(palette.faint)
         .child(text.into())
@@ -387,7 +414,7 @@ pub fn count(count: usize, palette: Palette) -> impl IntoElement {
         } else {
             gpui_kit::black().opacity(0.07)
         })
-        .font_family("monospace")
+        .font_family(nexus_desktop_ui::tokens::FIGURE_FONT)
         .text_size(px(11.5))
         .text_color(palette.foreground)
         .child(if count >= 50 {

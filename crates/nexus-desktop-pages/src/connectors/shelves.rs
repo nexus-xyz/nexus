@@ -12,19 +12,26 @@ pub(super) enum Shelf {
     Ready,
     /// The organization's setup serves them: nothing to connect.
     Shared,
+    /// The service accepts personal accounts, but this person cannot manage them.
+    Restricted,
     Unavailable,
     Unknown,
     /// Not offered by this Gateway, with an account the person still holds.
     Preview,
 }
 
-pub(super) const SHELVES: [(Shelf, &str, &str); 6] = [
+pub(super) const SHELVES: [(Shelf, &str, &str); 7] = [
     (Shelf::Connected, "Connected", ""),
-    (Shelf::Ready, "Not connected yet", ""),
+    (Shelf::Ready, "Discover", ""),
     (
         Shelf::Shared,
         "Through your organization",
         "Agents use your organization's setup for these. You have nothing to connect.",
+    ),
+    (
+        Shelf::Restricted,
+        "Personal accounts restricted",
+        "You do not have permission to manage personal accounts for these services.",
     ),
     (
         Shelf::Unavailable,
@@ -72,12 +79,13 @@ pub(super) fn shelf(card: &Card, rights: Rights) -> Option<Shelf> {
     if !connector.offered {
         return (!card.mine.is_empty()).then_some(Shelf::Preview);
     }
-    let connects_own = rights.own && connector.connects.iter().any(|scope| scope == "user");
+    let personal = connector.connects.iter().any(|scope| scope == "user");
     Some(match connector.usable {
         Access::Unavailable => Shelf::Unavailable,
         Access::Unknown => Shelf::Unknown,
+        Access::Usable if personal && !rights.own => Shelf::Restricted,
         Access::Usable if !card.mine.is_empty() => Shelf::Connected,
-        Access::Usable if connects_own => Shelf::Ready,
+        Access::Usable if personal => Shelf::Ready,
         Access::Usable => Shelf::Shared,
     })
 }
@@ -91,7 +99,7 @@ pub(super) fn mine_shelves(
 ) -> Vec<(Shelf, Vec<Card>)> {
     let mine: Vec<Connection> = connections
         .iter()
-        .filter(|item| item.scope == "user")
+        .filter(|item| rights.own && item.scope == "user")
         .cloned()
         .collect();
     let placed: Vec<(Shelf, Card)> = connectors
@@ -125,6 +133,9 @@ pub(super) fn org_status(card: &Card) -> Option<Status> {
     }
     if card.org.iter().any(|item| item.needs_reconnect) {
         return Some(status("Organization account needs reconnecting", Tone::Warn));
+    }
+    if let Some(problem) = suspended_status(card.org.iter()) {
+        return Some(problem);
     }
     let level = availability_status(card.availability.as_ref()?);
     (level.tone != Tone::Off).then_some(level)

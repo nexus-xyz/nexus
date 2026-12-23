@@ -896,8 +896,7 @@ impl Workspace {
     }
 }
 
-pub(super) const SHOW_ONLINE: crate::settings_fields::AccountField =
-    crate::settings_fields::AccountField("show-online");
+pub(super) use nexus_desktop_settings::map::SHOW_ONLINE;
 
 // A stack avatar's disc has no ring: the opaque fills and their hues part one disc from the next (`disc_stack.rs`).
 use super::disc_stack::{STACK_DISC, disc_stack};

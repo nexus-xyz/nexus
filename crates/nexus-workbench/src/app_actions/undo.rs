@@ -116,6 +116,16 @@ pub fn done_text(id: &str, result: &Value) -> String {
         "session.open" => "opened a session".to_string(),
         "settings.open" => "opened Settings".to_string(),
         "session.delete" => format!("deleted “{}”", result["title"].as_str().unwrap_or_default()),
+        "schedule.open" => "opened Settings › Schedules".to_string(),
+        "schedule.pause" => format!("turned off {}", some(count("changed"), "schedule")),
+        "schedule.delete" | "schedule.delete_person" => format!(
+            "deleted the schedule “{}”",
+            result["title"].as_str().unwrap_or_default()
+        ),
+        "schedule.restore" => format!(
+            "brought back the schedule “{}”, turned off",
+            result["title"].as_str().unwrap_or_default()
+        ),
         "setting.set" => {
             let value = match &result["value"] {
                 Value::String(value) => value.clone(),
@@ -195,6 +205,19 @@ impl Workbench {
             },
         );
         token
+    }
+
+    /// The person's undo of the change `token` names, which the agent of session `caller` made.
+    pub fn undo_session_action(&self, caller: &str, token: &str) -> Result<Value, OrchError> {
+        if !self
+            .app_undos()
+            .kept
+            .get(token)
+            .is_some_and(|kept| kept.caller == caller)
+        {
+            return Err(gone());
+        }
+        self.undo_app_action(token, None)
     }
 
     /// Undoes the change `token` names, once: for the session that made it (`caller`), or for the person (None). Each

@@ -1,6 +1,8 @@
 //! The WebSocket. One connection per client, on the private Unix socket
 //! (or a loopback port), reached through `ssh -L`:
 //!
+//! A client whose hello names a later protocol than 1 goes to [`crate::v2`]. The rest of this page is version 1.
+//!
 //! 1. The client sends `{ "hello": { "token": "…", "protocol": 1 } }` first, within ten seconds. The host answers
 //!    `{ "hello": { "version", "protocol", "machine", "org" } }`, or `{ "error": "…" }` and closes: a wrong token, or a
 //!    protocol it does not speak (the hello still carries its own, so the app can offer "Update now").
@@ -29,7 +31,8 @@
 //!
 //! The desktop app's own service ([`crate::local`]) also takes the app's Gateway sign-in: in the hello
 //! (`{ "hello": { "token", "protocol", "signIn": { "gateway", "token", "scope" } } }`), so nothing starts before it,
-//! and again with `host_sign_in` when the person signs in to another organization. With the app's session sync on, the
+//! and again with `host_sign_in` when the person signs in to another organization. With no app, the service signs in
+//! with what the app saved ([`crate::own_account`]). With the app's session sync on, the
 //! sign-in also carries this computer's device key (`deviceKey`), so the service syncs as the app would. A server refuses both: it signs in
 //! with its own device token. The service also says where a session's folder
 //! is (`host_folder`), for the app's "Open in" on this computer. It passes its agents' calls of the app's tools to the
@@ -53,6 +56,7 @@ use nexus_workbench::lease::{Lease, Reserve};
 use nexus_workbench::machine_awake::HeldBy;
 use nexus_workbench::machine_awake::running::{self, Running};
 use nexus_workbench::reply_stream::RAW_FEATURE;
+use nexus_workbench::session_feed::Moved;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -88,6 +92,25 @@ pub struct Hub {
     activity: Arc<Mutex<Activity>>,
     /// A turn started after an idle heartbeat ([`Hub::beat_now`]).
     beat: Arc<tokio::sync::Notify>,
+    /// The clients that speak version 2 of the protocol.
+    pub(crate) v2: crate::v2::ui::Clients,
+    /// What changed, for the watches of those clients ([`Hub::moves`]).
+    moves: broadcast::Sender<Moved>,
+    /// How many apps are connected ([`Hub::app_joined`]).
+    apps: watch::Sender<usize>,
+    /// The app asked its own service to stop ([`Hub::ask_stop`]).
+    stop: Arc<tokio::sync::Notify>,
+    /// The commands of the app in this program that carry what the person typed.
+    pub(crate) typed: crate::typed_input::TypedInputs,
+}
+
+/// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
+pub(crate) struct AppHere(watch::Sender<usize>);
+
+impl Drop for AppHere {
+    fn drop(&mut self) {
+        self.0.send_modify(|apps| *apps -= 1);
+    }
 }
 
 /// Whether a session's agent is working, or waiting for the person: a turn is in progress. A turn that waits for the
@@ -278,7 +301,48 @@ impl Hub {
             raw: broadcast::channel(PUSH_QUEUE).0,
             activity: Arc::new(Mutex::new(Activity::new(now_ms()))),
             beat: Arc::new(tokio::sync::Notify::new()),
+            v2: crate::v2::ui::Clients::default(),
+            moves: broadcast::channel(PUSH_QUEUE).0,
+            apps: watch::Sender::new(0),
+            stop: Arc::new(tokio::sync::Notify::new()),
+            typed: crate::typed_input::TypedInputs::default(),
         }
+    }
+
+    /// Tells every version 2 watch. With none, it is dropped.
+    pub(crate) fn moved(&self, moved: Moved) {
+        let _ = self.moves.send(moved);
+    }
+
+    pub(crate) fn moves(&self) -> broadcast::Receiver<Moved> {
+        self.moves.subscribe()
+    }
+
+    /// An app connected to its own service: a client whose hello says how the person is signed in. The `nexus` CLI
+    /// says nothing of it and is not one. An app watches pull requests and shows the browser itself, so the service
+    /// does neither meanwhile ([`crate::alone`]).
+    pub(crate) fn app_joined(&self) -> AppHere {
+        self.apps.send_modify(|apps| *apps += 1);
+        AppHere(self.apps.clone())
+    }
+
+    /// How many apps are connected, now and as they come and go.
+    pub(crate) fn apps(&self) -> watch::Receiver<usize> {
+        self.apps.subscribe()
+    }
+
+    pub(crate) fn app_here(&self) -> bool {
+        *self.apps.borrow() > 0
+    }
+
+    /// The app asked its own service to stop (`host_stop`). Kept until [`Hub::stop_asked`] hears it.
+    pub fn ask_stop(&self) {
+        self.stop.notify_one();
+    }
+
+    /// Until the app asks its own service to stop ([`Hub::ask_stop`]).
+    pub async fn stop_asked(&self) {
+        self.stop.notified().await;
     }
 
     /// Until a turn starts while the last heartbeat said idle. Gateway sleeps an idle machine by the last report, so
@@ -295,6 +359,12 @@ impl Hub {
 
     /// Sends `emit` to every client connected now; with none, it is dropped (the event log keeps what matters).
     pub fn publish(&self, emit: &Emit) {
+        // Version 2 clients are not counted below.
+        match emit {
+            Emit::Event(event) => self.moved(Moved::Session(event.thread_id.clone())),
+            Emit::Thread(thread) => self.moved(Moved::Session(thread.id.clone())),
+            _ => {}
+        }
         // Before the early return: with no client connected, turns still start and end.
         if let Emit::Thread(thread) = emit
             && let Ok(mut activity) = self.activity.lock()
@@ -372,6 +442,11 @@ impl Hub {
     pub fn clients(&self) -> usize {
         self.tx.receiver_count() + self.desktop.receiver_count() + self.raw.receiver_count()
     }
+
+    /// Whether a version 1 app is connected that asks the person for a secret this service keeps.
+    pub(crate) fn takes_secrets(&self) -> bool {
+        self.desktop.receiver_count() > 0
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -433,6 +508,10 @@ pub struct SignInBody {
     /// service keeps what it had. Settings' later saves come as `host_accounts` (`nexus_workbench::accounts::SERVICE_CALL`).
     #[serde(default)]
     pub accounts: Option<Vec<nexus_workbench::accounts::Choice>>,
+    /// Settings' prefix for the branches of new worktrees. Absent (an older app): the service keeps what it had.
+    /// Settings' later saves come with the worktree folders ([`WorktreeRoots`]).
+    #[serde(default, rename = "branchPrefix")]
+    pub branch_prefix: Option<String>,
 }
 
 /// Everything a connection needs.
@@ -464,7 +543,7 @@ impl Server {
     }
 
     /// Whether this host is a cloud machine Nexus made (`cloud.json`): not a paired server, not the app's own service.
-    fn on_cloud(&self) -> bool {
+    pub(crate) fn on_cloud(&self) -> bool {
         self.provision
             .as_ref()
             .is_some_and(|places| places.root.join(crate::files::CLOUD).exists())
@@ -476,9 +555,23 @@ impl Server {
 struct WorktreeRoots {
     worktrees: PathBuf,
     reviews: PathBuf,
+    /// The prefix of new worktrees' branches. An older app says none.
+    #[serde(default, rename = "branchPrefix")]
+    branch_prefix: Option<String>,
 }
 
 impl Server {
+    /// `host_stop`: the app stops its own service, as SIGTERM does on Unix (Windows has no signals). The service
+    /// then stops its agents as on any stop. Only the app's own service takes it, and only from a client that passed
+    /// the token.
+    fn stop_service(&self, peer: Peer) -> Result<(), String> {
+        if self.local.is_none() || peer != Peer::Local {
+            return Err("Only the desktop app stops its own background service.".into());
+        }
+        self.hub.ask_stop();
+        Ok(())
+    }
+
     /// `host_worktree_roots`: only from the app whose service this is.
     fn worktree_roots(&self, args: Value) -> Result<(), String> {
         if self.local.is_none() {
@@ -489,7 +582,10 @@ impl Server {
         self.api
             .workbench()
             .set_worktree_roots(Some(roots.worktrees), Some(roots.reviews));
-        Ok(())
+        match roots.branch_prefix {
+            Some(prefix) => self.api.workbench().set_branch_prefix(&prefix),
+            None => Ok(()),
+        }
     }
 }
 
@@ -533,6 +629,13 @@ impl Server {
                         Err(error) => Answer::Error(error),
                     },
                     None => Answer::Error(crate::secrets::UNAVAILABLE.into()),
+                },
+            },
+            nexus_remote::local::STOP_CALL => Reply {
+                id: request.id,
+                answer: match self.stop_service(peer) {
+                    Ok(()) => Answer::Ok(Value::Null),
+                    Err(error) => Answer::Error(error),
                 },
             },
             "host_status" => Reply {
@@ -784,9 +887,54 @@ impl Server {
     /// The desktop app's sign-in, for its own service: agents start on it from now on, its organization's sessions
     /// are the ones shown, and the Nexus sessions a crash left open are ended with it.
     pub fn sign_in(&self, body: &SignInBody) -> Result<(), String> {
-        let Some(host) = &self.local else {
-            return Err("This Nexus host signs in with `nexus-host login`.".into());
+        let host = self.own_service()?;
+        host.own_account().apply_from_app(|| self.apply_sign_in(host, body))
+    }
+
+    /// An app's sign-in that brings no settings (`signInEngine`): the settings an app or this service handed over
+    /// before stay. A new account ends the session sync, which goes on once an app hands its device key over again.
+    pub(crate) fn sign_in_account(&self, gateway: &str, token: &str, org: &str) -> Result<(), String> {
+        let host = self.own_service()?;
+        let body = SignInBody {
+            gateway: gateway.into(),
+            token: token.into(),
+            scope: format!("{gateway}|{org}"),
+            device_key: None,
+            mcp: None,
+            accounts: None,
+            branch_prefix: None,
         };
+        host.own_account().apply_from_app(|| {
+            let changed = self.apply_account(host, &body)?;
+            if changed {
+                host.local_sync().set_device(None);
+            }
+            self.enter_scope(&body.scope);
+            Ok(())
+        })
+    }
+
+    /// The service's own sign-in ([`crate::own_account`]). It does nothing once an app has signed the service in.
+    pub(crate) fn sign_in_own(&self, body: &SignInBody) -> Result<(), String> {
+        let host = self.own_service()?;
+        host.own_account().own(|| self.apply_sign_in(host, body))
+    }
+
+    /// Until the service has tried to sign itself in ([`crate::own_account`]); at once on any other host.
+    async fn own_first_try(&self) {
+        if let Some(host) = &self.local {
+            host.own_account().first_try().await;
+        }
+    }
+
+    fn own_service(&self) -> Result<&Arc<crate::gateway::HeadlessHost>, String> {
+        self.local
+            .as_ref()
+            .ok_or_else(|| "This Nexus host signs in with `nexus-host login`.".into())
+    }
+
+    /// Puts the account of `body` in place. True: it is another one than before.
+    fn apply_account(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<bool, String> {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
@@ -800,17 +948,35 @@ impl Server {
         if changed {
             self.hub.push(nexus_workbench::secret_files::CHANGED, &Value::Null);
         }
+        Ok(changed)
+    }
+
+    /// Shows the sessions of `scope`, goes on with the turns a stop cut, and ends the sessions a crash left open.
+    fn enter_scope(&self, scope: &str) {
+        let workbench = self.api.workbench().clone();
+        workbench.set_scope(scope);
+        // The service started before it knew whose sessions to look at: the turns its last stop cut go on now.
+        workbench.resume_cut_turns();
+        // Once per run: the list of lost sessions is taken by the first call.
+        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
+    }
+
+    fn apply_sign_in(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<(), String> {
+        self.apply_account(host, body)?;
         host.local_sync().set_device(body.device_key.as_deref());
         if let Some(tools) = host.app_tools() {
             tools.set_servers(body.mcp.clone().unwrap_or_default());
         }
-        let workbench = self.api.workbench().clone();
+        let workbench = self.api.workbench();
         if let Some(choices) = &body.accounts {
             workbench.apply_account_choices(choices);
         }
-        workbench.set_scope(&body.scope);
-        // Once per run: the list of lost sessions is taken by the first call.
-        nexus_task::spawn(async move { workbench.end_lost_sessions().await });
+        if let Some(prefix) = &body.branch_prefix
+            && let Err(error) = workbench.set_branch_prefix(prefix)
+        {
+            eprintln!("nexus-host: the branch prefix of the app's settings: {error}");
+        }
+        self.enter_scope(&body.scope);
         Ok(())
     }
 
@@ -1012,7 +1178,7 @@ impl Server {
 }
 
 /// Until `stop` turns true (or its sender is gone).
-async fn stopped(stop: &mut watch::Receiver<bool>) {
+pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
 }
 
@@ -1139,6 +1305,8 @@ struct Subscription {
     pushes: broadcast::Receiver<Arc<str>>,
     active: bool,
     authority: Option<(String, String)>,
+    /// Set for an app on its own service, until it leaves.
+    app: Option<AppHere>,
 }
 
 fn owner(body: &SignInBody) -> (String, String) {
@@ -1177,6 +1345,7 @@ where
                 .iter()
                 .any(|f| f == nexus_workbench::secret_files::SERVICE_FEATURE)
         });
+    let is_app = peer == Peer::Local && server.local.is_some() && hello.hello.sign_in.is_some();
     let mut authority = None;
     match hello.hello.sign_in.map(|desktop| desktop.session) {
         Some(HelloSession::SignedIn(sign_in)) => {
@@ -1194,15 +1363,25 @@ where
                 HelloSession::LocalAccountPending { mcp, accounts } => (mcp, accounts, true),
                 HelloSession::SignedIn(_) => unreachable!("only local hello variants reach this branch"),
             };
-            if host.set_local_account_pending(pending).is_err() {
-                return Err("This Nexus host cannot start a session without a sign-in.".into());
+            if pending && host.own_account().is_own() {
+                // The app still reads its organization, and hands its sign-in over next: the service keeps its own.
+            } else {
+                host.own_account().app_signed_out(|| {
+                    host.sign_out();
+                    host.local_sync().set_device(None);
+                    server.api.workbench().set_scope(&host.scope());
+                });
+                if host.set_local_account_pending(pending).is_err() {
+                    return Err("This Nexus host cannot start a session without a sign-in.".into());
+                }
             }
             if let Some(tools) = host.app_tools() {
                 tools.set_servers(mcp);
             }
             server.api.workbench().apply_account_choices(&accounts);
         }
-        None => {}
+        // A client that is not an app works on the service's own sign-in.
+        None => server.own_first_try().await,
     }
     let active = hello
         .hello
@@ -1221,6 +1400,7 @@ where
         },
         active,
         authority,
+        app: is_app.then(|| server.hub.app_joined()),
     })
 }
 
@@ -1319,13 +1499,24 @@ pub async fn serve_socket<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sink, mut source) = ws.split();
+    let (mut sink, source) = ws.split();
+    let mut source = source.peekable();
+    let hello = match crate::v2::speaks(&mut source).await {
+        Ok(true) => {
+            server.own_first_try().await;
+            let limits = crate::v2::limits(&server);
+            return crate::v2::serve(sink, source, server, stop, peer, limits).await;
+        }
+        Ok(false) => hello(&mut source, &server, peer).await,
+        Err(_) => Err("No hello in time.".into()),
+    };
     // Subscribe before answering the hello so the client gets every update during catch-up.
     let Subscription {
         mut pushes,
         active,
         mut authority,
-    } = match hello(&mut source, &server, peer).await {
+        app: _app,
+    } = match hello {
         Ok(pushes) => pushes,
         Err(error) => {
             let mut refusal = json!({ "error": error });
@@ -1514,6 +1705,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// The app's own service stops on `host_stop` from a client that passed the token; a server's host, or a client
+    /// Gateway relays, cannot stop it this way.
+    #[tokio::test]
+    async fn only_the_app_stops_its_own_service() {
+        let stop = |id| Request {
+            id,
+            call: nexus_remote::local::STOP_CALL.into(),
+            args: Value::Null,
+        };
+        let mut server = local_service(false);
+        let refused = server.answer(stop(1), Peer::Relayed).await;
+        assert!(matches!(refused.answer, Answer::Error(_)));
+        let asked = server.hub.clone();
+        let heard = nexus_task::spawn(async move { asked.stop_asked().await });
+        assert_eq!(
+            server.answer(stop(2), Peer::Local).await.answer,
+            Answer::Ok(Value::Null)
+        );
+        tokio::time::timeout(Duration::from_secs(5), heard)
+            .await
+            .expect("the stop is heard")
+            .expect("the listener ran");
+        server.local = None;
+        assert!(matches!(
+            server.answer(stop(3), Peer::Local).await.answer,
+            Answer::Error(_)
+        ));
+    }
+
     #[tokio::test]
     async fn local_service_reloads_the_watch_notice_limit() {
         let server = local_service(false);
@@ -1561,7 +1781,7 @@ pub(crate) mod tests {
         assert_eq!(server.api.workbench().watch_notice_limit().cap(), Some(27));
     }
 
-    async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
+    pub(crate) async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
         let mcp_field = if pending { "localAccountPendingMcp" } else { "localMcp" };
         let packet = json!({"hello":{
             "token": server.token,
@@ -1570,6 +1790,33 @@ pub(crate) mod tests {
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
         hello(&mut input, server, peer).await.map(drop)
+    }
+
+    /// Only a client that says how the person is signed in is an app: the `nexus` CLI is not.
+    #[tokio::test]
+    async fn an_app_counts_as_connected_until_it_leaves() {
+        let server = local_service(true);
+        let greet = async |sign_in: Option<Value>| {
+            let mut body = json!({"token": server.token, "protocol": PROTOCOL});
+            if let Some(sign_in) = sign_in {
+                body["signIn"] = sign_in;
+            }
+            let packet = json!({ "hello": body }).to_string();
+            let mut input = futures::stream::iter([Ok(Message::text(packet))]);
+            hello(&mut input, &server, Peer::Local).await.expect("hello")
+        };
+        let cli = greet(None).await;
+        assert!(!server.hub.app_here());
+        // An older app's hello, with none of the later fields.
+        let older = greet(Some(
+            json!({"gateway": "https://gw.test", "token": "nxc_a", "scope": "https://gw.test|acme"}),
+        ));
+        let older = older.await;
+        assert!(server.hub.app_here());
+        drop(cli);
+        assert!(server.hub.app_here());
+        drop(older);
+        assert!(!server.hub.app_here());
     }
 
     #[tokio::test]
@@ -1887,6 +2134,7 @@ pub(crate) mod tests {
         let older: SignInBody = serde_json::from_value(json!({ "gateway": "https://gw", "token": "t", "scope": "s" }))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(older.accounts, None);
+        assert_eq!(older.branch_prefix, None);
         assert!(parse_choices(json!({ "agent": "claude" })).is_err());
     }
 

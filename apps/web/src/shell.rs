@@ -1,39 +1,38 @@
 //! Desktop's window in the browser: its frame, its head and its sidebar, drawn by the crates Desktop draws them with
 //! (`nexus_desktop_ui::window_head`, `nexus-desktop-sidebar`). The browser has the person's cloud chats and no local
 //! sessions, so the sidebar shows the places and rows the browser can act on: New session, and the chats in the
-//! default section, "General". What Desktop shows on top of that (Search, Inbox, Artifacts, projects, Code sessions)
+//! default section, "General" (`chat_list.rs`). What Desktop shows on top of that (Search, Inbox, Artifacts, projects, Code sessions)
 //! comes as each view moves to a crate that builds for the browser.
 
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client_core::chat::{SessionSummary, epoch_day, epoch_ms};
+use nexus_desktop_new_session::menus::LaunchMenu;
 use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
 use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
+use nexus_desktop_sidebar::org_menu::OrgMenu;
 use nexus_desktop_sidebar::panel::{self, Panel};
-use nexus_desktop_sidebar::rows::{ROW_TEXT, place_row};
+use nexus_desktop_sidebar::rows::{icon_button, menu_row, place_row};
 use nexus_desktop_sidebar::session_drop::Place;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
-use nexus_desktop_sidebar::{chat_rows, sessions_list};
 use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::frost::{self, Frost, Look};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
+use nexus_desktop_ui::pane_parts::INSET;
 use nexus_desktop_ui::status_marks::Marks;
 use nexus_desktop_ui::tokens;
+use nexus_desktop_ui::tooltip::Tip;
 use nexus_desktop_ui::window_head::{self, bar_button, nav_button};
 
-use crate::app::{NexusWeb, chat_title, narrow};
-use crate::gateway::{ChatSummary, Session};
-
-/// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
-const GENERAL: &str = "General";
-/// The default section's id (`project_groups::DEFAULT_SECTION`).
-const SECTION: &str = "general";
+use crate::app::{NexusWeb, narrow};
+use crate::chat_list::RowOpen;
+use crate::code::{Side, Tab};
+use crate::gateway::Session;
 
 /// The browser app as the sidebar's host: what the sidebar's view needs from its window.
 struct WebHost(WeakEntity<NexusWeb>);
@@ -95,11 +94,42 @@ pub fn sidebar_width(window: &Window) -> f32 {
     }
 }
 
+/// The width of a session's side pane beside the conversation: Desktop's when it opens, and less where the
+/// conversation needs the room. None: they do not fit side by side, and the pane takes the conversation's place.
+fn side_width(window: &Window, sidebar: bool) -> Option<f32> {
+    let whole = f32::from(window.viewport_size().width);
+    let sidebar = if sidebar {
+        sidebar_width(window) + frost::GUTTER
+    } else {
+        0.
+    };
+    let room = whole - sidebar - CONVERSATION;
+    (room >= SIDE_MIN).then(|| room.min((whole * 0.6).floor()).clamp(SIDE_MIN, SIDE))
+}
+
+/// Desktop's sizes (`nexus_desktop_core::pane_resize`).
+const SIDE: f32 = 440.;
+const SIDE_MIN: f32 = 360.;
+const CONVERSATION: f32 = 360.;
+/// Under this width, only the open tab of the side pane has its name: the head's buttons need the rest.
+const SIDE_NAMES: f32 = 500.;
+
 /// What the window holds for its frame: the sidebar's view, and whether it and the person's menu are open.
 pub struct Shell {
     pub sidebar: Entity<Sidebar>,
     pub open: bool,
     pub person_menu: bool,
+    /// The open account switcher (`accounts.rs`).
+    pub(crate) org_menu: Option<OrgMenu>,
+    /// The person opened the side pane. It stays open from one Code session to the next.
+    pub(crate) side: bool,
+    pub(crate) side_tab: Tab,
+    /// The tabs the server offers. None: the pane is not offered.
+    pub(crate) side_tabs: Vec<Tab>,
+    /// The menu or the name field open on a chat's row.
+    pub(crate) row: Option<RowOpen>,
+    /// The menu open under a new chat's composer (`start.rs`).
+    pub(crate) launch: Option<LaunchMenu>,
     marks: Entity<nexus_desktop_ui::status_marks::Overlay>,
     edge_cue: Entity<EdgeCue>,
 }
@@ -119,6 +149,12 @@ impl Shell {
             sidebar,
             open: true,
             person_menu: false,
+            org_menu: None,
+            side: false,
+            side_tab: Tab::Changes,
+            side_tabs: Vec::new(),
+            row: None,
+            launch: None,
             marks: overlay,
             edge_cue,
         };
@@ -126,20 +162,33 @@ impl Shell {
     }
 }
 
-/// A chat as the sidebar's rows read it.
-pub fn summary(chat: &ChatSummary) -> SessionSummary {
-    SessionSummary {
-        id: chat.id.clone(),
-        title: chat_title(chat),
-        day: epoch_day(&chat.updated_at),
-        at_ms: epoch_ms(&chat.updated_at),
+impl Shell {
+    /// The person's tab of the side pane, or the first one the server offers in its place.
+    pub(crate) fn offered_tab(&self) -> Option<Tab> {
+        let offered = |tab: &&Tab| **tab == self.side_tab;
+        self.side_tabs.iter().find(offered).or(self.side_tabs.first()).copied()
+    }
+
+    /// A menu or a name field is open: Escape is for it.
+    pub(crate) fn has_menu(&self) -> bool {
+        self.person_menu || self.org_menu.is_some() || self.row.is_some() || self.launch.is_some()
+    }
+
+    /// Closes the open menu or name field. False: none was open.
+    pub(crate) fn close_menus(&mut self) -> bool {
+        std::mem::take(&mut self.person_menu)
+            | self.org_menu.take().is_some()
+            | self.row.take().is_some()
+            | self.launch.take().is_some()
     }
 }
 
 impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let SidebarEvent::NewSession = event {
-            self.new_chat(window, cx);
+        match event {
+            SidebarEvent::NewSession => self.new_chat(window, cx),
+            SidebarEvent::OpenChannels => self.open_channels(cx),
+            _ => {}
         }
     }
 
@@ -154,18 +203,45 @@ impl NexusWeb {
     ) -> AnyElement {
         let open = self.sidebar_open(window);
         let width = sidebar_width(window);
+        let beside = side_width(window, open);
+        self.channels
+            .sidebar_takes(if open { width + frost::GUTTER } else { 0. });
+        let side = main.is_some().then(|| self.side(cx)).flatten().map(|side| {
+            div()
+                .h_full()
+                .map(|pane| match beside {
+                    // Its hairline is the divider, which meets the one under the head.
+                    Some(width) => pane
+                        .flex_none()
+                        .w(px(width))
+                        .border_l(px(tokens::HAIRLINE))
+                        .border_color(palette.border),
+                    None => pane.flex_1().min_w(px(0.)),
+                })
+                .child(side.element())
+        });
+        let main = main.filter(|_| side.is_none() || beside.is_some());
+        let columns =
+            (main.is_some() || side.is_some()).then(|| window_head::under_head(palette).children(main).children(side));
         v_flex()
             .id("window")
             .relative()
             .size_full()
             .text_color(palette.foreground)
             .font_family(tokens::UI_FONT)
+            // Before the composer types it: a number picks an account in the open switcher.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.account_key(event, cx)))
             // Escape closes the person's menu, as on Desktop.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.shell.person_menu {
-                    this.shell.person_menu = false;
+                if event.keystroke.key == "escape" && this.shell.close_menus() {
                     cx.stop_propagation();
                     cx.notify();
+                }
+            }))
+            // An open channel takes Escape and its find key first, as on Desktop.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.shell.has_menu() && !this.settings.open && this.channels.key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             .child(empty_frame(palette, open.then_some(width)))
@@ -179,20 +255,22 @@ impl NexusWeb {
                             let mut style = StyleRefinement::default();
                             style.size.width = Some(px(width).into());
                             style.size.height = Some(relative(1.).into());
-                            row.child(
-                                panel::frame().w(px(width + frost::GUTTER)).child(
-                                    panel::frame_content(width)
-                                        .child(self.shell.sidebar.clone().cached(style))
-                                        .child(self.shell.marks.clone())
-                                        .child(self.shell.edge_cue.clone()),
-                                ),
-                            )
+                            let content = panel::frame_content(width);
+                            let content = if self.settings.open {
+                                content.child(self.render_settings_list(width, palette, cx))
+                            } else {
+                                content
+                                    .child(self.shell.sidebar.clone().cached(style))
+                                    .child(self.shell.marks.clone())
+                                    .child(self.shell.edge_cue.clone())
+                            };
+                            row.child(panel::frame().w(px(width + frost::GUTTER)).child(content))
                         })
-                        .children(main.map(|main| window_head::under_head(palette).child(main))),
+                        .children(columns),
                 ),
             )
-            // Under the person's menu: a click anywhere else closes it, as on Desktop.
-            .when(self.shell.person_menu, |root| {
+            // Under the person's menu and the account switcher: a click anywhere else closes them, as on Desktop.
+            .when(self.shell.person_menu || self.shell.org_menu.is_some(), |root| {
                 root.child(
                     div()
                         .id("menu-veil")
@@ -201,6 +279,7 @@ impl NexusWeb {
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.shell.person_menu = false;
+                            this.shell.org_menu = None;
                             cx.notify();
                         })),
                 )
@@ -217,6 +296,13 @@ impl NexusWeb {
                 focusable(bar_button("toggle-sidebar", Lucide::PanelLeft, palette), palette)
                     .aria_label(name)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
+            )
+            .child(
+                focusable(bar_button("search-button", Lucide::Search, palette), palette)
+                    .debug_selector(|| "search-button".into())
+                    .aria_label("Search")
+                    .tip_icon("Search")
+                    .on_click(cx.listener(|this, event, window, cx| this.press_search(event, window, cx))),
             )
             .when(!open, |head| {
                 head.child(
@@ -245,21 +331,124 @@ impl NexusWeb {
                 palette,
             ));
         // An empty chat has its question in the middle, and no title.
-        let titled = !covers && !self.open().is_empty();
-        window_head::bar().child(window_head::content().text_color(palette.foreground).child(head).when(
-            titled,
-            |content| {
-                content.child(
-                    window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
-                        div()
-                            .min_w(px(0.))
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.open().title.clone()),
-                    ),
-                )
-            },
-        ))
+        let side = !covers && self.side(cx).is_some();
+        let heading = self.channels.heading().filter(|_| !covers);
+        let chat = !covers && !self.covered();
+        let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
+        let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
+        window_head::bar().child(
+            window_head::content()
+                .text_color(palette.foreground)
+                .child(head)
+                .children(heading)
+                .when(titled, |content| {
+                    content.child(
+                        window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
+                            div()
+                                .min_w(px(0.))
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(self.open().title.clone()),
+                        ),
+                    )
+                })
+                .when(offers, |content| {
+                    content.child(
+                        focusable(bar_button("toggle-side-pane", Lucide::PanelRightOpen, palette), palette)
+                            .mr(px(8.))
+                            .debug_selector(|| "toggle-side-pane".into())
+                            .tip_icon("Show the Workbench")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
+                    )
+                })
+                .when(side, |content| {
+                    content.child(self.render_side_head(open, palette, window, cx))
+                }),
+        )
+    }
+
+    /// The side pane of the open session, while it is open.
+    fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
+        let code = self.code.as_ref().filter(|_| !self.covered())?;
+        code.read(cx).side()
+    }
+
+    fn pick_side(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell.side_tab = tab;
+        self.sync(cx);
+        // A shell takes the keys as it opens, as on Desktop.
+        if let Some(Side::Terminal(terminal)) = self.side(cx) {
+            let focus = terminal.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        self.shell.side = !self.shell.side;
+        self.sync(cx);
+    }
+
+    /// The pane's part of the head: its tab, and the way to close it.
+    fn render_side_head(
+        &self,
+        sidebar: bool,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let chosen = self.side(cx).map(Side::tab);
+        let names = window.viewport_size().width >= px(SIDE_NAMES);
+        let tabs = self.shell.side_tabs.iter().map(|&tab| {
+            let chosen = chosen == Some(tab);
+            let pill = h_flex()
+                .id(("side-tab", tab as usize))
+                .debug_selector(move || format!("side-tab-{}", tab.label()))
+                .flex_none()
+                .h(px(26.))
+                .px(px(8.))
+                .gap(px(6.))
+                .rounded(px(tokens::radius::CONTROL))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .when(chosen, |pill| pill.bg(palette.selected))
+                .when(!chosen, |pill| {
+                    pill.text_color(palette.muted)
+                        .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_side(tab, window, cx)))
+                .child(Icon::new(tab.icon()).size(px(14.)))
+                .when(names || chosen, |pill| pill.child(tab.label()));
+            focusable(pill, palette)
+                .aria_label(tab.label())
+                .when(!names && !chosen, |pill| pill.tip_icon(tab.label()))
+        });
+        h_flex()
+            .h_full()
+            // The first tab's icon sits over the pane's content.
+            .pl(px(INSET - 8.))
+            .pr(px(8.))
+            .gap(px(4.))
+            .map(|head| match side_width(window, sidebar) {
+                Some(width) => head.flex_none().w(px(width)),
+                None => head.flex_1().min_w(px(0.)),
+            })
+            // The tabs give way first: the button that closes the pane is always in view.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .gap(px(4.))
+                    .overflow_hidden()
+                    .children(tabs),
+            )
+            .child(
+                focusable(bar_button("close-side-pane", Lucide::PanelRightClose, palette), palette)
+                    .debug_selector(|| "close-side-pane".into())
+                    .tip_icon("Hide the Workbench")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx))),
+            )
     }
 
     /// The sidebar's panel, which the sidebar's view draws through its host.
@@ -270,7 +459,7 @@ impl NexusWeb {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let new_selected = self.open().id.is_none();
+        let new_selected = self.open().id.is_none() && !self.covered();
         let new_session = place_row(
             "new-session",
             Lucide::SquarePen,
@@ -279,11 +468,11 @@ impl NexusWeb {
             palette,
         );
         // Tab reaches each row, and Enter or Space presses it: the browser has none of Desktop's shortcuts yet.
-        let places = vec![
-            focusable(new_session, palette)
-                .on_click(sb.ask(SidebarEvent::NewSession))
-                .into_any_element(),
-        ];
+        let new_session = focusable(new_session, palette)
+            .on_click(sb.ask(SidebarEvent::NewSession))
+            .into_any_element();
+        let board = self.channels.row(sb, narrow(window), palette);
+        let places = std::iter::once(new_session).chain(board).collect();
         let Names {
             person,
             organization,
@@ -310,98 +499,22 @@ impl NexusWeb {
         };
         Panel {
             width: sidebar_width(window),
-            // The switcher's text: the browser has one organization per address, so nothing to switch here.
-            org: div()
-                .text_size(px(ROW_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .child(panel::org_plain(mark, label))
-                .into_any_element(),
+            org: self.render_org(mark, label, palette, cx),
             places,
             selecting: false,
             above_list: Vec::new(),
             below_list: Vec::new(),
             person: self.render_person(person, palette, window, cx).into_any_element(),
         }
-        .render(sb, palette, || vec![self.render_general(sb, palette, cx)])
+        .render(sb, palette, || {
+            let mut groups = self.render_chats(sb, palette, cx);
+            // Over the sessions, as on Desktop.
+            groups.splice(0..0, self.channels.list(sb));
+            groups
+        })
     }
 
-    /// The default section: its head, which folds it, and the chats in it, newest first, five and the open one until
-    /// "Show N more".
-    fn render_general(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let folded = sb.folded_sections.contains(SECTION);
-        let mut chats: Vec<SessionSummary> = self.chats().iter().map(summary).collect();
-        chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
-        let open = self.open().id.clone();
-        let keep: Vec<bool> = chats.iter().map(|chat| Some(&chat.id) == open.as_ref()).collect();
-        let (shown, hidden) = sessions_list::limited(&keep, sb.section_show_all.contains(SECTION));
-        let head = focusable(chat_rows::section_head(SECTION, palette), palette)
-            .cursor_pointer()
-            .on_click(sb.on(|sb, _, _, cx| {
-                let folded = sb.folded_sections.contains(SECTION);
-                sb.fold_section(SECTION, !folded, cx);
-            }))
-            .child(div().flex_1().min_w(px(0.)).truncate().child(tr(GENERAL)));
-        let rows = chats
-            .iter()
-            .zip(shown)
-            .filter(|(_, shown)| *shown && !folded)
-            .map(|(chat, _)| {
-                let selected = Some(&chat.id) == open.as_ref();
-                let answering = selected && self.open().streaming.is_some();
-                let row = chat_rows::chat_row(sb, chat, selected, answering, false, None, true, palette);
-                focusable(row, palette)
-                    .on_click(cx.listener({
-                        let id = chat.id.clone();
-                        move |this, event: &ClickEvent, _, cx| {
-                            let modifiers = event.modifiers();
-                            if modifiers.control || modifiers.platform {
-                                this.open_chat_in_new_tab(&id, cx);
-                            } else {
-                                this.open_chat(id.clone(), cx);
-                            }
-                        }
-                    }))
-                    .on_aux_click(cx.listener({
-                        let id = chat.id.clone();
-                        move |this, event: &ClickEvent, _, cx| {
-                            if event.is_middle_click() {
-                                this.open_chat_in_new_tab(&id, cx);
-                            }
-                        }
-                    }))
-                    .into_any_element()
-            });
-        let more = (hidden > 0 && !folded).then(|| {
-            focusable(
-                chat_rows::show_more_link("section-show-more-general".into(), palette),
-                palette,
-            )
-            .on_click(sb.on(|sb, _, _, cx| {
-                sb.section_show_all.insert(SECTION.into());
-                cx.notify();
-            }))
-            .child(div().underline().child(sessions_list::show_more_label(hidden)))
-        });
-        let empty = self.chats().is_empty().then(|| {
-            div()
-                .px(px(8.))
-                .pt(px(4.))
-                .pb(px(8.))
-                .text_size(px(12.5))
-                .text_color(palette.faint)
-                .child(tr("Your chats show here."))
-        });
-        v_flex()
-            .mt(px(nexus_desktop_sidebar::rows::HEAD_GAP))
-            .child(head)
-            .children(rows)
-            .children(more)
-            .children(empty)
-            .into_any_element()
-    }
-
-    /// The person at the foot, as Desktop's: their row opens their menu, which signs out. The browser has no settings
-    /// page yet, so the gear beside it is left out.
+    /// The person at the foot, as Desktop's: their row opens their menu, and the gear beside it opens Settings.
     fn render_person(
         &self,
         name: SharedString,
@@ -420,14 +533,20 @@ impl NexusWeb {
         } else {
             tr("Sign out")
         };
-        panel::person_foot(row, div()).when(self.shell.person_menu, |foot| {
-            let sign_out = nexus_desktop_sidebar::rows::menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
-            let menu = panel::person_menu(sidebar_width(window), palette).child(focusable(sign_out, palette).on_click(
-                cx.listener(|this, _, _, cx| {
+        let gear = focusable(icon_button("settings", Lucide::Settings, palette), palette)
+            .debug_selector(|| "open-settings".into())
+            .aria_label(tr("Settings"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+        panel::person_foot(row, gear).when(self.shell.person_menu, |foot| {
+            let settings = menu_row("menu-settings", Lucide::Settings, tr("Settings"), palette);
+            let settings = focusable(settings, palette).on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+            let sign_out = menu_row("menu-sign-out", Lucide::LogOut, leave, palette);
+            let menu = panel::person_menu(sidebar_width(window), palette)
+                .child(settings)
+                .child(focusable(sign_out, palette).on_click(cx.listener(|this, _, _, cx| {
                     this.shell.person_menu = false;
                     this.sign_out(cx);
-                }),
-            ));
+                })));
             foot.child(
                 div().absolute().top_0().left(px(8.)).child(
                     deferred(
@@ -446,16 +565,16 @@ impl NexusWeb {
 
 /// The names the sidebar shows.
 #[derive(Debug, PartialEq)]
-struct Names {
-    person: SharedString,
-    organization: SharedString,
+pub(crate) struct Names {
+    pub(crate) person: SharedString,
+    pub(crate) organization: SharedString,
     /// The person's own account, which wears a person's mark for a company's initials.
-    personal: bool,
+    pub(crate) personal: bool,
 }
 
 /// Who is signed in, and where. Until Gateway has said who this is, and when that read failed, the person is "You" and
 /// the organization has its name from the sign-in. Without a sign-in, the preview's sample names.
-fn names(session: Option<&Session>) -> Names {
+pub(crate) fn names(session: Option<&Session>) -> Names {
     let Some(session) = session else {
         return Names {
             person: "Preview".into(),

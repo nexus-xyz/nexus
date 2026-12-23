@@ -31,6 +31,7 @@ use crate::code;
 use crate::gateway::SearchHit;
 use crate::pages::PageId;
 use crate::palette::Palette;
+pub(super) use nexus_view_models::find::score;
 use nexus_workbench::{app_actions, scripts};
 
 /// Gateway is asked once typing pauses this long (`DEBOUNCE_MS`).
@@ -405,28 +406,6 @@ fn snooze_title(label: &str) -> String {
     match letters.next() {
         Some(first) => format!("Snooze {}{}", first.to_lowercase(), letters.as_str()),
         None => "Snooze".into(),
-    }
-}
-
-/// How well `query` matches `text` (`sources.ts`'s scoring, simplified): 1 exact, ~0.9 prefix, ~0.8 word start,
-/// 0.65 inside, 0.5 every word inside, else none.
-pub(super) fn score(text: &str, query: &str) -> Option<f32> {
-    let text = text.to_lowercase();
-    if text == query {
-        Some(1.)
-    } else if text.starts_with(query) {
-        Some(0.9)
-    } else if text
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.starts_with(query))
-    {
-        Some(0.8)
-    } else if text.contains(query) {
-        Some(0.65)
-    } else if query.split_whitespace().all(|word| text.contains(word)) {
-        Some(0.5)
-    } else {
-        None
     }
 }
 

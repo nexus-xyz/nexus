@@ -4,10 +4,8 @@
 
 use crate::url::{enc, form};
 
-/// `GET`: this person's skills. `POST`: save one (`content`).
-pub const SKILLS: &str = "/v1/skills";
-/// `GET`: the organization's skill library.
-pub const LIBRARY: &str = "/v1/skill-library";
+pub use nexus_client_core::skills::*;
+
 /// `GET`: skill promotions. The caller adds its own query, or use [`promotions`].
 pub const PROMOTIONS: &str = "/v1/skill-promotions";
 

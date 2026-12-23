@@ -696,6 +696,35 @@ async fn archive_session_archives_a_cloud_child_and_keeps_one_with_unpushed_work
 }
 
 #[tokio::test]
+async fn deleting_a_cloud_child_with_no_machine_removes_its_row() {
+    let s = setup("forget", true, &["ns_1"], "acceptEdits");
+    let started = gateway_start(&s, child("Render the pack.", None))
+        .await
+        .expect("started");
+    let root = s.dir.join("attachments");
+
+    // Its machine is gone, so the app's Delete reaches the store with the child's own id (`wb_thread_delete`).
+    let left = s
+        .workbench
+        .delete_thread_and_attachments(&started.id, false, Ok(root.clone()))
+        .await
+        .expect("deleted");
+    assert_eq!(left, None);
+    assert!(s.workbench.store().reader().cloud_children().expect("read").is_empty());
+    // Its parent and Gateway's session are not touched.
+    assert!(s.workbench.record("t_parent").is_ok());
+    assert!(s.gateway.stops.lock().expect("stops").is_empty());
+
+    // A second delete finds nothing, as for any session.
+    let again = s
+        .workbench
+        .delete_thread_and_attachments(&started.id, false, Ok(root))
+        .await
+        .expect_err("gone");
+    assert_eq!(again, format!("No session {}.", started.id));
+}
+
+#[tokio::test]
 async fn a_host_that_runs_no_machines_refuses_to_archive_a_cloud_child() {
     struct NoArchive(Arc<FakeGateway>);
     impl CloudSessions for NoArchive {

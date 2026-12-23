@@ -192,6 +192,7 @@ mod tests {
             description: None,
             suggestions: vec![],
             parent: None,
+            feature: None,
         }
     }
 
