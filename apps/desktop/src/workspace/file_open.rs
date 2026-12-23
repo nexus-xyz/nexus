@@ -70,12 +70,22 @@ impl Workspace {
         let handler = Arc::new(
             move |reference: &FileReference, click, window: &mut Window, cx: &mut App| {
                 let reference = reference.clone();
-                let opened = this.update(cx, |this, cx| match click {
-                    ChipClick::Open => this.open_file_reference(reference, window, cx),
-                    ChipClick::Editor => this.open_reference_in_editor(reference, cx),
-                    ChipClick::Menu(position) => this.open_file_menu(reference, position, window, cx),
-                });
-                if let Err(error) = opened {
+                let open = |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| match click {
+                        ChipClick::Open => this.open_file_reference(reference, window, cx),
+                        ChipClick::Editor => this.open_reference_in_editor(reference, cx),
+                        ChipClick::Menu(position) => this.open_file_menu(reference, position, window, cx),
+                    })
+                };
+                #[cfg(target_os = "linux")]
+                if let Some(main) = super::floating_chat::owner(window, cx) {
+                    let _ = main.update(cx, |_, main, cx| {
+                        main.activate_window();
+                        open(main, cx)
+                    });
+                    return;
+                }
+                if let Err(error) = open(window, cx) {
                     eprintln!("nexus-desktop-gpui: a file chip's window is gone: {error}");
                 }
             },

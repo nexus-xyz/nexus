@@ -257,6 +257,8 @@ mod artifact_switcher;
 mod dispatch;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(target_os = "linux")]
+mod floating_chat;
 pub(crate) mod folder_setup_run;
 mod memory_sign_in;
 mod notice_host;

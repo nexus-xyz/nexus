@@ -786,7 +786,7 @@ fn head_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div
 
 /// The grip at the bottom-left: a press resizes the panel from that corner
 /// (`panel::grip`). The edges resize it too; the grip makes the whole mark a handle.
-fn render_grip(palette: Palette) -> impl IntoElement {
+pub(super) fn render_grip(palette: Palette) -> impl IntoElement {
     div()
         .id("panel-grip")
         .absolute()
