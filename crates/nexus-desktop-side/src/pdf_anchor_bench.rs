@@ -140,20 +140,21 @@ struct Tally {
 
 impl Tally {
     fn row(&self, name: &str) -> String {
-        let pct = |n: usize| 100. * n as f64 / self.samples.max(1) as f64;
+        let pct = |n: usize, of: usize| 100. * n as f64 / of.max(1) as f64;
         let found = self.position + self.quote + self.near;
+        let checked = self.samples - self.no_oracle;
         format!(
-            "| {name} | {} | {:.1}% | {} / {} / {} | {} | {:.1}% ({} wrong, {} missed, {} false) | {:.2} ms |",
+            "| {name} | {} | {:.1}% | {} / {} / {} | {} | {:.1}% of {checked} ({} wrong, {} false, {} missed) | {:.2} ms |",
             self.samples,
-            pct(found),
+            pct(found, self.samples),
             self.position,
             self.quote,
             self.near,
             self.orphan,
-            pct(self.right),
+            pct(self.right, checked),
             self.wrong,
-            self.missed,
             self.false_match,
+            self.missed,
             self.ms / self.samples.max(1) as f64,
         )
     }
@@ -181,11 +182,21 @@ fn across(from: &DocText, to: &DocText, samples: &[Range<usize>], oracle_most: u
         let exact = anchor.quote.exact.as_str();
         let places: Vec<usize> = to.text.match_indices(exact).map(|(at, _)| at).take(50).collect();
         let found = located.as_ref().map(|located| global(to, located));
+        // Right, wrong (found elsewhere, or found where the oracle says nothing is), missed (the oracle finds it, we
+        // don't), or not checked (no exact copy, past the oracle's budget or too long for it).
+        #[derive(PartialEq)]
+        enum Verdict {
+            Right,
+            Wrong,
+            False,
+            Missed,
+            Unchecked,
+        }
         let verdict = if !places.is_empty() {
             match &found {
-                Some(found) if places.contains(&found.start) && found.len() == exact.len() => Some(true),
-                Some(_) => Some(false),
-                None => None,
+                Some(found) if places.contains(&found.start) && found.len() == exact.len() => Verdict::Right,
+                Some(_) => Verdict::Wrong,
+                None => Verdict::Missed,
             }
         } else if exact.len() <= LONG && oracles < oracle_most {
             oracles += 1;
@@ -194,25 +205,23 @@ fn across(from: &DocText, to: &DocText, samples: &[Range<usize>], oracle_most: u
                 .then(|| semi_global(exact.as_bytes(), to.text.as_bytes(), most))
                 .flatten();
             match (&found, oracle) {
-                (Some(found), Some((start, _, _))) => Some(found.start.abs_diff(start) <= most.max(2)),
-                (Some(_), None) => {
-                    tally.false_match += 1;
-                    Some(false)
-                }
-                (None, Some(_)) => None,
-                (None, None) => Some(true),
+                (Some(found), Some((start, _, _))) if found.start.abs_diff(start) <= most.max(2) => Verdict::Right,
+                (Some(_), Some(_)) => Verdict::Wrong,
+                (Some(_), None) => Verdict::False,
+                (None, Some(_)) => Verdict::Missed,
+                (None, None) => Verdict::Right,
             }
         } else {
-            tally.no_oracle += 1;
-            None
+            Verdict::Unchecked
         };
         match verdict {
-            Some(true) => tally.right += 1,
-            Some(false) => tally.wrong += 1,
-            None if found.is_none() && (!places.is_empty() || exact.len() <= LONG) => tally.missed += 1,
-            None => {}
+            Verdict::Right => tally.right += 1,
+            Verdict::Wrong => tally.wrong += 1,
+            Verdict::False => tally.false_match += 1,
+            Verdict::Missed => tally.missed += 1,
+            Verdict::Unchecked => tally.no_oracle += 1,
         }
-        if verdict == Some(false) && shown < show {
+        if matches!(verdict, Verdict::Wrong | Verdict::False) && shown < show {
             shown += 1;
             let got = found.map(|found| to.text[found].to_owned()).unwrap_or_default();
             println!("    wrong: {exact:?}\n      got: {got:?}");

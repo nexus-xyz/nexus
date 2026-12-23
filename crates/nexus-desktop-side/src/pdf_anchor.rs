@@ -15,8 +15,9 @@
 //! 2. the quote, anywhere in the document: of several places, the one whose words around match the context best,
 //!    then the nearest to where it was;
 //! 3. a near match: places with at most a quarter of the quote's bytes changed. Seeds find the candidates (the quote cut
-//!    into pieces; a place with few changes keeps at least one piece whole), an edit distance over each candidate's
-//!    window measures it, and a score weighs the quote, its context and its distance from where it was.
+//!    into pieces; a place with few changes keeps at least one piece whole; with no seed, the text within about two
+//!    pages of where it was), an edit distance over each candidate's window measures it, and a score weighs the quote,
+//!    its context and its distance from where it was.
 //!
 //! A passage longer than `LONG` is found by its head and its tail. Nothing found leaves the note without its passage
 //! (an orphan): it keeps its words, and the person can place it again.
@@ -36,6 +37,9 @@ const PIECE: usize = 6;
 const SEEDS: usize = 64;
 /// The most candidate windows a near match measures.
 const WINDOWS: usize = 400;
+/// Bytes on each side of where a passage was that a near match searches whole when no piece of it seeds one: about two
+/// pages of text.
+const AROUND: usize = 6_000;
 /// The most places of a long passage's head tried, each with its tail.
 const HEADS: usize = 8;
 
@@ -322,9 +326,16 @@ fn near(
         return Vec::new();
     }
     let bytes = text.as_bytes();
-    let windows = candidates(text, pattern, most, expected);
+    let mut windows = candidates(text, pattern, most, expected);
     let mut found: Vec<(f64, (usize, usize, usize))> = Vec::new();
-    for window in windows {
+    // With no seed found (changes spread all over the quote), the text around where it was, whole.
+    let around = expected.saturating_sub(AROUND).min(bytes.len())..(expected + AROUND).min(bytes.len());
+    let mut fallen_back = false;
+    while let Some(window) = windows.pop().or_else(|| {
+        let fall_back = found.is_empty() && !fallen_back;
+        fallen_back = true;
+        fall_back.then(|| around.clone())
+    }) {
         let Some((start, end, errors)) = semi_global(pattern, &bytes[window.clone()], most) else {
             continue;
         };
@@ -352,8 +363,8 @@ fn near(
 }
 
 /// The windows of `text` a near match of `pattern` with at most `most` changes could lie in: around each place one of
-/// its pieces occurs whole, nearest to `expected` first, overlapping ones merged. A piece found in more than `SEEDS`
-/// places says too little to seed from.
+/// its pieces occurs whole, the nearest to `expected` last. A piece found in more than `SEEDS` places says too little to
+/// seed from.
 fn candidates(text: &str, pattern: &[u8], most: usize, expected: usize) -> Vec<Range<usize>> {
     let len = pattern.len();
     let count = (most + 1).min(len / PIECE).max(1);
