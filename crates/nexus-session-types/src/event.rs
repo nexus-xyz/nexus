@@ -759,6 +759,7 @@ pub struct SpendTrip {
 /// what it reads ([`ThreadSummary::take_live`], [`ThreadSummary::with_live`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveFields {
+    pub capabilities: Option<Box<AgentCapabilities>>,
     pub started_mode: Option<PermissionMode>,
     pub waits_on: Vec<String>,
     pub pending_results: u32,
@@ -792,6 +793,7 @@ impl ThreadSummary {
     /// Its never-stored fields, as the workbench filled them.
     pub fn take_live(&self) -> LiveFields {
         LiveFields {
+            capabilities: self.capabilities.clone(),
             started_mode: self.started_mode,
             waits_on: self.waits_on.clone(),
             pending_results: self.pending_results,
@@ -812,6 +814,7 @@ impl ThreadSummary {
     /// Puts `live` back on a summary read from the store. An unanswered start choice asks the person, as
     /// `fill_live_fields` says.
     pub fn with_live(&mut self, live: &LiveFields) {
+        self.capabilities = live.capabilities.clone();
         self.started_mode = live.started_mode;
         self.waits_on = live.waits_on.clone();
         self.pending_results = live.pending_results;
@@ -1817,7 +1820,10 @@ mod tests {
     fn live_fields_go_back_on_a_stored_summary_whole() {
         let mut pushed = stored_summary();
         pushed.started_mode = Some(PermissionMode::AcceptEdits);
-        pushed.capabilities = Some(Box::new(AgentCapabilities::default()));
+        pushed.capabilities = Some(Box::new(AgentCapabilities {
+            compact: true,
+            ..AgentCapabilities::default()
+        }));
         pushed.waits_on = vec!["child".into()];
         pushed.pending_results = 2;
         pushed.crew_paused = true;
@@ -1839,8 +1845,6 @@ mod tests {
         assert_ne!(live, LiveFields::default());
         let mut read = stored_summary();
         read.with_live(&live);
-        assert!(read.capabilities.is_none());
-        pushed.capabilities = None;
         assert_eq!(read, pushed);
         // Empty live fields clear what an earlier push put back.
         read.with_live(&LiveFields::default());
