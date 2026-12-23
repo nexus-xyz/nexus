@@ -147,7 +147,8 @@ Local engine:
   Only an app on the same computer can call it. It has no `idempotencyKey`, so no token goes in the engine's store.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
 - A Nexus app adds a folder as a project with the internal operation `addProject`.
-  It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder.
+  It sets `picked` only when the person chose the folder themselves. The engine then trusts the folder,
+  but only when the app is on the same computer. A folder from another device is added and waits for the person's yes.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.

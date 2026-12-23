@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
+use crate::server::Peer;
 
 /// The operations this host offers that change something.
 const OFFERED: &[&str] = &[
@@ -380,6 +381,8 @@ impl Client {
                 if !folder.starts_with('~') && !Path::new(&folder).is_absolute() {
                     return Err(refused(format!("{folder} is not a full path.")));
                 }
+                // Nobody at this computer picked a folder that comes from another device, so its settings wait for a yes.
+                let picked = picked && self.peer == Peer::Local;
                 let added = api.project_add(folder, picked).await.map_err(refused)?;
                 ok::<ops::AddProject>(&ProjectAnswer {
                     project: project(added),

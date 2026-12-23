@@ -1,5 +1,5 @@
-//! `signInEngine` on the service of a person's own computer. The shared scenarios run on a cloud machine, which signs
-//! itself in.
+//! `signInEngine` on the service of a person's own computer, and whose folders `addProject` trusts there. The shared
+//! scenarios run on a cloud machine, which signs itself in.
 
 use std::sync::Arc;
 
@@ -68,4 +68,21 @@ async fn an_app_moves_the_service_to_an_account_and_its_settings_stay() {
         Err("unknown_call".into())
     );
     assert_eq!(host.scope(), "https://gateway.invalid|other");
+}
+
+#[tokio::test]
+async fn only_an_app_on_the_computer_says_that_the_person_picked_a_folder() {
+    let server = Arc::new(local_service(true));
+    let root = tempfile::tempdir().expect("a folder");
+    for (peer, trusted) in [(Peer::Relayed, None), (Peer::Local, Some(true))] {
+        let folder = root.path().join(format!("{trusted:?}"));
+        std::fs::create_dir(&folder).expect("a project folder");
+        let args = json!({"folder": folder, "picked": true, "idempotencyKey": format!("k-{trusted:?}")});
+        let call = serde_json::from_value(json!({"id": 1, "call": "addProject", "args": args})).expect("a call");
+        let added = client(&server, peer).answer(call).await.expect("a project");
+        let added = serde_json::to_value(added).expect("an answer");
+        let id = added["project"]["id"].as_str().expect("its id");
+        let trust = server.api.workbench().claude_trust(id).expect("its trust");
+        assert_eq!(trust.trusted, trusted, "{folder:?}");
+    }
 }

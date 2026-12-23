@@ -75,7 +75,8 @@ pub struct AddProjectArgs {
     /// The folder's full path on the engine's computer. `~` stands for the person's home folder.
     pub folder: String,
     /// The person picked this folder themselves, so the engine trusts it unless they said no before. Absent: it asks,
-    /// as for any folder. An app never sets it for a folder that an agent named.
+    /// as for any folder. An app never sets it for a folder that an agent named. The engine takes it only from an app
+    /// on its own computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub picked: bool,
     pub idempotency_key: String,
