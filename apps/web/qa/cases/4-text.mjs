@@ -127,11 +127,17 @@ export default {
   async "an image alone, and a large one"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.focusComposer(); await app.quiet();
-    const from = Date.now();
+    // How long the page stands still after the paste, and when the message goes.
+    await app.page.evaluate(() => addEventListener("paste", () => {
+      let last = performance.now(); window.still = 0; window.pastedAt = Date.now();
+      setInterval(() => { const now = performance.now(); window.still = Math.max(window.still, now - last); last = now; }, 10);
+    }, true));
     await app.pasteImage(3840, 2400);
     await app.page.keyboard.press("Enter");
     await app.until(() => t.gateway.sent.length > 0, 60_000);
-    t.note({ sentAfterMs: Date.now() - from });
+    const [still, pastedAt] = await app.page.evaluate(() => [window.still, window.pastedAt]);
+    const { at } = t.gateway.core.calls.find(({ call }) => call === "sendSessionMessage");
+    t.note({ stillMs: Math.round(still), sentAfterMs: at - pastedAt });
     await app.quiet(); await t.shot("sent");
     const uploads = t.gateway.core.calls.filter(({ call }) => call === "uploadAttachment").map(({ args }) => args);
     const bytes = Buffer.concat(uploads.map(({ data }) => Buffer.from(data, "base64")));
