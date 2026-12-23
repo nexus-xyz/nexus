@@ -393,6 +393,8 @@ fn every_gateway_connector_has_a_logo_but_three() {
         "stripe",
         "zendesk",
         "zoom",
+        "context7",
+        "firecrawl",
     ];
     for id in ids {
         assert!(

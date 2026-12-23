@@ -336,7 +336,13 @@ fn a_refused_message_stays_in_the_transcript_with_try_again_and_edit(cx: &mut Te
     wait_sent(&calls, 1, cx);
     // The machine refuses each send waiting for its answer, by the id it carries.
     let refuse = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        let answers: Vec<(String, Answer)> = unanswered.lock().unwrap().drain(..).collect();
+        // A read of the session waits there too, with no message id: it is not a send, so it stays unanswered.
+        let answers: Vec<(String, Answer)> = {
+            let mut waiting = unanswered.lock().unwrap();
+            let (sends, reads) = waiting.drain(..).partition(|(message_id, _)| !message_id.is_empty());
+            *waiting = reads;
+            sends
+        };
         assert!(!answers.is_empty(), "a send waits for its answer");
         for (message_id, answer) in answers {
             let _ = answer.send(Err(format!("No session {SESSION}.")));

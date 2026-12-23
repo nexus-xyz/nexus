@@ -1,5 +1,18 @@
 use super::*;
 
+use crate::row;
+use nexus_desktop_ui::menu::MenuTrigger;
+use nexus_desktop_ui::tooltip::Tip as _;
+
+const DEFAULT_TEAM_WIDTH: f32 = 120.;
+
+fn item(id: String, label: &'static str, palette: Palette) -> Stateful<Div> {
+    row::menu_item(SharedString::from(id.clone()), label, false, 0, palette)
+        .role(Role::Button)
+        .aria_label(label)
+        .debug_selector(|| id)
+}
+
 /// The corner of a card of teams under a band. Its rows round theirs to this less the card's 1 px ring.
 const CARD_RADIUS: f32 = 12.;
 
@@ -18,7 +31,7 @@ pub(crate) fn build_locked(cx: &mut App) -> AnyView {
 }
 
 impl Render for TeamsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let me = match &self.me {
             Load::Ready(me) => me.clone(),
@@ -34,7 +47,7 @@ impl Render for TeamsPage {
             );
         }
         if self.open.is_some() {
-            return self.render_team(&me, palette, cx);
+            return self.render_team(&me, palette, window, cx);
         }
         self.render_tree(&me, palette, cx)
     }
@@ -196,6 +209,7 @@ impl TeamsPage {
         let divided = !edge.top;
         ui::edge_corners(h_flex(), edge, CARD_RADIUS - 1.)
             .id(SharedString::from(format!("teams-row-{}", line.row)))
+            .debug_selector(|| format!("teams-row-{}", line.row))
             .h(px(match line.kind {
                 Kind::Band | Kind::Head => 44.,
                 Kind::Area => 40.,
@@ -366,6 +380,106 @@ impl TeamsPage {
             )
     }
 
+    fn row_action_menu(
+        &self,
+        action: RowAction,
+        who: String,
+        ix: usize,
+        mut items: Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let palette = palette(cx);
+        let (prefix, id) = match &action {
+            RowAction::Member(id) => ("teams-member", id),
+            RowAction::PendingEntry(id) => ("teams-entry", id),
+        };
+        let trigger_id = SharedString::from(format!("{prefix}-actions-{id}"));
+        let open = self.row_menu.as_ref() == Some(&action);
+        let focus = window
+            .use_keyed_state(trigger_id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true))
+            .read(cx)
+            .clone();
+        let (expected, target, pointer) = (action.clone(), action.clone(), focus.clone());
+        let button =
+            nexus_desktop_ui::pane_parts::icon_button(trigger_id, gpui_kit::assets::IconName::Ellipsis, palette);
+        let trigger = ui::focusable(button, palette)
+            .size(px(ui::CONTROL_HEIGHT))
+            .when(!open, |button| button.tip_icon("Actions"))
+            .track_focus(&focus)
+            .role(Role::Button)
+            .aria_label(format!("Actions for {who}"))
+            .aria_expanded(open)
+            .debug_selector(move || format!("{prefix}-actions-{ix}"))
+            .menu_trigger(
+                open,
+                cx,
+                move |this: &TeamsPage| this.row_menu.as_ref() == Some(&expected),
+                move |this, window, cx| this.toggle_row_menu(&target, &pointer, window, cx),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !matches!(event, ClickEvent::Mouse(_)) {
+                    this.toggle_row_menu(&action, &focus, window, cx);
+                }
+            }));
+        let menu = self.row_menu.as_ref().filter(|_| open).map(|current| {
+            let current = current.clone();
+            if self.confirm.is_some() {
+                let keep = item(format!("{prefix}-keep-{ix}"), "Keep unchanged", palette);
+                items = items.child(keep.on_click(cx.listener(|this, _, window, cx| {
+                    this.confirm = None;
+                    this.row_menu_focus.focus(window, cx);
+                    cx.notify();
+                })));
+            }
+            row::popover(
+                items
+                    .id(("team-row-actions", ix))
+                    .role(Role::Group)
+                    .aria_label(format!("Actions for {who}"))
+                    .debug_selector(|| format!("{prefix}-menu-{ix}"))
+                    .track_focus(&self.row_menu_focus)
+                    .key_context("TeamRowMenu")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                            this.dismiss_row_menu(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_mouse_down_out(cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                        // Let a press on the trigger return focus before outside dismissal runs.
+                        let current = current.clone();
+                        cx.defer_in(window, move |this, _, cx| {
+                            if this.row_menu.as_ref() == Some(&current) {
+                                this.close_row_menu(cx);
+                            }
+                        });
+                    })),
+                palette,
+            )
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(trigger)
+            .when_some(menu, |wrap, menu| {
+                let page = cx.weak_entity();
+                let current = self.row_menu.clone();
+                wrap.child(menu).on_children_prepainted(move |bounds, window, cx| {
+                    if !window.content_mask().bounds.intersects(&bounds[0]) {
+                        let (page, current) = (page.clone(), current.clone());
+                        cx.defer(move |cx| {
+                            let _ = page.update(cx, |this, cx| {
+                                if this.row_menu == current {
+                                    this.close_row_menu(cx);
+                                }
+                            });
+                        });
+                    }
+                })
+            })
+    }
+
     fn render_pending(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let mut section = v_flex().child(ui::section_head("Pending", palette));
         let entries = match &self.pending {
@@ -456,7 +570,7 @@ impl TeamsPage {
         }))
     }
 
-    fn render_team(&self, me: &Me, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn render_team(&self, me: &Me, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let slug = self.open.clone().unwrap_or_default();
         let mut crumbs = h_flex()
             .gap(px(6.))
@@ -640,25 +754,35 @@ impl TeamsPage {
             page = page
                 .child(
                     ui::head_row(palette)
-                        .child(div().flex_1().child("Person"))
+                        .flex_wrap()
+                        .h_auto()
+                        .min_h(px(28.))
+                        .child(div().flex_basis(px(150.)).flex_grow(1.).child("Person"))
                         .child(div().w(px(80.)).flex_none().child("Role"))
                         .child(div().w(px(100.)).flex_none().child("Spent, 30 days"))
-                        .child(div().w(px(150.)).flex_none().child("Default team"))
-                        .child(div().w(px(230.)).flex_none()),
+                        .child(div().w(px(DEFAULT_TEAM_WIDTH)).flex_none().child("Default team"))
+                        .child(div().w(px(28.)).flex_none()),
                 )
                 .children(
                     team.member_list
                         .iter()
                         .enumerate()
-                        .map(|(ix, member)| self.render_member(ix, member, &team, me, palette, cx)),
+                        .map(|(ix, member)| self.render_member(ix, member, &team, me, window, cx)),
                 )
                 .children(team.pending_list.iter().enumerate().map(|(ix, entry)| {
                     let confirming = self.confirm == Some(Confirm::CancelEntry(entry.id.clone()));
                     let id = entry.id.clone();
                     let email = entry.email.clone();
                     let name = team.name.clone();
+                    let action = RowAction::PendingEntry(entry.id.clone());
                     ui::row(palette)
-                        .child(ui::two_lines(entry.email.clone(), "Pending until they join", palette).flex_1())
+                        .flex_wrap()
+                        .child(
+                            ui::two_lines(entry.email.clone(), "Pending until they join", palette)
+                                .debug_selector(move || format!("teams-entry-identity-{ix}"))
+                                .flex_basis(px(150.))
+                                .flex_grow(1.),
+                        )
                         .child(
                             div()
                                 .w(px(80.))
@@ -667,20 +791,28 @@ impl TeamsPage {
                         )
                         .child(
                             div()
-                                .w(px(150.))
+                                .w(px(100.))
                                 .flex_none()
                                 .text_size(px(13.))
                                 .text_color(palette.faint)
-                                .child(if entry.home { "This team, when they join" } else { "–" }),
+                                .child("—"),
                         )
-                        .child(h_flex().w(px(230.)).flex_none().justify_end().when(manage, |cell| {
-                            cell.child(
-                                ui::danger_button(
-                                    SharedString::from(format!("teams-entry-cancel-{ix}")),
-                                    if confirming { "Cancel invite?" } else { "Cancel" },
-                                    palette,
-                                )
-                                .when(confirming, |button| button.bg(palette.destructive.opacity(0.14)))
+                        .child(
+                            div()
+                                .w(px(DEFAULT_TEAM_WIDTH))
+                                .flex_none()
+                                .text_size(px(13.))
+                                .text_color(palette.faint)
+                                .child(if entry.home { "When they join" } else { "–" }),
+                        )
+                        .child(if manage {
+                            let label = if confirming {
+                                "Confirm cancellation"
+                            } else {
+                                "Cancel invitation"
+                            };
+                            let cancel = item(format!("teams-entry-cancel-{ix}"), label, palette)
+                                .text_color(palette.destructive)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.confirm == Some(Confirm::CancelEntry(id.clone())) {
                                         this.change_team(
@@ -696,9 +828,11 @@ impl TeamsPage {
                                         this.confirm = Some(Confirm::CancelEntry(id.clone()));
                                         cx.notify();
                                     }
-                                })),
-                            )
-                        }))
+                                }));
+                            self.row_action_menu(action, entry.email.clone(), ix, v_flex().child(cancel), window, cx)
+                        } else {
+                            div().w(px(28.)).flex_none()
+                        })
                 }));
         }
         if manage {
@@ -720,9 +854,10 @@ impl TeamsPage {
         member: &TeamMember,
         team: &Detail,
         me: &Me,
-        palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let palette = palette(cx);
         let own = member.user_id == me.user_id;
         let title = if own {
             format!("{} (you)", member.who())
@@ -734,16 +869,24 @@ impl TeamsPage {
         } else {
             String::new()
         };
-        let mut actions = h_flex().w(px(230.)).flex_none().justify_end().gap(px(6.));
-        if own && !member.is_default {
+        let action = RowAction::Member(member.user_id.clone());
+        let open = self.row_menu.as_ref() == Some(&action);
+        let can_set_default = own && !member.is_default;
+        let mut actions = v_flex();
+        if open && can_set_default {
             let slug = team.slug.clone();
             let name = team.name.clone();
             actions = actions.child(
-                ui::button(
+                row::menu_item(
                     SharedString::from(format!("teams-default-{ix}")),
                     "Make default",
+                    false,
+                    0,
                     palette,
                 )
+                .role(Role::Button)
+                .aria_label("Make default")
+                .debug_selector(|| format!("teams-member-make-default-{ix}"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.change_team(
                         Verb::Put,
@@ -757,7 +900,7 @@ impl TeamsPage {
                 })),
             );
         }
-        if me.manage {
+        if open && me.manage {
             let confirming = self.confirm == Some(Confirm::RemoveMember(member.user_id.clone()));
             let user_id = member.user_id.clone();
             let who = member.who();
@@ -769,12 +912,16 @@ impl TeamsPage {
             let slug = team.slug.clone();
             let name = team.name.clone();
             actions = actions.child(
-                ui::danger_button(
-                    SharedString::from(format!("teams-remove-{ix}")),
-                    if confirming { "Remove from team?" } else { "Remove" },
+                item(
+                    format!("teams-member-remove-{ix}"),
+                    if confirming {
+                        "Confirm removal"
+                    } else {
+                        "Remove from team"
+                    },
                     palette,
                 )
-                .when(confirming, |button| button.bg(palette.destructive.opacity(0.14)))
+                .text_color(palette.destructive)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.confirm == Some(Confirm::RemoveMember(user_id.clone())) {
                         this.change_team(
@@ -794,7 +941,13 @@ impl TeamsPage {
             );
         }
         ui::row(palette)
-            .child(ui::two_lines(title, detail, palette).flex_1())
+            .flex_wrap()
+            .child(
+                ui::two_lines(title, detail, palette)
+                    .debug_selector(move || format!("teams-member-identity-{ix}"))
+                    .flex_basis(px(150.))
+                    .flex_grow(1.),
+            )
             .child(
                 div()
                     .w(px(80.))
@@ -817,7 +970,7 @@ impl TeamsPage {
             )
             .child(
                 div()
-                    .w(px(150.))
+                    .w(px(DEFAULT_TEAM_WIDTH))
                     .flex_none()
                     .text_size(px(13.))
                     .text_color(if member.is_default {
@@ -827,7 +980,11 @@ impl TeamsPage {
                     })
                     .child(if member.is_default { "This team" } else { "Another team" }),
             )
-            .child(actions)
+            .child(if !can_set_default && !me.manage {
+                div().w(px(28.)).flex_none()
+            } else {
+                self.row_action_menu(action, member.who(), ix, actions, window, cx)
+            })
     }
 
     fn render_add(&self, palette: Palette, cx: &mut Context<Self>) -> Div {

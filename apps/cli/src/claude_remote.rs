@@ -4,20 +4,21 @@
 //! approval or a question: Claude Code shows its dialog and runs the permission hook at once, and takes the first
 //! answer, so the person at the computer can still answer it there.
 //!
-//! The hooks talk to the run over a private Unix socket. When the run cannot set it up, or the terminal cannot be made,
-//! Claude Code runs as before: the phone reads the session only, and one line says why.
+//! The hooks talk to the run over a private link (`link.rs`): a Unix socket, or on Windows a loopback port that takes
+//! only the run's token. When the run cannot set it up, or the terminal cannot be made, Claude Code runs as before: the
+//! phone reads the session only, and one line says why.
 //!
-//! The socket and the settings live in the CLI's runtime folder until the run ends, by Claude Code's exit or by a
+//! The link's file and the settings live in the CLI's runtime folder until the run ends, by Claude Code's exit or by a
 //! signal. A run that was killed (SIGKILL, a closed terminal tab that kills its processes) cannot remove them: the next
-//! run does, once their socket takes no connection.
+//! run does, once its link takes no connection.
 
 pub mod control;
 pub mod hook;
+pub mod link;
 pub mod transcript;
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +26,7 @@ use std::time::Duration;
 
 use crate::agent_pty::Relay as _;
 use control::{Answer, Control};
+use link::{Gate, Listener, Stream};
 use serde_json::Value;
 
 /// How often the run looks for a new hook call, an ended hook and the transcript's news.
@@ -194,12 +196,14 @@ fn off(say: &impl Fn(&str), why: &str) {
 }
 
 /// How much older than a new run another run's files must be before the new run may remove them. A run binds its
-/// socket and starts listening at once, so a socket this old that takes no connection belongs to a run that is gone.
+/// link and starts listening at once, so a link this old that takes no connection belongs to a run that is gone.
 const STALE_AFTER: Duration = Duration::from_secs(10);
 
-/// The run's hook socket and settings. Dropping it stops serving and removes both. A signal that ends the process
-/// before Claude Code starts removes them too (`guard`), and the next run removes what a killed run left (`sweep`).
+/// The run's hook link and settings. Dropping it stops serving and removes both. On Unix, a signal that ends the
+/// process before Claude Code starts removes them too (`guard`), and the next run removes what a killed run left
+/// (`sweep`).
 pub struct Host {
+    /// The link's path: the socket, or on Windows the file that names the port and the token.
     socket: PathBuf,
     settings: PathBuf,
     control: Control,
@@ -207,30 +211,26 @@ pub struct Host {
     threads: Vec<std::thread::JoinHandle<()>>,
     /// Until Claude Code starts, a signal that ends the process removes the run's files first.
     armed: Arc<AtomicBool>,
-    guard: Option<(signal_hook::iterator::Handle, std::thread::JoinHandle<()>)>,
+    guard: Option<Guard>,
 }
 
 impl Host {
-    /// Listens on a new socket in `dir`, the CLI's runtime folder (made private to the person), and writes the hooks'
+    /// Listens on a new link in `dir`, the CLI's runtime folder (made private to the person), and writes the hooks'
     /// settings beside it. First it removes what earlier runs whose process is gone left there.
     pub fn start(exe: &Path, dir: &Path) -> Result<Host, String> {
-        use std::os::unix::fs::PermissionsExt as _;
-        let folder = "the CLI's runtime folder could not be made";
-        std::fs::create_dir_all(dir).map_err(|_| folder)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|_| folder)?;
+        crate::codex_remote::private_dir(dir).map_err(|_| "the CLI's runtime folder could not be made")?;
         if let Some(before) = std::time::SystemTime::now().checked_sub(STALE_AFTER) {
             sweep(dir, before);
         }
         // Short: a Unix socket's path has a small limit (104 bytes on macOS).
         let name = format!("claude-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
-        let socket = dir.join(format!("{name}.sock"));
+        let socket = dir.join(format!("{name}.{}", link::EXT));
         let settings = dir.join(format!("{name}.json"));
-        let listener = UnixListener::bind(&socket).map_err(|_| "the hooks' socket could not be made")?;
-        let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
+        let listener = Listener::bind(&socket).map_err(|_| "the hooks' link could not be made")?;
         let written = serde_json::to_vec_pretty(&hook::settings(exe, &socket))
             .ok()
             .and_then(|json| std::fs::write(&settings, json).ok());
-        if written.is_none() || listener.set_nonblocking(true).is_err() {
+        if written.is_none() {
             let _ = std::fs::remove_file(&socket);
             let _ = std::fs::remove_file(&settings);
             return Err("the hooks' settings could not be written".into());
@@ -306,9 +306,8 @@ impl Drop for Host {
         let _ = std::fs::remove_file(&self.settings);
         self.control.serving(false);
         self.control.closed();
-        if let Some((signals, thread)) = self.guard.take() {
-            signals.close();
-            let _ = thread.join();
+        if let Some(guard) = self.guard.take() {
+            guard.stop();
         }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
@@ -316,12 +315,27 @@ impl Drop for Host {
     }
 }
 
+/// The thread that watches the signals that end the process until the run's agent starts.
+#[cfg(unix)]
+struct Guard(signal_hook::iterator::Handle, std::thread::JoinHandle<()>);
+/// Windows has no such signals: the next run removes the files a killed run left.
+#[cfg(not(unix))]
+struct Guard;
+
+impl Guard {
+    fn stop(self) {
+        #[cfg(unix)]
+        {
+            self.0.close();
+            let _ = self.1.join();
+        }
+    }
+}
+
 /// Until the run's agent starts, SIGTERM, SIGHUP and SIGINT end the process as they would without phone control, and
 /// remove `files` first. None: the signals could not be watched, and only the next run removes the files.
-fn guard(
-    files: Vec<PathBuf>,
-    armed: Arc<AtomicBool>,
-) -> Option<(signal_hook::iterator::Handle, std::thread::JoinHandle<()>)> {
+#[cfg(unix)]
+fn guard(files: Vec<PathBuf>, armed: Arc<AtomicBool>) -> Option<Guard> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]).ok()?;
     let handle = signals.handle();
@@ -335,7 +349,12 @@ fn guard(
             }
         }
     });
-    Some((handle, thread))
+    Some(Guard(handle, thread))
+}
+
+#[cfg(not(unix))]
+fn guard(_: Vec<PathBuf>, _: Arc<AtomicBool>) -> Option<Guard> {
+    None
 }
 
 /// Whether `stem` names a run's files: `claude-` and 16 hex digits.
@@ -344,26 +363,28 @@ fn run_name(stem: &str) -> bool {
         .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-/// Removes the files of runs whose process is gone from `dir`: a run's socket and settings, when both were last
-/// changed before `before` and the socket no longer takes a connection. A live run's socket takes one, so its files
-/// stay. A missing socket takes none: the run removed it on its way out, or never made it.
+/// Removes the files of runs whose process is gone from `dir`: a run's link and settings, when both were last
+/// changed before `before` and the link no longer takes a connection. A live run's link takes one, so its files
+/// stay. A missing link takes none: the run removed it on its way out, or never made it.
 fn sweep(dir: &Path, before: std::time::SystemTime) {
-    use std::os::unix::fs::FileTypeExt as _;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let link_suffix = format!(".{}", link::EXT);
     let mut stems: Vec<String> = entries
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let stem = name.strip_suffix(".sock").or_else(|| name.strip_suffix(".json"))?;
+            let stem = name
+                .strip_suffix(link_suffix.as_str())
+                .or_else(|| name.strip_suffix(".json"))?;
             run_name(stem).then(|| stem.to_string())
         })
         .collect();
     stems.sort();
     stems.dedup();
     for stem in stems {
-        let socket = dir.join(format!("{stem}.sock"));
+        let socket = dir.join(format!("{stem}{link_suffix}"));
         let settings = dir.join(format!("{stem}.json"));
         let socket_meta = std::fs::symlink_metadata(&socket).ok();
         let settings_meta = std::fs::symlink_metadata(&settings).ok();
@@ -371,12 +392,12 @@ fn sweep(dir: &Path, before: std::time::SystemTime) {
             meta.as_ref()
                 .is_none_or(|meta| meta.modified().is_ok_and(|at| at < before))
         };
-        let shaped = socket_meta.as_ref().is_none_or(|meta| meta.file_type().is_socket())
+        let shaped = socket_meta.as_ref().is_none_or(link::shaped)
             && settings_meta.as_ref().is_none_or(|meta| meta.file_type().is_file());
         if !shaped || !old(&socket_meta) || !old(&settings_meta) {
             continue;
         }
-        if socket_meta.is_some() && UnixStream::connect(&socket).is_ok() {
+        if socket_meta.is_some() && link::live(&socket) {
             continue;
         }
         let _ = std::fs::remove_file(&socket);
@@ -385,12 +406,13 @@ fn sweep(dir: &Path, before: std::time::SystemTime) {
 }
 
 /// Takes hook calls until `stop`, each on its own thread: a permission's waits for its answer.
-fn serve(listener: UnixListener, control: Control, stop: Arc<AtomicBool>) {
+fn serve(listener: Listener, control: Control, stop: Arc<AtomicBool>) {
+    let gate = listener.gate();
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
-                let control = control.clone();
-                std::thread::spawn(move || call(&control, stream));
+            Ok(stream) => {
+                let (control, gate) = (control.clone(), gate.clone());
+                std::thread::spawn(move || call(&control, stream, &gate));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(PASS / 5),
             Err(_) => std::thread::sleep(PASS),
@@ -398,18 +420,19 @@ fn serve(listener: UnixListener, control: Control, stop: Arc<AtomicBool>) {
     }
 }
 
-/// One hook call: its input line in, its answer line out. A hook that goes away first (Claude Code ended it) leaves
-/// its approval to expire.
-pub fn call(control: &Control, stream: UnixStream) {
+/// One hook call: its input line in, its answer line out, once `gate` admits it. A hook that goes away first (Claude
+/// Code ended it) leaves its approval to expire.
+pub fn call(control: &Control, stream: Stream, gate: &Gate) {
     let _ = stream.set_nonblocking(false);
     let Ok(reading) = stream.try_clone() else {
         return;
     };
+    let mut lines = BufReader::new(reading.take(hook::MAX_LINE as u64));
+    if !gate.admits(&mut lines) {
+        return;
+    }
     let mut line = String::new();
-    if BufReader::new(reading.take(hook::MAX_LINE as u64))
-        .read_line(&mut line)
-        .is_err()
-    {
+    if lines.read_line(&mut line).is_err() {
         return;
     }
     let Ok(input) = serde_json::from_str::<Value>(&line) else {
@@ -437,7 +460,7 @@ pub fn call(control: &Control, stream: UnixStream) {
 }
 
 /// Whether the hook closed its end. It sends nothing after its input, so any read that is not "nothing yet" ends it.
-fn ended(stream: &UnixStream) -> bool {
+fn ended(stream: &Stream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;
     }
@@ -447,6 +470,6 @@ fn ended(stream: &UnixStream) -> bool {
     !matches!(read, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "claude_remote/tests.rs"]
 mod tests;

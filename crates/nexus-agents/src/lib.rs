@@ -12,10 +12,12 @@
 mod agents;
 mod effort;
 mod entry;
+mod model;
 
 pub use agents::{Antigravity, Claude, Codex, Copilot, Grok, Muse, Opencode, Vibe};
 pub use effort::Effort;
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
+pub use model::Model;
 
 use serde::{Deserialize, Serialize};
 
@@ -384,6 +386,18 @@ mod tests {
         };
         assert_eq!(Agent::commands("|"), expected);
         assert_eq!(Agent::setup_commands("|"), expected);
+    }
+
+    #[test]
+    fn copilot_platform_support_requires_the_session_feature() {
+        let copilot = Agent::Copilot.entry();
+        for platform in [Platform::Linux, Platform::MacOs] {
+            assert_eq!(
+                copilot.platform_refusal(Some(platform)).is_none(),
+                cfg!(feature = "copilot"),
+            );
+        }
+        assert!(copilot.platform_refusal(Some(Platform::Windows)).is_some());
     }
 
     #[test]

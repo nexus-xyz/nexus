@@ -95,10 +95,12 @@ Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/mark
     Used under https://posthog.com/handbook/company/brand-assets
   OpenCode logo (apps/desktop/assets/marks/opencode-light.svg, opencode-dark.svg)
     A trademark of Anomaly. The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
+    The phone app draws the same paths and colours (apps/mobile/src/agent-marks.ts).
     Drawn as OpenCode's brand page asks: https://opencode.ai/brand
     The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product.
   Grok logomark and SpaceXAI symbol (apps/desktop/assets/marks/grok-on-light.svg,
     grok-on-dark.svg, spacexai-on-light.svg, spacexai-on-dark.svg)
+    The phone app draws the Grok logomark's same paths and colours (apps/mobile/src/agent-marks.ts).
     Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
     The drawings are the official files from its brand kit, unaltered.
     The Grok logomark names the Grok agent.

@@ -2,6 +2,15 @@ use super::*;
 // The glob import of gpui_kit brings its own `test` macro: name the built-in one.
 use core::prelude::v1::test;
 
+#[path = "../budgets_test_support.rs"]
+#[allow(dead_code)] // This page uses only the backend and page context from the shared fixture.
+mod support;
+
+use std::sync::Arc;
+
+use gpui_kit::{Bounds, KeyUpEvent, Keystroke, Pixels, TestAppContext, VisualTestContext, px, size};
+use support::backend::BackendFixture;
+
 fn parse(text: &str) -> Value {
     serde_json::from_str(text).expect("a JSON sample")
 }
@@ -222,4 +231,254 @@ fn reads_who_is_looking() {
         refusal("only the org's owner or admins can create teams (teams.manage)"),
         "Only organization admins can change this."
     );
+}
+
+// Test the content column, not the whole window.
+const AT_860: f32 = 540.;
+const AT_1024: f32 = 640.;
+
+struct Column(Entity<TeamsPage>, ScrollHandle);
+
+impl Render for Column {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("settings")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.1)
+            .child(self.0.clone())
+    }
+}
+
+fn fixture(
+    width: f32,
+    manage: bool,
+    cx: &mut TestAppContext,
+) -> (Arc<BackendFixture>, Entity<TeamsPage>, &mut VisualTestContext) {
+    support::init(cx);
+    let gateway = BackendFixture::new();
+    let backend = gateway.clone();
+    let (column, cx) = cx.add_window_view(move |window, cx| {
+        let ctx = support::ctx(window, backend);
+        let scroll = ctx.settings_fields.scroll();
+        let page = cx.new(|cx| {
+            let mut page = TeamsPage::new(ctx, window, cx);
+            page.me = Load::Ready(Me {
+                user_id: "u_me".into(),
+                manage,
+                personal: false,
+            });
+            page.open = Some("web".into());
+            page.team = Load::Ready(parse_detail(&json!({
+                "slug":"web", "name":"Web", "members":2, "pending":1,
+                "memberList":[
+                    {"userId":"u_me", "email":"ada@example.test", "name":"Ada Lovelace", "role":"lead"},
+                    {"userId":"u_other", "email":"grace@example.test", "name":"Grace Hopper"}
+                ],
+                "pendingList":[{"id":"p_1", "email":"new@example.test", "home":true}]
+            })));
+            page
+        });
+        Column(page, scroll)
+    });
+    cx.simulate_resize(size(px(width), px(1600.)));
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    (gateway, column.read_with(cx, |column, _| column.0.clone()), cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"))
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let control = bounds(cx, selector);
+    cx.simulate_click(control.center(), Default::default());
+    draw(cx);
+}
+
+fn count(gateway: &BackendFixture, verb: Verb, path: &str) -> usize {
+    let pending = gateway.pending.lock().unwrap();
+    pending.iter().filter(|r| r.verb == verb && r.path == path).count()
+}
+
+#[gpui_kit::test]
+fn rows_fit_at_860_and_1024_and_with_a_wider_sidebar(cx: &mut TestAppContext) {
+    let (_, _, cx) = fixture(AT_860, true, cx);
+    for width in [AT_860, AT_1024, 436., 342.] {
+        cx.simulate_resize(size(px(width), px(1600.)));
+        draw(cx);
+        for (name, button) in [
+            ("teams-member-identity-0", "teams-member-actions-0"),
+            ("teams-entry-identity-0", "teams-entry-actions-0"),
+        ] {
+            let identity = bounds(cx, name);
+            assert!(identity.size.width >= px(150.), "{name} at {width}: {identity:?}");
+            let action = bounds(cx, button);
+            assert!(!action.intersects(&identity) && action.right() <= px(width));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn only_authorized_rows_offer_default_and_destructive_actions(cx: &mut TestAppContext) {
+    let (gateway, _, cx) = fixture(AT_860, false, cx);
+    cx.update(|window, _| {
+        window.force_a11y_active();
+        window.refresh();
+    });
+    draw(cx);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Actions for Ada Lovelace"));
+    assert!(cx.debug_bounds("teams-member-actions-1").is_none());
+    assert!(cx.debug_bounds("teams-entry-actions-0").is_none());
+    click(cx, "teams-member-actions-0");
+    assert!(cx.debug_bounds("teams-member-make-default-0").is_some());
+    assert!(cx.debug_bounds("teams-member-remove-0").is_none());
+    let path = nexus_client::org_teams::DEFAULT_TEAM;
+    assert_eq!(count(&gateway, Verb::Put, path), 0);
+    click(cx, "teams-member-make-default-0");
+    assert_eq!(count(&gateway, Verb::Put, path), 1);
+    let pending = gateway.pending.lock().unwrap();
+    let request = pending.iter().find(|r| r.verb == Verb::Put && r.path == path).unwrap();
+    assert_eq!(request.body, Some(json!({"team":"web"})));
+}
+
+fn enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    draw(cx);
+}
+
+#[gpui_kit::test]
+fn trigger_dismissal_returns_keyboard_focus(cx: &mut TestAppContext) {
+    let (_, _, cx) = fixture(AT_860, true, cx);
+    click(cx, "teams-member-actions-1");
+    click(cx, "teams-member-actions-1");
+    assert!(cx.debug_bounds("teams-member-menu-1").is_none());
+    enter(cx);
+    assert!(
+        cx.debug_bounds("teams-member-menu-1").is_some(),
+        "Enter after trigger dismissal"
+    );
+}
+
+#[gpui_kit::test]
+fn return_focus_follows_the_member_after_refresh(cx: &mut TestAppContext) {
+    let (_, page, cx) = fixture(AT_860, true, cx);
+    click(cx, "teams-member-actions-1");
+    page.update(cx, |page, cx| {
+        let Load::Ready(team) = &mut page.team else {
+            unreachable!()
+        };
+        team.member_list.swap(0, 1);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("teams-member-menu-0").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    enter(cx);
+    assert!(
+        cx.debug_bounds("teams-member-menu-0").is_some(),
+        "return to Grace, not the original index"
+    );
+}
+
+#[gpui_kit::test]
+fn scrolling_past_the_member_disarms_removal(cx: &mut TestAppContext) {
+    let (gateway, page, cx) = fixture(AT_860, true, cx);
+    let button = bounds(cx, "teams-member-actions-1");
+    cx.simulate_resize(size(px(AT_860), button.bottom() + px(140.)));
+    draw(cx);
+    click(cx, "teams-member-actions-1");
+    click(cx, "teams-member-remove-1");
+    assert!(cx.debug_bounds("teams-member-keep-1").is_some());
+    let scroll = page.read_with(cx, |p, _| p.ctx.settings_fields.scroll());
+    scroll.set_offset(point(px(0.), -button.bottom() - px(8.)));
+    draw(cx);
+    draw(cx);
+    assert!(
+        bounds(cx, "teams-member-actions-1").bottom() < px(0.),
+        "fixture must scroll the row out of sight"
+    );
+    assert!(
+        page.read_with(cx, |p, _| p.row_menu.is_none() && p.confirm.is_none()),
+        "scroll must disarm removal"
+    );
+    assert_eq!(
+        count(
+            &gateway,
+            Verb::Delete,
+            &nexus_client::org_teams::member("web", "u_other")
+        ),
+        0
+    );
+}
+
+#[gpui_kit::test]
+fn deactivating_the_window_disarms_cancellation(cx: &mut TestAppContext) {
+    let (_, page, cx) = fixture(AT_860, true, cx);
+    click(cx, "teams-entry-actions-0");
+    click(cx, "teams-entry-cancel-0");
+    assert!(cx.debug_bounds("teams-entry-keep-0").is_some());
+    cx.deactivate_window();
+    draw(cx);
+    assert!(
+        page.read_with(cx, |p, _| p.row_menu.is_none() && p.confirm.is_none()),
+        "deactivation must disarm cancellation"
+    );
+}
+
+#[gpui_kit::test]
+fn removing_a_member_confirms_and_escape_or_cancel_disarms_without_writing(cx: &mut TestAppContext) {
+    let (gateway, _, cx) = fixture(AT_1024, true, cx);
+    let target = nexus_client::org_teams::member("web", "u_other");
+    click(cx, "teams-member-actions-1");
+    assert!(cx.debug_bounds("teams-member-make-default-1").is_none());
+    click(cx, "teams-member-remove-1");
+    assert_eq!(count(&gateway, Verb::Delete, &target), 0);
+    click(cx, "teams-member-keep-1");
+    assert_eq!(count(&gateway, Verb::Delete, &target), 0);
+    click(cx, "teams-member-remove-1");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(count(&gateway, Verb::Delete, &target), 0);
+    assert!(cx.debug_bounds("teams-member-menu-1").is_none());
+    enter(cx);
+    assert!(cx.debug_bounds("teams-member-menu-1").is_some());
+    click(cx, "teams-member-remove-1");
+    assert_eq!(count(&gateway, Verb::Delete, &target), 0);
+    click(cx, "teams-member-remove-1");
+    assert_eq!(count(&gateway, Verb::Delete, &target), 1);
+}
+
+#[gpui_kit::test]
+fn cancelling_a_pending_invitation_confirms_and_escape_disarms_without_writing(cx: &mut TestAppContext) {
+    let (gateway, _, cx) = fixture(AT_860, true, cx);
+    let target = nexus_client::org_teams::cancel_pending_entry("p_1");
+    click(cx, "teams-entry-actions-0");
+    click(cx, "teams-entry-cancel-0");
+    assert_eq!(count(&gateway, Verb::Delete, &target), 0);
+    cx.update(|window, cx| window.blur(cx));
+    draw(cx);
+    assert!(cx.debug_bounds("teams-entry-menu-0").is_none());
+    click(cx, "teams-entry-actions-0");
+    click(cx, "teams-entry-cancel-0");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(count(&gateway, Verb::Delete, &target), 0);
+    assert!(cx.debug_bounds("teams-entry-menu-0").is_none());
+    click(cx, "teams-entry-actions-0");
+    click(cx, "teams-entry-cancel-0");
+    assert_eq!(count(&gateway, Verb::Delete, &target), 0);
+    click(cx, "teams-entry-cancel-0");
+    assert_eq!(count(&gateway, Verb::Delete, &target), 1);
 }

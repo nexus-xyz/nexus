@@ -40,13 +40,56 @@ pub(crate) fn cents(value: f64) -> String {
     if rounded < 0. { format!("−{text}") } else { text }
 }
 
-/// Money with a sign: "+$3.12", "−$1.00".
-pub(crate) fn cents_signed(value: f64) -> String {
-    let rounded = (value * 100.).round() / 100.;
-    if rounded > 0. {
-        format!("+{}", cents(rounded))
+/// Show observed sub-cent spend at the same precision as the calls that make up the total.
+pub(crate) fn spend_text(value: f64) -> String {
+    if value != 0. && value.abs() < 0.01 {
+        let sign = if value < 0. { "−" } else { "" };
+        let amount = usd_decimal(&format!("{:.6}", value.abs()));
+        format!("{sign}{amount}")
     } else {
-        cents(rounded)
+        cents(value)
+    }
+}
+
+/// An estimate can be smaller than a microdollar. Do not imply an exact charge.
+pub(crate) fn projected_text(value: f64) -> String {
+    if value > 0. && value < 0.01 {
+        "<$0.01".into()
+    } else {
+        cents(value)
+    }
+}
+
+/// Overview shows whole-dollar limits without cents, but a small positive limit is not a zero cap.
+pub(crate) fn overview_limit(value: f64) -> String {
+    if value > 0. && value < 0.01 {
+        spend_text(value)
+    } else {
+        budget_text(value)
+    }
+}
+
+/// Axis labels need distinct values, even when several ticks are below a cent.
+pub(super) fn axis_text(tick: f64, top: f64) -> String {
+    if top >= 3. {
+        return budget_text(tick);
+    }
+    // A step is 1, 2, 2.5 or 5 times a power of ten. Keep one extra digit for 2.5.
+    let precision = (1. - (top / 3.).log10().floor()).max(2.) as usize;
+    if precision > 9 && tick > 0. {
+        // Keep the scale readable beside the bars even for very small daily averages.
+        return format!("${tick:.2e}");
+    }
+    usd_decimal(&format!("{tick:.precision$}"))
+}
+
+/// Spend change with a sign: "+$3.12", "−$1.00".
+pub(crate) fn cents_signed(value: f64) -> String {
+    let value = super::model::report_difference(value);
+    if value > 0. {
+        format!("+{}", spend_text(value))
+    } else {
+        spend_text(value)
     }
 }
 
