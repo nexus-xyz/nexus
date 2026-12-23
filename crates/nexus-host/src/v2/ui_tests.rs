@@ -10,9 +10,9 @@ use nexus_workbench::ui_prompts::UiAsk;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::conformance_tests::{Host, on_a_still_clock};
+use super::conformance_tests::{Host, on_a_still_clock, on_a_still_clock_with};
 use super::ui::Unanswered;
-use super::watch_tests::{call, host, made};
+use super::watch_tests::{call, frame, host, made};
 use crate::app_relay::{AppRelay, FileLocation};
 
 /// A tool of `session` asks for an app, as a scenario's `emit.ui` says.
@@ -102,6 +102,40 @@ fn a_request_goes_on_to_the_next_app() {
         drop(second);
         assert_eq!(first_gets.try_recv().expect("the request").id, "rq_1");
         assert!(window_gets.try_recv().is_err());
+    });
+}
+
+/// The app that answers a request gets the answer to its call first, and then the event that its answer made. Here the
+/// call is still under way when that event is in the log.
+#[test]
+fn the_answer_to_a_call_comes_before_its_event() {
+    on_a_still_clock_with(2, async {
+        let mut host = made(&["a"], json!({})).await;
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["secret"]}}))
+            .await;
+        assert!(frame(&mut host).await["hello"].is_object());
+        let _asked = asks(&host, "a", &secret("rq_1"));
+        assert_eq!(frame(&mut host).await["event"], "uiRequest");
+        let watched = call(&mut host, "watchSession", json!({"session": "a", "after": 3})).await;
+        assert_eq!(watched["ok"]["head"], 3, "{watched}");
+        assert_eq!(frame(&mut host).await["event"], "sessionLive");
+
+        let agent = host.sessions.remove("a").expect("the session");
+        let held = agent.holds_status();
+        let answer = json!({"request": "rq_1", "answer": {"value": "x"}});
+        host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
+            .await;
+        let early = host.receive().await;
+        assert!(matches!(early, Received::Quiet), "{early:?}");
+        let feed = host.server.api.workbench().feed_session("a", 0).expect("the log");
+        assert_eq!(feed.expect("the session").1.0, 4, "the event is in the log");
+        drop(held);
+
+        assert_eq!(frame(&mut host).await["id"], 2);
+        let resolved = frame(&mut host).await;
+        let event = &resolved["payload"]["events"][0]["event"];
+        assert_eq!(event["kind"], "approvalResolved", "{resolved}");
     });
 }
 

@@ -2,7 +2,7 @@
 //! no agent process: the workbench's own code stores what the test makes the agent do.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
@@ -34,6 +34,9 @@ pub struct PlayedSession {
     live: Arc<Live>,
     told: mpsc::UnboundedReceiver<String>,
 }
+
+/// See [`PlayedSession::holds_status`].
+pub struct StatusHeld<'a>(#[expect(dead_code, reason = "dropping it lets the status go")] MutexGuard<'a, ()>);
 
 fn record(facts: &Facts, status: &str) -> Result<ThreadRecord> {
     let mut summary = json!({
@@ -225,6 +228,11 @@ impl PlayedSession {
             parent: parent.map(str::to_owned),
         };
         self.workbench.handle(&self.id, &self.live, delta)
+    }
+
+    /// Whatever changes the session's status waits until this is dropped, with its events in the log already.
+    pub fn holds_status(&self) -> StatusHeld<'_> {
+        StatusHeld(self.live.status_lock())
     }
 
     /// The agent takes back what it asked in `request_id`.
