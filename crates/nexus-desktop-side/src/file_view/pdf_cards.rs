@@ -51,6 +51,9 @@ pub(super) const WORDS_LINE: f32 = 15.;
 pub(super) const WORDS_PAD: f32 = 10.;
 /// The smallest words drawn, in logical pixels, however far out the page is zoomed.
 pub(super) const WORDS_LEAST: f32 = 6.;
+/// The text field's own inset of its words at its extra-small size, either side, in logical pixels: the card's padding
+/// gives that much less while the words are typed.
+const TEXT_FIELD_INSET: f32 = 4.;
 /// The smallest card a resize leaves, in points.
 const LEAST_CARD: [f32; 2] = [48., 32.];
 /// The strip over a card being typed in: its height and width, the gap under it, and the size of a colour's swatch.
@@ -869,12 +872,16 @@ pub(super) fn card(
         .text_size(px(words_px))
         .line_height(px(line_px));
     let words = match pdf.notes.cards.editing.as_ref().filter(|editing| editing.id == id) {
-        // A press on the words places the caret; around them it drags the card.
+        // A press on the words places the caret; around them it drags the card. The text field insets its words by
+        // its own padding (`TEXT_FIELD_INSET` at its smallest size): the card's padding gives that much less, so the
+        // words wrap where they did at rest and do not jump when typing starts.
         Some(editing) => words
+            .px(px((pad - TEXT_FIELD_INSET).max(0.)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Textarea::new(&editing.input)
                     .appearance(false)
+                    .xsmall()
                     .aria_label("Note words")
                     .text_color(ink)
                     .text_size(px(words_px))
