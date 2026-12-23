@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 
 use crate::args::*;
 use crate::extras::*;
+use crate::related::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -127,12 +128,14 @@ macro_rules! operations {
 }
 
 const SESSIONS: Option<&str> = Some("sessions");
+const RELATED_SESSIONS: Option<&str> = Some("relatedSessions");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const TERMINALS: Option<&str> = Some("terminals");
+const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
 
 operations! {
@@ -219,13 +222,17 @@ operations! {
     InterruptSession = "interruptSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Changes the agent, the model, the effort, the mode or fast mode.
+    /// Changes the agent, the model, the effort, the mode, fast mode, or who pays.
     ConfigureSession = "configureSession" (ConfigureSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Goes back to an earlier message.
     RewindSession = "rewindSession" (RewindSessionArgs => Empty) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+    }
+    /// Adds what the app itself did in the session to the log: a voice call or a purchase.
+    AddSessionCard = "addSessionCard" (AddSessionCardArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: SESSION_CARDS, changes_state: true, pushes: []
     }
     /// Uploads a file in chunks, for a later message.
     UploadAttachment = "uploadAttachment" (UploadAttachmentArgs => UploadAttachmentAnswer) {
@@ -240,7 +247,7 @@ operations! {
         scope: Some("sessions.start"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Ends a session. It stays readable.
-    StopSession = "stopSession" (SessionCommandArgs => Empty) {
+    StopSession = "stopSession" (StopSessionArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset.
@@ -248,8 +255,16 @@ operations! {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Deletes a session and its events.
-    DeleteSession = "deleteSession" (SessionCommandArgs => Empty) {
+    DeleteSession = "deleteSession" (DeleteSessionArgs => DeleteSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+    }
+    /// Starts a fork, a side chat or a subsession of a session.
+    StartFromSession = "startFromSession" (StartFromSessionArgs => RowAnswer) {
+        scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
+    }
+    /// Sends back, merges, keeps, discards or closes a session that comes from another one.
+    FinishSession = "finishSession" (FinishSessionArgs => FinishSessionAnswer) {
+        scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
     }
     /// The action catalog this server offers.
     ListAppActions = "listAppActions" (Empty => ListAppActionsAnswer) {

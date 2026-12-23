@@ -68,10 +68,10 @@ ADVICE = {
 # How far above today's count `--update` sets an engine limit. A count further below its limit than this gets the note
 # that asks for a lower one.
 ENGINE_ROOM = {
-    "engine_live_state_fields": 3,
-    "engine_inner_fields": 6,
-    "engine_impl_files": 18,
-    "engine_lib_lines": 400,
+    "engine_live_state_fields": 2,
+    "engine_inner_fields": 4,
+    "engine_impl_files": 10,
+    "engine_lib_lines": 250,
 }
 
 # One line per new item: what to do about it. `{name}` is the item's name.

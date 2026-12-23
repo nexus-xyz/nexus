@@ -29,6 +29,13 @@ export type AddProjectArgs = {
   idempotencyKey: string;
 };
 
+export type AddSessionCardArgs = {
+  session: string;
+  /** The event to add: a `voiceCall`, or the `receipt` of a purchase. */
+  card: EventBody;
+  idempotencyKey: string;
+};
+
 /** What the files are compared against. */
 export type Against = {
   kind: "turn";
@@ -150,12 +157,6 @@ export type ChangeQueuedMessageArgs = {
   idempotencyKey: string;
 };
 
-export type ChangeSessionPullRequestsArgs = {
-  session: string;
-  change: PullRequestsChange;
-  idempotencyKey: string;
-};
-
 export type ChangeStatus = "added" | "modified" | "deleted" | "renamed" | (string & {});
 
 export type ChangeTerminalArgs = {
@@ -233,6 +234,17 @@ export type ConfigureSessionArgs = {
   mode?: string | null;
   /** Send this only when the row has `fast`: elsewhere `true` is refused. */
   fast?: boolean | null;
+  /**
+   * The agent that the person saw when they chose another. When the session has a third one now, nothing changes.
+   * This field and the ones below are only for a server with the `sessionLifecycle` feature.
+   */
+  expectedAgent?: string | null;
+  /** Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. */
+  via?: string | null;
+  /** The plan account that pays from the next turn on. Empty: the agent's own sign-in. */
+  account?: string | null;
+  /** Whether the agent may start sessions of its own. */
+  orchestration?: boolean | null;
   idempotencyKey: string;
 };
 
@@ -282,6 +294,21 @@ export type CreateSessionArgs = {
 };
 
 export type Decision = "allow" | "allowSession" | "allowAlways" | "deny" | (string & {});
+
+export type DeleteSessionAnswer = {
+  /** What could not be deleted from the disk, in words for the person. */
+  left?: string | null;
+};
+
+export type DeleteSessionArgs = {
+  session: string;
+  /**
+   * The person agreed to lose work that is only in the session's folder. Without it, such work answers
+   * `confirmation_required`. Only for a server with the `sessionLifecycle` feature.
+   */
+  discardUncommitted?: boolean | null;
+  idempotencyKey: string;
+};
 
 /**
  * Text of one item (an answer or a thinking block) before its final event, which carries the same `id`.
@@ -336,7 +363,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "workspaceExtras" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -374,13 +401,19 @@ export type FileMatch = {
   ignored?: boolean;
 };
 
-/**
- * The project whose commands an app reads: `project`, or the one of `session`. A call names one of the two. Gateway
- * takes a session only, because each computer keeps its own commands.
- */
-export type GetProjectCommandsArgs = {
-  project?: string | null;
-  session?: string | null;
+export type FinishSessionAnswer = {
+  /** What the merge did. After `merge` and `keep`. */
+  merge?: SessionMerge | null;
+  /** The sessions that went to the archive. */
+  discarded?: string[];
+  /** The session is gone. After `close`. */
+  deleted?: boolean;
+};
+
+export type FinishSessionArgs = {
+  session: string;
+  how: SessionFinish;
+  idempotencyKey: string;
 };
 
 export type GetSessionAnswer = {
@@ -549,10 +582,6 @@ export type Limits = {
   terminalWriteBytes?: number | null;
   /** The bytes of output the server keeps for each terminal. A watch cannot start before them. */
   terminalKeptBytes?: number | null;
-};
-
-export type LinkedPullRequest = {
-  url: string;
 };
 
 /** The last inputs, the oldest first. What the person types is never in it. */
@@ -814,21 +843,6 @@ export type ProjectAnswer = {
   project: Project;
 };
 
-/** A named shell command that a person starts in a session's terminal. The server only keeps it. */
-export type ProjectCommand = {
-  /** The app's own, and the same after a rename. No two commands of a project share an id, a name or a shortcut. */
-  id: string;
-  name: string;
-  command: string;
-  /** The key that starts it, such as `Mod+Alt+Shift+KeyR`. */
-  shortcut?: string | null;
-};
-
-/** The commands as the server keeps them, with the space around each name and command taken off. */
-export type ProjectCommands = {
-  commands: ProjectCommand[];
-};
-
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
 
 /** One decision a prompt accepts. */
@@ -856,23 +870,6 @@ export type PullRequestFooter = {
 
 export type PullRequestState = "draft" | "open" | "merged" | "closed" | (string & {});
 
-/** What happens to a session's pull requests. None of it is activity of the session. */
-export type PullRequestsChange = {
-  kind: "found";
-  url: string;
-} | {
-  kind: "attach";
-  urls: string[];
-} | {
-  kind: "detach";
-  urls: string[];
-} | {
-  kind: "merged";
-  number: number;
-  /** It goes to the archive too. */
-  archive?: boolean;
-};
-
 /** A message the server sends on its own. A push of a subscription carries its `sub`. */
 export type Push = {
   /** The push's name, such as `sessionEvents`. */
@@ -881,19 +878,15 @@ export type Push = {
   payload: unknown;
 };
 
-/** A branch on a repository, such as `feat` on `github.com` and `owner/name`. */
-export type PushedBranch = {
-  host: string;
-  repository: string;
-  branch: string;
-  /** When the agent first pushed it. */
-  at: Time;
-};
-
 /** What to do to a queued message. */
 export type QueueChange = {
   kind: "edit";
   text: string;
+  /**
+   * The `attachment` ids of uploads to add to the message. It keeps the ones it has.
+   * Only for a server with the `sessionLifecycle` feature.
+   */
+  attachments?: string[];
 } | {
   kind: "move";
   position: number;
@@ -965,6 +958,22 @@ export type RefreshAuthAnswer = {
 
 export type RefreshAuthArgs = {
   token: string;
+};
+
+/** What the new session is to the one it comes from. */
+export type RelatedStart = {
+  kind: "fork";
+  /** The `turnEnd` event to go on from: its `seq`. Absent: the latest turn. */
+  after?: Seq | null;
+  /** Go on with this agent, on the person's own plan. Absent: the same agent, and the same payer. */
+  agent?: string | null;
+  /** The plan account that pays. It needs `agent`. Absent: the agent's own sign-in. */
+  account?: string | null;
+} | {
+  kind: "sideChat";
+} | {
+  kind: "child";
+  text: string;
 };
 
 /** A repository inside a session's folder. */
@@ -1160,6 +1169,8 @@ export type SessionEvents = {
   events: StoredEvent[];
 };
 
+export type SessionFinish = "sendBack" | "merge" | "keep" | "discard" | "close" | (string & {});
+
 /** A session's folder as git sees it, or the repository that `repo` names. */
 export type SessionGit = {
   /** False: the folder has no git repository, and the other fields are empty. */
@@ -1208,13 +1219,19 @@ export type SessionLive = {
   queue?: QueuedMessage[] | null;
 };
 
-/** What a session has of pull requests, on any repository. */
-export type SessionPullRequests = {
-  /** The pull requests that are linked to the session, the latest last. */
-  pullRequests?: LinkedPullRequest[];
-  /** The branches the session's agent pushed, oldest first. An app finds the pull request of each with them. */
-  pushedBranches?: PushedBranch[];
+export type SessionMerge = {
+  kind: SessionMergeKind;
+  /** The session's branch. */
+  branch: string;
+  /** The branch of its parent. */
+  into: string;
+  /** The merge commit. After `merged`. */
+  commit?: string | null;
+  /** The files that conflict. After `conflict`. */
+  paths?: string[];
 };
+
+export type SessionMergeKind = "merged" | "upToDate" | "conflict" | (string & {});
 
 /** `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`. */
 export type SessionQueue = {
@@ -1331,15 +1348,6 @@ export type SessionsChanged = {
   removed?: string[];
 };
 
-export type SetProjectCommandsArgs = {
-  /** As in `getProjectCommands`. */
-  project?: string | null;
-  session?: string | null;
-  /** The whole list, in the person's order. It replaces the one before. */
-  commands: ProjectCommand[];
-  idempotencyKey: string;
-};
-
 /** Whose account the engine works for from now on. */
 export type SignInEngineArgs = {
   /** Gateway's address, such as `https://gateway.example.com`. */
@@ -1372,6 +1380,13 @@ export type StartChoices = {
 export type StartFlag = {
   value: boolean;
   from: StartSource;
+};
+
+export type StartFromSessionArgs = {
+  /** The session that the new one comes from. */
+  session: string;
+  start: RelatedStart;
+  idempotencyKey: string;
 };
 
 /**
@@ -1417,6 +1432,16 @@ export type StartSource = "asked" | "project" | "person" | "policy" | "default" 
 export type StartText = {
   value?: string | null;
   from: StartSource;
+};
+
+export type StopSessionArgs = {
+  session: string;
+  /**
+   * The agent starts again with the next message, and the session's log says so.
+   * Only for a server with the `sessionLifecycle` feature.
+   */
+  restart?: boolean | null;
+  idempotencyKey: string;
 };
 
 /**
@@ -1746,19 +1771,6 @@ export type WriteSessionFileArgs = {
   idempotencyKey: string;
 };
 
-/**
- * Writes the file that `uploadAttachment` took. It is for a file over `limits.fileBytes`, which `writeSessionFile`
- * refuses.
- */
-export type WriteSessionUploadArgs = {
-  session: string;
-  path: string;
-  /** The id that `uploadAttachment` answered, for an upload to this same session. A write that worked uses it up. */
-  attachment: string;
-  baseSha256: BaseHash;
-  idempotencyKey: string;
-};
-
 export type WriteTerminalArgs = {
   session: string;
   terminal: string;
@@ -1814,17 +1826,23 @@ export interface Operations {
 
   rewindSession: { args: RewindSessionArgs; answer: Empty };
 
+  addSessionCard: { args: AddSessionCardArgs; answer: Empty };
+
   uploadAttachment: { args: UploadAttachmentArgs; answer: UploadAttachmentAnswer };
 
   resolveSessionStart: { args: StartIntent; answer: ResolveSessionStartAnswer };
 
   createSession: { args: CreateSessionArgs; answer: CreateSessionAnswer };
 
-  stopSession: { args: SessionCommandArgs; answer: Empty };
+  stopSession: { args: StopSessionArgs; answer: Empty };
 
   updateSession: { args: UpdateSessionArgs; answer: RowAnswer };
 
-  deleteSession: { args: SessionCommandArgs; answer: Empty };
+  deleteSession: { args: DeleteSessionArgs; answer: DeleteSessionAnswer };
+
+  startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
+
+  finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
 
   listAppActions: { args: Empty; answer: ListAppActionsAnswer };
 
@@ -1859,16 +1877,6 @@ export interface Operations {
   runSessionGit: { args: RunSessionGitArgs; answer: SessionGit };
 
   openSessionPullRequest: { args: OpenSessionPullRequestArgs; answer: OpenSessionPullRequestAnswer };
-
-  writeSessionUpload: { args: WriteSessionUploadArgs; answer: WriteSessionFileAnswer };
-
-  getSessionPullRequests: { args: SessionArgs; answer: SessionPullRequests };
-
-  changeSessionPullRequests: { args: ChangeSessionPullRequestsArgs; answer: SessionPullRequests };
-
-  getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
-
-  setProjectCommands: { args: SetProjectCommandsArgs; answer: ProjectCommands };
 
   listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
@@ -2166,6 +2174,18 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "addSessionCard",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionCards",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "uploadAttachment",
     "level": "beta",
     "scope": "sessions.steer",
@@ -2234,6 +2254,30 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "startFromSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "relatedSessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "finishSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "relatedSessions",
     "idempotencyKey": true,
     "pushes": []
   },
@@ -2441,66 +2485,6 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "fullWorkspace",
-    "idempotencyKey": true,
-    "pushes": []
-  },
-  {
-    "name": "writeSessionUpload",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "gateway",
-      "engine"
-    ],
-    "feature": "workspaceExtras",
-    "idempotencyKey": true,
-    "pushes": []
-  },
-  {
-    "name": "getSessionPullRequests",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "gateway",
-      "engine"
-    ],
-    "feature": "workspaceExtras",
-    "idempotencyKey": false,
-    "pushes": []
-  },
-  {
-    "name": "changeSessionPullRequests",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "gateway",
-      "engine"
-    ],
-    "feature": "workspaceExtras",
-    "idempotencyKey": true,
-    "pushes": []
-  },
-  {
-    "name": "getProjectCommands",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "gateway",
-      "engine"
-    ],
-    "feature": "workspaceExtras",
-    "idempotencyKey": false,
-    "pushes": []
-  },
-  {
-    "name": "setProjectCommands",
-    "level": "internal",
-    "scope": null,
-    "servers": [
-      "gateway",
-      "engine"
-    ],
-    "feature": "workspaceExtras",
     "idempotencyKey": true,
     "pushes": []
   },

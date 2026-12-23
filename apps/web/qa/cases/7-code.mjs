@@ -216,7 +216,8 @@ export default {
     t.check(chats.includes("Keep people signed in") && chats.includes("Check Safari"), `the cloud sessions, got ${chats}`);
     t.check(!chats.includes("On my own computer"), "no session of a computer");
     await t.shot("list");
-    await app.openChat("cs_1"); await app.until((text) => text.title === "Release plan"); await app.quiet();
-    t.check((await app.text()).messages.length === 12, "a chat still opens as a chat");
+    await app.openChat("cs_1");
+    const chat = await app.until((text) => text.title === "Release plan" && text.messages.length === 12);
+    t.check(chat.title === "Release plan" && chat.messages.length === 12, "a chat still opens as a chat");
   },
 };

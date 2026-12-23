@@ -107,7 +107,7 @@ export class App {
   /** The app drew, and the chat list came. */
   async ready() {
     await this.drawn();
-    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav li a"), null, { timeout: 30_000 });
+    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav[aria-label=Chats] li a"), null, { timeout: 30_000 });
     await this.quiet();
   }
 
