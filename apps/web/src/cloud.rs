@@ -1,8 +1,8 @@
 //! Nexus as the app sees it: one connection that speaks the core protocol (`docs/protocol`), the chat list, and the
 //! chats opened last. Everything the app shows of a chat comes from here, and nothing asks again on a timer.
 //!
-//! A new Code session is the protocol's own `createSession`. Two calls are still Gateway's REST API, because the protocol has none for them: making a chat ([`MakeChat`]), and
-//! who is signed in (`gateway::account`).
+//! A new Code session is the protocol's own `createSession`. Two calls are still Gateway's REST API, because the
+//! protocol has none for them: making a chat ([`MakeChat`]), and who is signed in (`gateway::account`).
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -233,7 +233,7 @@ impl Cloud {
         self.rows.iter().find(|row| row.id == id)
     }
 
-    /// What the server said it offers. None: there is no connection now.
+    /// What the server last said it offers. None: there was no connection yet.
     pub fn hello(&self) -> Option<ServerHello> {
         self.client.as_ref()?.hello()
     }
