@@ -923,7 +923,9 @@ async fn the_overview_of_the_sessions_only_starts_no_agent() {
     let short = call(&s.api, "wb_overview", json!({ "sessionsOnly": true })).await;
     assert_eq!(s.machine.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     let whole = call(&s.api, "wb_overview", json!({})).await;
-    assert_eq!(keys(&short), ["projects", "runFacts", "threads"]);
+    let mut said = keys(&short);
+    said.sort_unstable();
+    assert_eq!(said, ["projects", "runFacts", "threads"]);
     assert_eq!(short["projects"].as_array().map(Vec::len), Some(1));
     for key in keys(&short) {
         assert_eq!(short[key], whole[key], "{key}");
