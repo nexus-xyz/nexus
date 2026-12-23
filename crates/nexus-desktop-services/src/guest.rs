@@ -125,17 +125,17 @@ pub fn card(reason: Refusal) -> Option<(&'static str, &'static str)> {
     match reason {
         Refusal::RoundsUsed => Some((
             "You used your free rounds",
-            "Sign in to keep going with this chat. It is free to create an account.",
+            "Sign in to keep going with this session. It is free to create an account.",
         )),
         Refusal::AddressLimit => Some((
             "This network used its free rounds for today",
             "Sign in to keep going. It is free to create an account.",
         )),
         Refusal::Paused => Some((
-            "Guest chat is resting for today",
+            "Guest sessions are resting for today",
             "Sign in to keep going. It is free to create an account.",
         )),
-        Refusal::Off => Some(("Sign in to chat with Nexus", "It is free to create an account.")),
+        Refusal::Off => Some(("Sign in to talk to Nexus", "It is free to create an account.")),
         Refusal::Turnstile | Refusal::Invalid | Refusal::Failed => None,
     }
 }
@@ -466,17 +466,17 @@ impl Chat {
         let left = rounds.limit.saturating_sub(rounds.used);
         Some(if self.thread.is_empty() {
             format!(
-                "You are signed out. You have {} rounds on {model}, and this chat is not saved.",
+                "You are signed out. You have {} rounds on {model}, and this session is not saved.",
                 rounds.limit
             )
         } else if left <= 2 {
             format!(
-                "{left} {} left. Sign in to keep going with this chat.",
+                "{left} {} left. Sign in to keep going with this session.",
                 if left == 1 { "round" } else { "rounds" }
             )
         } else {
             format!(
-                "{} of {} rounds used. This chat disappears when you close the app. Sign in to keep it.",
+                "{} of {} rounds used. This session disappears when you close the app. Sign in to keep it.",
                 rounds.used, rounds.limit
             )
         })

@@ -59,7 +59,7 @@ impl Kind {
             Self::Doc => "Docs",
             Self::Sheet => "Sheets",
             Self::Board => "Designs",
-            Self::Chat => "Chats",
+            Self::Chat => "Sessions",
         }
     }
 
@@ -70,7 +70,7 @@ impl Kind {
             Self::Doc => "Doc",
             Self::Sheet => "Sheet",
             Self::Board => "Design",
-            Self::Chat => "Chat",
+            Self::Chat => "Session",
         }
     }
 
@@ -81,7 +81,7 @@ impl Kind {
             Self::Doc => "Ask for a doc, a plan or a write-up.",
             Self::Sheet => "Ask for a table, or import a CSV.",
             Self::Board => "Ask for a design or a whiteboard.",
-            Self::Chat => "A chat shows here when someone shares one with you, or you share one.",
+            Self::Chat => "A session shows here when someone shares one with you, or you share one.",
         }
     }
 
@@ -590,7 +590,7 @@ fn artifact_row(artifact: &Value, org: Option<&str>) -> Option<Row> {
         author_email: author.and_then(|author| text(author, "email")).unwrap_or_default(),
         shares: Vec::new(),
         audience: audience(artifact.get("audience"), org),
-        kind: if page { "Page" } else { "Chat" },
+        kind: if page { "Page" } else { "Session" },
         format: page.then(|| text(artifact, "pageFormat").unwrap_or_else(|| "html".into())),
         version: if page {
             page_version.map_or("latest".into(), |v| format!("v{v}"))

@@ -140,7 +140,7 @@ impl NexusWeb {
             "launch-no-project",
             Lucide::MessageSquare,
             tr("No project").into(),
-            Some(tr("A chat, in General").into()),
+            Some(tr("A session, in General").into()),
             Badge::None,
             picked.is_none(),
             palette,

@@ -119,7 +119,7 @@ impl Health {
         }
         if self.is_up() {
             let late = !self.has_list && now.saturating_sub(self.since) >= SLOW;
-            return late.then(|| "Your chats are taking a while. Trying again.".into());
+            return late.then(|| "Your sessions are taking a while. Trying again.".into());
         }
         if now.saturating_sub(self.since) < self.patience() {
             return None;

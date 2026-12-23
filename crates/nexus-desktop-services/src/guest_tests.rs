@@ -135,7 +135,7 @@ fn the_chat_counts_its_rounds_and_ends_on_the_sign_in_card_at_the_limit() {
     chat.status_read(loaded(3, 5));
     assert_eq!(
         chat.note().as_deref(),
-        Some("You are signed out. You have 5 rounds on DeepSeek V4 Flash 0731, and this chat is not saved.")
+        Some("You are signed out. You have 5 rounds on DeepSeek V4 Flash 0731, and this session is not saved.")
     );
 
     let sent = chat.ask("  first  ").unwrap();
@@ -154,7 +154,7 @@ fn the_chat_counts_its_rounds_and_ends_on_the_sign_in_card_at_the_limit() {
     assert_eq!(chat.thread[1].content, "one answer");
     assert_eq!(
         chat.note().as_deref(),
-        Some("1 round left. Sign in to keep going with this chat.")
+        Some("1 round left. Sign in to keep going with this session.")
     );
 
     let sent = chat.ask("second").unwrap();
@@ -174,7 +174,7 @@ fn the_middle_rounds_say_how_many_are_used() {
     chat.finish(Ok(Some(rounds(1, 5))));
     assert_eq!(
         chat.note().as_deref(),
-        Some("1 of 5 rounds used. This chat disappears when you close the app. Sign in to keep it.")
+        Some("1 of 5 rounds used. This session disappears when you close the app. Sign in to keep it.")
     );
 }
 
@@ -197,7 +197,7 @@ fn a_refusal_with_a_card_ends_the_chat_and_another_takes_the_question_back() {
     chat.ask("hi").unwrap();
     chat.finish(Err(Refusal::Paused));
     assert_eq!(chat.end(), Some(Refusal::Paused));
-    assert_eq!(card(Refusal::Paused).unwrap().0, "Guest chat is resting for today");
+    assert_eq!(card(Refusal::Paused).unwrap().0, "Guest sessions are resting for today");
 }
 
 #[test]

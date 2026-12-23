@@ -121,7 +121,7 @@ impl ChatShare {
                         .text_size(px(16.))
                         .line_height(px(24.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Share chat"),
+                        .child("Share session"),
                 )
                 .child(
                     icon_button("share-close", Lucide::X, palette)
@@ -183,11 +183,9 @@ impl ChatShare {
                             .text_color(palette.destructive)
                             .line_height(px(20.))
                             .child(glyph(Lucide::CircleX, palette.destructive).size(px(14.)).mt(px(3.)))
-                            .child(
-                                self.problem.clone().unwrap_or_else(|| {
-                                    "Couldn't load sharing for this chat. Nothing was changed.".into()
-                                }),
-                            ),
+                            .child(self.problem.clone().unwrap_or_else(|| {
+                                "Couldn't load sharing for this session. Nothing was changed.".into()
+                            })),
                     )
                     .child(
                         secondary("share-retry", Some(Lucide::RotateCcw), "Retry", palette)
@@ -611,12 +609,17 @@ impl ChatShare {
                 let email = word(person, "email");
                 let note = person["message"]
                     .as_str()
-                    .unwrap_or("Asked to open this chat")
+                    .unwrap_or("Asked to open this session")
                     .to_string();
                 page = page.child(
-                    history_row(Lucide::User, format!("{email} asked to open this chat"), note, palette)
-                        .child(self.access_button("deny", "Deny", false, &email, palette, cx))
-                        .child(self.access_button("grant", "Approve", true, &email, palette, cx)),
+                    history_row(
+                        Lucide::User,
+                        format!("{email} asked to open this session"),
+                        note,
+                        palette,
+                    )
+                    .child(self.access_button("deny", "Deny", false, &email, palette, cx))
+                    .child(self.access_button("grant", "Approve", true, &email, palette, cx)),
                 );
             }
         }
@@ -719,7 +722,7 @@ impl ChatShare {
         for person in readers {
             let email = word(person, "email");
             page = page.child(
-                history_row(Lucide::User, email.clone(), "Can open this chat".into(), palette)
+                history_row(Lucide::User, email.clone(), "Can open this session".into(), palette)
                     .child(self.access_button("remove", "Remove", false, &email, palette, cx)),
             );
         }

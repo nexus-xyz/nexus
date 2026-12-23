@@ -621,7 +621,10 @@ impl Files {
                 crate::icon_button("add-code-to-chat", Lucide::MessageSquare, palette)
                     .debug_selector(|| "add-code-to-chat".into())
                     .mr(px(6.))
-                    .tip_icon_keys("Add selected code to Chat", crate::shortcut_label::ADD_IDE_SELECTION)
+                    .tip_icon_keys(
+                        "Add selected code to the session",
+                        crate::shortcut_label::ADD_IDE_SELECTION,
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(file) = this.ide_source(cx) {
                             file.update(cx, |file, cx| file.focus_source(window, cx));

@@ -109,7 +109,7 @@ export class App {
   /** The app drew, and the chat list came. */
   async ready() {
     await this.drawn();
-    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav[aria-label=Chats] li a"), null, { timeout: 30_000 });
+    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav[aria-label=Sessions] li a"), null, { timeout: 30_000 });
     await this.quiet();
   }
 
@@ -137,7 +137,7 @@ export class App {
       const root = document.querySelector("#nexus-a11y");
       return root && {
         title: root.querySelector("h1")?.textContent ?? "",
-        chats: [...root.querySelectorAll("nav[aria-label=Chats] li a")].map((a) => a.textContent),
+        chats: [...root.querySelectorAll("nav[aria-label=Sessions] li a")].map((a) => a.textContent),
         messages: [...root.querySelectorAll("[role=log] article")].map((a) => ({ who: a.querySelector("h2")?.textContent, text: a.querySelector("p")?.textContent })),
         attached: root.querySelector("main [role=status]")?.textContent ?? "",
         alert: root.querySelector("[role=alert]")?.textContent ?? "",
@@ -218,7 +218,7 @@ export class App {
   /** A click in the composer: at the window's foot, or in the middle of an empty chat. */
   async focusComposer() {
     const text = await this.text();
-    const empty = text.title === "New chat" && text.messages.length === 0;
+    const empty = text.title === "New session" && text.messages.length === 0;
     const { x, y } = this.composer;
     await this.click(x, empty ? Math.round(this.page.viewportSize().height / 2) + 70 : y);
   }

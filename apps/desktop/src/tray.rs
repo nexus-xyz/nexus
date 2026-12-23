@@ -153,7 +153,7 @@ fn rows(state: &MenuState) -> Vec<Row> {
     let mut rows = Vec::new();
     if state.signed_in {
         rows.push(item("panel", "Ask Nexus", state.shortcut.as_deref()));
-        rows.push(item("new", "New Chat", Some("CmdOrCtrl+N")));
+        rows.push(item("new", "New Session", Some("CmdOrCtrl+N")));
         rows.extend(record);
         if !state.recent.is_empty() {
             rows.push(Row::Separator);

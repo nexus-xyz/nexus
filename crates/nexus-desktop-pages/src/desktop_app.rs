@@ -964,7 +964,7 @@ fn shortcut_line(
     }
     match &status.error {
         Some(error) => error.clone(),
-        None => "Opens Nexus on a new chat from any app. The Nexus app opens its panel with it.".into(),
+        None => "Opens Nexus on a new session from any app. The Nexus app opens its panel with it.".into(),
     }
 }
 

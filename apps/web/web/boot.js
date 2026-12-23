@@ -98,7 +98,7 @@ function fatal(title, detail) {
 // The app's panic hook calls this (lib.rs). A trap that skips the hook surfaces as a RuntimeError.
 globalThis.__nexusFatal = (message) => {
   console.error(message);
-  fatal("Nexus stopped working", "Something went wrong in this tab. Reload to keep going; your chats are saved.");
+  fatal("Nexus stopped working", "Something went wrong in this tab. Reload to keep going; your sessions are saved.");
 };
 addEventListener("error", (event) => {
   if (event.error instanceof WebAssembly.RuntimeError) globalThis.__nexusFatal(String(event.error));
@@ -116,7 +116,7 @@ addEventListener("gpui-graphics-unavailable", (event) => {
 // The browser took the graphics device away: a driver reset, a computer that slept, too many tabs. GPUI cannot draw
 // into its canvas again. The first event is WebGPU's (vendor/gpui_renderer_wgpu, wgpu_context.rs), the second WebGL2's.
 function graphicsLost() {
-  fatal("Nexus lost its connection to the graphics card", "This can happen after your computer sleeps. Reload to keep going; your chats are saved.");
+  fatal("Nexus lost its connection to the graphics card", "This can happen after your computer sleeps. Reload to keep going; your sessions are saved.");
 }
 addEventListener("gpui-graphics-lost", graphicsLost);
 document.addEventListener("webglcontextlost", graphicsLost, true);

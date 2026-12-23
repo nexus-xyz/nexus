@@ -1310,12 +1310,12 @@ impl NexusWeb {
             .child(
                 div()
                     .text_color(palette.muted)
-                    .child("Sign in on nexus.inc to open your chats here. This page draws the Nexus desktop app's interface in your browser."),
+                    .child("Sign in on nexus.inc to open your sessions here. This page draws the Nexus desktop app's interface in your browser."),
             )
             .children(self.error.clone().map(|error| div().text_color(palette.destructive).child(error)))
             .child(button("sign-in", "Sign in", true, palette).on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))))
             .child(
-                button("preview", "Look around with sample chats", false, palette)
+                button("preview", "Look around with sample sessions", false, palette)
                     .on_click(cx.listener(|this, _, _, cx| this.start_preview(cx))),
             )
     }
@@ -1365,18 +1365,18 @@ impl NexusWeb {
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(NOT_FOUND))
             .child(div().max_w(px(360.)).text_color(palette.muted).child(NOT_FOUND_TEXT))
             .child(
-                button("not-found-new-chat", "New chat", true, palette)
+                button("not-found-new-chat", "New session", true, palette)
                     .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
     }
 }
 
 /// A chat without a title, as the sidebar names it.
-const NEW_CHAT: &str = "New chat";
+const NEW_CHAT: &str = "New session";
 
 /// The heading and the sentence for a chat that is not there.
-const NOT_FOUND: &str = "Chat not found";
-const NOT_FOUND_TEXT: &str = "It may have been deleted, or the link is wrong. Your other chats are in the list.";
+const NOT_FOUND: &str = "Session not found";
+const NOT_FOUND_TEXT: &str = "It may have been deleted, or the link is wrong. Your other sessions are in the list.";
 
 /// Where the page is in the tab's history, kept across a reload.
 fn place() -> u32 {

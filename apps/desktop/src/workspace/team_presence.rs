@@ -177,7 +177,7 @@ fn own_status(member: &Member, show_online: Option<bool>) -> String {
 /// this constant.
 const SHARING: [&str; 2] = [
     "Teammates see online status, chatting activity, and running agent counts. Page titles appear only to people with access.",
-    "This does not grant access to chats, pages, or agent sessions. Check each item\u{2019}s sharing controls for access.",
+    "This does not grant access to sessions or pages. Check each item\u{2019}s sharing controls for access.",
 ];
 
 /// "Team sessions" and "View all": the groups' quiet link under their rows (`.wb-group-more`, "All sessions").

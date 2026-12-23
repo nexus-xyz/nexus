@@ -234,7 +234,7 @@ impl Workspace {
                         dest: Dest::Chat(session.id.clone()),
                         title: session.title.clone().into(),
                         icon: Lucide::MessageSquare,
-                        meta: "Chat".into(),
+                        meta: "Session".into(),
                     },
                 )
             })
@@ -556,7 +556,7 @@ impl Workspace {
                     if rows.is_empty() {
                         quiet(
                             if picker.query.is_empty() {
-                                "Nothing here yet. Pages and shared chats show here."
+                                "Nothing here yet. Pages and shared sessions show here."
                             } else {
                                 "No artifact matches this search."
                             },
@@ -627,7 +627,7 @@ impl Workspace {
             });
         v_flex()
             .child(self.picker_header("Add artifacts", palette, cx))
-            .child(sub("Choose pages and shared chats for the agent to read.", palette))
+            .child(sub("Choose pages and shared sessions for the agent to read.", palette))
             .child(search_field(&picker.search, palette))
             .child(tabs)
             .child(list)

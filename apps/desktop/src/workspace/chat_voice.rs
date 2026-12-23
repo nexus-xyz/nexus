@@ -21,7 +21,7 @@ use crate::voice::relay::{CHAT, session_message};
 use crate::voice::{VoiceEvent, VoicePane, VoiceSummary};
 
 /// What the call says when its message did not go into the chat.
-const UNSENT: &str = "The message didn't reach the chat. Say it again.";
+const UNSENT: &str = "The message didn't reach the session. Say it again.";
 /// What it says when a typed message is still being answered.
 const BUSY: &str = "Nexus is still answering. Say it again in a moment.";
 
@@ -212,7 +212,7 @@ fn relay(ws: &mut Workspace, turn: u64, words: &str, cx: &mut Context<Workspace>
         Some(BUSY)
     } else if ws.hold_for_limit(cx) {
         // The limit's line over the composer says why; the call says it in short.
-        Some("Your usage limit is reached. The chat says what to do.")
+        Some("Your usage limit is reached. The session says what to do.")
     } else if !ws.try_ask(words, Default::default(), cx) {
         Some(UNSENT)
     } else {

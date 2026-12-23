@@ -155,13 +155,22 @@ impl NexusWeb {
     }
 }
 
-/// A Code session's row: its title and name, a pin, its subsessions' caret and count, and its state's mark, whose place
-/// `more` takes under the pointer.
-pub fn row(sb: &Sidebar, session: &Row, menu_open: bool, more: Option<AnyElement>, palette: Palette) -> Stateful<Div> {
+/// A session's row: its title and name, a pin, its subsessions' caret and count, and its state's mark, whose place
+/// `more` takes under the pointer. `answering`: an answer arrives now, whatever the list says.
+pub fn row(
+    sb: &Sidebar,
+    session: &Row,
+    answering: bool,
+    menu_open: bool,
+    more: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
     let indent = indent(session);
     // A subsession that waits on the person shows on its parent's row too, folded or not.
     let status = if session.family.needs_you_below {
         Status::NeedsYou
+    } else if answering {
+        Status::Running
     } else {
         Status::from(session.mark)
     };

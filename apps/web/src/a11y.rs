@@ -149,7 +149,7 @@ mod dom {
             ] {
                 style.set_property(name, value).ok()?;
             }
-            let nav = element(&document, "nav", &[("aria-label", "Chats")])?;
+            let nav = element(&document, "nav", &[("aria-label", "Sessions")])?;
             let chats = element(&document, "ul", &[])?;
             let new_chat = element(&document, "a", &[("hidden", "")])?;
             new_chat.set_text_content(Some("New session"));

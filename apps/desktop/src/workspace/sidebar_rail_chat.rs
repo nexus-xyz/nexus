@@ -54,19 +54,19 @@ pub(super) fn list(ws: &Workspace, sb: &Sidebar, palette: Palette, cx: &mut Cont
 /// Why the chats have no rows.
 fn no_chats(account: bool, chats: &crate::workspace::chat_sessions::ChatSessions) -> SharedString {
     if !account {
-        tr("Sign in to chat.")
+        tr("Sign in to see your sessions.")
     } else if chats.error().is_some() {
-        tr("Couldn't load chats.")
+        tr("Couldn't load sessions.")
     } else if !chats.loaded() {
-        tr("Loading chats…")
+        tr("Loading sessions…")
     } else {
-        tr("No chats yet.")
+        tr("No sessions yet.")
     }
 }
 
 /// The head over the chats with Nexus, as the heads over the channels and direct messages (`channels/view/navigation.rs`).
 fn chats_head(sb: &Sidebar, folded: bool, palette: Palette) -> impl IntoElement {
-    let name = tr("Chats with Nexus");
+    let name = tr("Sessions with Nexus");
     let (chevron, does) = if folded {
         (Lucide::ChevronRight, tr("Show"))
     } else {

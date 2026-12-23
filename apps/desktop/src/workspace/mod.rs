@@ -1294,7 +1294,7 @@ impl Workspace {
             window,
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
-        let open_chat = open_chat::OpenChat::new("New chat".into(), cx, |_, cx| cx.notify());
+        let open_chat = open_chat::OpenChat::new("New session".into(), cx, |_, cx| cx.notify());
         let transcripts = pane::Transcripts::new(&this, &center_pane, open_chat.entries_entity(), cx);
         let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
@@ -2161,7 +2161,7 @@ impl Workspace {
             Event::ChatText(Err(error)) => {
                 self.artifact_failed();
                 self.library.opening = None;
-                let note: SharedString = format!("The chat did not open: {error}").into();
+                let note: SharedString = format!("The session did not open: {error}").into();
                 if !self.library_open_failed(note.clone()) {
                     self.library.note = Some(note);
                 }

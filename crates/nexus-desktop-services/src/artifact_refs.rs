@@ -114,7 +114,8 @@ impl ArtifactRef {
             "Doc" => Kind::Doc,
             "Sheet" => Kind::Sheet,
             "Design" | "Board" => Kind::Board,
-            "Chat" => Kind::Chat,
+            // An older version saved "Chat".
+            "Session" | "Chat" => Kind::Chat,
             _ => Kind::Site,
         }
     }

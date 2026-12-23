@@ -31,7 +31,7 @@ export default {
     await app.page.reload(); await app.ready();
     text = await app.until((now) => now.title === "Settings");
     t.check(text.title === "Settings", "a reload stays in Settings");
-    await app.page.evaluate(() => document.querySelector("#nexus-a11y nav[aria-label=Chats] li a").click());
+    await app.page.evaluate(() => document.querySelector("#nexus-a11y nav[aria-label=Sessions] li a").click());
     await app.until((now) => now.title === "Release plan");
     t.check(app.url === "/acme/sessions/cs_1", `a chat's link leaves Settings, got ${app.url}`);
     await app.page.evaluate(() => document.querySelector("#nexus-a11y nav[aria-label=Account] a").click());
@@ -90,6 +90,6 @@ export default {
     t.check(app.url === SETTINGS, `the first Escape closes the search, got ${app.url}`);
     await app.page.keyboard.press("Escape");
     const back = await app.until((text) => text.title !== "Settings");
-    t.check(app.url === "/acme" && back.title === "New chat", `the second one leaves Settings, got ${app.url}, "${back.title}"`);
+    t.check(app.url === "/acme" && back.title === "New session", `the second one leaves Settings, got ${app.url}, "${back.title}"`);
   },
 };

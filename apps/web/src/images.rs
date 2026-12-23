@@ -31,9 +31,9 @@ use crate::conversation::{Conversation, change};
 const CHUNK: usize = 512 * 1024;
 
 /// Gateway refuses them there (`sendSessionMessage`).
-pub(crate) const NOT_IN_CODE: &str = "Code sessions can't take images or files in the browser yet.";
-const NOT_IN_SAMPLES: &str = "Sample chats can't take images or files.";
-const NOT_THIS: &str = "A chat takes images and data files (CSV, JSON, text and Excel).";
+pub(crate) const NOT_IN_CODE: &str = "This session can't take images or files in the browser yet.";
+const NOT_IN_SAMPLES: &str = "Sample sessions can't take images or files.";
+const NOT_THIS: &str = "A session takes images and data files (CSV, JSON, text and Excel).";
 
 /// An image or a data file, ready to send.
 #[derive(Clone)]
