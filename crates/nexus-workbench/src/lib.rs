@@ -5800,18 +5800,8 @@ impl Workbench {
         let started = Box::pin(self.start(record, say, user_seq, turn, 0, admitted_execution))
             .await
             .inspect_err(|_| {
-                if !owed {
-                    return;
-                }
-                // A refused message is not owed: the sender has the error. One that was kept is kept again, and so is
-                // one that a shutdown cut (`kept_line`).
-                let settled = if kept.is_some() || self.shutting_down() {
-                    self.keep(thread_id, &[user_seq])
-                } else {
-                    self.drop_owed(thread_id, &[user_seq]).map(|_| ())
-                };
-                if let Err(error) = settled {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                if owed {
+                    self.settle_refused(thread_id, user_seq, kept.is_some());
                 }
             })?;
         if let Some(admission) = &mut inbox_delivery {
@@ -6529,54 +6519,6 @@ impl Workbench {
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueEdit { seq, text: text.into() })?;
-        self.resume_queue(thread_id, &live, false)
-    }
-
-    /// Moves the queued message numbered `seq` to just before the queued message `before`, or to the end of the queue
-    /// when `before` is None. Both must still be waiting: the agent has neither yet.
-    pub fn queue_move(&self, thread_id: &str, seq: i64, before: Option<i64>) -> Result<()> {
-        if before == Some(seq) {
-            return Ok(());
-        }
-        if self.move_kept(thread_id, seq, before)? {
-            return Ok(());
-        }
-        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
-        {
-            let mut state = live.state();
-            let from = Self::waiting(&mut state, seq)?;
-            if let Some(before) = before {
-                Self::waiting(&mut state, before)?;
-            }
-            let Some(turn) = state.turns.remove(from) else {
-                return Ok(());
-            };
-            match before.and_then(|before| state.turns.iter().position(|turn| turn.seq == Some(before))) {
-                Some(to) => state.turns.insert(to, turn),
-                None => state.turns.push_back(turn),
-            }
-        }
-        self.append(thread_id, WbEvent::QueueMove { seq, before })?;
-        Ok(())
-    }
-
-    /// The queue holds while the person rewrites the queued message numbered `seq` (`on`), or no longer. Paused, it
-    /// moves on once no message is being rewritten (`queue_hold.rs`).
-    pub fn queue_hold(&self, thread_id: &str, seq: i64, on: bool) -> Result<()> {
-        // A kept message starts nothing anyway, rewritten or not.
-        if self.is_kept(thread_id, seq)? {
-            return Ok(());
-        }
-        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
-        {
-            let mut state = live.state();
-            let at = Self::waiting(&mut state, seq)?;
-            state.turns[at].editing = on;
-        }
-        // No event says it, and an app that watches the queue shows it.
-        self.inner
-            .host
-            .moved(session_feed::Moved::Session(thread_id.to_owned()));
         self.resume_queue(thread_id, &live, false)
     }
 

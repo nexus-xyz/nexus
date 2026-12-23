@@ -144,6 +144,19 @@ impl Workbench {
         }
     }
 
+    /// The agent could not take message `seq`. A refused one is not owed: the sender has the error. One that was kept
+    /// (`again`) is kept again, and so is one that a shutdown cut.
+    pub(crate) fn settle_refused(&self, thread_id: &str, seq: i64, again: bool) {
+        let settled = if again || self.shutting_down() {
+            self.keep(thread_id, &[seq])
+        } else {
+            self.drop_owed(thread_id, &[seq]).map(|_| ())
+        };
+        if let Err(error) = settled {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
+    }
+
     /// The person stopped the turn: what waits behind it is kept, and so is a message that was about to start.
     pub(crate) fn keep_line(&self, thread_id: &str) -> Result<()> {
         let Some(live) = self.live(thread_id) else {
