@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol_client::transport::{Incoming, ServerSide, pair};
