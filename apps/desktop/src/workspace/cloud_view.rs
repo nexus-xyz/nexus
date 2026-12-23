@@ -1589,6 +1589,8 @@ impl Workspace {
     /// changes, then everything that reads it follows, in one order. Before, each source called its own subset.
     pub(super) fn cloud_event(&mut self, event: Event, cx: &mut Context<Self>) {
         let applied = self.cloud_ui.sessions.apply(event);
+        // A machine Wake waited for has stopped: it wakes now (`cloud_asleep.rs`).
+        super::cloud_asleep::stopped(self, cx);
         // The open session's machine answered after a sleep: its tabs read it again (`cloud_asleep.rs`).
         super::cloud_asleep::woke(self, &applied.woke, cx);
         // The open cloud session's own id may be known or routable now (`session_key.rs`).

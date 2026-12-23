@@ -1549,6 +1549,21 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
+"Going to sleep · Wake brings it back once it stops":
+  es: "Entrando en reposo · Despertar la trae de vuelta cuando se detenga"
+  pt-BR: "Indo dormir · Acordar a traz de volta quando ela parar"
+"The machine is going to sleep. Wake brings it back once it stops.":
+  es: "La máquina está entrando en reposo. Despertar la trae de vuelta cuando se detenga."
+  pt-BR: "A máquina está indo dormir. Acordar a traz de volta quando ela parar."
+"The machine is still going to sleep. It wakes once it stops.":
+  es: "La máquina todavía está entrando en reposo. Despertará cuando se detenga."
+  pt-BR: "A máquina ainda está indo dormir. Ela acorda quando parar."
+"The machine didn't wake. Try Wake again in a moment.":
+  es: "La máquina no despertó. Prueba Despertar de nuevo en un momento."
+  pt-BR: "A máquina não acordou. Tente Acordar de novo daqui a pouco."
+"The cloud provider hasn't finished the stop yet. The machine wakes once it does.":
+  es: "El proveedor de la nube todavía no terminó de detenerla. La máquina despertará cuando lo haga."
+  pt-BR: "O provedor de nuvem ainda não terminou de pará-la. A máquina acorda quando ele terminar."
 "The machine slept at {at} while {label} ran":
   es: "La máquina se durmió a las {at} mientras corría {label}"
   pt-BR: "A máquina dormiu às {at} enquanto {label} rodava"

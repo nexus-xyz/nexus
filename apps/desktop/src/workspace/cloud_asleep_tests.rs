@@ -160,3 +160,82 @@ fn a_sleeping_session_shows_its_model_and_lists_what_it_can_change_to(cx: &mut T
         assert!(!workspace.agent_catalog(SessionAgent::Codex).is_empty());
     });
 }
+
+/// Session `session`'s machine `id`, still going to sleep.
+fn stopping(id: &str, session: &str) -> CloudView {
+    CloudView {
+        status: Link::Closed,
+        read: false,
+        ..machine(id, session, CloudState::Stopping)
+    }
+}
+
+fn note(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.composer.state(cx).note.as_ref().map(|note| note.to_string())
+    })
+}
+
+fn read_machines(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, machine: CloudView) {
+    workspace.update(cx, |workspace, cx| {
+        workspace.cloud_event(crate::session_model::Event::Machines(vec![machine]), cx)
+    });
+}
+
+/// #2784: Wake during a stop asks at once (Gateway queues it) and says it waits. If the machine stops asleep, the
+/// wake was refused by an older Gateway, so it is asked again, once.
+#[gpui_kit::test]
+fn wake_while_the_machine_goes_to_sleep_waits_and_asks_again_if_it_stops_asleep(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    set_machine(&workspace, cx, stopping("cm_1", "cs_1"));
+    let wake = drawn(cx, "cloud-wake").expect("the row offers Wake");
+    cx.simulate_click(wake.center(), Modifiers::none());
+    assert_eq!(take_asked(), ["cm_1"], "Gateway queues it");
+    assert_eq!(note(&workspace, cx), Some(crate::i18n::tr(super::WAITS).to_string()));
+    read_machines(&workspace, cx, stopping("cm_1", "cs_1"));
+    assert_eq!(take_asked(), Vec::<String>::new(), "still stopping");
+    read_machines(&workspace, cx, asleep("cm_1", "cs_1"));
+    assert_eq!(take_asked(), ["cm_1"], "asked again");
+    read_machines(&workspace, cx, asleep("cm_1", "cs_1"));
+    assert_eq!(take_asked(), Vec::<String>::new());
+}
+
+/// #2784: a wake queued behind a stop that goes on says it waits for the provider, not that it did nothing.
+#[gpui_kit::test]
+fn a_wake_behind_a_long_stop_says_it_waits_for_the_provider(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    set_machine(&workspace, cx, stopping("cm_1", "cs_1"));
+    let wake = drawn(cx, "cloud-wake").expect("the row offers Wake");
+    cx.simulate_click(wake.center(), Modifiers::none());
+    cx.executor().advance_clock(super::WAKE_SHOWS);
+    cx.run_until_parked();
+    assert_eq!(
+        note(&workspace, cx),
+        Some(crate::i18n::tr(super::WAITS_PROVIDER).to_string())
+    );
+}
+
+/// #2784: a stop that takes long shows Gateway's reason; one without a reason says Wake waits.
+#[test]
+fn a_long_stop_shows_gateways_reason() {
+    let mut machine = stopping("cm_1", "cs_1");
+    let waits = super::stopping_note(&machine);
+    machine.info.error = Some("the cloud provider has not confirmed that its disk is saved".into());
+    let reason = super::stopping_note(&machine);
+    assert_ne!(reason, waits);
+    assert!(reason.contains("has not confirmed that its disk is saved"), "{reason}");
+}
+
+/// #2784: a wake that changes nothing says so.
+#[gpui_kit::test]
+fn a_wake_that_changes_nothing_says_so(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let wake = drawn(cx, "cloud-wake").expect("the row offers Wake");
+    cx.simulate_click(wake.center(), Modifiers::none());
+    assert_eq!(take_asked(), ["cm_1"]);
+    let no_wake = Some(crate::i18n::tr(super::NO_WAKE).to_string());
+    assert_ne!(note(&workspace, cx), no_wake);
+    cx.executor().advance_clock(super::WAKE_SHOWS);
+    cx.run_until_parked();
+    assert_eq!(note(&workspace, cx), no_wake);
+}
