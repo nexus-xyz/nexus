@@ -286,10 +286,8 @@ impl Host {
         let root = tempfile::tempdir().expect("a folder");
         std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
         // No test starts the agents of the computer it runs on.
-        let hub = Hub {
-            agents: super::agents_tests::none_installed(),
-            ..Hub::new()
-        };
+        let mut hub = Hub::new();
+        hub.agents = super::agents_tests::none_installed();
         let host = Arc::new(HeadlessHost::new(
             None,
             root.path().to_path_buf(),

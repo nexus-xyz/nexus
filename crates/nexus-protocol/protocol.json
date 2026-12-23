@@ -236,6 +236,105 @@
       }
     },
     {
+      "name": "watchAgents",
+      "summary": "The coding agents of the server, their accounts and what is left of their plans, then each change.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agents",
+      "idempotencyKey": false,
+      "pushes": [
+        "agentsChanged",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/WatchAgentsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "checkAgents",
+      "summary": "Reads the agents and their accounts again now.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agents",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CheckAgentsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "signInAgent",
+      "summary": "Starts the sign-in of an agent's account. The agent's `signIn` says how it goes.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SignInAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SignInAgentAnswer"
+      }
+    },
+    {
+      "name": "continueAgentSignIn",
+      "summary": "Gives a sign-in the code from its page, starts it again with a device code, or cancels it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ContinueAgentSignInArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "changeAgent",
+      "summary": "Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentAccounts",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeAgentArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "listSessions",
       "summary": "A page of session rows.",
       "level": "stable",
@@ -1483,6 +1582,12 @@
       }
     },
     {
+      "name": "agentsChanged",
+      "payload": {
+        "$ref": "#/$defs/AgentsChanged"
+      }
+    },
+    {
       "name": "sessionChanges",
       "payload": {
         "$ref": "#/$defs/SessionChanges"
@@ -1547,6 +1652,21 @@
       "code": "start_refused",
       "type": "invalid_request_error",
       "meaning": "The caller may not use this value for a new session. `param` names the field."
+    },
+    {
+      "code": "sign_in_running",
+      "type": "invalid_request_error",
+      "meaning": "A sign-in of this agent runs already. Cancel it first."
+    },
+    {
+      "code": "sign_in_not_open",
+      "type": "invalid_request_error",
+      "meaning": "The agent's sign-in is over."
+    },
+    {
+      "code": "no_reset_left",
+      "type": "invalid_request_error",
+      "meaning": "The account has no reset to use."
     },
     {
       "code": "name_taken",
@@ -1747,6 +1867,16 @@
       },
       "description": "`accountChanged`: organizations and projects, in the same way as `sessionsChanged`."
     },
+    "AccountState": {
+      "type": "string",
+      "enum": [
+        "signedIn",
+        "apiKey",
+        "signedOut",
+        "unknown"
+      ],
+      "x-nexus-open": true
+    },
     "ActionTier": {
       "type": "string",
       "enum": [
@@ -1874,6 +2004,197 @@
       ],
       "description": "What the files are compared against."
     },
+    "AgentAbility": {
+      "type": "string",
+      "enum": [
+        "signIn",
+        "addAccount",
+        "deviceCode",
+        "signOut",
+        "startOn",
+        "switchAccounts",
+        "useReset"
+      ],
+      "x-nexus-open": true
+    },
+    "AgentAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "As in the `account` of `configureSession`. Empty: the agent's own sign-in."
+        },
+        "state": {
+          "$ref": "#/$defs/AccountState"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan that it is on, for people, such as `Claude Max`."
+        },
+        "starts": {
+          "type": "boolean",
+          "description": "New sessions start on it while it has room."
+        },
+        "skipped": {
+          "type": "boolean",
+          "description": "No session moves to it near a limit."
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanLimit"
+          }
+        },
+        "limitsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the agent's maker reported `limits`. Absent: the server does not know."
+        },
+        "resets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanResets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Resets that the person can use to clear the limits now."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the server could not read the account or its limits, for people."
+        },
+        "endsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the sign-in ends, and the person must sign in again."
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ],
+      "description": "An account that an agent can run on."
+    },
+    "AgentChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "startOn"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "New sessions start on this account."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "switchAccounts"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "Sessions move to another account near a limit, or never do."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "skipAccount"
+            },
+            "account": {
+              "type": "string"
+            },
+            "skip": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "account",
+            "skip"
+          ],
+          "description": "No session moves to this account near a limit, or sessions can again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "signOut"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "Signs the account out. One that the person added goes away."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "useReset"
+            },
+            "account": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "account"
+          ],
+          "description": "Uses one of the account's `resets`: it clears the limits now, and nothing brings it back."
+        }
+      ],
+      "description": "What the person changes of an agent. An empty `account` is the agent's own."
+    },
     "AgentInput": {
       "type": "object",
       "properties": {
@@ -1885,6 +2206,37 @@
         "text"
       ],
       "description": "One time that the agent typed. It says what the agent sent, not that a command ran."
+    },
+    "AgentInstall": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/InstallState"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The shell command that installs it, as its maker gives it. Absent when it is installed."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it does not answer, for people."
+        }
+      },
+      "required": [
+        "state"
+      ]
     },
     "AgentModels": {
       "type": "object",
@@ -1909,6 +2261,164 @@
         "models"
       ],
       "description": "An agent the person can pick, and its models."
+    },
+    "AgentSignIn": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account that it signs in. Absent: a new one, until it is signed in."
+        },
+        "mode": {
+          "$ref": "#/$defs/SignInMode"
+        },
+        "state": {
+          "$ref": "#/$defs/SignInState"
+        },
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The page to sign in on. It is always one of the agent's maker."
+        },
+        "opened": {
+          "type": "boolean",
+          "description": "The agent opened the page itself, in the browser of the server's computer. Else the app opens `link`."
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The code that the person types on the page, in `deviceCode` mode."
+        },
+        "codeEndsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When `code` ends."
+        },
+        "takesCode": {
+          "type": "boolean",
+          "description": "The page can show a code that the person gives back, with `continueAgentSignIn`."
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the agent said last, for people. After `failed`: why."
+        }
+      },
+      "required": [
+        "id",
+        "mode",
+        "state"
+      ],
+      "description": "One sign-in of an agent. An agent has one at a time."
+    },
+    "AgentStatus": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "As in a session's `agent`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its name, for people, such as `Claude Code`."
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan that its accounts are on, for people, such as `Claude`. Absent: it runs on no plan of its own."
+        },
+        "install": {
+          "$ref": "#/$defs/AgentInstall"
+        },
+        "checking": {
+          "type": "boolean",
+          "description": "The server reads the agent and its accounts now. Until it is done, the rest is what it read before."
+        },
+        "checkedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the server last read it. Absent: it did not yet, so `install` and `accounts` say nothing."
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentAccount"
+          },
+          "description": "The agent's own account comes first."
+        },
+        "switchesAccounts": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Sessions move to another account near a limit. Absent: this agent's sessions never do."
+        },
+        "can": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentAbility"
+          },
+          "description": "What this server can do for the agent now. Only from a server with the `agentAccounts` feature."
+        },
+        "signIn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentSignIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The sign-in that runs, or the last one that ended."
+        }
+      },
+      "required": [
+        "agent",
+        "name",
+        "install"
+      ],
+      "description": "An agent as the server has it."
+    },
+    "AgentsChanged": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentStatus"
+          }
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "description": "`agentsChanged`: every agent, each time. Replace what you have."
     },
     "AnswerSessionPromptArgs": {
       "type": "object",
@@ -2171,6 +2681,32 @@
       ],
       "description": "One call. Missing `args` means `{}`."
     },
+    "ChangeAgentArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/AgentChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangeQueuedMessageArgs": {
       "type": "object",
       "properties": {
@@ -2336,6 +2872,25 @@
         "removed"
       ],
       "description": "One changed file. A binary file counts no lines."
+    },
+    "CheckAgentsArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only this agent. Absent: all of them."
+        }
+      }
     },
     "Choice": {
       "type": "object",
@@ -2566,6 +3121,32 @@
       },
       "required": [
         "session",
+        "idempotencyKey"
+      ]
+    },
+    "ContinueAgentSignInArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "signIn": {
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/$defs/SignInStep"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "signIn",
+        "step",
         "idempotencyKey"
       ]
     },
@@ -2916,7 +3497,9 @@
         "agentWork",
         "sessionDetails",
         "projectSettings",
-        "folders"
+        "folders",
+        "agents",
+        "agentAccounts"
       ],
       "x-nexus-open": true
     },
@@ -3504,6 +4087,15 @@
         "lines"
       ],
       "description": "One run of changed lines, with the lines around it. Line numbers start at 1."
+    },
+    "InstallState": {
+      "type": "string",
+      "enum": [
+        "installed",
+        "missing",
+        "unknown"
+      ],
+      "x-nexus-open": true
     },
     "Lagged": {
       "type": "object",
@@ -4519,6 +5111,68 @@
         "server"
       ],
       "x-nexus-open": true
+    },
+    "PlanLimit": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "For people, such as `Weekly`."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The models that it covers. Empty: the whole plan."
+        },
+        "usedPercent": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255,
+          "description": "From 0 to 100."
+        },
+        "resetsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "usedPercent"
+      ],
+      "description": "One limit of a plan."
+    },
+    "PlanResets": {
+      "type": "object",
+      "properties": {
+        "available": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the first one expires."
+        }
+      },
+      "required": [
+        "available"
+      ]
     },
     "Project": {
       "type": "object",
@@ -6852,6 +7506,62 @@
       ],
       "description": "A chat beside a session."
     },
+    "SignInAgentAnswer": {
+      "type": "object",
+      "properties": {
+        "signIn": {
+          "type": "string",
+          "description": "The `id` of the agent's `signIn`."
+        }
+      },
+      "required": [
+        "signIn"
+      ]
+    },
+    "SignInAgentArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As in [`WatchAgentsArgs`]."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The account to sign in, or to sign in again. Empty or absent: the agent's own."
+        },
+        "new": {
+          "type": "boolean",
+          "description": "Adds an account. It takes no `account`."
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignInMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: the server picks what works on its computer."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "idempotencyKey"
+      ]
+    },
     "SignInEngineArgs": {
       "type": "object",
       "properties": {
@@ -6874,6 +7584,76 @@
         "org"
       ],
       "description": "Whose account the engine works for from now on."
+    },
+    "SignInMode": {
+      "type": "string",
+      "enum": [
+        "browser",
+        "deviceCode"
+      ],
+      "x-nexus-open": true
+    },
+    "SignInState": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "waiting",
+        "reading",
+        "done",
+        "noPlan",
+        "duplicate",
+        "cancelled",
+        "timedOut",
+        "failed"
+      ],
+      "x-nexus-open": true
+    },
+    "SignInStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "code"
+            },
+            "code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code"
+          ],
+          "description": "Gives the code that the page showed. The server passes it to the agent and keeps none."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deviceCode"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Starts again in `deviceCode` mode."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ],
+      "description": "What the person does in a sign-in that is not final."
     },
     "SpendLimit": {
       "type": "object",
@@ -8146,6 +8926,18 @@
         "reason"
       ],
       "description": "A wake-up that a session's agent set for itself."
+    },
+    "WatchAgentsArgs": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The machine whose agents these are, as in a session's `where.machine`. Gateway needs it. An engine has only the\nagents of its own computer, and takes none."
+        }
+      }
     },
     "WatchAnswer": {
       "type": "object",

@@ -98,6 +98,9 @@ const CHANGES_STATE = new Set([
   "addProject",
   "updateProject",
   "removeProject",
+  "signInAgent",
+  "continueAgentSignIn",
+  "changeAgent",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -735,10 +738,12 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
-      case "checkAgents":
+      case "checkAgents": {
         ownComputer(args);
+        const answer = this.agents.check(args);
         after.push(() => this.tellAgents());
-        return this.agents.check(args);
+        return answer;
+      }
       case "watchSessions": {
         const sub = this.newSub();
         after.push(() => {
@@ -806,9 +811,10 @@ export class FakeServer implements Target {
     if (name === "addProject") return this.projects.add(args);
     if (name === "signInAgent" || name === "continueAgentSignIn" || name === "changeAgent") {
       ownComputer(args);
+      const does = { signInAgent: "signIn", continueAgentSignIn: "continue", changeAgent: "change" } as const;
+      const answer = this.agents[does[name]](args);
       after.push(() => this.tellAgents());
-      if (name === "signInAgent") return this.agents.signIn(args);
-      return name === "changeAgent" ? this.agents.change(args) : this.agents.continue(args);
+      return answer;
     }
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);

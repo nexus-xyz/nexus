@@ -209,6 +209,11 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `updateProject` | Renames a project, pins it, archives it, or changes its setup script. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `watchAccount` | Organizations and projects, then each change. | Gateway | `org.read` | beta |
+| `watchAgents` | The coding agents of the server, their accounts and what is left of their plans, then each change. | both | none | internal |
+| `checkAgents` | Reads the agents and their accounts again now. | both | none | internal |
+| `signInAgent` | Starts the sign-in of an agent's account. The agent's `signIn` says how it goes. | both | none | internal |
+| `continueAgentSignIn` | Gives a sign-in the code from its page, starts it again with a device code, or cancels it. | both | none | internal |
+| `changeAgent` | Picks the account of new sessions, sets how sessions move between accounts, signs one out, or uses a reset. | both | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |

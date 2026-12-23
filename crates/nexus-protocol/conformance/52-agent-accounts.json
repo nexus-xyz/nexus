@@ -33,7 +33,7 @@
     {"expect": {"event": "agentsChanged", "sub": "$var:sub", "payload": {"agents": [{"agent": "codex", "signIn": {"id": "$var:signIn", "state": "waiting"}}]}}},
     {"send": {"id": 10, "call": "continueAgentSignIn", "args": {"signIn": "$var:signIn", "step": {"kind": "code", "code": "right"}, "idempotencyKey": "k10"}}},
     {"expect": {"id": 10, "ok": {}}},
-    {"expect": {"event": "agentsChanged", "sub": "$var:sub", "payload": {"agents": [{"agent": "codex", "accounts": [{"id": ""}, {"id": "$save:added", "state": "signedIn", "starts": "$absent"}], "signIn": {"state": "done", "account": "$var:added"}}]}}},
+    {"expect": {"event": "agentsChanged", "sub": "$var:sub", "payload": {"agents": [{"agent": "codex", "accounts": [{"id": ""}, {"id": "$save:added", "state": "signedIn", "starts": "$absent"}], "signIn": {"state": "done", "account": "$string"}}]}}},
     {"send": {"id": 11, "call": "changeAgent", "args": {"agent": "codex", "change": {"kind": "startOn", "account": "$var:added"}, "idempotencyKey": "k11"}}},
     {"expect": {"id": 11, "ok": {}}},
     {"expect": {"event": "agentsChanged", "sub": "$var:sub", "payload": {"agents": [{"agent": "codex", "accounts": [{"id": "", "starts": "$absent"}, {"id": "$var:added", "starts": true}]}]}}},
