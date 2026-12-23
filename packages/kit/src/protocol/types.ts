@@ -92,6 +92,11 @@ export type AnswerUiRequestArgs = {
   /** The `uiRequest`'s `id`. Closed since: `prompt_not_open`. */
   request: string;
   answer?: unknown;
+  /**
+   * The app could not do the work. The agent reads this, so say in plain words what went wrong. `answer` then counts
+   * for nothing.
+   */
+  error?: string | null;
 };
 
 /** One action of the shared catalog. */
@@ -2102,7 +2107,7 @@ export type TurnState = "queued" | "running" | "done" | "failed" | "interrupted"
  * and answers with `answerUiRequest`.
  */
 export type UiRequest = {
-  /** The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`. */
+  /** The open prompt's `requestId`, when the work waits for a person. `browser` and `window` open no prompt. An app that connects while the request waits gets it with the same `id`. */
   id: string;
   /** The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect. */
   session?: string | null;
