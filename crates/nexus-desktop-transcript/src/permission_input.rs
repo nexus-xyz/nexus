@@ -2,6 +2,8 @@
 
 use nexus_session_types::event::{ApprovalReview, SessionAgent};
 use nexus_session_types::tool_rows::{COMMAND_KEYS, FOLDER_KEYS, RequestFolder, request_folder};
+pub use nexus_view_models::tool_words::target as summarize;
+use nexus_view_models::tool_words::target_line;
 use serde_json::Value;
 
 /// Exact command text, including compound and multiline commands. Generic tools retain their full input.
@@ -71,40 +73,13 @@ pub fn input_summary(agent: Option<SessionAgent>, tool: &str, input: &Value) -> 
     if let Some(command) = compact_command(agent, tool, input).or_else(|| input.as_str())
         && let Some(line) = command.lines().find(|line| !line.trim().is_empty())
     {
-        return summarize_line(line);
+        return target_line(line);
     }
     if input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty) {
         String::new()
     } else {
         input.to_string()
     }
-}
-
-/// The usual one-line display of a tool's primary argument.
-pub fn summarize(input: &Value) -> String {
-    let line = [
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-        "prompt",
-    ]
-    .iter()
-    .find_map(|key| input.get(key).and_then(Value::as_str))
-    .unwrap_or("");
-    summarize_line(line)
-}
-
-fn summarize_line(line: &str) -> String {
-    let line = line.lines().next().unwrap_or("").trim();
-    let mut short: String = line.chars().take(90).collect();
-    if line.chars().count() > 90 {
-        short.push('…');
-    }
-    short
 }
 
 #[cfg(test)]
