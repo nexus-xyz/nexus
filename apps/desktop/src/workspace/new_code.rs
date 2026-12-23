@@ -2699,7 +2699,10 @@ impl Workspace {
             .filter(|via| Some(*via) != form.via_for(row.agent))
             .map(|via| self.forced_line(row, via, cx));
 
-        let efforts = self.row_efforts(row.agent, row.model.as_deref());
+        let efforts = match session {
+            Some(session) if picked => self.session_efforts(session),
+            _ => self.row_efforts(row.agent, row.model.as_deref()),
+        };
         let effort = match (&values, picked) {
             (Some(values), true) => values.effort,
             (Some(values), false) => self.panel_session_effort(row, values.effort),

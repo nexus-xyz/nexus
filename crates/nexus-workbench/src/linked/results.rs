@@ -1049,8 +1049,13 @@ impl Workbench {
                 let state = live.state();
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
+                    // A run is registered before its first turn. Empty queues then do not mean it finished.
                     // Until TurnEnd is recorded, the previous end can still be a partial answer.
-                    idle: !state.done && !state.settling_turn && state.turns.is_empty() && state.unsent.is_empty(),
+                    idle: state.spawned
+                        && !state.done
+                        && !state.settling_turn
+                        && state.turns.is_empty()
+                        && state.unsent.is_empty(),
                     held: state.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
                 }
