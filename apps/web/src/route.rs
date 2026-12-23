@@ -364,7 +364,7 @@ mod tests {
         Route {
             org: org.map(String::from),
             chat: chat.map(String::from),
-            board: false,
+            ..Route::default()
         }
     }
 

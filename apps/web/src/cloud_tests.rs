@@ -183,7 +183,7 @@ fn signed_in_with<'a>(
     let route = Route {
         org: Some("acme".into()),
         chat: chat.map(str::to_owned),
-        board: false,
+        ..Route::default()
     };
     app.update(cx, |app, cx| {
         let cloud = app.cloud.clone();
