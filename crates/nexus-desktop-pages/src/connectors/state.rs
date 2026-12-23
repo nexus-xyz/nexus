@@ -186,18 +186,6 @@ impl ConnectorsPage {
         if !card.connector.operations.is_empty() && !self.abilities.contains_key(name) {
             self.load_abilities(name.clone(), cx);
         }
-        if let Some(availability) = &card.availability {
-            let key = format!("{name}|teams");
-            if !self.inputs.contains_key(&key) {
-                let teams = availability.teams.join(", ");
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("Teams, comma-separated (empty: everyone)")
-                        .default_value(teams)
-                });
-                self.inputs.insert(key, input);
-            }
-        }
         for scope in ["user", "org"] {
             for field in &card.connector.fields {
                 let key = format!("{name}|{scope}|{}", field.name);
@@ -297,7 +285,10 @@ impl ConnectorsPage {
                     // Policy changes also change the catalog's per-person `usable` result.
                     this.load(cx);
                 }
-                Err(error) => this.done(&connector, Err(error)),
+                Err(error) => {
+                    this.inputs.remove(&format!("{connector}|teams"));
+                    this.done(&connector, Err(error));
+                }
             }
         });
         cx.notify();
@@ -305,7 +296,7 @@ impl ConnectorsPage {
 
     /// Owners and admins: chat's master switch. The allowlist is left as it is.
     pub(super) fn set_chat(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        if self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some() {
             return;
         }
         self.busy = Some("chat".into());

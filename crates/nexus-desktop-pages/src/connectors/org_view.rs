@@ -124,7 +124,7 @@ impl ConnectorsPage {
                         palette,
                     ));
                     if availability.level != "disabled" {
-                        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+                        let busy = !self.may_review_access();
                         let target = name.clone();
                         row = row.child(if busy {
                             ui::disabled_button(("turn-off", 0usize), "Turn off", palette)
@@ -187,18 +187,20 @@ impl ConnectorsPage {
     /// Who can use it: one choice of three, what it means in one sentence, and the teams it narrows to.
     fn render_access(&self, card: &Card, availability: &Availability, palette: Palette, cx: &mut Context<Self>) -> Div {
         let name = card.connector.name.clone();
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
-        // One choice of three: a segmented control, as the MCP editor's Local or Remote.
-        let chips = h_flex().child(ui::tabs(palette).bg(ui::thumb(palette).opacity(0.5)).children(
-            LEVELS.iter().enumerate().map(|(ix, (level, label))| {
-                let picked = availability.level == *level;
-                let target = name.clone();
-                let level: &'static str = level;
-                ui::tab(("level", ix), *label, picked, palette).when(!picked && !busy, |tab| {
-                    tab.on_click(cx.listener(move |this, _, _, cx| this.review_access(target.clone(), level, cx)))
-                })
-            }),
-        ));
+        let busy = !self.may_review_access();
+        let chips = h_flex().child(
+            ui::tabs(palette)
+                .flex_wrap()
+                .bg(ui::thumb(palette).opacity(0.5))
+                .children(LEVELS.iter().enumerate().map(|(ix, (level, label))| {
+                    let picked = availability.level == *level;
+                    let target = name.clone();
+                    let level: &'static str = level;
+                    ui::tab(("level", ix), *label, picked, palette).when(!picked && !busy, |tab| {
+                        tab.on_click(cx.listener(move |this, _, _, cx| this.review_access(target.clone(), level, cx)))
+                    })
+                })),
+        );
         let teams = (availability.level != "disabled")
             .then(|| self.inputs.get(&format!("{name}|teams")))
             .flatten()
@@ -208,10 +210,20 @@ impl ConnectorsPage {
                 v_flex()
                     .gap(px(4.))
                     .child(ui::label("Only these teams", palette))
+                    .child(ui::note(
+                        "Enter team slugs separated by commas. An empty list means all teams.",
+                        palette,
+                    ))
                     .child(
                         h_flex()
                             .gap(px(8.))
-                            .child(field_box(input, Some(300.), busy, palette))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .max_w(px(300.))
+                                    .child(field_box(input, None, busy, palette)),
+                            )
                             .child(if busy {
                                 ui::disabled_button("teams-save", "Review", palette)
                             } else {
@@ -256,7 +268,7 @@ impl ConnectorsPage {
                 } else {
                     "Agents in chat change nothing. Modules still write with their grants."
                 };
-                let busy = self.busy.as_deref() == Some("chat") || !self.refresh_errors.is_empty();
+                let busy = self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some();
                 let switch = ui::switch("chat-writes", enabled, busy, palette);
                 let switch = if busy {
                     switch

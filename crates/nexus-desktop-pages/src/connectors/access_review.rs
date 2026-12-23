@@ -60,7 +60,7 @@ fn scope(rule: &Availability) -> String {
 }
 
 impl ConnectorsPage {
-    fn may_review_access(&self) -> bool {
+    pub(super) fn may_review_access(&self) -> bool {
         self.side == Side::Org
             && matches!(self.me, Load::Ready(rights) if rights.manage)
             && self.busy.is_none()
@@ -137,6 +137,7 @@ impl ConnectorsPage {
             }
             let current = answer.and_then(|answer| access_snapshot(&answer));
             if !current.is_ok_and(|rules| rules.contains(&review.before)) {
+                page.inputs.remove(&format!("{}|teams", review.before.name));
                 page.done(
                     &review.before.name,
                     Err("Cannot verify the original access. Refresh and review it again.".into()),
