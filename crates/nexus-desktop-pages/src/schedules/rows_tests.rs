@@ -121,6 +121,25 @@ fn the_read_only_page_still_offers_turn_off_and_delete() {
     assert_eq!(controls(&moved, false, true), vec![OpenBot]);
 }
 
+/// A schedule a newer Nexus wrote says so, and offers only Turn off and Delete, even where this build runs schedules.
+#[test]
+fn a_schedule_a_newer_nexus_wrote_can_only_be_turned_off_and_deleted() {
+    use Control::*;
+    let mut on = schedule("s_new", "p", true, Some("t_1"));
+    on.newer = true;
+    // Its `turnedOn` is in a shape this build cannot read either.
+    on.turned_on = None;
+    assert_eq!(controls(&on, true, true), vec![TurnOff, Delete]);
+    assert_eq!(
+        detail(&on, |_| String::new()),
+        format!("{NEWER} · On · Added by an agent · Never ran")
+    );
+    let mut off = on.clone();
+    off.enabled = false;
+    assert_eq!(controls(&off, true, true), vec![Delete]);
+    assert_eq!(state(&off, |_| String::new()), format!("{NEWER} · Off"));
+}
+
 #[test]
 fn schedules_group_by_project_name_with_closed_projects_last() {
     let list = vec![

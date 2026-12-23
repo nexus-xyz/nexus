@@ -1401,7 +1401,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(any(feature = "copilot", feature = "vibe", feature = "muse"))]
+    #[cfg(any(feature = "copilot", feature = "muse"))]
     #[tokio::test]
     async fn registered_agents_refuse_launch_before_gateway_or_process() {
         let dir = tempfile::tempdir().expect("launch fixture");
@@ -1420,8 +1420,6 @@ pub(crate) mod tests {
         for agent in [
             #[cfg(feature = "copilot")]
             SessionAgent::Copilot,
-            #[cfg(feature = "vibe")]
-            SessionAgent::Vibe,
             #[cfg(feature = "muse")]
             SessionAgent::Muse,
         ] {
@@ -1464,6 +1462,10 @@ pub(crate) mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert!(!marker.exists(), "a refused launch ran the agent");
     }
+
+    #[cfg(feature = "vibe")]
+    #[path = "vibe_tests.rs"]
+    mod vibe;
 
     #[cfg(feature = "grok")]
     #[tokio::test]

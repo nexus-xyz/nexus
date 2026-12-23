@@ -1,17 +1,111 @@
-//! This harness refuses both launch routes before a process starts.
-//! The agent's own implementation will replace it.
+//! Mistral Vibe sessions use its local ACP executable and the person's own sign-in.
+
+use std::{borrow::Cow, time::Duration};
 
 use nexus_agents::{AgentT, Vibe};
 use serde_json::Value;
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
-    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
+    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, ToolNames,
+    effort_under,
 };
-use crate::acp::{Driver, Profile};
+use crate::acp::{AppHttp, Driver, ModeMapping, Profile, ProfileKind, Steering, ThinkingLevels, UsageCounts};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{McpServer, Values, session_servers};
+
+#[path = "vibe_launch.rs"]
+pub(crate) mod launch;
+#[path = "vibe_mcp.rs"]
+mod mcp;
+
+static APP_HTTP: AppHttp = AppHttp {
+    prepare: Some(|_, spawn| {
+        Box::pin(async move {
+            super::acp_http::check_http(crate::event::SessionAgent::Vibe, &super::acp_http::probe_spawn(spawn))
+                .await?
+                .ok_or_else(|| crate::acp::app_http_unchecked("Mistral Vibe"))
+        })
+    }),
+    tool_access: |_| crate::orchestra::AppToolAccess::Full,
+    shell: "bash",
+    shell_aliases: &[],
+    supports: crate::acp::requires_http_advertisement,
+    shell_disabled_at_launch: true,
+    discovery_notification: None,
+};
+
+const SMART_APPROVE: &str = "smart-approve";
+
+const MODES: [(PermissionMode, &str); 4] = [
+    (PermissionMode::Default, "ask"),
+    (PermissionMode::AcceptEdits, "accept-edits"),
+    (PermissionMode::Auto, SMART_APPROVE),
+    (PermissionMode::BypassPermissions, "auto-approve"),
+];
+
+fn native_mode(mode: PermissionMode) -> Option<&'static str> {
+    MODES.into_iter().find_map(|(each, id)| (each == mode).then_some(id))
+}
+
+pub(crate) fn profile() -> Profile {
+    Profile {
+        kind: ProfileKind::BuiltIn {
+            meta: |_, _, _, _| Value::Null,
+            #[cfg(feature = "grok")]
+            plan_usage: None,
+        },
+        usage: UsageCounts {
+            running_total: false,
+            input_includes_cached: true,
+        },
+        steering: Steering::None,
+        context_from_usage_update: true,
+        name: Cow::Borrowed(Vibe.entry().identity.name),
+        sign_in: None,
+        subscription_auth: None,
+        sign_in_help: Cow::Owned(format!("Run `{}` in a terminal", Vibe.entry().sign_in.login)),
+        gateway_provider: None,
+        app_http: Some(&APP_HTTP),
+        modes: Some(ModeMapping {
+            native: native_mode,
+            observed: |id| {
+                MODES
+                    .into_iter()
+                    .find_map(|(mode, name)| (Some(name) == id).then_some(mode))
+            },
+            confirm_opening: true,
+            listed_only: true,
+            accepts_unreported_opening: false,
+            requested: |mode, _| native_mode(mode),
+            at_start: |_, _| false,
+            opening_notice: |_| None,
+        }),
+        mode_option: None,
+        auto: None,
+        reports_auto_offered: false,
+        levels: Some(ThinkingLevels {
+            option: "thinking",
+            listed_only: true,
+            value: |effort| {
+                Some(if effort == Effort::Disabled {
+                    "off"
+                } else {
+                    effort.as_str()
+                })
+            },
+            unsupported: Cow::Borrowed("The current Mistral Vibe model did not list that thinking level."),
+        }),
+        tool_presentation: None,
+        mcp_tool_name: Some(mcp::tool_name),
+        mcp_tool_output: None,
+        tool_session_failure: None,
+        wait_for_tool_kind: false,
+        mcp_result_wrapper: None,
+        own_turn_quiet: Duration::ZERO,
+    }
+}
 
 impl Harness for Vibe {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
@@ -19,7 +113,7 @@ impl Harness for Vibe {
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        Box::new(Driver::new(start, Profile::generic(self.label().to_owned())))
+        Box::new(Driver::new(start, profile()).with_local_model_selection())
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {
@@ -96,7 +190,7 @@ impl Harness for Vibe {
     }
 
     fn switches(&self) -> bool {
-        false
+        true
     }
 
     fn syncs(&self) -> bool {
@@ -108,11 +202,16 @@ impl Harness for Vibe {
     }
 
     fn no_auto_reason(&self) -> Option<&'static str> {
-        Some("Mistral Vibe has no Auto mode in this build.")
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
-        &[PermissionMode::Default]
+        &[
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Auto,
+            PermissionMode::BypassPermissions,
+        ]
     }
 
     fn default_mode(&self) -> PermissionMode {
@@ -148,7 +247,7 @@ impl Harness for Vibe {
     }
 
     fn offers_local_plan(&self) -> bool {
-        false
+        true
     }
 
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
@@ -167,8 +266,16 @@ impl Harness for Vibe {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        let mut session = session_servers(servers, values);
+        session.launchable.retain(|name, _| {
+            let skip = mcp::reserved_namespace(name);
+            if skip {
+                session.invalid_names.push(name.clone());
+            }
+            !skip
+        });
+        McpDelivery::Session(session)
     }
 
     fn mcp_launcher(&self, _program: &str, _servers: &[McpServer], _values: &Values) -> Option<LauncherDelivery> {
@@ -176,7 +283,7 @@ impl Harness for Vibe {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::AcpHttp(&APP_HTTP)
     }
 
     fn mcp_status(&self) -> McpStatus {
@@ -188,7 +295,7 @@ impl Harness for Vibe {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionFile(ToolNames::Bare)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {
@@ -210,7 +317,11 @@ impl Harness for Vibe {
     fn launch_refusal(&self, via: Via, _home: Option<&str>) -> Result<(), String> {
         match via {
             Via::Nexus => Err(self.entry().route_unsupported()),
-            Via::Subscription => Err(format!("{} sessions are not available in this build.", self.label())),
+            Via::Subscription => Ok(()),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "vibe_tests.rs"]
+mod tests;
