@@ -104,6 +104,7 @@ pub mod lease;
 pub use nexus_session_types::limit_stop;
 pub mod lines;
 pub mod link_menu;
+pub mod link_revokes;
 pub mod linked;
 pub mod machine_awake;
 pub use nexus_session_types::markdown_indent;
@@ -2265,6 +2266,12 @@ pub(crate) fn repo_names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The repositories a project at `dir` holds, by folder name, when it is a folder of repositories: the `repo` a
+/// session or a schedule there names. Empty when `dir` is a repository itself.
+pub fn folder_repos(dir: &Path) -> Vec<String> {
+    if git::in_repo(dir) { Vec::new() } else { repo_names(dir) }
+}
+
 fn several_repos(project: &Path, names: &[String]) -> String {
     format!(
         "{} holds several repositories. Name the one to work in with repo: {}.",
@@ -2648,6 +2655,12 @@ impl Workbench {
 
     fn store(&self) -> MutexGuard<'_, Store> {
         self.inner.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The store, held as a write in progress holds it: another crate's test makes a write wait for it.
+    #[cfg(feature = "test-support")]
+    pub fn store_held(&self) -> MutexGuard<'_, Store> {
+        self.store()
     }
 
     fn reader(&self) -> &Reader {
@@ -6873,6 +6886,7 @@ impl Workbench {
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let behavior = harness::harness(agent);
+        debug_assert_eq!(run.mode, record.summary.permission_mode);
         let harness::Launching { protocol, steps } = behavior.launch(&run);
         let payer_check = behavior.payer_check();
         #[cfg(test)]

@@ -43,13 +43,15 @@ test = false
 opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok", "nexus-session-types/grok"]
-copilot = ["nexus-agents/copilot", "nexus-session-types/copilot"]
+copilot = ["memory-mcp", "nexus-agents/copilot", "nexus-local-agents/copilot", "nexus-session-types/copilot"]
 vibe = ["nexus-local-agents/vibe", "nexus-client/mcp", "nexus-session-types/vibe"]
 # Muse Code sessions. Desktop and the CLI enable this feature by default.
 muse = ["nexus-agents/muse", "nexus-session-types/muse"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
 local-acp-test-support = ["tokio/test-util"]
+# Lets another crate's tests hold the store, as a write in progress does (`Workbench::store_held`).
+test-support = []
 # Let the host play the core protocol's scenarios on a session with no agent process (src/core_test.rs).
 core-test-support = []
 

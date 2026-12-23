@@ -145,6 +145,10 @@ pub trait Source: Send + Sync + 'static {
     /// A run failed (`body` says how), for the session `thread_id` titled `title`, on `machine` (None: this computer).
     /// The default says nothing.
     fn failed(&self, _machine: Option<&str>, _thread_id: &str, _title: &str, _body: &str) {}
+    /// A run of the schedule titled `title` did not run as expected (`body` says how): it did not start, timed out,
+    /// or was skipped while the last run still worked. `thread_id`: the run's session, if it has one. The default says
+    /// nothing.
+    fn schedule_alert(&self, _thread_id: Option<&str>, _title: &str, _body: &str) {}
 }
 
 /// One event a hook may run on.
@@ -419,7 +423,7 @@ impl Workbench {
         *self.inner.hooks.lock().unwrap_or_else(|p| p.into_inner()) = Some(source);
     }
 
-    fn hook_source(&self) -> Option<Arc<dyn Source>> {
+    pub(crate) fn hook_source(&self) -> Option<Arc<dyn Source>> {
         self.inner.hooks.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 

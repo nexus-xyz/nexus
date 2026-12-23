@@ -32,11 +32,18 @@ mod image;
 
 #[path = "channels_tests.rs"]
 mod channels;
+
+#[path = "inbox_tests.rs"]
+mod inbox;
+
 #[path = "model_tests.rs"]
 mod model;
 
 #[path = "preferences_tests.rs"]
 mod preferences;
+
+#[path = "elsewhere_tests.rs"]
+mod elsewhere;
 
 #[path = "code_tests.rs"]
 mod code;

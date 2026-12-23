@@ -1027,7 +1027,7 @@ pub fn help_groups() -> Vec<HelpGroup> {
             ),
             (
                 "routines [list|show|create|pause|resume|delete]",
-                "Your routines, such as a morning brief on a schedule: they run as you, read only, and report to Slack",
+                "Your routines, such as a morning brief on a schedule: they run as you, read only, and report to Slack. Scheduled Code sessions are nexus schedules",
             ),
             (
                 "apps [deploy|list|get|cap|delete|claim]",
@@ -1105,6 +1105,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
             (
                 "sessions [list|show|wait|start|send|answer|stop]",
                 "Code sessions in Nexus for desktop, from scripts and other agents (turn on Outside access in the app)",
+            ),
+            (
+                "schedules [list|show|history|run|pause|resume|delete]",
+                "Scheduled Code sessions in Nexus for desktop: list them, run one now, pause or delete one. Not routines",
             ),
             (
                 "app [find|do]",
@@ -1934,6 +1938,14 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "The project: its folder (. is the current one), its id, or GitHub owner/repo",
     ),
     ("sessions --archived", "Archived sessions too"),
+    (
+        "schedules --project",
+        "Only this project's schedules: its folder (. is the current one), its id, GitHub owner/repo or name",
+    ),
+    (
+        "schedules delete --yes",
+        "Delete without the question, such as from a script",
+    ),
     ("sessions --limit", "At most this many sessions (1 to 200, default 50)"),
     (
         "sessions --pr",
@@ -3058,7 +3070,7 @@ pub fn command_catalog(version: &str) -> Value {
             ..lit(
                 "routines",
                 "nexus routines <command> [options]",
-                "Routines: work Nexus does for you without being asked, such as a morning brief on a schedule. A routine runs as you only, reads and notifies only, and reports to your Slack direct messages. You manage your own; your organization's owners and admins may read, pause and delete them",
+                "Routines: work Nexus does for you without being asked, such as a morning brief on a schedule. A routine runs as you only, reads and notifies only, and reports to your Slack direct messages. You manage your own; your organization's owners and admins may read, pause and delete them. Scheduled Code sessions of Nexus for desktop are nexus schedules",
                 &[
                     "nexus routines create --at 08:00 --days mon-fri --timezone America/Costa_Rica",
                     "nexus routines list",
@@ -3290,6 +3302,24 @@ pub fn command_catalog(version: &str) -> Value {
                 "nexus sessions show <id>",
                 "nexus sessions wait <id>",
                 "nexus sessions mcp --name \"Claude Code\"",
+            ],
+        )
+    }));
+    commands.push(command(Literal {
+        after: vec![(
+            "subcommands",
+            subcommands(merge_rows("schedules", crate::schedules::SCHEDULES_COMMANDS)),
+        )],
+        ..lit(
+            "schedules",
+            "nexus schedules [list|show|history|run|pause|resume|delete] [--json]",
+            "Scheduled Code sessions in Nexus for desktop, every project's: list them, read one and its recent runs, run one now, pause or delete one. Through Outside access, like nexus sessions. Times are in this computer's time zone. A pause always works. Nothing outside the app turns a schedule on: resume opens Settings › Schedules at it, where you do. Not nexus routines, which are Gateway's morning briefs.",
+            &[
+                "nexus schedules list",
+                "nexus schedules history s_…",
+                "nexus schedules pause s_…",
+                "nexus schedules resume s_…",
+                "nexus schedules delete s_… --yes",
             ],
         )
     }));

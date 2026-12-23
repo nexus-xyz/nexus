@@ -9,6 +9,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_assistant::pane::Asks;
+use nexus_desktop_assistant::thread_brief::Briefed as _;
 use nexus_desktop_sidebar::rows::place_row_with;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_ui::buttons::focusable;
@@ -126,7 +127,9 @@ impl NexusWeb {
 
     fn want(&mut self, want: Want, cx: &mut Context<Self>) {
         self.leave_channels();
+        self.leave_inbox();
         self.leave_settings();
+        self.elsewhere = None;
         self.list_open = false;
         self.assistant.shown = true;
         self.assistant.wanted = Some(want);
@@ -141,7 +144,11 @@ impl NexusWeb {
 
     /// Puts the chat back, whatever covered it. False: nothing did.
     pub(crate) fn uncover_chat(&mut self) -> bool {
-        self.leave_channels() | self.leave_assistant() | self.leave_settings()
+        self.leave_channels()
+            | self.leave_inbox()
+            | self.leave_assistant()
+            | self.leave_settings()
+            | self.elsewhere.take().is_some()
     }
 
     /// Opens what was asked for since the last frame.
@@ -180,6 +187,7 @@ impl NexusWeb {
         let types = !narrow(window);
         page.update(cx, |page, cx| {
             page.set_person(scope, person);
+            page.brief_on_return(window, cx);
             if let Want::Conversation(id) = &want {
                 page.open(id.as_deref(), window, cx);
             }

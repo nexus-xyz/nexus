@@ -56,7 +56,7 @@ pub(crate) fn turned_on(schedule: &Schedule, at: impl Fn(i64) -> String) -> Opti
     Some(format!("You turned it on {from}, {}", at(on.at)))
 }
 
-/// The row's faint line: when, the agent and its mode, on or off and the next run, who added it and turned it on,
+/// The row's faint line: when, the agent and its mode, its repository, on or off and the next run, who added it and turned it on,
 /// and the last run.
 pub(crate) fn detail(schedule: &Schedule, next: impl Fn(i64) -> String) -> String {
     let added = if schedule.created_by.is_some() {
@@ -76,13 +76,55 @@ pub(crate) fn detail(schedule: &Schedule, next: impl Fn(i64) -> String) -> Strin
     if schedule.newer {
         return format!("{} · {who} · {last}", state(schedule, next));
     }
+    // In a project that is a folder of repositories, the one it works in.
+    let repo = schedule
+        .repo
+        .as_ref()
+        .map(|repo| format!(" · In {repo}"))
+        .unwrap_or_default();
     format!(
-        "{} · {} · {} · {} · {who} · {last}",
+        "{} · {} · {}{repo} · {} · {who} · {last}",
         super::describe_when(&schedule.when),
         agent_label(schedule.agent),
         mode_label(schedule.permission_mode),
         state(schedule, next),
     )
+}
+
+/// What a row says when its schedule names no repository in a folder of several: its runs start in the folder.
+pub(crate) const IN_FOLDER: &str = "Runs in the project folder; choose a repository in Edit for a worktree";
+
+/// Where a schedule's runs work, when the row must say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RepoNote {
+    /// It names none of the folder's several repositories: each run starts in the folder ([`IN_FOLDER`]).
+    InFolder,
+    /// The repository it names left the folder: its runs fail until the person picks another.
+    Gone(String),
+}
+
+impl RepoNote {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            RepoNote::InFolder => IN_FOLDER.into(),
+            RepoNote::Gone(repo) => format!("{repo} is no longer in the project folder. Choose a repository in Edit"),
+        }
+    }
+}
+
+/// What a row says about a schedule that runs in a new worktree each run (`worktree`) and names `repo`, on a project
+/// that holds `repos` (a folder of repositories; empty for a repository). None: nothing to say. With one repository
+/// and none named, a run takes that one.
+pub(crate) fn repo_note(worktree: bool, repo: Option<&str>, repos: &[String]) -> Option<RepoNote> {
+    if !worktree || repos.is_empty() {
+        return None;
+    }
+    match repo {
+        None if repos.len() > 1 => Some(RepoNote::InFolder),
+        None => None,
+        Some(repo) if repos.iter().any(|each| each == repo) => None,
+        Some(repo) => Some(RepoNote::Gone(repo.to_string())),
+    }
 }
 
 /// A button on a schedule's row.

@@ -2,25 +2,16 @@
 //! Ctrl+Enter sends the composer's message into the turn under way, where the agent reads it at its next step. The turn
 //! goes on. With nothing typed, the first queued message goes in instead.
 
-use gpui_kit::{Context, Keystroke, Window};
+use gpui_kit::{Context, Window};
 
 use super::{View, Workspace};
 use crate::code::Block;
 
-/// Whether `keys` is Send now: Ctrl+Enter on macOS, where Ctrl+Enter is free, and Ctrl+Shift+Enter elsewhere, where
-/// Ctrl+Enter is Cmd+Enter's.
-pub(super) fn is_force(keys: &Keystroke) -> bool {
+/// On macOS the input leaves Ctrl+Enter to the composer.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn is_force(keys: &gpui_kit::Keystroke) -> bool {
     let mods = &keys.modifiers;
-    keys.key == "enter" && mods.control && !mods.platform && !mods.alt && mods.shift == !cfg!(target_os = "macos")
-}
-
-/// The keys that send a Code session's message into its running turn now.
-pub(super) fn force_keys() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌃↩"
-    } else {
-        "Ctrl+Shift+Enter"
-    }
+    keys.key == "enter" && mods.control && !mods.platform && !mods.alt && !mods.shift
 }
 
 impl Workspace {
@@ -68,7 +59,7 @@ impl Workspace {
         let steer = self.code_can_steer();
         if typed {
             self.submit_code_as(!steer, window, cx);
-        } else if steer {
+        } else if steer && self.code_running() && self.send_blocker(cx).is_none() {
             self.steer_first_queued(cx);
         }
         true
@@ -138,14 +129,10 @@ mod tests {
 
     #[test]
     fn only_send_nows_keys_send_now() {
-        let force = if cfg!(target_os = "macos") {
-            "ctrl-enter"
-        } else {
-            "ctrl-shift-enter"
-        };
-        assert!(is_force(&keys(force)));
+        assert!(is_force(&keys("ctrl-enter")));
         for other in [
             "enter",
+            "ctrl-shift-enter",
             "shift-enter",
             "cmd-enter",
             "alt-enter",

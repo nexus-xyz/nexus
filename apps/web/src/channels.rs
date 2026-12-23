@@ -229,8 +229,10 @@ impl NexusWeb {
 
     /// Opens Channels in the next frame, with no change to the address.
     pub(crate) fn want_channels(&mut self, cx: &mut Context<Self>) {
+        self.leave_inbox();
         self.leave_assistant();
         self.leave_settings();
+        self.elsewhere = None;
         self.list_open = false;
         if self.channels.place != Place::Shown {
             self.channels.set(Place::Wanted);

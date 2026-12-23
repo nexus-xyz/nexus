@@ -51,6 +51,8 @@ pub fn request(base: &str, org: &str, call: &Call) -> Option<Request> {
             let card = path.strip_prefix(WRITES_PREFIX)?;
             Some((Method::PATCH, at("/writes", &[("card", card)]), Some(body.clone())))
         }
+        Call::Brief => Some((Method::GET, at("/brief", &[]), None)),
+        Call::KeepWatch { body } => Some((Method::POST, at("/watches", &[]), Some(body.clone()))),
         Call::Model => Some((Method::GET, at("/model", &[]), None)),
         Call::SaveModel { body } => Some((Method::PUT, at("/model", &[]), Some(body.clone()))),
         Call::Context => Some((Method::GET, at("/context", &[]), None)),
@@ -113,6 +115,12 @@ mod tests {
             (Method::PUT, "/app/api/agent/model?org=acme+%26+co")
         );
         assert_eq!(body, json!({ "model": "fast" }));
+        assert_eq!(sent(&Call::Brief).1, "/app/api/agent/brief?org=acme+%26+co");
+        let (method, address, _) = sent(&Call::KeepWatch { body: "{}".into() });
+        assert_eq!(
+            (method, address.as_str()),
+            (Method::POST, "/app/api/agent/watches?org=acme+%26+co")
+        );
         assert_eq!(sent(&Call::Context).1, "/app/api/agent/context?org=acme+%26+co");
         assert_eq!(sent(&Call::Intro).1, "/app/api/agent/intro?org=acme+%26+co");
         assert_eq!(sent(&Call::IntroSeen).2, json!({ "org": "acme & co" }));
