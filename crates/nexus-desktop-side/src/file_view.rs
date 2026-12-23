@@ -43,6 +43,7 @@ mod merge;
 mod pdf_canvas;
 mod pdf_cards;
 mod pdf_contents;
+mod pdf_desk;
 mod pdf_desk_place;
 mod pdf_find;
 mod pdf_flags;
@@ -2279,7 +2280,8 @@ impl FileView {
                 || pdf.view_menu
                 || pdf.menu.is_some()
                 || pdf.notes.passages.open()))
-            || (page && (pdf.notes.takes_escape() || pdf.notes.ink.takes_escape()))
+            || ((page || pdf.notes.typing_focused(window, cx))
+                && (pdf.notes.takes_escape() || pdf.notes.ink.takes_escape()))
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))

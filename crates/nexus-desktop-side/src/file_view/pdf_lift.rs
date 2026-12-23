@@ -11,7 +11,7 @@
 //! page's popovers. Screen readers hear a lifted note as lifted, and from which page; Put back is a button.
 
 use super::super::pdf_notes::{DeskSpot, Kind, Note, NoteId, Notes};
-use super::pdf_cards::{NOTE_TILT, WORDS_LEAST, WORDS_LINE, WORDS_PAD, WORDS_SIZE, card_ink, paint_turned};
+use super::pdf_cards::{Grip, NOTE_TILT, WORDS_LEAST, WORDS_LINE, WORDS_PAD, WORDS_SIZE, card_ink, paint_turned};
 use super::pdf_desk_place::{Desk, PILE_HIGH, PILE_INSET, PILL_GAP, PILL_HIGH, card_size, desk_scale, pile_column};
 use super::pdf_marks::PagePlace;
 use super::pdf_toolbar::TOOLBAR;
@@ -39,6 +39,13 @@ pub(super) struct Lift {
 }
 
 impl Lift {
+    /// The pointer is no longer on the desk card `id`: it moved to a page or was deleted.
+    pub(super) fn forget_hover(&mut self, id: &NoteId) {
+        if self.hover.as_ref() == Some(id) {
+            self.hover = None;
+        }
+    }
+
     /// Whether Esc is the desk's: its pile is open.
     pub(super) fn takes_escape(&self) -> bool {
         self.pile_open
@@ -72,7 +79,7 @@ fn spoken(page: &str, words: &str) -> String {
 }
 
 /// The scale the pages show at, logical pixels per point.
-fn page_scale(pdf: &PdfPages) -> Option<f32> {
+pub(super) fn page_scale(pdf: &PdfPages) -> Option<f32> {
     if pdf.mode == ReadMode::OnePage {
         pdf.drawn.as_ref()?.0.first().map(|sheet| sheet.scale)
     } else {
@@ -81,7 +88,7 @@ fn page_scale(pdf: &PdfPages) -> Option<f32> {
 }
 
 /// Where the view's layer was painted (window pixels): the canvas's view until the layer has been.
-fn view_bounds(pdf: &PdfPages) -> Option<Bounds<Pixels>> {
+pub(super) fn view_bounds(pdf: &PdfPages) -> Option<Bounds<Pixels>> {
     pdf.notes.lift.view.get().or_else(|| {
         pdf.canvas
             .as_ref()
@@ -136,12 +143,19 @@ fn over_pages(pdf: &PdfPages, position: Point<Pixels>) -> bool {
 /// What hangs under a lifted card on the desk: its Put back pill.
 const BELOW: f32 = PILL_GAP + PILL_HIGH;
 
-/// The lifted notes, in the order they lie on the desk (down, then across), each with its size there.
+/// The notes on the desk, lifted and loose (`pdf_desk.rs`), in the order they lie there (down, then across), each with
+/// its size there.
 fn lifted(notes: &Notes, scale: f32) -> Vec<(&Note, DeskSpot, [f32; 2])> {
     let mut lifted: Vec<_> = notes
         .all()
         .iter()
-        .filter_map(|note| Some((note, note.lifted?, card_size(note.card.as_ref()?.size, scale))))
+        .filter_map(|note| {
+            Some((
+                note,
+                super::pdf_desk::spot_of(note)?,
+                card_size(note.card.as_ref()?.size, scale),
+            ))
+        })
         .collect();
     lifted.sort_by(|a, b| {
         a.1.y
@@ -283,17 +297,6 @@ impl FileView {
         }
     }
 
-    /// A press on a desk card: it is selected (L puts it back, ⌫ deletes it), and the page takes the keys.
-    fn select_desk_note(&mut self, id: &NoteId, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop_editing(false, window, cx);
-        self.close_card_menu(cx);
-        self.focus_pdf(window, cx);
-        if let Some(pdf) = self.pdf_mut() {
-            pdf.notes.selected = Some(id.clone());
-        }
-        cx.notify();
-    }
-
     /// A press away from the desk card `id`, selected: it is let go.
     fn leave_desk_note(&mut self, id: &NoteId, cx: &mut Context<Self>) {
         if let Some(pdf) = self.pdf_mut()
@@ -416,7 +419,7 @@ pub(super) fn menu_item(id: &NoteId, lifted: bool, palette: Palette, cx: &mut Co
 /// it, or the pile when the pages leave too little room. Always there, to measure the view.
 pub(super) fn desk(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<FileView>) -> AnyElement {
     let measured = pdf.notes.lift.view.clone();
-    let mut layer = div().absolute().inset_0().child(
+    let mut layer = super::pdf_desk::with_escape(div().absolute().inset_0(), cx).child(
         gpui_kit::canvas(move |painted, _, _| measured.set(Some(painted)), |_, _, _, _| {})
             .absolute()
             .inset_0()
@@ -440,19 +443,46 @@ pub(super) fn desk(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<FileView>)
     let widest = lifted.iter().map(|(.., size)| size[0]).fold(0., f32::max);
     if desk.has_room(widest) {
         for (note, at, size) in &lifted {
-            let at = desk.keep(*at, *size, BELOW);
-            layer = layer.children(desk_card(pdf, note, at, *size, scale, palette, cx));
+            let at = desk.keep(*at, *size, below(note));
+            layer = layer.children(on_desk(pdf, note, at, *size, scale, &desk, palette, cx));
         }
         return layer.into_any_element();
     }
     layer = layer.child(pile(pdf, &lifted, palette, cx));
     if pdf.notes.lift.pile_open {
-        let sizes: Vec<[f32; 2]> = lifted.iter().map(|(.., size)| [size[0], size[1] + BELOW]).collect();
+        let sizes: Vec<[f32; 2]> = lifted
+            .iter()
+            .map(|(note, _, size)| [size[0], size[1] + below(note)])
+            .collect();
         for ((note, _, size), at) in lifted.iter().zip(pile_column(&desk, &sizes)) {
-            layer = layer.children(desk_card(pdf, note, at, *size, scale, palette, cx));
+            layer = layer.children(on_desk(pdf, note, at, *size, scale, &desk, palette, cx));
         }
     }
     layer.into_any_element()
+}
+
+/// What hangs under the note on the desk: a lifted one's Put back pill, nothing under a loose one.
+pub(super) fn below(note: &Note) -> f32 {
+    if note.lifted.is_some() { BELOW } else { 0. }
+}
+
+/// A note on the desk at `at`: a lifted one's card with Put back, a loose one's (`pdf_desk.rs`).
+#[allow(clippy::too_many_arguments, reason = "a desk card carries its whole place")]
+fn on_desk(
+    pdf: &PdfPages,
+    note: &Note,
+    at: DeskSpot,
+    size: [f32; 2],
+    scale: f32,
+    desk: &Desk,
+    palette: Palette,
+    cx: &mut Context<FileView>,
+) -> Option<AnyElement> {
+    if note.lifted.is_some() {
+        desk_card(pdf, note, at, size, scale, palette, cx)
+    } else {
+        super::pdf_desk::loose_card(pdf, note, at, scale, desk, cx)
+    }
 }
 
 /// The "Desk · N" pile at the view's bottom right: a chip of each of its first notes' colours; a press opens it.
@@ -493,10 +523,11 @@ fn pile(
         }))
         .child(format!("Desk · {count}"))
         .role(accesskit::Role::Button)
-        .aria_label(if count == 1 {
-            "Desk, 1 lifted note".to_owned()
-        } else {
-            format!("Desk, {count} lifted notes")
+        .aria_label(match (count, lifted.iter().all(|(note, ..)| note.lifted.is_some())) {
+            (1, true) => "Desk, 1 lifted note".to_owned(),
+            (count, true) => format!("Desk, {count} lifted notes"),
+            (1, false) => "Desk, 1 note".to_owned(),
+            (count, false) => format!("Desk, {count} notes"),
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, _, cx| this.toggle_pile(cx)))
@@ -519,6 +550,13 @@ fn desk_card(
     let fill: Hsla = rgb(note.hue.rgb()).into();
     let ink: Hsla = rgb(super::super::pdf_notes::CARD_INK).into();
     let selected = pdf.notes.selected.as_ref() == Some(&id);
+    // Dragged, it follows the pointer (`pdf_desk.rs` drops it).
+    let dragged = pdf.notes.drag_of(&id);
+    let at = dragged.map_or(at, |(at, _)| DeskSpot {
+        x: at[0] * scale,
+        y: at[1] * scale,
+    });
+    let points = card.size;
     let ring = selected.then_some(palette.foreground);
     let page = note.page().map(|page| pdf.page_name(page)).unwrap_or_default();
     let name = format!("pdf-desk-note-{}", id.0);
@@ -548,9 +586,11 @@ fn desk_card(
         })
         .on_mouse_down(MouseButton::Left, {
             let id = id.clone();
-            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.select_desk_note(&id, window, cx);
+                // Selected, and dragged on the desk or back onto a page (`pdf_desk.rs`).
+                let pressed = ([at.x / scale, at.y / scale], points, None, scale);
+                this.press_card(id.clone(), Grip::Move, event.position, pressed, window, cx);
             })
         })
         .on_mouse_down(MouseButton::Right, {
@@ -628,6 +668,9 @@ fn desk_card(
     if selected {
         let id = id.clone();
         wrapper = wrapper.on_mouse_down_out(cx.listener(move |this, _, _, cx| this.leave_desk_note(&id, cx)));
+    }
+    if dragged.is_some() {
+        wrapper = wrapper.child(super::pdf_cards::drag_listener(cx));
     }
     if let Some(position) = pdf.notes.menu_at(&id) {
         wrapper = wrapper.child(super::pdf_cards::card_menu(&id, Some(true), position, palette, cx));

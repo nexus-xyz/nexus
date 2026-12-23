@@ -53,9 +53,9 @@ pub(super) const WORDS_LEAST: f32 = 6.;
 /// The smallest card a resize leaves, in points.
 const LEAST_CARD: [f32; 2] = [48., 32.];
 /// The strip over a card being typed in: its height and width, the gap under it, and the size of a colour's swatch.
-const STRIP_HIGH: f32 = 34.;
-const STRIP_WIDE: f32 = 184.;
-const STRIP_GAP: f32 = 8.;
+pub(super) const STRIP_HIGH: f32 = 34.;
+pub(super) const STRIP_WIDE: f32 = 184.;
+pub(super) const STRIP_GAP: f32 = 8.;
 const SWATCH: f32 = 14.;
 /// The square at a card's bottom right that resizes it, in logical pixels.
 const GRIP: f32 = 14.;
@@ -89,7 +89,7 @@ struct Editing {
 
 /// What a press on a card drags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Grip {
+pub(super) enum Grip {
     Move,
     Resize,
 }
@@ -194,9 +194,27 @@ impl PdfNotes {
         self.cards.editing.as_ref().map(|editing| &editing.id)
     }
 
+    /// Whether the card being typed in holds the keyboard focus: a loose note's card is drawn outside the page's own
+    /// element (`pdf_desk.rs`), so its typing is not the page's focus.
+    pub(super) fn typing_focused(&self, window: &Window, cx: &App) -> bool {
+        self.cards
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.input.read(cx).focus_handle(cx).contains_focused(window, cx))
+    }
+
     /// The note being dragged.
     pub(super) fn dragging(&self) -> Option<&NoteId> {
         self.cards.drag.as_ref().map(|drag| &drag.id)
+    }
+
+    /// The place (points) and size of the card of `id` while it is dragged, where the drag has got to.
+    pub(super) fn drag_of(&self, id: &NoteId) -> Option<([f32; 2], [f32; 2])> {
+        self.cards
+            .drag
+            .as_ref()
+            .filter(|drag| &drag.id == id)
+            .map(Drag::changed)
     }
 
     /// Where the menu of the note `id` is open (window pixels).
@@ -448,7 +466,7 @@ impl FileView {
     /// A press on the card `id` (or its corner, `grip`), at `at` and `size` (points) on a page `page` big: it is
     /// selected, the page takes the keys, and the press may drag it. A release without a drag opens it to type in.
     #[allow(clippy::too_many_arguments, reason = "a press carries the card's whole place")]
-    fn press_card(
+    pub(super) fn press_card(
         &mut self,
         id: NoteId,
         grip: Grip,
@@ -505,8 +523,10 @@ impl FileView {
         let Some(drag) = pdf_notes.cards.drag.take() else {
             return;
         };
+        // A lifted note on the desk takes no typing: its click only selects it.
+        let lifted = super::pdf_desk::is_lifted(pdf_notes, &drag.id);
         if !drag.moved {
-            if drag.grip == Grip::Move {
+            if drag.grip == Grip::Move && !lifted {
                 self.start_editing(&drag.id, window, cx);
             }
             cx.notify();
@@ -520,16 +540,20 @@ impl FileView {
         {
             return;
         }
-        let Some(pdf_notes) = self.notes_mut() else {
-            return;
-        };
+        // A note on the desk (loose or lifted) moves on the desk, or lands on a page (`pdf_desk.rs`).
         let (at, size) = drag.changed();
-        let Some(notes) = pdf_notes.notes.as_mut() else {
-            return;
-        };
-        let changed = notes.update(&drag.id, |note| set_card_place(note, drag.at, at, size));
-        if matches!(changed, Ok(true)) {
-            self.notes_changed(cx);
+        let on_desk = drag.grip == Grip::Move && self.drop_on_desk(&drag.id, at, size, drag.scale, cx);
+        if !on_desk {
+            let Some(pdf_notes) = self.notes_mut() else {
+                return;
+            };
+            let Some(notes) = pdf_notes.notes.as_mut() else {
+                return;
+            };
+            let changed = notes.update(&drag.id, |note| set_card_place(note, drag.at, at, size));
+            if matches!(changed, Ok(true)) {
+                self.notes_changed(cx);
+            }
         }
         // Typing goes on in a card moved while typed in.
         if let Some(editing) = self.notes_mut().and_then(|notes| notes.cards.editing.as_ref()) {
@@ -743,7 +767,9 @@ pub(super) fn card(
     let palette = cx.global::<crate::pages::Theme>().0;
     let id = note.id.clone();
     let state = pdf.notes.card_state(&id);
-    let peeked = pdf.notes.peeks(&id);
+    // A note on the desk lies over no text: it does not peek (`pdf_desk.rs`).
+    let loose = matches!(note.kind, Kind::Desk { .. });
+    let peeked = !loose && pdf.notes.peeks(&id);
     let page = page_points(pdf, place);
     let scale = place.scale;
     let drag = pdf.notes.cards.drag.as_ref().filter(|drag| drag.id == id);
@@ -770,7 +796,11 @@ pub(super) fn card(
         .w(px(wide))
         .h(px(high))
         .role(accesskit::Role::Note)
-        .aria_label(spoken(&pdf.page_name(place.file_page()), &card.text))
+        .aria_label(if loose {
+            super::pdf_desk::spoken(&card.text)
+        } else {
+            spoken(&pdf.page_name(place.file_page()), &card.text)
+        })
         .cursor(CursorStyle::Arrow)
         .on_hover(super::pdf_peek::hover(&id, cx))
         .on_mouse_down(MouseButton::Left, press(&id, Grip::Move, pressed, cx))
@@ -927,7 +957,7 @@ fn press(
 
 /// While a card is pressed, the window's moves and its release are the drag's wherever the pointer goes; capture runs
 /// them before any element's own listener.
-fn drag_listener(cx: &mut Context<FileView>) -> impl IntoElement {
+pub(super) fn drag_listener(cx: &mut Context<FileView>) -> impl IntoElement {
     let this = cx.entity().downgrade();
     gpui_kit::canvas(
         |_, _, _| {},
@@ -1136,6 +1166,7 @@ pub(super) fn card_menu(
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_card_menu(cx)))
                 .children(lift)
+                .child(super::pdf_desk::menu_item(palette, cx))
                 .child(
                     h_flex()
                         .id("pdf-note-delete")
