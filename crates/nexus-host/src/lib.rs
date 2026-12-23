@@ -106,8 +106,8 @@ fn host_name() -> Option<String> {
 /// How `serve` listens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Listen {
-    /// The private socket, `run/host.sock`. Windows has no host socket yet: there the host listens on a free loopback
-    /// port instead, as `Port(0)` does, and every connection still needs the token.
+    /// The private socket, `run/host.sock`. On Windows a named pipe instead, its name in `run/host.pipe`
+    /// (`listen_on_socket`).
     Socket,
     /// A loopback port (0: any free one, written to `run/host.port`), for an SSH that does not forward sockets.
     Port(u16),
@@ -297,11 +297,20 @@ async fn listen_on_socket(paths: &Paths, server: Arc<Server>, stop: watch::Recei
     Ok((Listening::Socket(socket), accept))
 }
 
-/// Windows has no host socket yet: [`Listen::Socket`] listens on a free loopback port, guarded by the token as
-/// [`Listen::Port`] is. A named pipe would take this place.
-#[cfg(not(unix))]
+/// On Windows, [`Listen::Socket`] is a named pipe of this person's and data folder's ([`files::pipe_name`]), its name in
+/// `run/host.pipe`. Remote clients are refused, and every connection still needs the token: the pipe's default ACL also
+/// lets other local accounts open it to read.
+#[cfg(windows)]
 async fn listen_on_socket(paths: &Paths, server: Arc<Server>, stop: watch::Receiver<bool>) -> Result<Listener> {
-    listen_on_port(0, paths, server, stop).await
+    // Ours: we hold the lock, so a port file left here is from a host that died (or an older one).
+    let _ = std::fs::remove_file(paths.port());
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let nonce = files::new_token();
+    let name = files::pipe_name(&paths.dir, &user, &nonce[..32]);
+    let first = server::pipe_instance(&name, true).map_err(|e| format!("Could not listen on {name}: {e}"))?;
+    files::save_private(&paths.pipe(), &format!("{name}\n"))?;
+    let accept = nexus_task::spawn(server::serve_pipe(first, name.clone(), server, stop));
+    Ok((Listening::Socket(PathBuf::from(name)), accept))
 }
 
 /// A loopback port ([`Listen::Port`]), written to `run/host.port`.
@@ -350,6 +359,9 @@ pub async fn serve_locked(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     locked();
+    // A pipe name left by a host that died: clients wait for this one's.
+    let _ = std::fs::remove_file(paths.pipe());
+    let _pid = files::PidFile::write(&paths.pid())?;
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
@@ -885,8 +897,9 @@ pub async fn serve_locked(
         let _ = worker.await;
     }
     match listening {
+        // On Windows the pipe goes with its handles; its name file stays until here.
         Listening::Socket(socket) => {
-            let _ = std::fs::remove_file(socket);
+            let _ = std::fs::remove_file(if cfg!(windows) { paths.pipe() } else { socket });
         }
         Listening::Port(_) => {
             let _ = std::fs::remove_file(paths.port());

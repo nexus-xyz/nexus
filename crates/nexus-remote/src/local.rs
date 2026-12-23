@@ -7,16 +7,19 @@
 //!   closed, its errors in `service.log` in the app's data folder. It is not the app's child for long: when the app
 //!   quits or crashes it keeps running.
 //! - **Reached only by this person.** A Unix socket (0600, in a 0700 folder), and the token in the service's folder
-//!   (0600) in the hello. Windows has no such socket here: the service listens on a free loopback port, written to
-//!   `run/host.port`, and the token in the hello is what keeps other users out.
+//!   (0600) in the hello. On Windows a named pipe that refuses remote clients, its name in `run/host.pipe` (an older
+//!   service's loopback port in `run/host.port`), and the token in the hello is what keeps other users out: the pipe's
+//!   default ACL lets other local accounts open it to read.
 //! - **Signed in by the app.** Each hello carries the app's Gateway sign-in; with none (signed out) no service starts.
 //! - **Stopped with its agents.** SIGTERM on Unix, a `host_stop` request over a connection of its own on Windows (no
 //!   signals there): the service stops every agent's whole process group, as quitting the app does, then lets go of
-//!   its lock. On Unix one that has not after a minute is killed.
+//!   its lock. One that has not after a minute is killed; on Windows only while its pid file's process still holds the
+//!   lock and runs the service's binary.
 //!
 //! The store keeps `run/host.lock` (held while it runs, with its process id, which Windows keeps unreadable while the
-//! lock is held) and `workbench.sqlite3`, and on Windows `run/host.port`. With the sandbox off, it also keeps the
-//! token. With the sandbox on (macOS and Linux), Desktop keeps the token and socket under its closed `~/.nexus` folder.
+//! lock is held), `run/host.pid` and `workbench.sqlite3`, and on Windows `run/host.pipe`. With the sandbox off, it
+//! also keeps the token. With the sandbox on (macOS and Linux), Desktop keeps the token and socket under its closed
+//! `~/.nexus` folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,10 +98,22 @@ impl LocalService {
         self.data.join("run").join("host.lock")
     }
 
-    /// Where a Windows service writes its loopback port (nexus-host's `Paths::port`).
+    /// Where an older Windows service writes its loopback port (nexus-host's `Paths::port`).
     #[cfg(not(unix))]
     fn port_path(&self) -> PathBuf {
         self.data.join("run").join("host.port")
+    }
+
+    /// Where a Windows service writes its named pipe's name (nexus-host's `Paths::pipe`).
+    #[cfg(not(unix))]
+    fn pipe_path(&self) -> PathBuf {
+        self.data.join("run").join("host.pipe")
+    }
+
+    /// Where the service writes its process id while it holds its lock (nexus-host's `Paths::pid`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn pid_path(&self) -> PathBuf {
+        self.data.join("run").join("host.pid")
     }
 
     pub fn log(&self) -> PathBuf {
@@ -173,6 +188,14 @@ impl LocalService {
         }
     }
 
+    /// Where a Windows service says it listens: its named pipe, or an older service's loopback port. None: not yet.
+    #[cfg(not(unix))]
+    fn endpoint(&self) -> Option<Endpoint> {
+        pipe_name(&self.pipe_path())
+            .map(Endpoint::Pipe)
+            .or_else(|| port(&self.port_path()).map(Endpoint::Port))
+    }
+
     #[cfg(unix)]
     fn observe(&self) -> Result<Availability> {
         let Some(pid) = self.running() else {
@@ -201,18 +224,18 @@ impl LocalService {
         Ok(Availability::Ready(SocketAccess { socket, token }))
     }
 
-    /// Windows: a running service is ready once it wrote its loopback port and its token. The lock, not the process
-    /// id in it (unreadable while held), says whether it runs.
+    /// Windows: a running service is ready once it wrote its pipe name (or an older one its port) and its token. The
+    /// lock, not the process id in it (unreadable while held), says whether it runs.
     #[cfg(not(unix))]
     fn observe(&self) -> Result<Availability> {
         if !self.is_running() {
             return Ok(Availability::Waiting);
         }
-        let Some(port) = port(&self.port_path()) else {
+        let Some(endpoint) = self.endpoint() else {
             return Ok(Availability::Waiting);
         };
         match self.legacy_token() {
-            Ok(token) => Ok(Availability::Ready(SocketAccess { port, token })),
+            Ok(token) => Ok(Availability::Ready(SocketAccess { endpoint, token })),
             Err(_) => Ok(Availability::Waiting),
         }
     }
@@ -293,7 +316,7 @@ impl LocalService {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        Err(force_stop(pid).await)
+        Err(force_stop(self, pid).await)
     }
 
     /// Asks the running service (`pid`, its process id) to stop: SIGTERM. False when none runs.
@@ -317,9 +340,11 @@ impl LocalService {
             return Ok(false);
         }
         let failed = |e: String| format!("Could not stop the background service: {e}");
-        let port = port(&self.port_path()).ok_or_else(|| failed("it has not said where it listens yet.".into()))?;
+        let endpoint = self
+            .endpoint()
+            .ok_or_else(|| failed("it has not said where it listens yet.".into()))?;
         let token = self.legacy_token().map_err(failed)?;
-        let access = SocketAccess { port, token };
+        let access = SocketAccess { endpoint, token };
         let stream = access
             .connect()
             .await
@@ -362,23 +387,35 @@ impl LocalService {
     }
 }
 
-/// Where a ready service listens, and its token: its socket, or on Windows its loopback port.
+/// Where a Windows service listens: its named pipe, or an older service's loopback port.
+#[cfg(not(unix))]
+enum Endpoint {
+    Pipe(String),
+    Port(u16),
+}
+
+/// Where a ready service listens, and its token: its socket, or on Windows its named pipe (an older service's loopback
+/// port).
 struct SocketAccess {
     #[cfg(unix)]
     socket: PathBuf,
     #[cfg(not(unix))]
-    port: u16,
+    endpoint: Endpoint,
     token: String,
 }
 
 impl SocketAccess {
-    /// A stream to the service.
+    /// A stream to the service. An older Windows service wrote no pipe name, only its loopback port: the app still
+    /// reaches it, to replace it.
     async fn connect(&self) -> std::io::Result<Box<dyn Duplex>> {
         #[cfg(unix)]
-        let stream = tokio::net::UnixStream::connect(&self.socket).await?;
+        let stream: Box<dyn Duplex> = Box::new(tokio::net::UnixStream::connect(&self.socket).await?);
         #[cfg(not(unix))]
-        let stream = tokio::net::TcpStream::connect(("127.0.0.1", self.port)).await?;
-        Ok(Box::new(stream))
+        let stream: Box<dyn Duplex> = match &self.endpoint {
+            Endpoint::Pipe(name) => Box::new(open_pipe(name).await?),
+            Endpoint::Port(port) => Box::new(tokio::net::TcpStream::connect(("127.0.0.1", *port)).await?),
+        };
+        Ok(stream)
     }
 }
 
@@ -518,6 +555,74 @@ fn port(path: &Path) -> Option<u16> {
         .filter(|port| *port > 0)
 }
 
+/// The service's named pipe, as its pipe file says; None when there is none (yet). Windows only.
+#[cfg_attr(unix, allow(dead_code))]
+fn pipe_name(path: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(path).ok()?;
+    let name = name.trim();
+    name.starts_with(r"\\.\pipe\").then(|| name.to_string())
+}
+
+/// Opens the named pipe `name`, waiting a moment while every instance is taken.
+#[cfg(windows)]
+async fn open_pipe(name: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    const PIPE_BUSY: i32 = 231;
+    let mut tries = 0;
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(name) {
+            Err(error) if error.raw_os_error() == Some(PIPE_BUSY) && tries < 50 => tries += 1,
+            opened => return opened,
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The process id in the service's pid file; None when there is none.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn read_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|pid| *pid > 0)
+}
+
+/// The image name of process `pid` in `tasklist /FO CSV /NH`'s `output` (`"name.exe","pid",…`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn image_in_tasklist(output: &str, pid: u32) -> Option<String> {
+    output.lines().find_map(|line| {
+        let mut fields = line.trim().split("\",\"");
+        let image = fields.next()?.strip_prefix('"')?;
+        (fields.next()?.trim_matches('"') == pid.to_string()).then(|| image.to_string())
+    })
+}
+
+/// Whether `image`, a running process's image name, is `program`'s. Windows file names are case-insensitive.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn runs_program(image: Option<&str>, program: &Path) -> bool {
+    let wanted = program.file_name().map(|name| name.to_string_lossy().to_lowercase());
+    image.is_some_and(|image| Some(image.to_lowercase()) == wanted)
+}
+
+/// Whether process `pid` still is the service: it holds the lock, and runs the service's binary. A dead service's id
+/// may be someone else's process by now.
+#[cfg(windows)]
+fn still_the_service(service: &LocalService, pid: u32) -> bool {
+    if !held(&service.lock()) {
+        return false;
+    }
+    let listed = nexus_workbench::process::command("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let image = listed
+        .ok()
+        .and_then(|out| image_in_tasklist(&String::from_utf8_lossy(&out.stdout), pid));
+    runs_program(image.as_deref(), &service.program)
+}
+
 /// Starts `command` apart from the app: its own process group, so a Ctrl-C or a hangup meant for the app's terminal
 /// does not reach it.
 #[cfg(unix)]
@@ -545,7 +650,7 @@ fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<std::p
 
 /// What the service's stop does when it has not let go of its lock after a minute: on Unix it is killed (SIGKILL).
 #[cfg(unix)]
-async fn force_stop(pid: Option<i32>) -> String {
+async fn force_stop(_service: &LocalService, pid: Option<i32>) -> String {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
     let Some(pid) = pid else {
@@ -556,10 +661,21 @@ async fn force_stop(pid: Option<i32>) -> String {
     format!("The background service ({pid}) did not stop within a minute and was killed.")
 }
 
-/// On Windows its process id cannot be read while it holds its lock: it is left running, and the error says so.
-#[cfg(not(unix))]
-async fn force_stop(_pid: Option<i32>) -> String {
-    "The background service did not stop within a minute.".into()
+/// On Windows the lock does not say the process id: the pid file does. Its process (and what it started) is ended, but
+/// only while it still is the service ([`still_the_service`]); else it is left alone, and the error says so.
+#[cfg(windows)]
+async fn force_stop(service: &LocalService, _pid: Option<i32>) -> String {
+    let Some(pid) = read_pid(&service.pid_path()).filter(|pid| still_the_service(service, *pid)) else {
+        return "The background service did not stop within a minute.".into();
+    };
+    let _ = nexus_workbench::process::command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    format!("The background service ({pid}) did not stop within a minute and was killed.")
 }
 
 /// `service.log`, readable by this person only, started over once it is large. On Windows the user profile's
@@ -731,6 +847,70 @@ mod tests {
             assert_eq!(port(&file), read, "{written:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reads_the_pipe_name_and_the_pid() {
+        let dir = std::env::temp_dir().join(format!("nexus-remote-pipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let (pipe, pid) = (dir.join("host.pipe"), dir.join("host.pid"));
+        assert_eq!((pipe_name(&pipe), read_pid(&pid)), (None, None), "no files yet");
+        std::fs::write(&pipe, "\\\\.\\pipe\\nexus-host-ab-cd\n").expect("pipe file");
+        assert_eq!(pipe_name(&pipe).as_deref(), Some(r"\\.\pipe\nexus-host-ab-cd"));
+        std::fs::write(&pipe, "C:\\not\\a\\pipe\n").expect("pipe file");
+        assert_eq!(pipe_name(&pipe), None);
+        for (written, read) in [("4242\n", Some(4242)), ("0\n", None), ("nope", None)] {
+            std::fs::write(&pid, written).expect("pid file");
+            assert_eq!(read_pid(&pid), read, "{written:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_process_is_the_service_only_when_it_runs_its_binary() {
+        let listed = "\"nexus-desktop.exe\",\"4242\",\"Console\",\"1\",\"80,000 K\"\r\n";
+        assert_eq!(image_in_tasklist(listed, 4242).as_deref(), Some("nexus-desktop.exe"));
+        assert_eq!(image_in_tasklist(listed, 42), None);
+        assert_eq!(image_in_tasklist("INFO: No tasks are running.\r\n", 4242), None);
+        let program = Path::new("C:/Program Files/Nexus/nexus-desktop.exe");
+        assert!(runs_program(Some("Nexus-Desktop.EXE"), program));
+        assert!(!runs_program(Some("notepad.exe"), program));
+        assert!(!runs_program(None, program), "a process that is gone");
+    }
+
+    /// A stuck service is ended only while its pid file's process holds the lock and runs the service's binary: a
+    /// reused pid running another program is left alone.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn force_stop_ends_only_the_service() {
+        let data = std::env::temp_dir().join(format!("nexus-remote-force-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(data.join("run")).expect("run folder");
+        let ping = PathBuf::from(std::env::var("SystemRoot").expect("SystemRoot"))
+            .join("System32")
+            .join("PING.EXE");
+        let mut stuck = std::process::Command::new(&ping)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a stand-in service");
+        let mut local = service(data.clone());
+        std::fs::write(local.pid_path(), format!("{}\n", stuck.id())).expect("pid file");
+        let lock = std::fs::File::create(local.lock()).expect("lock file");
+
+        // Its lock is not held: not the service.
+        assert!(!still_the_service(&local, stuck.id()));
+        lock.lock().expect("hold the lock");
+        // Another binary under that pid: left alone.
+        local.program = PathBuf::from("C:/Nexus/nexus-desktop.exe");
+        assert!(!force_stop(&local, None).await.contains("killed"));
+        assert!(stuck.try_wait().expect("wait").is_none(), "still running");
+        // The service's binary, holding the lock: ended.
+        local.program = ping;
+        assert!(force_stop(&local, None).await.contains("was killed"));
+        assert!(stuck.try_wait().expect("wait").is_some(), "ended");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[tokio::test]

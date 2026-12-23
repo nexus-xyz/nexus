@@ -46,6 +46,11 @@ Version 2 ships only when the checks in [Testing](#testing) pass on both servers
 - WebSocket (RFC 6455). One JSON object per text frame, in UTF-8.
 - Gateway: `wss://<gateway host>/v1/core`.
 - Local engine: the WebSocket on its private socket, `~/.nexus/host/run/host.sock` by default.
+  On Windows it listens on a named pipe instead, which other computers cannot reach.
+  It writes the pipe's name to `run/host.pipe` in its folder.
+  An older engine on Windows listens on a loopback port, written to `run/host.port`. An app falls back to it.
+  The token is still required, on the pipe and on the port.
+  Why: Windows has no such socket here, and a pipe keeps the engine off the network.
 - The engine refuses an upgrade that carries an `Origin` header, so a web page cannot reach it.
 - An app keeps one connection per server, and sends many calls on it at once.
 

@@ -20,20 +20,34 @@ pub struct Connection<S> {
 /// What came in while waiting for an answer: pushed events, in order.
 pub type Pushed = Vec<Value>;
 
-/// Opens the host's Unix socket at `path`, for a host that wrote no port file.
+/// Opens the host's Unix socket, for a host that wrote no port file.
 #[cfg(unix)]
-pub async fn open_socket(path: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
-    tokio::net::UnixStream::connect(path).await
+pub async fn open_socket(paths: &crate::files::Paths) -> std::io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect(paths.socket()).await
 }
 
-/// Windows has no host socket: the host always listens on a loopback port there and writes its port file
-/// ([`crate::Listen::Socket`]). With no port file, no host can be reached.
-#[cfg(not(unix))]
-pub async fn open_socket(_path: &std::path::Path) -> std::io::Result<tokio::net::TcpStream> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::NotFound,
-        "the host wrote no port file",
-    ))
+/// Opens the host's named pipe on Windows, as `run/host.pipe` names it ([`crate::Listen::Socket`]).
+#[cfg(windows)]
+pub async fn open_socket(
+    paths: &crate::files::Paths,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    let name = crate::files::read_pipe_name(&paths.pipe())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "the host wrote no pipe name"))?;
+    open_pipe(&name).await
+}
+
+/// Opens the named pipe `name`, waiting a moment while every instance is taken.
+#[cfg(windows)]
+async fn open_pipe(name: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    const PIPE_BUSY: i32 = 231;
+    let mut tries = 0;
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(name) {
+            Err(error) if error.raw_os_error() == Some(PIPE_BUSY) && tries < 50 => tries += 1,
+            opened => return opened,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 /// Upgrades `stream` and says hello with `token`.
