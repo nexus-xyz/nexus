@@ -104,17 +104,20 @@ impl Workbench {
 
     /// The project that a call names, or the one of the session it names.
     fn named_project(&self, project: Option<String>, session: Option<String>) -> Found<String> {
-        match (project, session) {
-            (Some(project), None) => match self.store().project(&project).map_err(failed)? {
-                Some(_) => Ok(project),
-                None => Err(Problem::argument("project", "This computer has no such project.")),
-            },
+        let (project, unknown) = match (project, session) {
+            (Some(project), None) => {
+                let none = Problem::argument("project", "This computer has no such project.");
+                (project, none)
+            }
             (None, Some(session)) => {
                 let project = self.record(&session).map_err(failed)?.summary.project_id;
-                let none = || Problem::argument("session", "The session has no project.");
-                Some(project).filter(|project| !project.is_empty()).ok_or_else(none)
+                (project, Problem::argument("session", "The session has no project."))
             }
-            _ => Err(Problem::argument("project", "Name a project or a session.")),
+            _ => return Err(Problem::argument("project", "Name a project or a session.")),
+        };
+        match self.store().project(&project).map_err(failed)? {
+            Some(_) => Ok(project),
+            None => Err(unknown),
         }
     }
 

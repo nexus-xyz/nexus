@@ -150,6 +150,12 @@ export type ChangeQueuedMessageArgs = {
   idempotencyKey: string;
 };
 
+export type ChangeSessionPullRequestsArgs = {
+  session: string;
+  change: PullRequestsChange;
+  idempotencyKey: string;
+};
+
 export type ChangeStatus = "added" | "modified" | "deleted" | "renamed" | (string & {});
 
 export type ChangeTerminalArgs = {
@@ -330,7 +336,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "workspaceExtras" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -366,6 +372,15 @@ export type FileMatch = {
   mark?: TextRange | null;
   /** Git ignores the file. Only the owner gets such matches. */
   ignored?: boolean;
+};
+
+/**
+ * The project whose commands an app reads: `project`, or the one of `session`. A call names one of the two. Gateway
+ * takes a session only, because each computer keeps its own commands.
+ */
+export type GetProjectCommandsArgs = {
+  project?: string | null;
+  session?: string | null;
 };
 
 export type GetSessionAnswer = {
@@ -534,6 +549,10 @@ export type Limits = {
   terminalWriteBytes?: number | null;
   /** The bytes of output the server keeps for each terminal. A watch cannot start before them. */
   terminalKeptBytes?: number | null;
+};
+
+export type LinkedPullRequest = {
+  url: string;
 };
 
 /** The last inputs, the oldest first. What the person types is never in it. */
@@ -795,6 +814,21 @@ export type ProjectAnswer = {
   project: Project;
 };
 
+/** A named shell command that a person starts in a session's terminal. The server only keeps it. */
+export type ProjectCommand = {
+  /** The app's own, and the same after a rename. No two commands of a project share an id, a name or a shortcut. */
+  id: string;
+  name: string;
+  command: string;
+  /** The key that starts it, such as `Mod+Alt+Shift+KeyR`. */
+  shortcut?: string | null;
+};
+
+/** The commands as the server keeps them, with the space around each name and command taken off. */
+export type ProjectCommands = {
+  commands: ProjectCommand[];
+};
+
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
 
 /** One decision a prompt accepts. */
@@ -822,12 +856,38 @@ export type PullRequestFooter = {
 
 export type PullRequestState = "draft" | "open" | "merged" | "closed" | (string & {});
 
+/** What happens to a session's pull requests. None of it is activity of the session. */
+export type PullRequestsChange = {
+  kind: "found";
+  url: string;
+} | {
+  kind: "attach";
+  urls: string[];
+} | {
+  kind: "detach";
+  urls: string[];
+} | {
+  kind: "merged";
+  number: number;
+  /** It goes to the archive too. */
+  archive?: boolean;
+};
+
 /** A message the server sends on its own. A push of a subscription carries its `sub`. */
 export type Push = {
   /** The push's name, such as `sessionEvents`. */
   event: string;
   sub?: number | null;
   payload: unknown;
+};
+
+/** A branch on a repository, such as `feat` on `github.com` and `owner/name`. */
+export type PushedBranch = {
+  host: string;
+  repository: string;
+  branch: string;
+  /** When the agent first pushed it. */
+  at: Time;
 };
 
 /** What to do to a queued message. */
@@ -1148,6 +1208,14 @@ export type SessionLive = {
   queue?: QueuedMessage[] | null;
 };
 
+/** What a session has of pull requests, on any repository. */
+export type SessionPullRequests = {
+  /** The pull requests that are linked to the session, the latest last. */
+  pullRequests?: LinkedPullRequest[];
+  /** The branches the session's agent pushed, oldest first. An app finds the pull request of each with them. */
+  pushedBranches?: PushedBranch[];
+};
+
 /** `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`. */
 export type SessionQueue = {
   session: string;
@@ -1261,6 +1329,15 @@ export type SessionsChanged = {
   more?: boolean;
   rows?: SessionRow[];
   removed?: string[];
+};
+
+export type SetProjectCommandsArgs = {
+  /** As in `getProjectCommands`. */
+  project?: string | null;
+  session?: string | null;
+  /** The whole list, in the person's order. It replaces the one before. */
+  commands: ProjectCommand[];
+  idempotencyKey: string;
 };
 
 /** Whose account the engine works for from now on. */
@@ -1669,6 +1746,19 @@ export type WriteSessionFileArgs = {
   idempotencyKey: string;
 };
 
+/**
+ * Writes the file that `uploadAttachment` took. It is for a file over `limits.fileBytes`, which `writeSessionFile`
+ * refuses.
+ */
+export type WriteSessionUploadArgs = {
+  session: string;
+  path: string;
+  /** The id that `uploadAttachment` answered, for an upload to this same session. A write that worked uses it up. */
+  attachment: string;
+  baseSha256: BaseHash;
+  idempotencyKey: string;
+};
+
 export type WriteTerminalArgs = {
   session: string;
   terminal: string;
@@ -1769,6 +1859,16 @@ export interface Operations {
   runSessionGit: { args: RunSessionGitArgs; answer: SessionGit };
 
   openSessionPullRequest: { args: OpenSessionPullRequestArgs; answer: OpenSessionPullRequestAnswer };
+
+  writeSessionUpload: { args: WriteSessionUploadArgs; answer: WriteSessionFileAnswer };
+
+  getSessionPullRequests: { args: SessionArgs; answer: SessionPullRequests };
+
+  changeSessionPullRequests: { args: ChangeSessionPullRequestsArgs; answer: SessionPullRequests };
+
+  getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
+
+  setProjectCommands: { args: SetProjectCommandsArgs; answer: ProjectCommands };
 
   listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
@@ -2341,6 +2441,66 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "fullWorkspace",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "writeSessionUpload",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getSessionPullRequests",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "changeSessionPullRequests",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getProjectCommands",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "setProjectCommands",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
     "idempotencyKey": true,
     "pushes": []
   },

@@ -352,7 +352,7 @@ operations! {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
         pushes: []
     }
-    /// Replaces them. It starts none.
+    /// Replaces the commands of a project. It starts none.
     SetProjectCommands = "setProjectCommands" (SetProjectCommandsArgs => ProjectCommands) {
         scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
         pushes: []

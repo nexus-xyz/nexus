@@ -247,6 +247,14 @@ Large saves, pull requests and a project's commands, under the `workspaceExtras`
 
 <!-- protocol.json: workspaceExtras -->
 
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `writeSessionUpload` | Writes a file from an upload, if it still has the `sha256` the app read: for one over `limits.fileBytes`. | none | internal |
+| `getSessionPullRequests` | The pull requests that are linked to a session, and the branches its agent pushed. | none | internal |
+| `changeSessionPullRequests` | Links pull requests to a session, takes them off, or says that one merged. | none | internal |
+| `getProjectCommands` | The shell commands that the person keeps for a project. | none | internal |
+| `setProjectCommands` | Replaces the commands of a project. It starts none. | none | internal |
+
 <!-- /protocol.json -->
 
 <!-- protocol.json: terminals -->

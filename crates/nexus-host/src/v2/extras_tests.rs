@@ -1,7 +1,6 @@
 //! The `workspaceExtras` operations on sessions that the shared scenarios cannot set up: one with a branch of its own,
 //! one whose agent pushed, and one with a project.
 
-use nexus_protocol::conformance::AsyncTarget;
 use nexus_workbench::core_test::Facts;
 use nexus_workbench::pushed_branches::pushed_in;
 use serde_json::{Value, json};
@@ -121,7 +120,9 @@ fn a_merge_archives_a_free_session_and_leaves_a_busy_one() {
 fn a_session_names_the_project_whose_commands_it_can_run() {
     on_a_still_clock(async {
         let mut host = host(&[], json!({})).await;
-        let folder = host.folder().to_string_lossy().into_owned();
+        let folder = host.folder().join("website");
+        std::fs::create_dir(&folder).expect("a folder");
+        let folder = folder.to_string_lossy().into_owned();
         let project = host.server.api.project_add(folder, true).await.expect("a project").id;
         add(&mut host, "in", json!({ "projectId": project }));
 
@@ -159,6 +160,5 @@ fn a_file_larger_than_one_call_takes_is_written_whole() {
         assert_eq!(written["ok"]["size"], content.len(), "{written}");
         let file = std::fs::read(host.folder().join("a.bin")).expect("the file");
         assert!(file == content);
-        host.pause().await;
     });
 }
