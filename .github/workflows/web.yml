@@ -1,11 +1,10 @@
 # The desktop app's interface built for the browser (apps/web, README.md there). Lints the WebAssembly build, runs
-# the crate's tests natively and builds the bundle the static site serves.
+# the crate's tests natively and builds the bundle the static site serves. Not a required check, so the merge queue does
+# not run it: the push to main is its first run on the merged tree.
 name: web
 
 on:
   pull_request:
-  merge_group:
-    types: [checks_requested]
   push:
     branches: [main]
     paths: ["apps/web/**", "crates/nexus-client-core/**", "crates/nexus-desktop-ui/**", "crates/nexus-desktop-values/**", "crates/nexus-session-types/**", "crates/nexus-protocol/**", "crates/nexus-session-store/**", "crates/nexus-protocol-client/**", "crates/nexus-protocol-fake/**", "crates/nexus-desktop-protocol/**", "crates/nexus-desktop-sidebar/**", "crates/nexus-desktop-transcript/**", "crates/nexus-board-client/**", "crates/nexus-desktop-channels/**", "crates/nexus-desktop-command-tray/**", "crates/nexus-desktop-new-session/**", "crates/nexus-desktop-settings/**", "crates/nexus-view-models/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py"]
@@ -27,7 +26,7 @@ env:
 jobs:
   # Whether this change touches CI_PATHS (see cli.yml for why the required checks decide here, not with `paths:`).
   changes:
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.paths.outputs.run }}
@@ -39,15 +38,14 @@ jobs:
       - id: paths
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
           if [[ "$EVENT" == push ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          python3 .github/scripts/ci_changed.py "$BASE"
+          python3 .github/scripts/ci_changed.py HEAD^1
 
   web:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
