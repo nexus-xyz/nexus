@@ -6153,6 +6153,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-assistant"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "nexus-assistant",
+ "nexus-desktop-settings",
+ "nexus-desktop-ui",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-desktop-channels"
 version = "0.1.0"
 dependencies = [
@@ -6501,10 +6513,12 @@ dependencies = [
  "libc",
  "log",
  "nexus-agent-memory",
+ "nexus-assistant",
  "nexus-client",
  "nexus-cloud",
  "nexus-credentials",
  "nexus-desktop-agents",
+ "nexus-desktop-assistant",
  "nexus-desktop-code-view",
  "nexus-desktop-composer",
  "nexus-desktop-core",

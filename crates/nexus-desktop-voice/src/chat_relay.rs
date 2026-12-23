@@ -63,6 +63,7 @@ impl ChatRelay {
             prose: answer.text.to_string(),
             writing: !ended,
             waiting: None,
+            card: None,
             end: ended.then(|| self.ending(answer)),
         })
     }
