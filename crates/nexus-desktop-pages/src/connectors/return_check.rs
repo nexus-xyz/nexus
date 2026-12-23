@@ -61,7 +61,14 @@ pub(super) fn snapshot(answer: &Value) -> Result<Vec<Connection>, String> {
         return Err(invalid());
     }
     let accounts = parse_connections(answer);
-    if accounts.len() != items.len() {
+    let mut seen = HashSet::new();
+    if accounts.len() != items.len()
+        || accounts.iter().zip(items).any(|(row, raw)| {
+            raw["account"] != row.account
+                || raw["connector"] != row.connector
+                || !seen.insert((&row.connector, &row.scope, &row.account))
+        })
+    {
         return Err(invalid());
     }
     Ok(accounts)
@@ -101,11 +108,16 @@ impl ConnectorsPage {
             crate::external_link::open(&url, cx);
             let next = match answer.and_then(|answer| snapshot(&answer)) {
                 Ok(accounts) => {
+                    let waiting = if reconnect.is_some() {
+                        "Waiting for the selected account to reconnect."
+                    } else {
+                        "Waiting for a new active account."
+                    };
                     let check = ReturnCheck::start(connector.clone(), scope, reconnect, &accounts);
                     page.watch_oauth(check, cx);
                     page.connections = Load::Ready(accounts);
                     page.update_gallery();
-                    "Waiting for an active account."
+                    waiting
                 }
                 Err(_) => "Could not verify the account list. Refresh after approval.",
             };
@@ -229,6 +241,11 @@ mod tests {
         assert!(check.confirmed(&active));
         assert!(!add.confirmed(&active));
         assert!(!ReturnCheck::start("one".into(), "user", Some("b".into()), &active).confirmed(&active));
+        let mut ambiguous = rows.clone();
+        ambiguous["connections"][0]["account"] = json!("b");
+        assert!(snapshot(&ambiguous).is_err());
+        ambiguous["connections"][0]["account"] = json!(" a ");
+        assert!(snapshot(&ambiguous).is_err());
         for key in ["scope", "status", "account", "suspended"] {
             let mut invalid = rows.clone();
             invalid["connections"][1][key] = Value::Null;
