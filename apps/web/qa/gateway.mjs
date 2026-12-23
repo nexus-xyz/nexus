@@ -47,6 +47,8 @@ export class Gateway {
     this.made = 0;
     /** What nexus.inc's page tells the app: where its session and sign-out are. */
     this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
+    // The pages nexus.inc has handed over to the app.
+    this.boot.owns = [{ pattern: "" }, { pattern: "/sessions/:id", not: ["cloud"] }, { pattern: "/settings/preferences" }];
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
     /** Sign-ins ended early, on another device. Gateway refuses each call at once, and closes the connection only at its next check. */

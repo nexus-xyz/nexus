@@ -54,6 +54,16 @@ export default {
     t.check((await kept(app)).replyStreaming === "word", "a reload keeps both");
   },
 
+  async "where nexus.inc still has them"(t) {
+    t.gateway.boot.owns = t.gateway.boot.owns.slice(0, 2);
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.quiet();
+    const loads = app.page.waitForNavigation({ timeout: 8_000 });
+    await app.click(...GEAR);
+    await loads;
+    t.check(app.url === SETTINGS, `the gear loads nexus.inc's own page, got ${app.url}`);
+  },
+
   async "on a phone"(t) {
     const app = await t.open(SETTINGS, { context: PHONE });
     await app.quiet(); await t.shot("page");
