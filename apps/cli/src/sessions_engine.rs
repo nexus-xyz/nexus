@@ -96,15 +96,21 @@ pub fn sign_out(ctx: &Context) {
     }
 }
 
+#[cfg(unix)]
+fn app_answers(ctx: &Context) -> bool {
+    super::socket(ctx).is_some_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
+}
+
+/// The app has no socket on Windows.
+#[cfg(not(unix))]
+fn app_answers(_: &Context) -> bool {
+    false
+}
+
 /// Whether this computer has no desktop app for the sessions, and the CLI's engine has them, or may `start` them.
 fn ours(ctx: &Context, start: bool) -> bool {
-    #[cfg(unix)]
-    let answers = super::socket(ctx).is_some_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok());
-    // Outside access has no socket on Windows.
-    #[cfg(not(unix))]
-    let answers = false;
-    let app = answers
-        || ctx.var("NEXUS_DESKTOP_SOCKET").is_some_and(|path| !path.is_empty())
+    let app = ctx.var("NEXUS_DESKTOP_SOCKET").is_some_and(|path| !path.is_empty())
+        || app_answers(ctx)
         || crate::recordings::desktop_binary(ctx).is_some();
     if app {
         return false;
