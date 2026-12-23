@@ -121,6 +121,11 @@ impl Outbox {
         std::mem::take(&mut self.sent)
     }
 
+    /// The messages that the server has not said it has.
+    pub fn not_taken(&self) -> impl Iterator<Item = &Sent> {
+        self.sent.iter().filter(|sent| sent.turn.is_none())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.sent.is_empty()
     }
