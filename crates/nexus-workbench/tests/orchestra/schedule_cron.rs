@@ -18,6 +18,8 @@ struct Bots {
     writes: Vec<(String, Value)>,
     claims: Vec<Value>,
     failing: Vec<String>,
+    /// `GET /v1/bots` fails.
+    list_fails: bool,
     next: u32,
 }
 
@@ -42,6 +44,10 @@ impl Bots {
                 (200, json!({ "ok": action, "leaseUntilMs": 9_000_000_000_000i64 }))
             }
             ("GET", [bot, "triggers"]) if self.failing.iter().any(|failing| failing == bot) => (
+                500,
+                json!({ "error": { "code": "internal", "message": "Gateway broke" } }),
+            ),
+            ("GET", []) if self.list_fails => (
                 500,
                 json!({ "error": { "code": "internal", "message": "Gateway broke" } }),
             ),
@@ -397,6 +403,26 @@ async fn a_bot_that_fails_to_read_leaves_the_others_listed() {
         .find(|row| row["botId"] == failing.as_str() && row.get("error").is_some())
         .unwrap_or_else(|| panic!("the failed bot in {listed}"));
     assert!(failed["error"].as_str().unwrap_or_default().contains("Gateway broke"));
+
+    // The bots themselves do not read: the project's schedules still list, with a row that says why triggers are
+    // missing.
+    let (error, weekly) = call(
+        &lead,
+        "schedule_session",
+        json!({"prompt": "Report", "weekly_days": [1], "time": "09:00"}),
+    )
+    .await;
+    assert!(!error, "{weekly}");
+    bots.lock().expect("bots").list_fails = true;
+    let (error, listed) = call(&lead, "list_schedules", json!({})).await;
+    assert!(!error, "{listed}");
+    let rows = listed.as_array().expect("rows");
+    assert!(rows.iter().any(|row| row["id"] == weekly["id"]), "{listed}");
+    assert!(
+        rows.iter()
+            .any(|row| row["localBots"] == "unread" && row["error"].as_str().unwrap_or_default().contains("Gateway broke")),
+        "{listed}"
+    );
     done(lead).await;
 }
 

@@ -234,7 +234,8 @@ impl Workbench {
 
     /// `list_schedules`' answer with the local bots' triggers on the caller's project after the schedules
     /// ([`Self::listed_for`]), each with its id for the schedule tools, its cron line and zone, and its next 3 runs.
-    /// A local bot whose triggers did not read is a row with its `error`, so the agent knows the list is short.
+    /// A local bot whose triggers did not read is a row with its `error`, and so are the bots when they do not read at
+    /// all: the agent knows the list is short, and still gets the project's schedules.
     /// Without local bots here, the schedules alone.
     pub async fn listed_with_triggers_for(&self, caller: &str) -> Result<serde_json::Value, OrchError> {
         let mut listed = self.listed_for(caller)?;
@@ -242,9 +243,16 @@ impl Workbench {
             return Ok(listed);
         };
         let project = self.schedule_caller(caller)?.summary.project_id;
-        let found = local_triggers::list_with(local_triggers::client_get(&gateway))
-            .await
-            .map_err(|message| OrchError::new(OrchCode::Failed, message))?;
+        // The bots not reading hides none of the project's schedules: their row says why the list is short.
+        let found = match local_triggers::list_with(local_triggers::client_get(&gateway)).await {
+            Ok(found) => found,
+            Err(error) => {
+                if let Some(rows) = listed.as_array_mut() {
+                    rows.push(serde_json::json!({ "localBots": "unread", "error": error }));
+                }
+                return Ok(listed);
+            }
+        };
         let now = chrono::DateTime::from_timestamp_millis(self.config().schedule_clock.now()).unwrap_or_default();
         let crons = self.inner.host.crons();
         if let Some(rows) = listed.as_array_mut() {
