@@ -39,7 +39,7 @@ const reads = Object.fromEntries(["light", "dark"].map((scheme) => [scheme, asyn
   await app.quiet(); await t.shot("thread");
   await press(app, "grace");
   text = await holds(app, "my draft");
-  t.check(text.title === "Grace Hopper", `the direct message carries the person's name, got ${text.title}`);
+  t.check(text.title === "@ Grace Hopper", `the direct message carries the person's name, got ${text.title}`);
   await t.shot("direct");
 }]));
 
@@ -83,6 +83,16 @@ export default {
     await t.shot("after");
   },
 
+  async "react to a message"(t) {
+    const app = await open(t);
+    await press(app, "releases"); await holds(app, "Windows");
+    const reacted = () => asked(t, "POST", /^\/messages\/1\/reactions$/);
+    await app.click(364, 224);
+    for (let i = 0; i < 50 && !reacted().length; i += 1) await app.wait(100);
+    t.check(reacted().length === 1 && reacted()[0].body.emoji === "eyes" && !reacted()[0].body.remove, `the person's own eyes, got ${JSON.stringify(reacted())}`);
+    await app.wait(500); await app.quiet(); await t.shot("mine");
+  },
+
   async "attach a file"(t) {
     const app = await open(t);
     await holds(app, "New icons");
@@ -98,6 +108,9 @@ export default {
     t.check(file?.bytes.toString() === "Two icons are left." && file.view.name === "notes.txt", `the Board has the file, got ${JSON.stringify(file?.view)}`);
     t.check(asked(t, "POST", /^\/messages$/)[0]?.body.attachments?.length === 1, "the message carries it");
     await app.quiet(); await t.shot("sent");
+    const saved = app.page.waitForEvent("download", { timeout: 8_000 });
+    await app.click(778, 280);
+    t.check((await saved).suggestedFilename() === "notes.txt", "and it downloads again under its name");
   },
 
   async "search"(t) {

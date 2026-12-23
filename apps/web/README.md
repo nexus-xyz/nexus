@@ -5,9 +5,9 @@ WebAssembly and GPUI paints the whole page into one `<canvas>` with WebGPU, or W
 This crate is the first step toward one codebase for Desktop and the web: the same framework, components (gpui-kit),
 fonts and colors as Desktop, running as nexus.inc's signed-in workspace (`nexus.inc/<org>`, `nexus.inc/<org>/sessions/<id>`).
 
-It is early. Today it does chats and the Code sessions that run on cloud machines: the sidebar lists them, one opens
-with its messages, and a message streams its answer from Gateway. Everything else in Desktop is not here yet ("Code
-sessions" and "What is left" below).
+It is early. Today it does chats, the Code sessions that run on cloud machines, and the organization's Channels. The
+sidebar lists them, one opens with its messages, and a message streams its answer from Gateway. Everything else in
+Desktop is not here yet ("Code sessions" and "What is left" below).
 
 Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
 shows the interface with made-up chats and a written answer, no account needed. "Build and run" below opens it this
@@ -22,6 +22,7 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
               │                                • /app/gpui-bundle/* → this bundle's static host
               │
               ├─ POST /app/api/session ─────── nexus.inc trades its session cookie for a Gateway token
+              ├─ /app/api/board/<id>/* ─────── nexus.inc forwards to the organization's Board (Channels)
               ├─ /v1/core ──────────────────── a WebSocket to Gateway: the chat list, chats, messages
               └─ POST /v1/chat/sessions ────── nexus.inc forwards /v1/* to Gateway
 ```
@@ -35,15 +36,19 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   or path. So a preview or a local run of nexus.inc's web app signs in and out on its own origin.
 - **One connection.** The chat list, the open chat and every message go over the core protocol
   (`docs/protocol`), with the clients Desktop shares: `nexus-protocol-client`, `nexus-session-store` and
-  `nexus-view-models`. Gateway sends each change, so the app never polls. Two calls stay HTTP, because the protocol has
-  none for them: a new chat (`POST /v1/chat/sessions`) and who is signed in (`GET /v1/tenants/me`).
+  `nexus-view-models`. Gateway sends each change, so the app never polls. Three calls stay HTTP, because the protocol
+  has none for them: a new chat (`POST /v1/chat/sessions`), who is signed in (`GET /v1/tenants/me`) and the people of
+  the organization, for Channels (`GET /v1/presence`).
+- **Channels are their own service, the Board.** The app talks to it with Desktop's client (`nexus-board-client`): its
+  requests, and one feed of events. The page names the Board's address on its own origin, so the person's token goes
+  only to nexus.inc, and only for the organization the address is of.
 - **A Gateway without the core protocol.** The app says "This server can't open Nexus on the web yet." and keeps trying.
   It opens by itself once the server has the protocol. There is no second path.
 - **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
-  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token), `signOut`, and `core`
-  (the core protocol's address, when it is not `/v1/core` on the page's origin)
-  (`src/route.rs`, `Boot` and `Links`). A page with no boot data under a base path (an older page) signs out at
-  `<base>/sign-out`.
+  only adds fields). The app reads `session` (where it trades the sign-in for a Gateway token), `signOut`, `core`
+  (the core protocol's address, when it is not `/v1/core` on the page's origin), and `board` (a path on the page's
+  origin that ends with the organization's id; without it there are no Channels) (`src/route.rs`, `Boot` and
+  `Links`). A page with no boot data under a base path (an older page) signs out at `<base>/sign-out`.
 - **Single-threaded.** Multithreaded WebAssembly needs nightly Rust and cross-origin isolation headers on the page.
   Single-threaded builds on the repo's pinned Rust and needs neither.
 - **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
@@ -73,7 +78,7 @@ nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and 
 ## Addresses
 
 Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
-a chat (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
+a chat, `<base>/<org>/board` for Channels as they were last open (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
@@ -110,6 +115,19 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - A message that did not go out returns to the composer. A failed answer offers "Try again".
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
+
+## Channels
+
+Desktop's own screens (`nexus-desktop-channels`), in the places Desktop gives them: the Board row and the channel list
+in the sidebar, the channel's name in the head, and its messages where the chat is. Reading, writing, threads,
+reactions, direct messages, files, search, groups and unread marks work as in Desktop (`src/channels.rs`).
+
+- The groups, the marks of what is read, and the width of the thread are kept in this browser. Desktop keeps its own.
+- Escape goes back to the chat, which kept its place.
+- "Start session" on a message opens a new chat with the message as a quote.
+
+Left out: the private Nexus pane beside a channel, which runs on code that does not build for the browser yet, and an
+address for each channel.
 
 ## Code sessions
 
@@ -193,6 +211,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
 | `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
+| `src/channels.rs` | Channels: when they are offered, how they open and close, and who is signed in to them. |
 | `src/start.rs` | Starting a Code session: the project and the machine under a new chat's composer. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
@@ -201,7 +220,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |
-| `src/gateway.rs` | The nexus.inc session token, and the two HTTP calls, over the browser's `fetch`. |
+| `src/gateway.rs` | The nexus.inc session token, and the three HTTP calls, over the browser's `fetch`. |
 | `src/samples.rs` | The sample chats. |
 | `src/platform.rs` | The browser as the ui's platform: no local machine, CEF or microphone (WebAssembly only). |
 | `src/saved.rs` | The ui's choices (zoom, chat width, language, ...) in the page's `localStorage`. |
