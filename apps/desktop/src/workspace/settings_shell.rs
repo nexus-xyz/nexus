@@ -33,18 +33,8 @@ use crate::motion::{self, TweenExt as _};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::ui::tooltip::Tip as _;
-
-/// How long "Saved" stays beside a control.
-const SAVED_FOR: Duration = Duration::from_secs(2);
-
-/// What happened to a change, beside its control.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum RowStatus {
-    Saving,
-    Saved(Instant),
-    /// It was not kept. The control shows the saved value again; the text says why.
-    Failed(SharedString),
-}
+pub(super) use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
+use nexus_desktop_settings::frame::{self, disc, icon16, nav_row, nav_sub_row, nav_sub_rows, nav_sub_rows_height};
 
 /// The shell's state, kept in `SettingsState` while the window lives.
 type AccountScope = (String, String, String);
@@ -724,28 +714,12 @@ impl Workspace {
 
     /// "Saving…" or "Saved" beside a control, while either holds.
     pub(super) fn row_status_tag(&self, anchor: &str, palette: Palette) -> Option<Div> {
-        let text = match self.settings.shell.status.get(anchor)? {
-            RowStatus::Saving => "Saving…",
-            RowStatus::Saved(_) => "Saved",
-            RowStatus::Failed(_) => return None,
-        };
-        Some(
-            h_flex()
-                .flex_none()
-                .gap(px(4.))
-                .text_size(px(12.))
-                .text_color(palette.faint)
-                .when(text == "Saved", |tag| tag.child(glyph(Lucide::Check, palette.faint)))
-                .child(text),
-        )
+        self.settings.shell.status.get(anchor)?.tag(palette)
     }
 
     /// Why a change was not kept, under its control.
     pub(super) fn row_failure(&self, anchor: &str) -> Option<SharedString> {
-        match self.settings.shell.status.get(anchor)? {
-            RowStatus::Failed(why) => Some(why.clone()),
-            _ => None,
-        }
+        self.settings.shell.status.get(anchor)?.failure()
     }
 
     /// Leave Settings for the last place before it, or a new session when Settings came first.
@@ -970,13 +944,7 @@ impl Workspace {
             .size_full()
             .items_start()
             .child(
-                div()
-                    .id("settings")
-                    .debug_selector(|| "settings".into())
-                    .h_full()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_y_scroll()
+                frame::page(narrow)
                     .track_scroll(&self.settings.scroll)
                     .on_scroll(cx.listener(|this, _, _, _| this.cancel_navigation_restore()))
                     .on_mouse_down(
@@ -995,9 +963,6 @@ impl Workspace {
                         this.settings.shell.jump.set(None);
                         cx.notify();
                     }))
-                    .px(settings_gutter(narrow))
-                    .pt(px(SETTINGS_TOP))
-                    .pb(px(64.))
                     .child(
                         v_flex()
                             .w_full()
@@ -1352,93 +1317,21 @@ impl Workspace {
             }
         }
         // The head row: Back to app, and its key.
-        let back = h_flex()
-            .id("settings-back")
-            .tab_index(0)
-            .border_2()
-            .border_color(transparent_black())
-            .focus_visible(|style| style.border_color(palette.foreground.opacity(0.35)))
-            .h(px(28.))
-            .pl(px(6.))
-            .pr(px(8.))
-            .gap(px(6.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(palette.strong)
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.hover))
-            .child(icon16(Lucide::ArrowLeft, palette.icon))
-            .child("Back to app")
-            .on_click(cx.listener(|this, _, window, cx| this.back_to_app(window, cx)));
-        let head = h_flex()
-            .h(px(44.))
-            .px(px(2.))
-            .gap(px(2.))
-            .child(back)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .pr(px(6.))
-                    .text_size(px(12.))
-                    .text_color(palette.faint)
-                    .child("Esc"),
-            );
-        // On the sidebar's fill the hover fill would vanish, so search keeps a raised fill and a ring inside its edge.
-        let search_box = h_flex()
-            .id("settings-search")
-            .mt(px(4.))
-            .h(px(32.))
-            .px(px(8.))
-            .gap(px(8.))
-            .rounded(px(6.))
-            .bg(palette.raised)
-            .border_1()
-            .border_color(palette.border.opacity(0.7))
-            .text_size(px(13.))
-            .child(icon16(Lucide::Search, palette.icon))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(Input::new(&shell.query).appearance(false)),
-            )
-            .child(div().text_size(px(12.)).text_color(palette.faint).child("/"));
-        v_flex()
-            .w(px(self.sidebar_width()).min(window.viewport_size().width - px(34.)))
-            .h_full()
-            .child(div().px(px(8.)).child(head).child(search_box).pb(px(12.)))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        div()
-                            .id("settings-nav")
-                            .track_scroll(&shell.nav_scroll)
-                            .track_focus(&shell.nav_focus)
-                            .size_full()
-                            .overflow_y_scroll()
-                            .px(px(8.))
-                            .pb(px(24.))
-                            .children(list),
-                    )
-                    // A 16px fade at the foot, so a nav taller than the window reads as one that scrolls.
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(16.))
-                            .bg(linear_gradient(
-                                0.,
-                                linear_color_stop(fade, 0.),
-                                linear_color_stop(fade.opacity(0.), 1.),
-                            )),
-                    ),
-            )
-            .into_any_element()
+        let back = frame::back(palette).on_click(cx.listener(|this, _, window, cx| this.back_to_app(window, cx)));
+        let rows = div()
+            .id("settings-nav")
+            .track_scroll(&shell.nav_scroll)
+            .track_focus(&shell.nav_focus)
+            .children(list);
+        frame::nav(
+            back,
+            Some(frame::search_box(&shell.query, palette)),
+            rows,
+            fade,
+            palette,
+        )
+        .w(px(self.sidebar_width()).min(window.viewport_size().width - px(34.)))
+        .into_any_element()
     }
 
     /// A part's label: a 16 lead (your initials; the organization's logo; the person icon for
@@ -1502,43 +1395,8 @@ impl Workspace {
                 (lead, name, role.into())
             }
         };
-        h_flex()
-            .h(px(28.))
-            .px(px(8.))
-            .gap(px(8.))
-            .text_size(px(12.))
-            .line_height(px(16.))
-            .text_color(palette.faint)
-            .child(h_flex().flex_none().size(px(16.)).justify_center().child(lead))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(name),
-            )
-            .child(right)
+        frame::part_label(lead, name, right, palette)
     }
-}
-
-/// A 16 disc with initials, for you and for an organization without a logo.
-fn disc(initials: SharedString, palette: Palette) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .size(px(16.))
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(palette.raised)
-        .border_1()
-        .border_color(palette.foreground.opacity(0.1))
-        .text_size(px(8.))
-        .line_height(px(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.strong)
-        .child(initials)
 }
 
 fn role_label(role: &str) -> &'static str {
@@ -1582,100 +1440,6 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Design => Lucide::Eye,
         Dest::Data => Lucide::Archive,
     }
-}
-
-/// A 16 icon, the size of the nav's rows and controls.
-fn icon16(name: Lucide, color: Hsla) -> Icon {
-    Icon::new(name).size(px(16.)).text_color(color)
-}
-
-/// The sub-rows of an open row, on a 1px guide that hangs from the row's icon. Their labels line up with the row's.
-fn nav_sub_rows(rows: Vec<AnyElement>, palette: Palette) -> Div {
-    v_flex()
-        .relative()
-        .pt(px(SUB_ROWS_TOP))
-        .pb(px(SUB_ROWS_BOTTOM))
-        // The row's icon is centred 16 from its left edge (6 padding, 2 ring, half of 16).
-        .ml(px(15.))
-        .pl(px(9.))
-        .gap(px(SUB_ROW_GAP))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(SUB_ROWS_TOP + 4.))
-                .bottom(px(SUB_ROWS_BOTTOM + 4.))
-                .w(px(1.))
-                .bg(palette.border),
-        )
-        .children(rows)
-}
-
-const SUB_ROW_HEIGHT: f32 = 28.;
-const SUB_ROW_GAP: f32 = 1.;
-const SUB_ROWS_TOP: f32 = 2.;
-const SUB_ROWS_BOTTOM: f32 = 4.;
-
-/// The unfolded height of `count` sub-rows, which their fold eases to and from.
-fn nav_sub_rows_height(count: usize) -> f32 {
-    let count = count as f32;
-    SUB_ROWS_TOP + count * SUB_ROW_HEIGHT + (count - 1.).max(0.) * SUB_ROW_GAP + SUB_ROWS_BOTTOM
-}
-
-/// A sub-row of the nav: 28 high, no icon. The open one takes the selected fill and the strong colour; the others
-/// are muted until hovered. `cursor` draws the keyboard's ring, as on a row.
-fn nav_sub_row(id: SharedString, label: &'static str, picked: bool, cursor: bool, palette: Palette) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(SUB_ROW_HEIGHT))
-        .px(px(6.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .cursor_pointer()
-        .border_2()
-        .border_color(if cursor {
-            palette.foreground.opacity(0.35)
-        } else {
-            transparent_black()
-        })
-        .when(picked, |row| row.bg(palette.selected).text_color(palette.strong))
-        .when(!picked, |row| {
-            row.text_color(palette.secondary)
-                .hover(|style| style.bg(palette.hover).text_color(palette.strong))
-        })
-        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
-}
-
-/// A row of the nav: 30 high, a 16 icon, the label in the text colour; picked takes the selected
-/// fill. `cursor` draws the keyboard's 2px ring, inside the row so nothing moves.
-fn nav_row(
-    id: SharedString,
-    icon: Lucide,
-    label: &'static str,
-    picked: bool,
-    cursor: bool,
-    palette: Palette,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .h(px(crate::tokens::ROW_HEIGHT))
-        .px(px(6.))
-        .gap(px(8.))
-        .rounded(px(crate::tokens::ROW_RADIUS))
-        .text_size(px(13.))
-        .text_color(palette.strong)
-        .cursor_pointer()
-        .border_2()
-        .border_color(if cursor {
-            palette.foreground.opacity(0.35)
-        } else {
-            transparent_black()
-        })
-        .when(picked, |row| row.bg(palette.selected))
-        .when(!picked, |row| row.hover(|style| style.bg(palette.hover)))
-        .child(icon16(icon, if picked { palette.strong } else { palette.icon }))
-        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
 }
 
 impl Workspace {

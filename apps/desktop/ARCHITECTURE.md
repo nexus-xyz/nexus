@@ -224,6 +224,10 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-channels` (`crates/nexus-desktop-channels`): done. A Board's channels, threads, direct messages and
      the private Nexus pane. Its window is its host (`Host`). The app keeps the window's side in
      `workspace/channels.rs`: whether the account has a Board, opening it, and where a message leads.
+   - `nexus-desktop-settings` (`crates/nexus-desktop-settings`): started. What Settings is drawn with, for Desktop and the
+     browser app: the frame's list and page, the pieces of a page (`pages::ui`), what happened to a change, "Show
+     replies" and "Reduce motion". The window that shows a setting holds its state and saves it. The registry, the
+     search and the other settings still sit in the app and in `nexus-desktop-pages`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:
