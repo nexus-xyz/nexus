@@ -52,6 +52,7 @@ pub struct Kept {
 
 impl Kept {
     /// As JSON. None: there is nothing to keep.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub fn json(&self) -> Option<String> {
         (*self != Kept::default()).then(|| serde_json::json!(self).to_string())
     }

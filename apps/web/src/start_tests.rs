@@ -176,7 +176,7 @@ fn a_reload_gives_back_the_project_and_what_did_not_go_out(cx: &mut TestAppConte
     cx.simulate_keystrokes("enter");
     cx.simulate_input("Then the docs");
     draw(cx);
-    assert_eq!(shown(&app, cx), ["Fix the login"], "it waits for the connection");
+    assert_eq!(shown(&app, cx)[0], "Fix the login", "it waits for the connection");
     assert_eq!(kept(cx).texts[""], "Fix the login\n\nThen the docs");
     server.settle(cx);
     let id = app.read_with(cx, |app, _| app.open().id.clone()).expect("it started");

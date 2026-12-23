@@ -495,7 +495,7 @@ impl NexusWeb {
     #[cfg(target_family = "wasm")]
     fn follow_network(&self, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        let (mut now, then) = (cx.to_async(), cx.to_async());
+        let (mut now, mut then) = (cx.to_async(), cx.to_async());
         let left = view.clone();
         browser::on_network(move || {
             view.update(&mut now, |this, cx| {
@@ -505,7 +505,7 @@ impl NexusWeb {
             .ok();
         });
         browser::on_leave(move || {
-            left.read_with(&then, |this, cx| {
+            left.update(&mut then, |this, cx| {
                 if this.phase == Phase::Ready && !this.signing_out {
                     this.keep_drafts(cx);
                 }
