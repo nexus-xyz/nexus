@@ -10,14 +10,19 @@
 //! Each run is a new session through [`Workbench::create_thread_once`], the start a person's new session takes, so the
 //! host checks the organization's policy, opens the Gateway session that applies its budgets, and routes the agent as
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
+//! A run whose session fails to start does not count.
 //!
 //! Only the person turns a schedule on: in Settings, or with Turn on on the card an agent asks for ([`approval`]).
+//!
+//! A timed run whose last run still works is skipped, queued or started beside it, as the schedule says, and a run
+//! past its time limit is stopped ([`overlap`]).
 
 pub mod agents;
 pub mod approval;
 pub mod elsewhere;
 pub mod local_bots;
 pub mod newer;
+pub mod overlap;
 pub mod run_failure;
 pub mod to_bots;
 pub mod trigger;
@@ -28,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{Effort, PermissionMode, SessionAgent, ThreadSummary, Via, WbEvent};
 use crate::{NewThread, NewWorktree, Result, Workbench};
+pub use overlap::{MAX_TIMEOUT_MINUTES, Overlap, STILL_RUNNING};
 pub use when::When;
 use when::{day_of, next_after};
 
@@ -46,6 +52,12 @@ pub const MOVED: &str = "It runs as a local bot now. Turn it off or delete it on
 /// Why a schedule a newer Nexus wrote is not run or changed here ([`newer`]).
 pub const NEWER: &str =
     "A newer Nexus made this schedule. Update Nexus to run or change it. You can turn it off or delete it here.";
+/// The line Settings › Schedules and the approval card show: a schedule runs only where Nexus's runner runs, the app
+/// or its background service.
+pub const RUNS_WHILE_OPEN: &str = "Runs only while Nexus is open on this computer, or after it quits with Keep agents \
+                                   running when Nexus quits on";
+/// Why a run was skipped: Nexus was closed, or the computer asleep, at its time, and the schedule skips missed runs.
+const MISSED: &str = "Skipped: Nexus was not running at its time.";
 /// The runs a schedule remembers, newest first.
 const KEPT_RUNS: usize = 20;
 
@@ -136,6 +148,11 @@ pub struct ScheduleInput {
     /// Each run in a new worktree of its own (the default), or in the project's folder.
     #[serde(default = "yes")]
     pub worktree: bool,
+    /// In a project that is a folder of repositories, the one each run's worktree comes from, by folder name (as
+    /// `list_projects` lists it). None there: each run starts in the project's folder instead of a worktree. Ignored
+    /// in a project that is a repository itself.
+    #[serde(default)]
+    pub repo: Option<String>,
     pub when: When,
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -145,6 +162,12 @@ pub struct ScheduleInput {
     /// Run once at the next tick after a missed run (the default), or skip it.
     #[serde(default = "yes")]
     pub catch_up: bool,
+    /// What a timed run does while the last run still works. Absent: [`Overlap::Skip`].
+    #[serde(default)]
+    pub overlap: Overlap,
+    /// A run still working this many minutes after it started is stopped. Absent: no limit.
+    #[serde(default)]
+    pub timeout_minutes: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -167,6 +190,9 @@ pub struct Schedule {
     pub effort: Option<Effort>,
     pub via: Via,
     pub worktree: bool,
+    /// The repository each run's worktree comes from ([`ScheduleInput::repo`]). Absent in rows saved before Nexus kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub when: When,
     pub enabled: bool,
     pub max_runs_per_day: u32,
@@ -196,6 +222,22 @@ pub struct Schedule {
     /// When the person last turned it on, and where. None: never, or before Nexus kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turned_on: Option<TurnedOn>,
+    /// What a timed run does while a run it started still works. Absent (saved before it had one): [`Overlap::Allow`],
+    /// as it ran then.
+    #[serde(default = "Overlap::saved_before")]
+    pub overlap: Overlap,
+    /// A run still working this many minutes after it started is stopped. None: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_minutes: Option<u32>,
+    /// The one run [`Overlap::Queue`] holds until the last run ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<overlap::Queued>,
+    /// The runs it started whose first turn has not ended ([`overlap`]), apart from the history in `runs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active: Vec<overlap::ActiveRun>,
+    /// When it last notified the person of a run that did not run as expected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerted_at: Option<i64>,
     /// A newer Nexus wrote it in a shape this build cannot read ([`newer`]). It is listed, turned off and deleted, but
     /// never run, edited or saved whole. The store never holds this flag.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -250,6 +292,8 @@ pub enum Step {
     Start { slot: i64 },
     /// Skip it, and say why in its runs.
     Skip { note: String },
+    /// Hold it until the last run ends ([`Schedule::queued`]).
+    Queued,
 }
 
 impl Schedule {
@@ -282,6 +326,12 @@ impl Schedule {
         if !(1..=MAX_RUNS_PER_DAY).contains(&max_runs_per_day) {
             return Err(format!("A schedule runs 1 to {MAX_RUNS_PER_DAY} times a day."));
         }
+        if input
+            .timeout_minutes
+            .is_some_and(|minutes| !(1..=MAX_TIMEOUT_MINUTES).contains(&minutes))
+        {
+            return Err(format!("A run's time limit is 1 to {MAX_TIMEOUT_MINUTES} minutes."));
+        }
         let when = input.when.checked()?;
         let anchor = previous
             .filter(|previous| previous.when == when)
@@ -297,6 +347,10 @@ impl Schedule {
             effort: input.effort,
             via: input.via,
             worktree: input.worktree,
+            repo: input
+                .repo
+                .map(|repo| repo.trim().to_string())
+                .filter(|repo| !repo.is_empty()),
             when,
             enabled: input.enabled,
             max_runs_per_day,
@@ -319,6 +373,14 @@ impl Schedule {
                 }),
                 _ => None,
             },
+            overlap: input.overlap,
+            timeout_minutes: input.timeout_minutes,
+            // A held run waits only while the schedule is on and still queues.
+            queued: previous
+                .and_then(|previous| previous.queued.clone())
+                .filter(|_| input.enabled && input.overlap == Overlap::Queue),
+            active: previous.map(|previous| previous.active.clone()).unwrap_or_default(),
+            alerted_at: previous.and_then(|previous| previous.alerted_at),
             newer: false,
             extra: previous.map(|previous| previous.extra.clone()).unwrap_or_default(),
         };
@@ -337,12 +399,46 @@ impl Schedule {
     /// whether this one starts a run (counted against the day's cap) or is skipped: missed and not caught up, or past
     /// the cap.
     pub fn tick<Tz: TimeZone>(&mut self, now: i64, tz: &Tz) -> Option<Step> {
-        let slot = self.next_run_at.filter(|at| self.enabled && *at <= now)?;
+        self.tick_while(now, tz, false)
+    }
+
+    /// [`Schedule::tick`], with `busy` true while a run it started still works ([`Schedule::active`]): then a due run
+    /// is skipped, queued or started as [`Schedule::overlap`] says. Once that run ends, a queued run starts first. A run
+    /// queued before the app restarted ([`overlap::boot`]) starts only when the schedule catches up missed runs.
+    pub fn tick_while<Tz: TimeZone>(&mut self, now: i64, tz: &Tz, busy: bool) -> Option<Step> {
+        if !self.enabled {
+            return None;
+        }
+        if !busy && let Some(queued) = self.queued.take() {
+            if queued.boot != overlap::boot() && !self.catch_up {
+                return Some(Step::Skip { note: MISSED.into() });
+            }
+            return Some(match self.take_run(now, tz) {
+                Ok(()) => Step::Start { slot: queued.slot },
+                Err(note) => Step::Skip { note },
+            });
+        }
+        let slot = self.next_run_at.filter(|at| *at <= now)?;
         self.next_run_at = self.next(now, tz);
         if now - slot > LATE_MS && !self.catch_up {
-            return Some(Step::Skip {
-                note: "Skipped: Nexus was not running at its time.".into(),
-            });
+            return Some(Step::Skip { note: MISSED.into() });
+        }
+        if busy {
+            match self.overlap {
+                Overlap::Allow => {}
+                Overlap::Queue if self.queued.is_none() => {
+                    self.queued = Some(overlap::Queued {
+                        slot,
+                        boot: overlap::boot().to_string(),
+                    });
+                    return Some(Step::Queued);
+                }
+                Overlap::Skip | Overlap::Queue => {
+                    return Some(Step::Skip {
+                        note: STILL_RUNNING.into(),
+                    });
+                }
+            }
         }
         match self.take_run(now, tz) {
             Ok(()) => Some(Step::Start { slot }),
@@ -367,10 +463,18 @@ impl Schedule {
         Ok(())
     }
 
+    /// Gives back a run [`Schedule::take_run`] counted at `at` whose session did not start: only started runs count.
+    pub fn give_back_run<Tz: TimeZone>(&mut self, at: i64, tz: &Tz) {
+        if self.day == day_of(at, tz) {
+            self.runs_on_day = self.runs_on_day.saturating_sub(1);
+        }
+    }
+
     /// Turns it off: it keeps everything else, and runs only when the person turns it on again.
     pub fn pause(&mut self) {
         self.enabled = false;
         self.next_run_at = None;
+        self.queued = None;
     }
 
     /// An agent added it and it is still off: it runs only once the person turns it on. A schedule that moved to a
@@ -467,6 +571,21 @@ fn new_id() -> String {
     format!("s_{}", uuid::Uuid::new_v4().simple())
 }
 
+/// The repository a schedule on the project at `project` names, checked: None when it names none, or when the project
+/// is a repository itself; refused when it is not a repository in the project's folder.
+fn checked_repo(project: &std::path::Path, repo: Option<String>) -> Result<Option<String>> {
+    let Some(name) = repo.map(|repo| repo.trim().to_string()).filter(|repo| !repo.is_empty()) else {
+        return Ok(None);
+    };
+    if crate::git::in_repo(project) {
+        return Ok(None);
+    }
+    if !crate::repo_names(project).contains(&name) {
+        return Err(format!("{name} is not a repository in this project's folder."));
+    }
+    Ok(Some(name))
+}
+
 impl Workbench {
     /// The signed-in organization's schedules on this computer, oldest first: also the ones a newer Nexus wrote.
     pub fn schedules(&self) -> Result<Vec<ScheduleView>> {
@@ -544,9 +663,10 @@ impl Workbench {
         let scope = self.config().scope;
         let now = self.config().schedule_clock.now();
         let store = self.store();
-        if store.project(&input.project_id)?.is_none() {
-            return Err("That project is no longer open.".into());
-        }
+        let project = store
+            .project(&input.project_id)?
+            .ok_or_else(|| "That project is no longer open.".to_string())?;
+        input.repo = checked_repo(std::path::Path::new(&project.path), input.repo.take())?;
         let previous = match id {
             Some(id) => {
                 Self::refuse_newer(&store, id)?;
@@ -685,6 +805,7 @@ impl Workbench {
         self.serve_triggers().await;
         self.move_to_bots_once().await;
         self.run_local_bots().await;
+        self.settle_active_runs(now);
         let scope = self.config().scope;
         let steps = {
             let store = self.store();
@@ -697,7 +818,8 @@ impl Workbench {
             };
             let mut steps = vec![];
             for mut schedule in schedules {
-                let Some(step) = schedule.tick(now, &Local) else {
+                let busy = !schedule.active.is_empty();
+                let Some(step) = schedule.tick_while(now, &Local, busy) else {
                     continue;
                 };
                 if let Step::Skip { note } = &step {
@@ -718,10 +840,17 @@ impl Workbench {
             steps
         };
         for (schedule, step) in steps {
-            if let Step::Start { slot } = step {
-                let request = run_request_id(&schedule.id, slot);
-                // A failure is in the schedule's runs.
-                let _ = self.start_run(schedule, Trigger::Time, request, None).await;
+            match step {
+                Step::Start { slot } => {
+                    let request = run_request_id(&schedule.id, slot);
+                    // A failure is in the schedule's runs, and its notification.
+                    let _ = self.start_run(schedule, Trigger::Time, request, None).await;
+                }
+                Step::Skip { note } if note == STILL_RUNNING => {
+                    let running = schedule.active.first().map(|run| run.thread_id.as_str());
+                    self.schedule_alert(&schedule.id, running, overlap::SKIPPED_ALERT);
+                }
+                Step::Skip { .. } | Step::Queued => {}
             }
         }
     }
@@ -754,7 +883,13 @@ impl Workbench {
         payload: Option<String>,
     ) -> Result<ThreadSummary> {
         let started = async {
-            self.project(&schedule.project_id)?;
+            let project = self.project(&schedule.project_id)?;
+            // A schedule that names a repository works in a worktree of it, as `start_session`'s `repo` does. One that
+            // names none, in a folder of several, starts in the folder, and the agent picks the repositories its
+            // prompt needs, as a person's session there does. Nexus never guesses one.
+            let repo = schedule.repo.clone().filter(|_| schedule.worktree);
+            let worktree = repo.is_some()
+                || (schedule.worktree && crate::worktree_source(std::path::Path::new(&project.path), None).is_ok());
             let new = NewThread {
                 name: None,
                 project_id: schedule.project_id.clone(),
@@ -766,7 +901,10 @@ impl Workbench {
                 provider: None,
                 text: schedule.text(payload.as_deref()),
                 images: vec![],
-                worktree: schedule.worktree.then(NewWorktree::default),
+                worktree: worktree.then(|| NewWorktree {
+                    repo,
+                    ..NewWorktree::default()
+                }),
                 parent: None,
                 orchestration: self.config().subsessions,
                 fast: false,
@@ -802,10 +940,23 @@ impl Workbench {
         let store = self.store();
         // Re-read: a person may have changed it while the session started. Deleted meanwhile: nothing to remember.
         if let Ok(Some((scope, mut saved))) = store.schedule(&schedule.id) {
+            if started.is_err() {
+                saved.give_back_run(run.at, &Local);
+            }
+            if let Some(thread_id) = &run.thread_id {
+                saved.began(thread_id, run.at);
+            }
             saved.record(run);
             if let Err(error) = store.save_schedule(&scope, &saved) {
                 eprintln!("nexus-workbench: schedule {}: {error}", schedule.id);
             }
+        }
+        drop(store);
+        // Run now answers the person where they clicked; a run nobody watched starting says so.
+        if let Err(error) = &started
+            && trigger != Trigger::Now
+        {
+            self.schedule_alert(&schedule.id, None, &format!("{} {error}", overlap::FAILED_ALERT));
         }
         started
     }
@@ -833,10 +984,13 @@ mod tests {
             effort: None,
             via: Via::Nexus,
             worktree: true,
+            repo: None,
             when,
             enabled: true,
             max_runs_per_day: None,
             catch_up: true,
+            overlap: Overlap::Skip,
+            timeout_minutes: None,
         }
     }
 
@@ -977,6 +1131,11 @@ mod tests {
         };
         assert!(note.contains("2 times today"), "{note}");
         assert!(schedule.take_run(THURSDAY + 21 * MINUTE, &Utc).is_err());
+        // A run that failed to start gives its place back, but not to another day.
+        schedule.give_back_run(THURSDAY + 22 * MINUTE, &Utc);
+        assert!(schedule.take_run(THURSDAY + 23 * MINUTE, &Utc).is_ok());
+        schedule.give_back_run(THURSDAY - HOUR, &Utc);
+        assert_eq!(schedule.runs_on_day, 2);
         // The cap moved its time on all the same, and a new day starts a new count.
         assert_eq!(schedule.next_run_at, Some(THURSDAY + 30 * MINUTE));
         let tomorrow = THURSDAY + 24 * HOUR;

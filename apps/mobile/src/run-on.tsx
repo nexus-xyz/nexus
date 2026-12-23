@@ -46,15 +46,15 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
     router.replace({ pathname: "/session/[id]", params: { id: "new", runOn: id ? "computer" : "chat", ...(id ? { computer: id } : {}) } });
   };
   return <>
-    <Pressable style={({ pressed }) => [styles.chip, compact && styles.compact, { opacity: disabled ? 0.4 : pressed ? 0.65 : 1 }]} disabled={disabled} onPress={() => { haptic("tap"); Keyboard.dismiss(); void computers.refresh(); setOpen(true); }} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityLabel={`Run on ${computerId ? selected?.name ?? "Computer" : "Chat"}`}>
+    <Pressable style={({ pressed }) => [styles.chip, compact && styles.compact, { opacity: disabled ? 0.4 : pressed ? 0.65 : 1 }]} disabled={disabled} onPress={() => { haptic("tap"); Keyboard.dismiss(); void computers.refresh(); setOpen(true); }} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityLabel={`Run on ${computerId ? selected?.name ?? "Computer" : "Nexus"}`}>
       <Icon name={computerId ? compact ? "computer" : "agents" : "compose"} size={15} color={theme.muted} />
-      <Text style={[styles.label, { color: compact ? theme.muted : theme.foreground }]} numberOfLines={1}>{compact ? "" : "Run on · "}{computerId ? shortComputerName(selected?.name ?? "Computer") : "Chat"}</Text>
+      <Text style={[styles.label, { color: compact ? theme.muted : theme.foreground }]} numberOfLines={1}>{compact ? "" : "Run on · "}{computerId ? shortComputerName(selected?.name ?? "Computer") : "Nexus"}</Text>
       <Icon name="chevron" size={10} color={theme.muted} />
     </Pressable>
     <Sheet visible={open} onClose={() => setOpen(false)}>
       <SheetTitle>Run on</SheetTitle>
       <ScrollView style={styles.options} keyboardShouldPersistTaps="handled">
-        <RemoteChoice icon="compose" label="Chat" detail="Ask Nexus here, on this phone" selected={!computerId} onPress={() => choose()} />
+        <RemoteChoice icon="compose" label="Nexus" detail="Ask here, with no computer" selected={!computerId} onPress={() => choose()} />
         {cloud.availability === "ready" ? <RemoteChoice icon="globe" label="Cloud" detail="Run an agent in a cloud sandbox" opens onPress={() => {
           if (disabled) return;
           keepCloudDraft(core, { text: draft, attachments: attachments?.() ?? [], started: onLeaveChat });

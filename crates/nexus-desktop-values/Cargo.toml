@@ -15,6 +15,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 # A page link in an answer, and a page tool's answer (`page_links.rs`).
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 url = "=2.5.9"
+# An organization's name in an address (`web_url.rs`).
+nexus-client-core = { workspace = true }
 
 [lints]
 workspace = true

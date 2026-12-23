@@ -47,7 +47,7 @@ export default function Skills() {
       {!skills && !error ? <Loading /> : null}
       {error ? <Footnote tone="danger">{error}</Footnote> : null}
       <Section title="Yours">
-        {skills && !skills.length ? <Empty>No skills yet. Write one on a computer, then load it in a chat with /its-name.</Empty> : null}
+        {skills && !skills.length ? <Empty>No skills yet. Write one on a computer, then load it in a session with /its-name.</Empty> : null}
         {skills?.map((s) => (
           <Row key={s.id} label={`/${s.name}`} monoLabel detail={s.description || undefined} value={`v${s.latestVersion}`} monoValue href={{ pathname: "/skill/[id]", params: { id: s.id } }} />
         ))}

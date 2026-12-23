@@ -47,6 +47,10 @@ export interface GatewayFeatures {
   apps?: boolean;
   /** Coding agent sessions write `agent_session.*` audit events (`NEXUS_AUDIT_AGENT_SESSIONS`). An older Gateway leaves it out: off. */
   agentSessionAudit?: boolean;
+  /** Bots (`NEXUS_BOTS`): `/v1/bots`, the person's Nexus as a bot, and the bots they make. Left out: off. */
+  bots?: boolean;
+  /** A bot's chat runs as one conversation (`crates/nexus-client/src/bot_conversation.rs`). Left out: off. */
+  botConversation?: boolean;
 }
 
 /** `GET /v1/auth/whoami`'s `kind`: which credential called. */
@@ -3317,7 +3321,7 @@ export interface RunVersions {
 }
 
 /** Coding agents this kit supports, by their API id. */
-export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok" | "muse";
+export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok" | "muse" | "vibe";
 
 /** an internal decision's agent policy (deprecated alias of the agent's an internal decision rule): its allow list and its default. */
 export interface AgentModelPolicy {

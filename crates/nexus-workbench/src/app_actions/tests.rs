@@ -501,10 +501,13 @@ impl Bench {
             effort: None,
             via: crate::event::Via::Subscription,
             worktree: true,
+            repo: None,
             when: crate::schedules::When::Interval { minutes: 60 },
             enabled: true,
             max_runs_per_day: None,
             catch_up: true,
+            overlap: Default::default(),
+            timeout_minutes: None,
         }
     }
 

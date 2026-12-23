@@ -194,6 +194,8 @@ fn on_event(
         }
         VoiceEvent::SwitchToText => ws.focus_composer(window, cx),
         VoiceEvent::Kept(_) => {}
+        // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`).
+        VoiceEvent::Card { .. } => {}
     }
     cx.notify();
 }

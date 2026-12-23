@@ -232,10 +232,13 @@ impl Activity {
             self.working.insert(thread.to_string());
             return !self.reported_busy;
         }
-        if self.busy.remove(thread) {
+        let ended = self.busy.remove(thread);
+        if ended {
             self.since = now;
         }
-        if self.working.remove(thread) {
+        // A heartbeat while the turn waited for the person forgot it as work, and a short turn can end after the
+        // answer with no update that it ran again: its end is still when the work ended.
+        if self.working.remove(thread) || ended {
             self.agent_since = now;
         }
         false
@@ -2233,6 +2236,17 @@ pub(crate) mod tests {
         assert_eq!(activity.agent_idle_since(0, true, 900), None);
         assert_eq!(activity.agent_idle_since(0, false, 1_000), Some(1_000));
         assert_eq!(activity.agent_idle_since(0, false, 1_100), Some(1_000));
+    }
+
+    /// A question past its answer wait reads as idle. A turn that ends right after the answer, with no update that it
+    /// ran again, still starts the idle time at its end.
+    #[test]
+    fn a_turn_that_ends_right_after_a_late_answer_starts_the_idle_time() {
+        let mut activity = Activity::new(100);
+        activity.seen("a", ThreadStatus::Approval, 200);
+        assert_eq!(activity.agent_idle_since(0, false, 300), Some(300));
+        activity.seen("a", ThreadStatus::Idle, 900);
+        assert_eq!(activity.agent_idle_since(0, false, 1_000), Some(900));
     }
 
     /// Only the person's calls move `interactedAt`; the app's own background reads do not.

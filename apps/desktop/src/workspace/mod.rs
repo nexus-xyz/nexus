@@ -831,7 +831,7 @@ pub struct Workspace {
     models_page: models_view::ModelsState,
     /// The page being opened and the versions seen of each page (`page_opening.rs`).
     page_open: page_opening::PageOpening,
-    inbox_state: inbox_view::InboxState,
+    inbox_state: nexus_desktop_inbox::state::InboxState,
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
     /// Where the person has been, and where in that list they are (Back and Forward).
@@ -1240,14 +1240,21 @@ impl Workspace {
             while let Some(change) = changes.next().await {
                 // A burst of pushes is read once; streamed text alone only draws the open view again.
                 let mut streamed = change.streamed;
+                // A cloud machine list names no single machine. Keep it through a burst of status changes.
+                let mut list_changed = change.machine.is_empty();
                 while let Ok(change) = changes.try_recv() {
                     streamed &= change.streamed;
+                    list_changed |= change.machine.is_empty();
                 }
                 let changed = this.update(cx, |this, cx| {
                     if streamed {
                         this.sync_stream(cx);
                     } else {
                         this.machines_changed(cx);
+                        if list_changed {
+                            // Gateway may have listed the sessions before their machines arrived.
+                            this.learn_threads(cx);
+                        }
                     }
                 });
                 if changed.is_err() {
@@ -1431,7 +1438,7 @@ impl Workspace {
             accounts: Default::default(),
             models_page: models_view::ModelsState::new(window, cx),
             page_open: Default::default(),
-            inbox_state: inbox_view::InboxState::new(),
+            inbox_state: inbox_view::new_state(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
             journal: navigation::Journal::default(),
@@ -2667,6 +2674,13 @@ impl Workspace {
             return;
         }
         if self.project_dialog_key(keystroke, window, cx) {
+            return;
+        }
+        // The modal still owns Escape when a control disappears and takes its focus path with it.
+        if let View::Settings(section @ SettingsSection::Page(crate::pages::PageId::Connectors)) = self.view
+            && let Some((_, Some(page))) = self.settings.shell.views.iter().find(|(id, _)| *id == section)
+            && crate::pages::connector_details_key(page, keystroke, window, cx)
+        {
             return;
         }
         if self.new_bot_key(keystroke, cx) {

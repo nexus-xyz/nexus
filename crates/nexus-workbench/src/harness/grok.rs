@@ -131,6 +131,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
+    permission_presentation: None,
     mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
     tool_session_failure: Some(session_failure::notice),
     wait_for_tool_kind: true,
