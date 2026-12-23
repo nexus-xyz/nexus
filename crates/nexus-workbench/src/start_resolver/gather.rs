@@ -9,15 +9,67 @@ use nexus_protocol::start::{ResolveSessionStartAnswer, StartIntent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::model::DEFAULT;
 use super::{AgentFacts, ProjectFacts, StartFacts, resolve};
 use crate::Result;
 use crate::agent_models::Model;
 use crate::api::{AgentInfo, Api};
 use crate::event::{Effort, SessionAgent};
+use crate::provider::InstanceId;
 use crate::session_scope::SessionScope;
 
-/// How long a start waits for one answer of Gateway's. Without it, the start resolves as if Gateway gave none.
-const GATEWAY_WAIT: Duration = Duration::from_secs(5);
+/// How long a preview waits for one answer of Gateway's. Without it, the start resolves as if Gateway gave none.
+const PREVIEW_WAIT: Duration = Duration::from_secs(5);
+/// The same for a session that starts: the person waits for it.
+const START_WAIT: Duration = Duration::from_secs(2);
+
+/// What a start asks Gateway and the agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Ask {
+    /// Who may pay: the organization's rule for plans.
+    plans: bool,
+    /// The routes Gateway keeps for the person.
+    access: bool,
+    /// The organization's models.
+    models: bool,
+    /// Only this agent, and it is not asked for its models: that can take many seconds. None: each agent.
+    agent: Option<SessionAgent>,
+    wait: Duration,
+}
+
+impl Ask {
+    /// For a preview: its choices need it all.
+    pub const ALL: Ask = Ask {
+        plans: true,
+        access: true,
+        models: true,
+        agent: None,
+        wait: PREVIEW_WAIT,
+    };
+
+    /// For a session that starts: only what decides a value the intent leaves open, or could refuse one it asks for.
+    /// So a start that names its values waits for no answer that changes nothing.
+    pub fn to_start(intent: &StartIntent) -> Ask {
+        let agent = intent.agent.as_deref().and_then(SessionAgent::parse);
+        // The other agents bring their own models.
+        let gateways = agent.is_none_or(|agent| matches!(agent.as_str(), "nexus" | "opencode"));
+        let names_none = [&intent.model, &intent.effort]
+            .into_iter()
+            .all(|asked| asked.as_deref() == Some(DEFAULT));
+        Ask {
+            plans: intent.provider.as_deref() != Some(InstanceId::nexus().as_str()),
+            access: intent.provider.is_none(),
+            models: gateways && !names_none,
+            agent,
+            wait: START_WAIT,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn asks(self) -> bool {
+        self.plans || self.access || self.models
+    }
+}
 
 /// `wb_start_resolve`'s arguments.
 #[derive(Debug, Deserialize)]
@@ -54,14 +106,14 @@ pub(crate) enum ResolveAnswer {
 
 impl Api {
     pub(crate) async fn start_resolve(&self, args: ResolveArgs) -> Result<ResolveAnswer> {
-        let facts = self.start_facts(&args.intent, args.person).await?;
+        let facts = self.start_facts(&args.intent, args.person, Ask::ALL).await?;
         Ok(match resolve(&args.intent, &facts) {
             Ok(answer) => ResolveAnswer::Resolved(Box::new(answer)),
             Err(refused) => ResolveAnswer::Refused { refused },
         })
     }
 
-    pub(super) async fn start_facts(&self, intent: &StartIntent, person: PersonPicks) -> Result<StartFacts> {
+    pub(super) async fn start_facts(&self, intent: &StartIntent, person: PersonPicks, ask: Ask) -> Result<StartFacts> {
         let wb = self.workbench().clone();
         let scope = wb.config().scope;
         let id = intent.project.clone();
@@ -70,22 +122,35 @@ impl Api {
             .map_err(|error| error.to_string())?;
         let host = &self.workbench().inner.host;
         let client = host.bots_gateway();
-        let fetch = |path: &'static str| {
-            let client = client.clone();
-            async move { tokio::time::timeout(GATEWAY_WAIT, client?.get(path)).await.ok()?.ok() }
+        let fetch = |wanted: bool, path: &'static str| {
+            let client = client.clone().filter(|_| wanted);
+            async move { tokio::time::timeout(ask.wait, client?.get(path)).await.ok()?.ok() }
         };
-        let plans = tokio::time::timeout(GATEWAY_WAIT, self.machine().subscriptions_allowed());
+        let plans = async {
+            if !ask.plans {
+                return Some(false);
+            }
+            let check = self.machine().subscriptions_check();
+            tokio::time::timeout(ask.wait, check).await.ok()?.ok()
+        };
+        let agents = async {
+            match ask.agent {
+                Some(agent) => self.agent_known(agent).await.map(|known| vec![known]),
+                None => self.agent_models().await,
+            }
+        };
         let (project, agents, plans, access, catalog) = tokio::join!(
             async { project },
-            self.agent_models(),
+            agents,
             plans,
-            fetch("/v1/agents/access"),
-            fetch("/v1/models?status=all"),
+            fetch(ask.access, "/v1/agents/access"),
+            fetch(ask.models, "/v1/models?status=all"),
         );
         let mut facts = StartFacts {
             agents: agents?.into_iter().map(agent_facts).collect(),
             gateway_models: catalog.as_ref().map(gateway_models).unwrap_or_default(),
             plans_allowed: plans.unwrap_or(false),
+            plans_unheard: plans.is_none(),
             access: access.filter(|answer| answer.get("agents").is_some()),
             signed_in: Vec::new(),
             signed_out: SessionScope::decode(&self.workbench().config().scope).is_local(),

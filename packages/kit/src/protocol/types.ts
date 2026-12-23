@@ -227,7 +227,9 @@ export type CreateSessionArgs = {
   /** Where to run it. */
   where?: Place | null;
   agent?: string | null;
+  /** The engine also takes `default`: the agent's own model, over the one that the project or the person saved. */
   model?: string | null;
+  /** The engine also takes `default`: the model's own effort. */
   effort?: string | null;
   /** What the agent may do on its own, such as `plan`. */
   mode?: string | null;
@@ -243,6 +245,11 @@ export type CreateSessionArgs = {
   review?: string | null;
   /** Attachments from `uploadAttachment`. */
   attachments?: string[];
+  /**
+   * The `account` of the start that the person saw. When another account is signed in now, the server starts
+   * nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
+   */
+  account?: string | null;
   idempotencyKey: string;
 };
 
@@ -751,6 +758,11 @@ export type ResizeTerminalArgs = {
 export type ResolveSessionStartAnswer = {
   start: SessionStart;
   choices: StartChoices;
+  /**
+   * The signed-in account this start is for, as the server names it. Send it back in `createSession`. A server whose
+   * connections each have one account leaves it out.
+   */
+  account?: string | null;
 };
 
 export type RewindSessionArgs = {
@@ -1101,7 +1113,9 @@ export type StartIntent = {
   /** Where to run it. */
   where?: Place | null;
   agent?: string | null;
+  /** The engine also takes `default`: the agent's own model, over the one that the project or the person saved. */
   model?: string | null;
+  /** The engine also takes `default`: the model's own effort. */
   effort?: string | null;
   /** What the agent may do on its own, such as `plan`. */
   mode?: string | null;

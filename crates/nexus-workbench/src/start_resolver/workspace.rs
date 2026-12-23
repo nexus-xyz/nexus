@@ -147,11 +147,12 @@ fn asked(value: &Option<String>) -> StartText {
     text(value.as_ref(), from)
 }
 
-/// The pull request is one of this project's own: the checkout reads its number from the project's repository.
+/// The pull request is one of this project's own: the checkout reads its number from the project's repository. A number
+/// alone names one of the project's.
 fn check_review(facts: &StartFacts, review: &str) -> Result<(), ErrorObject> {
     let repo = repo_of_pull(review);
     let own = facts.project.remotes.iter().filter_map(|remote| repo_of_remote(remote));
-    let mut own = own.filter(|remote| Some(remote) == repo.as_ref());
+    let mut own = own.filter(|remote| repo.as_ref().is_none_or(|repo| repo == remote));
     if own.any(|repo| pull_number(review, Some(&repo)).is_some()) {
         return Ok(());
     }

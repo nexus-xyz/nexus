@@ -295,6 +295,8 @@ fn due_schedule(project: &str, now: i64) -> Schedule {
         webhook: false,
         moved: None,
         turned_on: None,
+        newer: false,
+        extra: Default::default(),
     }
 }
 

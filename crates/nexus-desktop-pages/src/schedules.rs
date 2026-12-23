@@ -348,7 +348,7 @@ fn read_store(scope: Option<String>, owned: bool) -> Read {
         .collect();
     let schedules = match (owned, scope) {
         (true, _) => None,
-        (false, Some(scope)) => Some(store.schedules(&scope).map_err(|error| error.to_string())?),
+        (false, Some(scope)) => Some(store.listed_schedules(&scope).map_err(|error| error.to_string())?),
         (false, None) => Some(Vec::new()),
     };
     Ok((projects, schedules))
@@ -946,7 +946,14 @@ impl SchedulesSection {
                 on_machines::detail(on, schedule, self.next_at()),
                 palette,
             ))
-            .child(h_flex().flex_wrap().gap(px(6.)).child(toggle).child(delete))
+            // A newer Nexus made it: its host may turn it off, never on.
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .when(schedule.enabled || !schedule.newer, |row| row.child(toggle))
+                    .child(delete),
+            )
             .children(
                 schedule
                     .runs

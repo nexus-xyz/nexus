@@ -114,6 +114,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             })
         },
         confirm_opening: true,
+        listed_only: false,
         accepts_unreported_opening: true,
     }),
     auto: None,
@@ -122,6 +123,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "reasoning_effort",
         value: nexus_local_agents::grok::reasoning_effort,
         unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),

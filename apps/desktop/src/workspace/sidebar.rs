@@ -319,14 +319,15 @@ impl Workspace {
     /// the gutters around the card match the pane and only the card shows the desktop more. It follows the card as the
     /// sidebar opens and shuts. None on Opaque, where the wash is the same solid color. It leaves out the strip a Code
     /// session's transcript paints itself at its foot, as the wash does (`foot_fade.rs`).
-    pub(super) fn render_pane_ground(&self, look: crate::frost::Look) -> Option<AnyElement> {
+    pub(super) fn render_pane_ground(&self, look: crate::frost::Look, compact: bool) -> Option<AnyElement> {
         use super::foot_fade::paint_ground;
         use crate::frost::INSET;
         if look.wash == look.veil {
             return None;
         }
         let veil = look.veil;
-        if !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
+        if compact
+            || !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
             || (!self.sidebar.open && self.sidebar.toggles == 0)
         {
             let ground = canvas(
