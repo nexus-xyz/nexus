@@ -159,6 +159,9 @@ impl Client {
             name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
             name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
             name if name == ops::ListAgentInputs::INFO.name => self.agent_inputs(call).await,
+            name if super::agent_work::READS.contains(&name) => self.read_agent_work(call).await,
+            name if name == ops::ListFolders::INFO.name => self.folders(call).await,
+            name if name == ops::GetProjectSettings::INFO.name => self.project_settings(call).await,
             name if super::extras::READS.contains(&name) => self.read_extras(call).await,
             name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(

@@ -202,7 +202,7 @@ impl Cloud {
     // The connection.
 
     fn follow(&mut self, status: Status, cx: &mut Context<Self>) {
-        self.health.status(status, self.now(cx));
+        self.health.status(status, crate::app::online(), self.now(cx));
         self._connect_again = self.health.gave_up().then(|| {
             // The client waits to be told. The server refused it for a reason that can pass.
             let timer = cx.background_executor().timer(LONGEST / 4);

@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::details::SessionDetails;
 use crate::open_enum;
 use crate::wire::Time;
 
@@ -71,6 +72,9 @@ pub struct SessionRow {
     /// The session that handed its work to this one, as it was then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_from: Option<HandoffFrom>,
+    /// More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<SessionDetails>>,
 }
 
 /// Where people put a session in their lists. It belongs to the session, so every person and device sees the same.

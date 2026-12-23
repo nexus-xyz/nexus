@@ -1,12 +1,20 @@
-//! The organization's settings, and the rules that every client reads from them.
+//! The accounts a person can switch to, and the organization's settings with the rules that every client reads from
+//! them.
 
 use serde_json::Value;
 
 use crate::Result;
 use crate::http::{Http, Method, call};
 
+/// `GET`: the person's accounts, their own and each company they are in.
+pub const ORGS: &str = "/v1/orgs";
 /// `GET`: the organization's settings.
 pub const SETTINGS: &str = "/v1/orgs/settings";
+
+/// The person's accounts, as `{"orgs": [{"id": ..., "slug": ..., "name": ...}]}`.
+pub async fn list<H: Http>(http: &H) -> Result<Value> {
+    call(http, Method::GET, ORGS, None).await
+}
 
 /// The organization's settings, as `{"webSearch.engine": ..., ...}`.
 pub async fn settings<H: Http>(http: &H) -> Result<Value> {
