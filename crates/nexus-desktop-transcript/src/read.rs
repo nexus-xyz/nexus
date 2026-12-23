@@ -581,12 +581,27 @@ pub fn read_blocks_for_agent(
             }
             WbEvent::Approval {
                 request_id,
+                tool_use_id,
                 tool,
                 input,
                 description,
                 suggestions,
                 ..
             } => {
+                // A later command approval can carry reports received after the tool row was written.
+                if tool == "Bash"
+                    && input.as_object().is_some_and(|fields| !fields.is_empty())
+                    && let Some(Block::Tool {
+                        call, name, summary, ..
+                    }) = tool_use_id
+                        .as_ref()
+                        .and_then(|id| tools.get(id))
+                        .and_then(|slot| blocks.get_mut(*slot).map(|(_, block)| block))
+                    && *name == tool
+                {
+                    call.input = input.clone();
+                    *summary = summarize(&input);
+                }
                 let approval = Block::Approval {
                     request_id: request_id.clone(),
                     summary: input_summary(agent, &tool, &input),

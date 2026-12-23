@@ -523,7 +523,7 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
         // The window focused last comes forward, or a new one when all were closed to the tray (`windows.rs`).
         windows::with_workspace(cx, move |workspace, window, cx| {
             if let Some(opens) = opens {
-                workspace.open_notified(&opens.thread_id, opens.pull, window, cx);
+                workspace.open_notified(&opens.thread_id, opens.pull, opens.reviews, window, cx);
             }
             // The Assistant's: its pane, on the conversation (`agent.rs`).
             if let Some(conversation) = agent {

@@ -72,6 +72,8 @@ pub struct Opens {
     pub pull: bool,
     /// The approval its "Allow once" button ([`ALLOW`]) answers; None without that button.
     pub allows: Option<String>,
+    /// The tool request to open when the notification could only show a preview.
+    pub reviews: Option<String>,
     /// The session's name as the notification said it: what Settings lists when "Mute" ([`MUTE`]) mutes it.
     pub title: String,
 }
@@ -402,6 +404,7 @@ impl State {
                     thread_id: thread_id.to_string(),
                     pull,
                     allows: buttons.allows,
+                    reviews: buttons.reviews,
                     title: title.to_string(),
                 },
             );
@@ -459,7 +462,7 @@ mod tests {
             "Write the docs",
             "Wants to run: ls",
             false,
-            buttons(&ls),
+            buttons(&ls, Some("ls")),
         );
         let first = shown.try_recv().expect("t-2 is shown");
         assert_eq!(first.title, "Write the docs");
@@ -474,6 +477,7 @@ mod tests {
                 thread_id: "t-2".into(),
                 pull: false,
                 allows: Some("r-7".into()),
+                reviews: None,
                 title: "Write the docs".into(),
             }),
             "its Allow once answers that request"

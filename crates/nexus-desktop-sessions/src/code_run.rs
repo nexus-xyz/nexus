@@ -2626,7 +2626,7 @@ impl GpuiHost {
                     .unwrap_or_default();
                 // The title is filled in from the store: the session's name and project (`notify::headline`).
                 let body = crate::notify::body(&message, Some(&context));
-                let buttons = crate::notify::buttons(&event.event);
+                let buttons = crate::notification_approval::buttons(&event.event);
                 crate::notify::show_moment(moment, None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {

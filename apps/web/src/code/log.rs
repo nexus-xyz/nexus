@@ -138,8 +138,8 @@ impl Asks {
             asks.choices.insert(
                 prompt.request_id.clone(),
                 Choices {
-                    allow: takes(Decision::Allow),
-                    session: takes(Decision::AllowSession),
+                    allow: told.is_some() && takes(Decision::Allow),
+                    session: told.is_some() && takes(Decision::AllowSession),
                     deny: takes(Decision::Deny),
                 },
             );
@@ -195,7 +195,10 @@ fn short(prompt: &OpenPrompt) -> Block {
             _ => "a tool".to_owned(),
         },
         summary: prompt.summary.clone(),
-        description: None,
+        description: (prompt.kind != PromptKind::Question).then(|| {
+            "Nexus has not loaded the full request. If it does not load, open this session in Desktop to review it."
+                .into()
+        }),
         input: Value::String(prompt.summary.clone()),
         suggestions: Vec::new(),
         answer: None,

@@ -1097,7 +1097,7 @@ impl Machines {
                     && let Some(moment) = crate::notify::moment_of(&stored.event)
                 {
                     let (title, body) = remote_notice(server, &stored.thread_id, &message);
-                    let buttons = crate::notify::buttons(&stored.event);
+                    let buttons = crate::notification_approval::buttons(&stored.event);
                     notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
                 told.extend(server.told_event(&stored));

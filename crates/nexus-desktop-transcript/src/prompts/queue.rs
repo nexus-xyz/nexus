@@ -13,6 +13,8 @@ use crate::read::Block;
 #[derive(Default)]
 pub struct PermissionQueue {
     pub open: Option<String>,
+    /// The notification's request, while its session history loads.
+    review_request: Option<String>,
     /// Requests whose answer is on its way.
     busy: HashSet<String>,
     settled: HashSet<String>,
@@ -65,6 +67,12 @@ impl PermissionQueue {
             .find(|block| open_request(block).is_some_and(|id| !self.settled.contains(id)))
     }
 
+    /// Open the notified tool request as soon as its row is available.
+    pub fn review(&mut self, id: String, blocks: &[Block]) {
+        self.review_request = Some(id);
+        self.follow(blocks);
+    }
+
     pub fn follow(&mut self, blocks: &[Block]) {
         let before = self.open.clone();
         let ids: HashSet<_> = blocks.iter().filter_map(open_request).map(str::to_owned).collect();
@@ -95,6 +103,18 @@ impl PermissionQueue {
                 .is_some_and(|id| !pending.iter().any(|block| tool_request(block) == Some(id)))
         {
             self.open = pending.first().and_then(|block| tool_request(block)).map(str::to_owned);
+        }
+        if let Some(id) = self.review_request.as_deref() {
+            if pending.iter().any(|block| tool_request(block) == Some(id)) {
+                self.open = self.review_request.take();
+                self.collapsed = false;
+                self.reviewing = true;
+            } else if blocks
+                .iter()
+                .any(|block| matches!(block, Block::Approval { request_id, .. } if request_id == id))
+            {
+                self.review_request = None;
+            }
         }
         self.initialized = !pending.is_empty();
         if self.open != before {
@@ -175,6 +195,18 @@ mod tests {
             message: None,
         }
     }
+    #[test]
+    fn review_waits_for_the_notification_request_and_opens_it() {
+        let mut queue = PermissionQueue::default();
+        queue.review("second".into(), &[]);
+        queue.follow(&[request("first", "cargo fmt")]);
+        assert_eq!(queue.open.as_deref(), Some("first"));
+        let blocks = [request("first", "cargo fmt"), request("second", "cargo test")];
+        queue.follow(&blocks);
+        assert_eq!(queue.selected(&blocks).and_then(tool_request), Some("second"));
+        assert!(queue.reviewing);
+    }
+
     #[test]
     fn decisions_remain_bound_to_the_original_request() {
         let mut queue = PermissionQueue::default();

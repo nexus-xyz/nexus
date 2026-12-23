@@ -83,3 +83,58 @@ fn tool_calls_read_as_one_line() {
     assert_eq!(summarize(&json!({ "file_path": "src/main.rs" })), "src/main.rs");
     assert_eq!(summarize(&json!({})), "");
 }
+
+#[test]
+fn a_later_approval_updates_only_its_tool_row() {
+    let shell = |id: &str, command: &str| WbEvent::Tool {
+        id: id.into(),
+        name: "Bash".into(),
+        input: json!({ "command": command }),
+        parent: None,
+    };
+    for (command, later_input) in [
+        (
+            "just",
+            json!({
+                "command": "just",
+                "currentReport": 2,
+                "reportedInputs": [
+                    { "command": "make" },
+                    { "command": "just", "args": ["check"] }
+                ]
+            }),
+        ),
+        // The later report can also replace the earlier one by retaining its command and adding details.
+        ("make", json!({ "command": "make", "args": ["check"] })),
+    ] {
+        let approval = WbEvent::Approval {
+            request_id: "request".into(),
+            tool_use_id: Some("build".into()),
+            tool: "Bash".into(),
+            input: later_input.clone(),
+            description: None,
+            suggestions: Vec::new(),
+            parent: None,
+            feature: None,
+        };
+        let shown = blocks([
+            (1, shell("build", "make")),
+            (2, shell("other", "git status")),
+            (3, approval),
+        ]);
+        let tool_rows: Vec<_> = shown
+            .iter()
+            .filter_map(|block| match block {
+                Block::Tool { call, summary, .. } => Some((call.id.as_str(), summary.as_str(), &call.input)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tool_rows,
+            [
+                ("build", command, &later_input),
+                ("other", "git status", &json!({ "command": "git status" })),
+            ]
+        );
+    }
+}
