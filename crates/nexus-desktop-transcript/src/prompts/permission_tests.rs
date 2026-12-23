@@ -1,6 +1,7 @@
 use core::prelude::v1::test;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -119,6 +120,7 @@ fn a_click_names_its_own_request(cx: &mut TestAppContext) {
         clicks: heard,
     });
     cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(400));
     for button in ["permission-quick-deny-closed", "permission-session-open"] {
         let at = cx.debug_bounds(button).expect("the button shows").center();
         cx.simulate_click(at, Modifiers::default());
@@ -129,5 +131,51 @@ fn a_click_names_its_own_request(cx: &mut TestAppContext) {
             ("closed".to_owned(), RequestAct::QuickDeny),
             ("open".to_owned(), RequestAct::AllowSession)
         ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_press_allows_nothing_until_the_card_has_been_up_a_moment(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let clicks: Rc<RefCell<Vec<_>>> = Rc::default();
+    let heard = clicks.clone();
+    let (_, cx) = cx.add_window_view(|_, cx| Card {
+        choices: Choices {
+            allow: true,
+            session: true,
+            deny: true,
+        },
+        allow: cx.focus_handle(),
+        clicks: heard,
+    });
+    cx.run_until_parked();
+    let press = |cx: &mut VisualTestContext, button: &'static str| {
+        let at = cx.debug_bounds(button).expect("the button shows").center();
+        cx.simulate_click(at, Modifiers::default());
+    };
+    let allows = [
+        "permission-allow-open",
+        "permission-session-open",
+        "permission-quick-allow-closed",
+    ];
+    for button in allows {
+        press(cx, button);
+    }
+    assert_eq!(
+        *clicks.borrow(),
+        [],
+        "the press was on its way to what was there before"
+    );
+    // A deny takes effect at once.
+    press(cx, "permission-deny-open");
+    assert_eq!(clicks.take(), [("open".to_owned(), RequestAct::Deny)]);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    for button in allows {
+        press(cx, button);
+    }
+    let acts: Vec<RequestAct> = clicks.borrow().iter().map(|(_, act)| *act).collect();
+    assert_eq!(
+        acts,
+        [RequestAct::Allow, RequestAct::AllowSession, RequestAct::QuickAllow]
     );
 }

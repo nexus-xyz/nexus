@@ -516,6 +516,7 @@ fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
         assert_eq!(chat.input.read(cx).value().as_ref(), "Keep this draft")
     });
     chat.update(cx, |chat, _| chat.request = Some("different-request".into()));
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
     click(cx, "side-allow");
     assert!(
         !chat.read_with(cx, |chat, _| chat.sending),
