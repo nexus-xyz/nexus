@@ -16,6 +16,7 @@ mod models;
 pub use models::vibe_current_thinking;
 
 /// Resolve the ACP companion of the installed Vibe executable.
+#[cfg(feature = "vibe")]
 pub fn vibe_acp_program(vibe: &Path, env: &HashMap<String, String>, cwd: &Path) -> Result<PathBuf, String> {
     let vibe = vibe
         .parent()
