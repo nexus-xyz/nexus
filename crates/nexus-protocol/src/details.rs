@@ -61,6 +61,9 @@ pub struct SessionDetails {
     /// It is too deep below other sessions for `orchestration`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_depth_limit: bool,
+    /// Its agent's process runs, also between turns. False: the next message starts it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loaded: bool,
     /// The mode that its running agent started in. `mode` is the one in force.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_mode: Option<String>,

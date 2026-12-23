@@ -1268,6 +1268,8 @@ export type SessionDetails = {
   orchestration?: boolean;
   /** It is too deep below other sessions for `orchestration`. */
   atDepthLimit?: boolean;
+  /** Its agent's process runs, also between turns. False: the next message starts it. */
+  loaded?: boolean;
   /** The mode that its running agent started in. `mode` is the one in force. */
   startedMode?: string | null;
   /** Its agent's requests that wait on the person: to start a session, or to change the app. */

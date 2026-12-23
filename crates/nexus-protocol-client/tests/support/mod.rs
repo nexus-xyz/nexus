@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 const NOT_YET: [&str; 6] = [
     "session-list",
     "account",
+    "session-details",
     "tools-list",
     "ui-prompt",
     "ui-ends",

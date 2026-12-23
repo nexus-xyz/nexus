@@ -364,6 +364,7 @@ No other answer has them. They change often while an agent works, so ask only wh
 - `provider` is who pays, by the id that a start takes. On a plan, `costUsd` is an estimate at API prices.
 - `pullRequests` holds every pull request of the session, and `pullRequest` is the one to show.
   A session that reviews a pull request has it in `review`.
+- `loaded` says that the agent's process runs, also between turns.
 - `source`, `startedBy`, `group` and `crossProject` say where the session comes from.
 - `openRequests`, `waitsOn` and `unreadResults` count or name what waits: requests to the person, the sessions that the
   agent waits on, and results that it has not read.

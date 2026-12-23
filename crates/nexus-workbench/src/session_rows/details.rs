@@ -47,6 +47,7 @@ impl Workbench {
                 base: worktree.base.clone(),
                 removed: worktree.removed,
             }),
+            loaded: self.capabilities(&summary.id).is_some(),
             started_mode: summary.started_mode.map(|mode| mode.as_str().to_owned()),
             open_requests: count(summary.start_choices.len() + summary.action_requests.len()),
             account: summary.account,

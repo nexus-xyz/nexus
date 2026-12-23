@@ -5390,6 +5390,10 @@
           "type": "boolean",
           "description": "It is too deep below other sessions for `orchestration`."
         },
+        "loaded": {
+          "type": "boolean",
+          "description": "Its agent's process runs, also between turns. False: the next message starts it."
+        },
         "startedMode": {
           "type": [
             "string",
