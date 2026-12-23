@@ -1,6 +1,6 @@
 //! The sessions in the sidebar: the default section, "General", with the chats, each project with its Code sessions
 //! (`session_rows.rs`), the archived ones under them, and each row's menu with Rename, Archive and Delete, as Desktop
-//! has them.
+//! has them. A Code session's menu also ends it, and one that was put aside comes back from there.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -11,16 +11,20 @@ use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_sidebar::rows::{HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, small_button};
 use nexus_desktop_sidebar::view::Sidebar;
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
+use nexus_desktop_transcript::read::now_ms;
 use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{MenuTrigger as _, menu_box, menu_divider, menu_item_hover};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tokens;
-use nexus_protocol::rows::SessionKind;
+use nexus_protocol::rows::{SessionKind, SessionRow};
 use nexus_session_types::attention::Mark;
+use nexus_session_types::code_sessions::Aside;
+use nexus_view_models::millis;
 use nexus_view_models::sidebar::{GroupKind, Row, Sidebar as SidebarModel};
 
 use crate::app::NexusWeb;
+use crate::code::has_ended;
 use crate::session_rows::{self, arrangement};
 
 /// The default section's name, as Desktop's sidebar shows the section that holds the chats in no project.
@@ -32,14 +36,22 @@ pub(crate) const SECTION: &str = "general";
 pub enum RowOpen {
     Menu {
         chat: String,
-        /// It asks before it deletes.
-        confirm: bool,
+        /// It asks before it does this.
+        confirm: Option<Final>,
     },
     Rename {
         chat: String,
         input: Entity<InputState>,
         _events: Subscription,
     },
+}
+
+/// What a row's menu does that nothing takes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Final {
+    /// A Code session's agent stops for good.
+    End,
+    Delete,
 }
 
 /// The line over the projects, as Desktop's.
@@ -230,8 +242,8 @@ impl NexusWeb {
         session_rows::with_caption(row, chat, palette)
     }
 
-    /// Whether `chat`'s menu is open, and whether it asks before it deletes.
-    fn menu_of(&self, id: &str) -> Option<bool> {
+    /// Whether `chat`'s menu is open, and what it asks about.
+    fn menu_of(&self, id: &str) -> Option<Option<Final>> {
         match &self.shell.row {
             Some(RowOpen::Menu { chat, confirm }) if chat == id => Some(*confirm),
             _ => None,
@@ -241,7 +253,7 @@ impl NexusWeb {
     pub(crate) fn toggle_row_menu(&mut self, id: &str, cx: &mut Context<Self>) {
         self.shell.row = self.menu_of(id).is_none().then(|| RowOpen::Menu {
             chat: id.to_owned(),
-            confirm: false,
+            confirm: None,
         });
         cx.notify();
     }
@@ -250,7 +262,7 @@ impl NexusWeb {
         &self,
         chat: &Row,
         archived: bool,
-        confirm: bool,
+        confirm: Option<Final>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -264,22 +276,61 @@ impl NexusWeb {
                 this.shell.row = None;
                 cx.notify();
             }));
-        let body = if confirm {
+        let ask = |id: &'static str, icon: Lucide, label: &'static str, what: Final, cx: &mut Context<Self>| {
+            let chat = chat.id.clone();
+            item(id, icon, label, true, palette).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.shell.row = Some(RowOpen::Menu {
+                    chat: chat.clone(),
+                    confirm: Some(what),
+                });
+                cx.notify();
+            }))
+        };
+        let body = if let Some(what) = confirm {
             let keep = item("chat-keep", Lucide::X, "Keep", false, palette).on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.shell.row = None;
                 cx.notify();
             }));
-            let delete = item("chat-delete-it", Lucide::Trash, "Delete", true, palette).on_click(cx.listener({
-                let id = id.clone();
+            let (id, icon, label, question) = match what {
+                Final::End => (
+                    "chat-end-it",
+                    Lucide::Square,
+                    "End",
+                    "End it? Its agent stops, and you cannot go on with it. The conversation stays here.",
+                ),
+                Final::Delete => ("chat-delete-it", Lucide::Trash, "Delete", "Delete it and its messages?"),
+            };
+            let yes = item(id, icon, label, true, palette).on_click(cx.listener({
+                let id = chat.id.clone();
                 move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.delete_chat(&id, cx);
+                    match what {
+                        Final::End => this.end_session(&id, cx),
+                        Final::Delete => this.delete_chat(&id, cx),
+                    }
                 }
             }));
-            body.child(div().px(px(8.)).py(px(6.)).child(tr("Delete it and its messages?")))
-                .child(h_flex().justify_end().gap(px(4.)).child(keep).child(delete))
+            body.child(div().px(px(8.)).py(px(6.)).child(tr(question)))
+                .child(h_flex().justify_end().gap(px(4.)).child(keep).child(yes))
         } else {
+            let row = self.cloud.read(cx).row(id).cloned();
+            let back = row.as_ref().and_then(put_aside).map(|aside| {
+                let (icon, label) = match aside {
+                    Aside::Snoozed => (Lucide::AlarmClockOff, "Unsnooze"),
+                    Aside::Settled => (Lucide::ListPlus, "Keep in list"),
+                };
+                let id = id.clone();
+                item("chat-bring-back", icon, label, false, palette).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.shell.row = None;
+                    this.cloud.update(cx, |cloud, cx| cloud.bring_back(&id, aside, cx));
+                    cx.notify();
+                }))
+            });
+            let ends = row.is_some_and(|row| row.kind == SessionKind::Code && !has_ended(&row));
+            let end = ends.then(|| ask("chat-end", Lucide::Square, "End session…", Final::End, cx));
             let rename = item("chat-rename", Lucide::Pencil, "Rename", false, palette).on_click(cx.listener({
                 let (id, title) = (id.clone(), chat.title.clone());
                 move |this, _, window, cx| {
@@ -301,20 +352,12 @@ impl NexusWeb {
                     cx.notify();
                 }
             }));
-            let delete = item("chat-delete", Lucide::Trash, "Delete…", true, palette).on_click(cx.listener({
-                let id = id.clone();
-                move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.shell.row = Some(RowOpen::Menu {
-                        chat: id.clone(),
-                        confirm: true,
-                    });
-                    cx.notify();
-                }
-            }));
-            body.when(!archived, |body| body.child(rename))
+            let delete = ask("chat-delete", Lucide::Trash, "Delete…", Final::Delete, cx);
+            body.children(back)
+                .when(!archived, |body| body.child(rename))
                 .child(archive)
                 .child(menu_divider(palette))
+                .children(end)
                 .child(delete)
         };
         div().absolute().right_0().top(px(ROW)).child(
@@ -361,6 +404,12 @@ impl NexusWeb {
         cx.notify();
     }
 
+    fn end_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.shell.row = None;
+        self.cloud.update(cx, |cloud, cx| cloud.end(id, cx));
+        cx.notify();
+    }
+
     pub(crate) fn delete_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         self.shell.row = None;
         if self.open().id.as_deref() == Some(id) {
@@ -371,10 +420,24 @@ impl NexusWeb {
     }
 }
 
+/// How people put this session aside, now.
+fn put_aside(row: &SessionRow) -> Option<Aside> {
+    let listing = row.listing.as_ref()?;
+    if listing
+        .snoozed_until
+        .as_ref()
+        .is_some_and(|until| millis(until) > now_ms())
+    {
+        return Some(Aside::Snoozed);
+    }
+    listing.settled.then_some(Aside::Settled)
+}
+
 /// A menu's row, red for one that destroys.
 fn item(id: &'static str, icon: Lucide, label: &'static str, danger: bool, palette: Palette) -> Stateful<Div> {
     let row = h_flex()
         .id(id)
+        .debug_selector(move || id.into())
         .h(px(MENU_ROW_HEIGHT))
         .px(px(8.))
         .gap(px(8.))

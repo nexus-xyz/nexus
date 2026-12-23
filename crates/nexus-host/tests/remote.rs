@@ -653,6 +653,7 @@ async fn the_bootstrap_installs_starts_reaches_and_updates_the_host() {
         matches!(&status, Status::Connected { host, update: None } if host.version == nexus_host::VERSION),
         "{status:?}"
     );
+    assert!(remote.takes_core(), "{status:?}");
     let overview = remote
         .call("wb_overview", json!({}))
         .await

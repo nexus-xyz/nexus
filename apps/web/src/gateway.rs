@@ -272,6 +272,11 @@ mod browser {
         Ok(nexus_client_core::org::web_search_offered(&settings))
     }
 
+    /// The skills that a chat of the person signed in with `token` can use.
+    pub async fn skills(token: &str) -> std::result::Result<Vec<nexus_client_core::skills::Skill>, Failure> {
+        Ok(nexus_client_core::skills::read(&Fetch::signed_in(token)).await?)
+    }
+
     /// Whether this page's Gateway has no core protocol. A browser does not say why a WebSocket did not open, so this asks
     /// with a plain GET. It goes to the page's own address, as every other request does, also when the socket is
     /// elsewhere: a browser hides what another address answers. A server that does not answer tells nothing.
@@ -331,11 +336,11 @@ mod browser {
         /// Makes a chat, with a new token when the last one ended.
         pub fn make_chat(&self) -> MakeChat {
             let sign_in = self.clone();
-            Rc::new(move || {
+            Rc::new(move |model| {
                 let sign_in = sign_in.clone();
                 Box::pin(async move {
-                    match new_chat(&sign_in.token(false).await?).await {
-                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?).await,
+                    match new_chat(&sign_in.token(false).await?, model.as_deref()).await {
+                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?, model.as_deref()).await,
                         made => made,
                     }
                 })
@@ -350,8 +355,8 @@ mod browser {
         }
     }
 
-    async fn new_chat(token: &str) -> std::result::Result<String, Failure> {
-        Ok(chat::start(&Fetch::signed_in(token)).await?.id)
+    async fn new_chat(token: &str, model: Option<&str>) -> std::result::Result<String, Failure> {
+        Ok(chat::start(&Fetch::signed_in(token), model).await?.id)
     }
 
     /// The query parameter `name` of this page's address.

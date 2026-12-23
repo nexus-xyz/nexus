@@ -10,6 +10,7 @@ mod cards;
 mod changes;
 mod files;
 mod log;
+mod rewind;
 mod rows;
 mod terminal;
 
@@ -23,6 +24,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_transcript::code_blocks::Block;
 use nexus_desktop_transcript::read::now_ms;
+use nexus_desktop_transcript::rewind_card::Rewinding;
 use nexus_desktop_transcript::transcript::{RowState, TranscriptList};
 use nexus_desktop_ui::short_links::short_links;
 use nexus_protocol::hello::Feature;
@@ -133,6 +135,10 @@ pub struct CodeSession {
     agent: SessionAgent,
     /// Its machine is on its way.
     starting: bool,
+    /// It takes no message any more.
+    ended: bool,
+    /// The message that Rewind asks about.
+    rewinding: Option<Rewinding>,
     /// The sessions of the list, which a linked session's message can open.
     listed: HashSet<String>,
     /// What is wrong, and whether Try again opens the session again.
@@ -169,6 +175,8 @@ impl CodeSession {
             runs_from: None,
             agent: SessionAgent::Claude,
             starting: false,
+            ended: false,
+            rewinding: None,
             listed: HashSet::new(),
             trouble: None,
             again: false,
@@ -189,6 +197,7 @@ impl CodeSession {
         self.listed = listed.collect();
         let Some(row) = row else { return };
         self.starting = row.state == SessionState::Starting;
+        self.ended = has_ended(row);
         if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse) {
             self.agent = agent;
         }
@@ -357,6 +366,11 @@ impl CodeSession {
     pub fn take_caret(&mut self) -> bool {
         std::mem::take(&mut self.wants_caret)
     }
+}
+
+/// Whether the session is over: it can be read, and takes no message.
+pub fn has_ended(row: &SessionRow) -> bool {
+    matches!(row.state, SessionState::Stopped | SessionState::Failed)
 }
 
 fn new_text(markdown: String, cx: &mut Context<CodeSession>) -> Text {
