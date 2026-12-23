@@ -1016,7 +1016,8 @@ impl Workspace {
             // A resize closes the cite toolbar over a selection (`cite_selection.rs`).
             cx.observe_window_bounds(window, |this, window, cx| {
                 // A new text size moves the head's icons (`zoom::set`), and the traffic lights go with them.
-                if cfg!(target_os = "macos") && !this.panel {
+                #[cfg(target_os = "macos")]
+                if !this.panel {
                     window
                         .set_traffic_light_position(window_head::traffic_lights(crate::frost::INSET, gpui::ui_zoom()));
                 }
