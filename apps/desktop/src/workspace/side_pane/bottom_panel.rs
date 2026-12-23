@@ -270,6 +270,9 @@ impl Workspace {
         if self.side.scope.as_ref() != Some(scope) {
             return Err("The session is still opening. Try the terminal again in a moment.".into());
         }
+        if super::super::cloud_unmade::open(self) {
+            return Err(crate::i18n::tr(super::super::cloud_unmade::NO_SHELL).to_string());
+        }
         let remote = self.side.server.is_some();
         if remote && self.open_session_asleep() {
             return Err(crate::i18n::tr(super::super::cloud_asleep::NO_SHELL).to_string());

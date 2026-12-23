@@ -1549,6 +1549,9 @@ _version: 2
 "The machine is asleep. Wake it to open a terminal.":
   es: "La máquina está dormida. Despiértala para abrir una terminal."
   pt-BR: "A máquina está dormindo. Acorde-a para abrir um terminal."
+"This session runs on a cloud machine. Its shell opens here once the session starts.":
+  es: "Esta sesión se ejecuta en una máquina en la nube. Su terminal se abre aquí cuando la sesión empiece."
+  pt-BR: "Esta sessão roda numa máquina na nuvem. O terminal dela abre aqui quando a sessão começar."
 "The machine slept at {at} while {label} ran":
   es: "La máquina se durmió a las {at} mientras corría {label}"
   pt-BR: "A máquina dormiu às {at} enquanto {label} rodava"

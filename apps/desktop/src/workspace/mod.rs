@@ -63,6 +63,7 @@ mod cloud_slept;
 mod cloud_stale_tests;
 mod cloud_start_account;
 mod cloud_starts;
+mod cloud_unmade;
 mod cloud_view;
 pub(crate) use crate::ui::code_block;
 mod code_dock;
