@@ -1020,6 +1020,9 @@ impl FileView {
                 .filter(|pressed| !dragged && link.as_ref() == Some(pressed));
             if let Some(target) = follow {
                 self.follow(target, cx);
+            } else if !dragged {
+                // A click on a highlight opens its popover (`pdf_passages.rs`).
+                self.click_passage(page, (x, y), position, cx);
             }
         }
         cx.notify();
@@ -1482,7 +1485,8 @@ pub(super) fn element(
             }
         })
         .key_context("PdfPage");
-    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx)
+    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx);
+    let page_document = pdf_passages::with_passage_keys(page_document, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
@@ -1491,12 +1495,13 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
+        // Escape ends typing a passage note's words, else closes a passage's popover, a link's preview or a menu, else
+        // the find bar; with none showing it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_preview(cx) | this.close_pdf_menus(cx) {
+            if this.close_passage_popovers(window, cx) || this.close_preview(cx) | this.close_pdf_menus(cx) {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);

@@ -45,9 +45,14 @@ mod pdf_contents;
 mod pdf_find;
 mod pdf_marks;
 mod pdf_memory;
+mod pdf_passages;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
+pub use pdf_passages::{
+    HUE_KEYS, HighlightPdf, HighlightPdfApricot, HighlightPdfIce, HighlightPdfIris, HighlightPdfMint,
+    HighlightPdfOrchid, LAST_HUE_KEYS, PASSAGE_CONTEXT,
+};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -2244,7 +2249,7 @@ impl FileView {
             .is_some_and(|focus| focus.contains_focused(window, cx));
         let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
         let contents = &pdf.contents;
-        (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+        (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some() || pdf.notes.passages.open()))
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
@@ -2309,7 +2314,11 @@ fn pdf_menu(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Opt
                     .child(
                         row("pdf-menu-cite", "Copy with citation", cite_keys)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_pdf(true, cx))),
-                    ),
+                    )
+                    // Highlight it in a colour, or add a note to it (`pdf_passages.rs`): on the canvas.
+                    .when(pdf.mode != ReadMode::OnePage, |menu| {
+                        menu.child(pdf_passages::menu_rows(palette, cx))
+                    }),
             ),
         )
         .with_priority(2)
@@ -2612,6 +2621,7 @@ impl Render for FileView {
         }
         self.draw_pdf(window, cx);
         self.keep_find_indexing(cx);
+        self.keep_passages_found(cx);
         self.keep_contents_current();
         self.keep_pdf_reading(cx);
         let remote = self.remote();

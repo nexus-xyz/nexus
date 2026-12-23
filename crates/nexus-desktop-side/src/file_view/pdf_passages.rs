@@ -1,0 +1,1148 @@
+//! The PDF reader's passages: highlights and passage notes. Selecting text offers the five note colours and Add note,
+//! in a small strip under the selection and in the right-click menu; keys 1 to 5 highlight it in each colour, H in the
+//! last one used. A highlight tints its passage in its colour; a passage note (a passage with words, so with a card)
+//! underlines it. Each marks its first line with a small flag in the page's outer margin; a passage note's flag is a
+//! marker, and resting on it shows the note's words. Clicking a highlight or its flag opens a popover to recolour it or
+//! delete it; while it shows, 1 to 5 recolour it.
+//!
+//! One system: a highlight is a passage note without a card (`pdf_notes::Note::is_highlight`). Add note gives it one;
+//! a card left without words gives it back.
+//!
+//! A passage is kept by its text anchor (`pdf_anchor.rs`), never by a place on screen, so it follows its words through
+//! zoom, layout and page theme, and finds them again when the PDF opens. Where each passage is now is kept as the glyphs
+//! it covers on each of its pages (`Span`): a passage marked now takes the selection's; one loaded is found off the UI
+//! thread over the find index (`pdf_find::PageIndex`), where it was as soon as its pages are indexed, else anywhere
+//! once every page is (a near match takes up to a few hundred milliseconds in a debug build). Found nowhere, it is an
+//! orphan: it keeps its words, and draws nothing.
+
+use std::collections::{HashMap, HashSet};
+
+use super::super::pdf::PageGlyph;
+use super::super::pdf_anchor::{self, DocText, Found, TextAnchor};
+use super::super::pdf_engine::PageText;
+use super::super::pdf_find::PageIndex;
+use super::super::pdf_notes::{CARD_INK, Card, Hue, Kind, Note, NoteId, Notes, PagePoint, Passage};
+use super::super::reader::{self, Mark};
+use super::pdf_marks::{PageMarks, PagePlace};
+use super::*;
+
+// Highlight the selection on a PDF page in one of the five colours, or in the last one used (`main.rs`).
+actions!(
+    file_view,
+    [
+        HighlightPdfApricot,
+        HighlightPdfIce,
+        HighlightPdfMint,
+        HighlightPdfIris,
+        HighlightPdfOrchid,
+        HighlightPdf
+    ]
+);
+
+/// The keys that highlight the selection in each colour, in `Hue::ALL`'s order, and in the last one used.
+pub const HUE_KEYS: [&str; 5] = ["1", "2", "3", "4", "5"];
+pub const LAST_HUE_KEYS: &str = "h";
+/// Where they work: on a PDF page with focus, never while typing in a field on it (a card's words).
+pub const PASSAGE_CONTEXT: &str = "PdfPage && !Input";
+
+/// How strongly a highlight tints its passage: its colour at this opacity, on every page theme. PROVISIONAL.
+const HIGHLIGHT_ALPHA: f32 = 0.4;
+/// A passage note's underline, in logical pixels.
+const UNDERLINE: f32 = 2.;
+/// The line flag at a passage's first line (the mock's 6 x 14), and how far out from the page's text it sits, in
+/// logical pixels.
+const FLAG: (f32, f32) = (6., 14.);
+const FLAG_GAP: f32 = 6.;
+/// A passage note's marker in the margin, square, in logical pixels.
+const MARKER: f32 = 16.;
+/// Where a new passage note's card sits: at its passage's left, this many points below its last line. PROVISIONAL.
+const CARD_BELOW: f32 = 6.;
+/// How far under the selection's last line its strip sits, in logical pixels.
+const STRIP_GAP: f32 = 6.;
+
+/// A passage's share of one page: the page (from 0), and the first and last glyph it covers there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Span {
+    pub(super) page: usize,
+    pub(super) first: usize,
+    pub(super) last: usize,
+}
+
+/// What looking for a passage's words again answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Lookup {
+    Found(Vec<Span>),
+    /// Nowhere in the text: an orphan.
+    Orphan,
+    /// Not where it was: looked for anywhere once every page is indexed.
+    Moved,
+    /// Its pages are not indexed yet.
+    Later,
+}
+
+/// One open PDF's passages as the view shows them.
+#[derive(Default)]
+pub(super) struct Passages {
+    /// Where each passage is now, or None for an orphan. A passage not here is still being looked for.
+    located: HashMap<NoteId, Option<Vec<Span>>>,
+    /// Passages not where they were: looked for anywhere once every page is indexed.
+    moved: HashSet<NoteId>,
+    /// Every passage is placed (or an orphan): nothing to look for.
+    settled: bool,
+    /// How many pages were indexed when the passages were last looked for: more pages may place more.
+    looked: Option<usize>,
+    _looking: Option<Task<()>>,
+    /// The colour H highlights in: the last one used.
+    last: Hue,
+    /// The passage whose popover shows (recolour, delete), at this window position.
+    popover: Option<(NoteId, Point<Pixels>)>,
+    /// The passage note whose marker the pointer rests on: its words show beside it.
+    hovered: Option<NoteId>,
+    /// The passage note whose words are being typed.
+    editing: Option<Editing>,
+}
+
+struct Editing {
+    id: NoteId,
+    input: Entity<InputState>,
+    _changes: Subscription,
+}
+
+impl Passages {
+    /// Whether a popover of a passage shows or a passage note's words are being typed: Escape closes them.
+    pub(super) fn open(&self) -> bool {
+        self.popover.is_some() || self.editing.is_some()
+    }
+
+    /// Where the passage `id` is now: None while it is looked for or found nowhere.
+    pub(super) fn spans(&self, id: &NoteId) -> Option<&[Span]> {
+        self.located.get(id)?.as_deref()
+    }
+}
+
+/// The spans of the selection from `a` to `b` (either order), `count` giving each page's glyphs.
+pub(super) fn spans_of(a: Mark, b: Mark, count: impl Fn(usize) -> usize) -> Vec<Span> {
+    let (from, to) = (a.min(b), a.max(b));
+    (from.page..=to.page)
+        .filter_map(|page| {
+            let (first, last) = reader::span_on(from, to, page, count(page))?;
+            Some(Span { page, first, last })
+        })
+        .collect()
+}
+
+/// The anchor of the passage over `spans`, from the indexes of its pages and of the pages around (by page, from 0),
+/// which give it its context. None for a passage without text.
+pub(super) fn anchor_of(spans: &[Span], indexes: &HashMap<usize, PageIndex>) -> Option<TextAnchor> {
+    let (first, last) = (spans.first()?, spans.last()?);
+    let pages = indexes.keys().copied().max().unwrap_or(0).max(last.page) + 1;
+    let doc = DocText::new((0..pages).map(|page| indexes.get(&page).map(PageIndex::folded)));
+    let start = indexes.get(&first.page)?.folded_start(first.first);
+    let ends = indexes.get(&last.page)?;
+    let mut end = ends.folded_start(last.last + 1);
+    // Not the space after its last word.
+    while end > 0 && ends.folded().as_bytes().get(end - 1) == Some(&b' ') {
+        end -= 1;
+    }
+    doc.anchor((first.page + 1, start), (last.page + 1, end))
+}
+
+/// Look for `anchor`'s words over the pages indexed (`indexes`, from 0; None for a page not indexed yet). With `whole`,
+/// every page's text joined, anywhere (`pdf_anchor::locate`); without it only where they were, once their pages are
+/// indexed.
+pub(super) fn find_again(anchor: &TextAnchor, indexes: &[Option<Arc<PageIndex>>], whole: Option<&DocText>) -> Lookup {
+    let folded = |page: usize| {
+        indexes
+            .get(page)
+            .and_then(|index| index.as_deref())
+            .map(PageIndex::folded)
+    };
+    let partial;
+    let (doc, located) = match whole {
+        Some(doc) => match pdf_anchor::locate(anchor, doc) {
+            Some(located) => (doc, located),
+            None => return Lookup::Orphan,
+        },
+        None => {
+            // Its first page, and the pages after it its words reach, as they were.
+            let first = anchor.position.page.saturating_sub(1);
+            let mut page = first;
+            let mut reach = 0;
+            loop {
+                if page >= indexes.len() {
+                    return Lookup::Moved;
+                }
+                let Some(text) = folded(page) else {
+                    return Lookup::Later;
+                };
+                reach += if page == first {
+                    text.len().saturating_sub(anchor.position.start)
+                } else {
+                    1 + text.len()
+                };
+                if reach >= anchor.quote.exact.len() {
+                    break;
+                }
+                page += 1;
+            }
+            partial = DocText::new((0..=page).map(|n| if n < first { None } else { folded(n) }));
+            match pdf_anchor::locate(anchor, &partial) {
+                Some(located) if located.found == Found::Position => (&partial, located),
+                _ => return Lookup::Moved,
+            }
+        }
+    };
+    let spans: Vec<Span> = doc
+        .pages_of(&located)
+        .into_iter()
+        .filter_map(|(page, range)| {
+            let index = indexes.get(page.checked_sub(1)?)?.as_ref()?;
+            let (first, last) = index.glyphs_in(range)?;
+            Some(Span {
+                page: page - 1,
+                first,
+                last,
+            })
+        })
+        .collect();
+    if spans.is_empty() {
+        Lookup::Orphan
+    } else {
+        Lookup::Found(spans)
+    }
+}
+
+/// Look for each of `pending`'s passages (`find_again`): anywhere when every page is indexed (`complete`).
+fn look_again(
+    pending: Vec<(NoteId, TextAnchor)>,
+    indexes: Vec<Option<Arc<PageIndex>>>,
+    complete: bool,
+) -> Vec<(NoteId, Lookup)> {
+    let whole = complete.then(|| DocText::new(indexes.iter().map(|index| index.as_deref().map(PageIndex::folded))));
+    pending
+        .into_iter()
+        .map(|(id, anchor)| {
+            let lookup = find_again(&anchor, &indexes, whole.as_ref());
+            (id, lookup)
+        })
+        .collect()
+}
+
+/// A passage as it draws on one page: its colour, whether it is a highlight (no card), its line boxes there (glyph
+/// units), and whether its first line is on this page.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Drawn {
+    pub(super) id: NoteId,
+    pub(super) hue: Hue,
+    pub(super) highlight: bool,
+    pub(super) lines: Vec<[f32; 4]>,
+    pub(super) starts_here: bool,
+}
+
+/// The passages that draw on page `page` (from 0), whose glyphs are `glyphs`, oldest first.
+pub(super) fn drawn_on(notes: &Notes, passages: &Passages, page: usize, glyphs: &[PageGlyph]) -> Vec<Drawn> {
+    if glyphs.is_empty() {
+        return Vec::new();
+    }
+    let last = glyphs.len() - 1;
+    notes
+        .all()
+        .iter()
+        .filter(|note| matches!(note.kind, Kind::Passage(_)))
+        .filter_map(|note| {
+            let spans = passages.spans(&note.id)?;
+            let span = spans.iter().find(|span| span.page == page)?;
+            Some(Drawn {
+                id: note.id.clone(),
+                hue: note.hue,
+                highlight: note.is_highlight(),
+                lines: reader::line_boxes(glyphs, span.first.min(last), span.last.min(last)),
+                starts_here: spans.first().is_some_and(|first| first.page == page),
+            })
+        })
+        .collect()
+}
+
+fn hue_colour(hue: Hue) -> Hsla {
+    rgb(hue.rgb()).into()
+}
+
+fn note_id(prefix: &str, id: &NoteId) -> ElementId {
+    ElementId::Name(format!("{prefix}-{}", id.0).into())
+}
+
+/// The canvas's page `place`: each passage's tint or underline (`marks.under`); its flag or marker in the outer margin,
+/// and a passage note's card (`marks.over`); and the strip under the selection, if it ends on this page.
+pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx: &mut Context<FileView>) {
+    let (Some(notes), Some(canvas)) = (pdf.notes.notes.as_ref(), pdf.canvas.as_ref()) else {
+        return;
+    };
+    let Some(text) = canvas.texts.get(&place.page) else {
+        return;
+    };
+    let glyphs = &text.glyphs;
+    let palette = cx.global::<crate::pages::Theme>().0;
+    let passages = &pdf.notes.passages;
+    let drawn = drawn_on(notes, passages, place.page, glyphs);
+    if !drawn.is_empty() {
+        // The text's column, for the flags in the margin beside it: the outer margin, the right one of a book's right
+        // pages (the first, then every odd page).
+        let (left, right) = glyphs.iter().fold((f32::MAX, f32::MIN), |(left, right), glyph| {
+            (left.min(glyph.rect[0]), right.max(glyph.rect[2]))
+        });
+        let outer_right = pdf.mode == ReadMode::Book && place.page.is_multiple_of(2);
+        let [left, _] = place.at([left, 0.]);
+        let [right, _] = place.at([right, 0.]);
+        for passage in drawn {
+            let Some(note) = notes.get(&passage.id) else {
+                continue;
+            };
+            let colour = hue_colour(passage.hue);
+            for line in &passage.lines {
+                let [l, t, r, b] = place.rect(*line);
+                marks.under.push(if passage.highlight {
+                    let tint = Hsla {
+                        a: HIGHLIGHT_ALPHA,
+                        ..colour
+                    };
+                    div()
+                        .absolute()
+                        .left(px(l))
+                        .top(px(t))
+                        .w(px(r - l))
+                        .h(px(b - t))
+                        .bg(tint)
+                        .into_any_element()
+                } else {
+                    div()
+                        .absolute()
+                        .left(px(l))
+                        .top(px(b - UNDERLINE / 2.))
+                        .w(px(r - l))
+                        .h(px(UNDERLINE))
+                        .bg(colour)
+                        .into_any_element()
+                });
+            }
+            let Some(first) = passage.lines.first().filter(|_| passage.starts_here) else {
+                continue;
+            };
+            let [_, top, _, bottom] = place.rect(*first);
+            let middle = (top + bottom) / 2.;
+            let wide = if passage.highlight { FLAG.0 } else { MARKER };
+            let x = if outer_right {
+                right + FLAG_GAP
+            } else {
+                left - FLAG_GAP - wide
+            };
+            marks.over.push(flag(pdf, note, [x, middle], passages, palette, cx));
+            if let Some(card) = note.card.as_ref().filter(|_| note.lifted.is_none()) {
+                let origin = [first[0] + card.offset[0], first[1] + card.offset[1]];
+                let editing = passages.editing.as_ref().filter(|editing| editing.id == note.id);
+                marks.over.push(passage_card(
+                    pdf,
+                    note,
+                    card,
+                    place.at(origin),
+                    place.scale,
+                    editing.map(|editing| &editing.input),
+                    cx,
+                ));
+            }
+        }
+    }
+    if let Some(strip) = selection_strip(canvas, place, glyphs, palette, cx) {
+        marks.over.push(strip);
+    }
+}
+
+/// A passage's flag in the margin, its middle at `at`: a highlight's line flag, or a passage note's marker, which shows
+/// its words while the pointer rests on it. A click opens its popover.
+fn flag(
+    pdf: &PdfPages,
+    note: &Note,
+    [x, middle]: [f32; 2],
+    passages: &Passages,
+    palette: Palette,
+    cx: &mut Context<FileView>,
+) -> AnyElement {
+    let id = note.id.clone();
+    let page = note.page().map_or_else(String::new, |page| pdf.page_name(page));
+    let open = {
+        let id = id.clone();
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            this.open_passage_popover(id.clone(), event.position, cx);
+            cx.stop_propagation();
+        })
+    };
+    if note.is_highlight() {
+        return div()
+            .id(note_id("pdf-passage-flag", &id))
+            .absolute()
+            .left(px(x))
+            .top(px(middle - FLAG.1 / 2.))
+            .w(px(FLAG.0))
+            .h(px(FLAG.1))
+            .rounded(px(2.))
+            .bg(hue_colour(note.hue))
+            .cursor_pointer()
+            .role(accesskit::Role::Button)
+            .aria_label(format!("Highlight on page {page}"))
+            .on_mouse_down(MouseButton::Left, open)
+            .into_any_element();
+    }
+    let words = note.card.as_ref().map_or_else(String::new, |card| card.text.clone());
+    let hovered = passages.hovered.as_ref() == Some(&id);
+    let hover = {
+        let id = id.clone();
+        cx.listener(move |this, over: &bool, _, cx| this.hover_marker(&id, *over, cx))
+    };
+    let shown = hovered.then(|| {
+        div().absolute().left(px(MARKER + 6.)).top_0().child(
+            deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        .id(note_id("pdf-passage-words", &id))
+                        .max_w(px(280.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .floating_ground(8., palette.menu, false, &palette)
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(palette.foreground)
+                        .child(if words.trim().is_empty() {
+                            "No words yet".to_owned()
+                        } else {
+                            words.clone()
+                        }),
+                ),
+            )
+            .with_priority(1),
+        )
+    });
+    div()
+        .id(note_id("pdf-passage-marker", &id))
+        .absolute()
+        .left(px(x))
+        .top(px(middle - MARKER / 2.))
+        .size(px(MARKER))
+        .rounded(px(3.))
+        .bg(hue_colour(note.hue))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .role(accesskit::Role::Button)
+        .aria_label(format!("Note on page {page}: {words}"))
+        .child(
+            gpui_kit::component::Icon::new(Lucide::MessageSquare)
+                .size(px(10.))
+                .text_color(rgb(CARD_INK)),
+        )
+        .children(shown)
+        .on_hover(hover)
+        .on_mouse_down(MouseButton::Left, open)
+        .into_any_element()
+}
+
+/// A passage note's card, its top left at `at` (view pixels), `scale` pixels a point: its words on a flat card in its
+/// colour, or the field typing them. The plain card until the note cards' own view takes its place; a press on it types.
+fn passage_card(
+    pdf: &PdfPages,
+    note: &Note,
+    card: &Card,
+    [x, y]: [f32; 2],
+    scale: f32,
+    editing: Option<&Entity<InputState>>,
+    cx: &mut Context<FileView>,
+) -> AnyElement {
+    let id = note.id.clone();
+    let page = note.page().map_or_else(String::new, |page| pdf.page_name(page));
+    let words: AnyElement = match editing {
+        Some(input) => Input::new(input).appearance(false).into_any_element(),
+        None => div().child(card.text.clone()).into_any_element(),
+    };
+    div()
+        .id(note_id("pdf-passage-card", &id))
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(card.size[0] * scale))
+        .min_h(px(card.size[1] * scale))
+        .p(px(8. * scale))
+        .rounded(px(3.))
+        .bg(hue_colour(note.hue))
+        .text_color(rgb(CARD_INK))
+        .text_size(px(12. * scale))
+        .occlude()
+        .role(accesskit::Role::Note)
+        .aria_label(format!("Note on page {page}: {}", card.text))
+        .child(words)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.edit_passage_note(id.clone(), window, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .into_any_element()
+}
+
+/// The five colours, each with its key, chosen with `pick`; `chosen` is ringed.
+fn hue_dots(
+    prefix: &'static str,
+    chosen: Option<Hue>,
+    palette: Palette,
+    cx: &mut Context<FileView>,
+    pick: impl Fn(&mut FileView, Hue, &mut Window, &mut Context<FileView>) + Clone + 'static,
+) -> Vec<Stateful<Div>> {
+    Hue::ALL
+        .into_iter()
+        .zip(HUE_KEYS)
+        .enumerate()
+        .map(|(n, (hue, keys))| {
+            let pick = pick.clone();
+            div()
+                .id((prefix, n))
+                .debug_selector(move || format!("{prefix}-{n}"))
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|style| style.bg(palette.hover))
+                .when(chosen == Some(hue), |dot| {
+                    dot.border_1().border_color(palette.foreground)
+                })
+                .child(div().size(px(12.)).rounded_full().bg(hue_colour(hue)))
+                .tip_icon_keys(hue.name(), keys)
+                .on_click(cx.listener(move |this, _, window, cx| pick(this, hue, window, cx)))
+        })
+        .collect()
+}
+
+/// A text button: its words are its accessible name.
+fn text_button(id: &'static str, words: &'static str, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .text_color(palette.foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.hover))
+        .aria_label(words)
+        .child(words)
+}
+
+fn divider(palette: Palette) -> Div {
+    div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(palette.border)
+}
+
+/// The strip under the selection's last line, when the selection ends on `place`'s page and the button is up: the
+/// five colours and Add note.
+fn selection_strip(
+    canvas: &super::pdf_canvas::Canvas,
+    place: PagePlace,
+    glyphs: &[PageGlyph],
+    palette: Palette,
+    cx: &mut Context<FileView>,
+) -> Option<AnyElement> {
+    let (a, b) = canvas.selection.filter(|_| canvas.has_selection())?;
+    let (from, to) = (a.min(b), a.max(b));
+    if to.page != place.page {
+        return None;
+    }
+    let (first, last) = reader::span_on(from, to, place.page, glyphs.len())?;
+    let line = *reader::line_boxes(glyphs, first, last).last()?;
+    let [left, _, _, bottom] = place.rect(line);
+    let highlight = |this: &mut FileView, hue: Hue, window: &mut Window, cx: &mut Context<FileView>| {
+        this.highlight_selection(Some(hue), false, window, cx);
+    };
+    Some(
+        h_flex()
+            .id("pdf-passage-strip")
+            .debug_selector(|| "pdf-passage-strip".into())
+            .absolute()
+            .left(px(left))
+            .top(px(bottom + STRIP_GAP))
+            .h(px(30.))
+            .px(px(4.))
+            .gap(px(2.))
+            .rounded(px(8.))
+            .floating_ground(8., palette.menu, false, &palette)
+            .border_1()
+            .border_color(palette.border)
+            .occlude()
+            .children(hue_dots("pdf-passage-strip-hue", None, palette, cx, highlight))
+            .child(divider(palette))
+            .child(
+                text_button("pdf-passage-strip-note", "Add note", palette).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.highlight_selection(None, true, window, cx);
+                    },
+                )),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The right-click menu's rows over a selection: the five colours, and Add note.
+pub(super) fn menu_rows(palette: Palette, cx: &mut Context<FileView>) -> Div {
+    let highlight = |this: &mut FileView, hue: Hue, window: &mut Window, cx: &mut Context<FileView>| {
+        this.highlight_selection(Some(hue), false, window, cx);
+    };
+    v_flex()
+        .child(div().h(px(1.)).my(px(4.)).bg(palette.border))
+        .child(
+            h_flex()
+                .px(px(4.))
+                .gap(px(4.))
+                .children(hue_dots("pdf-menu-hue", None, palette, cx, highlight)),
+        )
+        .child(
+            h_flex()
+                .id("pdf-menu-note")
+                .debug_selector(|| "pdf-menu-note".into())
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .text_color(palette.foreground)
+                .cursor_pointer()
+                .hover(|style| crate::ui::menu::menu_item_hover(style, palette))
+                .child("Add note")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.highlight_selection(None, true, window, cx);
+                })),
+        )
+}
+
+/// The popover of the passage clicked, where it was clicked: its colour among the five, Add note for a highlight, and
+/// Delete.
+pub(super) fn popover(pdf: &PdfPages, cx: &mut Context<FileView>) -> Option<AnyElement> {
+    let (id, at) = pdf.notes.passages.popover.clone()?;
+    let note = pdf.notes.notes.as_ref()?.get(&id)?;
+    let palette = cx.global::<crate::pages::Theme>().0;
+    let recolour = {
+        let id = id.clone();
+        move |this: &mut FileView, hue: Hue, _: &mut Window, cx: &mut Context<FileView>| {
+            this.recolour_passage(&id, hue, cx);
+        }
+    };
+    let note_button = note.is_highlight().then(|| {
+        let id = id.clone();
+        text_button("pdf-passage-add-note", "Add note", palette).on_click(cx.listener(move |this, _, window, cx| {
+            this.edit_passage_note(id.clone(), window, cx);
+        }))
+    });
+    let label = if note.is_highlight() {
+        "Delete highlight"
+    } else {
+        "Delete note"
+    };
+    let delete = icon_button("pdf-passage-delete", Lucide::Trash, palette)
+        .tip_icon(label)
+        .on_click(cx.listener(move |this, _, _, cx| this.delete_passage(&id, cx)));
+    Some(
+        deferred(
+            anchored().position(at).snap_to_window_with_margin(px(8.)).child(
+                h_flex()
+                    .id("pdf-passage-popover")
+                    .debug_selector(|| "pdf-passage-popover".into())
+                    .h(px(34.))
+                    .px(px(4.))
+                    .gap(px(2.))
+                    .rounded(px(10.))
+                    .floating_ground(10., palette.menu, false, &palette)
+                    .border_1()
+                    .border_color(palette.border)
+                    .shadow(palette.pop_shadow(palette.pop_ring()))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_passage_popover(cx)))
+                    .children(hue_dots("pdf-passage-hue", Some(note.hue), palette, cx, recolour))
+                    .child(divider(palette))
+                    .children(note_button)
+                    .child(delete),
+            ),
+        )
+        .with_priority(2)
+        .into_any_element(),
+    )
+}
+
+/// 1 to 5 and H on the page.
+pub(super) fn with_passage_keys<E: InteractiveElement>(element: E, cx: &mut Context<FileView>) -> E {
+    element
+        .on_action(
+            cx.listener(|this, _: &HighlightPdfApricot, window, cx| this.passage_key(Some(Hue::Apricot), window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &HighlightPdfIce, window, cx| this.passage_key(Some(Hue::Ice), window, cx)))
+        .on_action(cx.listener(|this, _: &HighlightPdfMint, window, cx| this.passage_key(Some(Hue::Mint), window, cx)))
+        .on_action(cx.listener(|this, _: &HighlightPdfIris, window, cx| this.passage_key(Some(Hue::Iris), window, cx)))
+        .on_action(
+            cx.listener(|this, _: &HighlightPdfOrchid, window, cx| this.passage_key(Some(Hue::Orchid), window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &HighlightPdf, window, cx| this.passage_key(None, window, cx)))
+}
+
+impl FileView {
+    /// Before painting, until every passage is placed: look for the passages loaded with the PDF, off the UI thread,
+    /// over the find index (made for them if find has not made it), each time more of it is indexed.
+    pub(super) fn keep_passages_found(&mut self, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else {
+            return;
+        };
+        let Some(notes) = pdf.notes.notes.as_ref() else {
+            return;
+        };
+        let passages = &mut pdf.notes.passages;
+        if passages.settled || passages._looking.is_some() {
+            return;
+        }
+        let unplaced = notes
+            .all()
+            .iter()
+            .any(|note| matches!(note.kind, Kind::Passage(_)) && !passages.located.contains_key(&note.id));
+        if !unplaced {
+            passages.settled = true;
+            return;
+        }
+        self.index_pdf(cx);
+        let Some(pdf) = self.pdf_mut() else {
+            return;
+        };
+        let find = &pdf.find.find;
+        let (pages, complete, indexed) = (find.pages(), find.complete(), find.indexed_pages());
+        let passages = &mut pdf.notes.passages;
+        let Some(notes) = pdf.notes.notes.as_ref().filter(|_| pages > 0) else {
+            return;
+        };
+        if passages.looked == Some(indexed) {
+            return;
+        }
+        let pending: Vec<(NoteId, TextAnchor)> = notes
+            .all()
+            .iter()
+            .filter_map(|note| match &note.kind {
+                Kind::Passage(passage)
+                    if !passages.located.contains_key(&note.id)
+                        && (complete || !passages.moved.contains(&note.id))
+                        && (complete || find.index(passage.anchor.position.page.saturating_sub(1)).is_some()) =>
+                {
+                    Some((note.id.clone(), passage.anchor.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        passages.looked = Some(indexed);
+        let indexes: Vec<Option<Arc<PageIndex>>> = (0..pages).map(|page| find.index(page).cloned()).collect();
+        let read = Arc::as_ptr(&pdf.bytes) as usize;
+        let look = cx
+            .background_executor()
+            .spawn(async move { look_again(pending, indexes, complete) });
+        passages._looking = Some(cx.spawn(async move |this, cx| {
+            let found = look.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(pdf) = this.pdf_mut().filter(|pdf| Arc::as_ptr(&pdf.bytes) as usize == read) else {
+                    return;
+                };
+                let passages = &mut pdf.notes.passages;
+                passages._looking = None;
+                let mut placed = false;
+                for (id, lookup) in found {
+                    match lookup {
+                        Lookup::Found(spans) => {
+                            passages.located.insert(id, Some(spans));
+                            placed = true;
+                        }
+                        Lookup::Orphan => {
+                            passages.located.insert(id, None);
+                        }
+                        Lookup::Moved => {
+                            passages.moved.insert(id);
+                        }
+                        Lookup::Later => {}
+                    }
+                }
+                if placed {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Highlight the selection on the canvas in `hue` (the last one used when None), with a card to type on when
+    /// `note`: its anchor is made off the UI thread, and the note added once it is. The selection clears. The same
+    /// passage marked again takes the colour (and the card) rather than a second mark. Answers whether there was a
+    /// selection to mark.
+    pub(super) fn highlight_selection(
+        &mut self,
+        hue: Option<Hue>,
+        note: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pdf) = self
+            .pdf_mut()
+            .filter(|pdf| pdf.mode != ReadMode::OnePage && pdf.notes.notes.is_some())
+        else {
+            return false;
+        };
+        let read = Arc::as_ptr(&pdf.bytes) as usize;
+        let Some(canvas) = pdf.canvas.as_mut() else {
+            return false;
+        };
+        let Some((a, b)) = canvas.selection.filter(|_| canvas.has_selection()) else {
+            return false;
+        };
+        let text = match canvas.selected_text() {
+            Some(Ok((text, _))) => text,
+            // A page it needs has no text yet: asked for, to mark once it has.
+            Some(Err(missing)) => {
+                for page in missing {
+                    canvas.engine.text(page);
+                }
+                return true;
+            }
+            None => return false,
+        };
+        let spans = spans_of(a, b, |page| canvas.texts.get(&page).map_or(0, |text| text.glyphs.len()));
+        let (Some(first), Some(last)) = (spans.first().copied(), spans.last().copied()) else {
+            return false;
+        };
+        let lines = |span: Span| {
+            canvas
+                .texts
+                .get(&span.page)
+                .map(|text| reader::line_boxes(&text.glyphs, span.first, span.last))
+                .unwrap_or_default()
+        };
+        let Some(top) = lines(first).first().copied() else {
+            return false;
+        };
+        let bottom = match lines(last).last() {
+            Some(line) if last.page == first.page => line[3],
+            _ => top[3],
+        };
+        let at = PagePoint::new(first.page + 1, top[0], top[1]);
+        let card = note.then(|| Card {
+            offset: [0., bottom - top[1] + CARD_BELOW],
+            ..Card::default()
+        });
+        // Its pages and the ones either side, whose words give it its context.
+        let pages: Vec<(usize, Arc<PageText>)> = (first.page.saturating_sub(1)..=last.page + 1)
+            .filter_map(|page| Some((page, canvas.texts.get(&page)?.clone())))
+            .collect();
+        canvas.selection = None;
+        pdf.menu = None;
+        let passages = &mut pdf.notes.passages;
+        let hue = hue.unwrap_or(passages.last);
+        passages.last = hue;
+        let again = passages
+            .located
+            .iter()
+            .find(|(_, located)| located.as_deref() == Some(spans.as_slice()))
+            .map(|(id, _)| id.clone());
+        if let Some(id) = again
+            && let Some(notes) = pdf.notes.notes.as_mut()
+            && notes.get(&id).is_some()
+        {
+            let _ = notes.update(&id, |kept| {
+                kept.hue = hue;
+                if kept.card.is_none() {
+                    kept.card = card;
+                }
+            });
+            self.notes_changed(cx);
+            if note {
+                self.edit_passage_note(id, window, cx);
+            }
+            return true;
+        }
+        let marked = spans.clone();
+        let make = cx.background_executor().spawn(async move {
+            let indexes: HashMap<usize, PageIndex> = pages
+                .iter()
+                .map(|(page, text)| (*page, PageIndex::of(&text.glyphs)))
+                .collect();
+            anchor_of(&marked, &indexes)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(anchor) = make.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(pdf) = this.pdf_mut().filter(|pdf| Arc::as_ptr(&pdf.bytes) as usize == read) else {
+                    return;
+                };
+                let Some(notes) = pdf.notes.notes.as_mut() else {
+                    return;
+                };
+                let added = Note::new(Kind::Passage(Passage { anchor, at, text }), hue, card);
+                let id = added.id.clone();
+                if notes.add(added).is_err() {
+                    return;
+                }
+                pdf.notes.passages.located.insert(id.clone(), Some(spans));
+                this.notes_changed(cx);
+                if note {
+                    this.edit_passage_note(id, window, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
+    /// 1 to 5 (`hue`) and H (None): highlight the selection; with no selection, recolour the passage whose popover
+    /// shows. Else the key goes on.
+    fn passage_key(&mut self, hue: Option<Hue>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.highlight_selection(hue, false, window, cx) {
+            return;
+        }
+        let shown = self.pdf_mut().and_then(|pdf| pdf.notes.passages.popover.clone());
+        match (hue, shown) {
+            (Some(hue), Some((id, _))) => self.recolour_passage(&id, hue, cx),
+            _ => cx.propagate(),
+        }
+    }
+
+    /// A click (no drag) at point `(x, y)` of page `page` (from 0) on the canvas, at window position `position`: on a
+    /// passage's line, its popover opens there. Answers whether it did.
+    pub(super) fn click_passage(
+        &mut self,
+        page: usize,
+        (x, y): (f32, f32),
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pdf) = self.pdf_mut() else {
+            return false;
+        };
+        let (Some(notes), Some(canvas)) = (pdf.notes.notes.as_ref(), pdf.canvas.as_ref()) else {
+            return false;
+        };
+        let Some(text) = canvas.texts.get(&page) else {
+            return false;
+        };
+        // The newest on top.
+        let hit = drawn_on(notes, &pdf.notes.passages, page, &text.glyphs)
+            .into_iter()
+            .rev()
+            .find(|drawn| {
+                drawn
+                    .lines
+                    .iter()
+                    .any(|line| x >= line[0] && x <= line[2] && y >= line[1] && y <= line[3])
+            });
+        match hit {
+            Some(drawn) => {
+                self.open_passage_popover(drawn.id, position, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn open_passage_popover(&mut self, id: NoteId, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(pdf) = self.pdf_mut() {
+            pdf.notes.passages.popover = Some((id, position));
+            pdf.notes.passages.hovered = None;
+            cx.notify();
+        }
+    }
+
+    fn close_passage_popover(&mut self, cx: &mut Context<Self>) {
+        if let Some(pdf) = self.pdf_mut()
+            && pdf.notes.passages.popover.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// Escape: end typing a passage note's words, else close a passage's popover. Answers whether either was open.
+    pub(super) fn close_passage_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pdf_mut().is_some_and(|pdf| pdf.notes.passages.editing.is_some()) {
+            self.end_passage_note(window, cx);
+            return true;
+        }
+        let open = self.pdf_mut().is_some_and(|pdf| pdf.notes.passages.popover.is_some());
+        self.close_passage_popover(cx);
+        open
+    }
+
+    /// Give the passage `id` the colour `hue`, the last one used from now on.
+    pub(super) fn recolour_passage(&mut self, id: &NoteId, hue: Hue, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else {
+            return;
+        };
+        pdf.notes.passages.last = hue;
+        if pdf.notes.notes.as_mut().is_some_and(|notes| notes.recolour(id, hue)) {
+            self.notes_changed(cx);
+        }
+    }
+
+    /// Delete the passage `id`, highlight or note, and close its popover.
+    pub(super) fn delete_passage(&mut self, id: &NoteId, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else {
+            return;
+        };
+        let passages = &mut pdf.notes.passages;
+        passages.popover = None;
+        passages.located.remove(id);
+        if passages.editing.as_ref().is_some_and(|editing| &editing.id == id) {
+            passages.editing = None;
+        }
+        if pdf.notes.notes.as_mut().and_then(|notes| notes.delete(id)).is_some() {
+            self.notes_changed(cx);
+        }
+    }
+
+    /// The pointer came onto (`over`) or left the marker of the passage note `id`.
+    fn hover_marker(&mut self, id: &NoteId, over: bool, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else {
+            return;
+        };
+        let hovered = &mut pdf.notes.passages.hovered;
+        if over {
+            *hovered = Some(id.clone());
+        } else if hovered.as_ref() == Some(id) {
+            *hovered = None;
+        } else {
+            return;
+        }
+        cx.notify();
+    }
+
+    /// Type the words of the passage `id`, giving it a card if it is a highlight: a field on its card, with the keys.
+    /// Enter or Escape ends it.
+    pub(super) fn edit_passage_note(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else {
+            return;
+        };
+        let passages = &pdf.notes.passages;
+        if passages.editing.as_ref().is_some_and(|editing| editing.id == id) {
+            return;
+        }
+        // A card of a passage first marked on this page, under its lines.
+        let below = passages
+            .spans(&id)
+            .and_then(|spans| {
+                let canvas = pdf.canvas.as_ref()?;
+                let lines: Vec<[f32; 4]> = spans
+                    .iter()
+                    .filter(|span| span.page == spans[0].page)
+                    .filter_map(|span| {
+                        let glyphs = &canvas.texts.get(&span.page)?.glyphs;
+                        Some(reader::line_boxes(glyphs, span.first, span.last))
+                    })
+                    .flatten()
+                    .collect();
+                Some(lines.last()?[3] - lines.first()?[1] + CARD_BELOW)
+            })
+            .unwrap_or(CARD_BELOW);
+        let Some(notes) = pdf.notes.notes.as_mut() else {
+            return;
+        };
+        let Some(kept) = notes.get(&id) else {
+            return;
+        };
+        let words = kept.card.as_ref().map_or_else(String::new, |card| card.text.clone());
+        if kept.card.is_none() {
+            let _ = notes.update(&id, |kept| {
+                kept.card = Some(Card {
+                    offset: [0., below],
+                    ..Card::default()
+                })
+            });
+        }
+        pdf.notes.passages.popover = None;
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Note");
+            input.set_value(words, window, cx);
+            input
+        });
+        let typed = id.clone();
+        let changes = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let words = input.read(cx).value().to_string();
+                    this.passage_words_typed(&typed, words, cx);
+                }
+                InputEvent::PressEnter { .. } => this.end_passage_note(window, cx),
+                _ => {}
+            },
+        );
+        input.update(cx, |input, cx| input.focus(window, cx));
+        if let Some(pdf) = self.pdf_mut() {
+            pdf.notes.passages.editing = Some(Editing {
+                id,
+                input,
+                _changes: changes,
+            });
+        }
+        self.notes_changed(cx);
+    }
+
+    /// The words typed on the passage note `id`'s card are `words` now.
+    pub(super) fn passage_words_typed(&mut self, id: &NoteId, words: String, cx: &mut Context<Self>) {
+        let changed = self
+            .pdf_mut()
+            .and_then(|pdf| pdf.notes.notes.as_mut())
+            .is_some_and(|notes| {
+                notes
+                    .update(id, |kept| {
+                        if let Some(card) = kept.card.as_mut() {
+                            card.text = words;
+                        }
+                    })
+                    .unwrap_or(false)
+            });
+        if changed {
+            self.notes_changed(cx);
+        }
+    }
+
+    /// Stop typing a passage note's words, the page taking the keys again. A card left without words or ink is taken
+    /// off: the passage is a highlight again.
+    pub(super) fn end_passage_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pdf) = self.pdf_mut() else {
+            return;
+        };
+        let Some(editing) = pdf.notes.passages.editing.take() else {
+            return;
+        };
+        if let Some(focus) = pdf.focus.clone() {
+            window.focus(&focus, cx);
+        }
+        let empty = pdf
+            .notes
+            .notes
+            .as_ref()
+            .and_then(|notes| notes.get(&editing.id)?.card.as_ref())
+            .is_some_and(|card| card.text.trim().is_empty() && card.ink.strokes.is_empty());
+        if empty && let Some(notes) = pdf.notes.notes.as_mut() {
+            let _ = notes.update(&editing.id, |kept| kept.card = None);
+        }
+        self.notes_changed(cx);
+    }
+}
+
+#[cfg(test)]
+#[path = "pdf_passages_tests.rs"]
+mod tests;
