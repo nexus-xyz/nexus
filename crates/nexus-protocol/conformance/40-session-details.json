@@ -18,9 +18,8 @@
     {"send": {"id": 4, "call": "watchSessions", "args": {"details": true}}},
     {"expect": {"id": 4, "ok": {"sub": "$save:sub"}}},
     {"expect": {"event": "sessionsChanged", "sub": "$var:sub", "payload": {"reset": true, "more": false, "rows": [{"id": "cs_a", "details": {"costUsd": 1.25}}, {"id": "cs_b", "details": {"costUsd": 0.5}}], "removed": []}}},
-    {"send": {"id": 5, "call": "updateSession", "args": {"session": "cs_b", "title": "Update the guide", "idempotencyKey": "k-1"}}},
-    {"expect": {"id": 5, "ok": {"row": {"title": "Update the guide", "details": "$absent"}}}},
-    {"expect": {"event": "sessionsChanged", "sub": "$var:sub", "payload": {"reset": false, "more": false, "rows": [{"id": "cs_b", "title": "Update the guide", "details": {"provider": "nexus", "pullRequest": "https://github.com/acme/web/pull/3"}}], "removed": []}}},
+    {"emit": {"session": "cs_b", "event": {"kind": "turnStart", "turnId": "tu_1"}}},
+    {"expect": {"event": "sessionsChanged", "sub": "$var:sub", "payload": {"reset": false, "more": false, "rows": [{"id": "cs_b", "busy": true, "details": {"provider": "nexus", "pullRequest": "https://github.com/acme/web/pull/3"}}], "removed": []}}},
     {"expectQuiet": null}
   ]
 }
