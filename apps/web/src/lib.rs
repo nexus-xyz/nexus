@@ -25,6 +25,7 @@ pub mod code;
 mod composer;
 pub mod conversation;
 mod direction;
+mod elsewhere;
 pub mod fonts;
 pub mod gateway;
 pub mod health;

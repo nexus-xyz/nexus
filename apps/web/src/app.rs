@@ -28,6 +28,7 @@ use crate::cloud::{Cloud, Listed, Unsent};
 use crate::code::{Asked, CodeSession, Tab};
 use crate::composer::{Drafts, Kept};
 use crate::conversation::{Conversation, State, Waiting};
+use crate::elsewhere::NOT_AVAILABLE;
 use crate::fonts;
 #[cfg(target_family = "wasm")]
 use crate::gateway;
@@ -193,6 +194,8 @@ pub struct NexusWeb {
     pub(crate) assistant: AssistantOpen,
     /// Settings, over the open chat or channel (`settings.rs`).
     pub(crate) settings: SettingsOpen,
+    /// The address names a page this app does not have (`elsewhere.rs`).
+    pub(crate) elsewhere: Option<String>,
     /// What the next new session starts with (`start.rs`).
     pub(crate) start: crate::start::Start,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
@@ -241,7 +244,7 @@ impl NexusWeb {
             .list
             .set_scroll_handler(move |_, window, cx| hold_focus(&focus, window, cx));
         let (base, route, links) = address();
-        let list_open = route.chat.is_none() && !route.board && route.agent.is_none();
+        let list_open = route.chat.is_none() && !route.board && route.agent.is_none() && route.elsewhere.is_none();
         let cloud = cx.new(Cloud::new);
         let chat = cloud.update(cx, |cloud, cx| cloud.new_chat(cx));
         let cloud_changes = cx.observe(&cloud, |this, _, cx| this.sync(cx));
@@ -296,6 +299,7 @@ impl NexusWeb {
             channels: ChannelsOpen::default(),
             assistant: AssistantOpen::default(),
             settings: SettingsOpen::new(cx),
+            elsewhere: None,
             start: crate::start::Start::default(),
             transcript_focus,
             #[cfg(target_family = "wasm")]
@@ -395,6 +399,9 @@ impl NexusWeb {
         if let Some(conversation) = route.agent {
             return self.want_assistant(conversation, cx);
         }
+        if let Some(page) = route.elsewhere {
+            return self.want_elsewhere(page, cx);
+        }
         let left = self.uncover_chat() | left_settings;
         if self.open.id == route.chat {
             if left {
@@ -422,6 +429,7 @@ impl NexusWeb {
             board: self.channels.active(),
             agent: self.assistant.place(),
             settings: self.settings.open,
+            elsewhere: self.elsewhere.clone(),
             org: None,
         })
     }
@@ -515,6 +523,16 @@ impl NexusWeb {
                     })
                     .collect(),
                 field: Some("Message"),
+                ..Snapshot::default()
+            };
+        }
+        if self.elsewhere.is_some() {
+            return Snapshot {
+                title: NOT_AVAILABLE.into(),
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                error: Some(crate::elsewhere::NOT_AVAILABLE_TEXT.into()),
                 ..Snapshot::default()
             };
         }
@@ -619,6 +637,8 @@ impl NexusWeb {
         if route.org.as_deref() == Some(PREVIEW_ORG) {
             self.start_preview(cx);
             self.show(route, cx);
+            // The samples took the address of a new chat.
+            self.set_address(false);
             return;
         }
         let org = route.org.clone().or_else(|| gateway::query("org"));
@@ -754,6 +774,8 @@ impl NexusWeb {
                         self.want_channels(cx);
                     } else if let Some(conversation) = route.agent.clone() {
                         self.want_assistant(conversation, cx);
+                    } else if let Some(page) = route.elsewhere.clone() {
+                        self.want_elsewhere(page, cx);
                     }
                 }
                 self.set_address(false)
@@ -1271,6 +1293,7 @@ impl Render for NexusWeb {
             Phase::Ready if self.settings.open => route::title(Some("Settings")),
             Phase::Ready if self.channels.active() => route::title(Some("Board")),
             Phase::Ready if self.assistant.active() => route::title(None),
+            Phase::Ready if self.elsewhere.is_some() => route::title(Some(NOT_AVAILABLE)),
             Phase::Ready => route::title(Some(self.open.title.as_str())),
             _ => route::title(self.no_access_title().as_deref()),
         };
@@ -1324,6 +1347,8 @@ impl Render for NexusWeb {
                         self.channels.element()
                     } else if self.assistant.active() {
                         self.assistant.element()
+                    } else if self.elsewhere.is_some() {
+                        self.render_elsewhere(palette, cx)
                     } else {
                         self.render_chat(palette, window, cx)
                     }
@@ -1456,7 +1481,12 @@ pub(crate) fn narrow(window: &Window) -> bool {
 }
 
 /// Desktop's text buttons (`nexus_desktop_ui::buttons`).
-fn button(id: &'static str, label: &'static str, primary: bool, palette: Palette) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    palette: Palette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     if primary {
         buttons::primary_button(id, label, palette)
     } else {

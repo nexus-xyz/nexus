@@ -8,6 +8,8 @@ use policy::{ChatPolicy, Review};
 pub(super) struct Editor {
     pub(super) saved: Option<ChatPolicy>,
     pub(super) review: Option<Review>,
+    pub(super) details: HashMap<String, Value>,
+    pub(super) expanded: HashMap<(String, String), bool>,
 }
 
 impl ConnectorsPage {
