@@ -1106,6 +1106,8 @@ struct Turn {
     /// The process stop claimed this turn. A concurrent result is interrupted if the stop wins the state lock.
     /// A result arriving after that still leaves the process stopping.
     stopping: bool,
+    /// The person asked to stop this turn. Their next message goes after it, not into it.
+    stopped_by_person: bool,
     /// A queued message the agent has not been given yet: it gets it once the turn before has ended and its checkpoint
     /// was taken, so the checkpoint never holds this turn's first edits.
     held: Option<Say>,
@@ -6166,7 +6168,8 @@ impl Workbench {
             // The person goes on, or Nexus does for them: the kept messages wait behind this turn again.
             let goes_on = matches!(cause, TurnCause::Message(turn) if turn.goes_on);
             // The person stopped the turn under way, and it has yet to end. Their message goes next, not into it.
-            let after_stop = person && goes_on && has_open_turn && self.halt(thread_id)?.is_some();
+            let after_stop =
+                person && goes_on && has_open_turn && state.turns.front().is_some_and(|turn| turn.stopped_by_person);
             let steerable = steerable && !after_stop;
             if goes_on && !after_stop {
                 self.take_back_line(thread_id, &mut state)?;
@@ -6243,6 +6246,7 @@ impl Workbench {
                         phase,
                         started: Instant::now(),
                         stopping: false,
+                        stopped_by_person: false,
                         held,
                         editing: false,
                         seq,

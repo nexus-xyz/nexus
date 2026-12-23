@@ -5544,8 +5544,13 @@ async fn a_side_chat_on_a_running_session_brings_its_answer_back_into_the_queue(
     );
     assert_eq!(turn_ends(&events).len(), 1, "the session's turn still runs");
     assert_eq!(thread(&workbench, &session.id).status, ThreadStatus::Running);
-    // Once that turn ends, the session's agent answers it in a turn of its own.
+    // The person stops that turn, so it waits for them. Then the session's agent answers it in a turn of its own.
     workbench.interrupt(&session.id).unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&workbench, &session.id, |e| turn_ends(e).len() == 2).await;
+    waiting::assert_waits(&events, &[&brought]);
+    workbench
+        .queue_steer(&session.id, user_seq(&events, &brought))
+        .unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&workbench, &session.id, |e| turn_ends(e).len() == 3).await;
     assert_eq!(
         turn_ends(&events),

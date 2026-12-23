@@ -84,6 +84,11 @@ impl Workbench {
                     source: source.clone(),
                 });
             }
+            if matches!(source, InterruptSource::Person)
+                && let Some(turn) = state.turns.front_mut()
+            {
+                turn.stopped_by_person = true;
+            }
             state.spend_notice_pending |= matches!(source, InterruptSource::Spend(_));
             self.stop_reply_input(thread_id, producer, state, ReplyStop::Lead);
             Some((state.spawned, held))

@@ -192,6 +192,7 @@ impl Workbench {
                 phase: TurnPhase::Waiting,
                 started: Instant::now(),
                 stopping: false,
+                stopped_by_person: false,
                 held: Some(say),
                 editing: false,
                 seq: Some(kept.seq),
@@ -368,8 +369,8 @@ mod tests {
                 event,
             })
             .collect();
-        let line = in_order(&events, &HashSet::from([2, 3, 4]));
+        let line = in_order(&events, &HashSet::from([2, 3, 6]));
         let said: Vec<_> = line.iter().map(|kept| (kept.seq, kept.text.as_str())).collect();
-        assert_eq!(said, [(3, "second"), (2, "first again"), (4, "third")]);
+        assert_eq!(said, [(3, "second"), (2, "first again"), (6, "third")]);
     }
 }

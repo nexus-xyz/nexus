@@ -53,6 +53,7 @@ fn turn(phase: TurnPhase) -> Turn {
         phase,
         started: Instant::now(),
         stopping: false,
+        stopped_by_person: false,
         held: None,
         editing: false,
         seq: None,
