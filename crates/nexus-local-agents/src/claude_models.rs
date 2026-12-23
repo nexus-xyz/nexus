@@ -113,7 +113,7 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
             .collect();
         models.push(Model {
             id: id.into(),
-            name: entry.get("displayName").and_then(Value::as_str).unwrap_or(id).into(),
+            name: full_name(entry).unwrap_or(id).into(),
             efforts,
             synthetic_default: false,
             resolved_id: entry
@@ -125,6 +125,18 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
         });
     }
     Some(models)
+}
+
+/// A model's name with its version. Until Claude Code has downloaded its own model list (a new home, before the first
+/// message), it names a model "Sonnet" and keeps the version for the description: "Sonnet 5.6 · Most efficient".
+fn full_name(entry: &Value) -> Option<&str> {
+    let name = entry.get("displayName")?.as_str()?;
+    let described = entry.get("description").and_then(Value::as_str).and_then(|text| {
+        let (full, _) = text.split_once(" · ")?;
+        let version = full.strip_prefix(name)?.strip_prefix(' ')?;
+        (version.starts_with(|c: char| c.is_ascii_digit()) && !version.contains(' ')).then_some(full)
+    });
+    Some(described.unwrap_or(name))
 }
 
 #[cfg(test)]
