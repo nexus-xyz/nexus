@@ -424,3 +424,7 @@ impl Workspace {
         Some(body.child(quiet(words::RESTART_NOTE.into())).into_any_element())
     }
 }
+
+#[cfg(test)]
+#[path = "connection_tests.rs"]
+mod tests;
