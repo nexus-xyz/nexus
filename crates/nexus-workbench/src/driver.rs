@@ -418,6 +418,14 @@ pub enum Out {
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The agent started a turn on its own.
+    OwnTurnStarted,
+    /// Settle the automatic turn if Workbench opened a row for it. Never closes a turn the person started.
+    OwnTurnResult {
+        duration_ms: u64,
+        error: Option<String>,
+        interrupted: bool,
+    },
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,
@@ -495,6 +503,8 @@ pub trait Protocol: Send {
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
     /// Instructions for the ACP session, resolved after the host grants its tools.
     fn startup_instructions(&mut self, _instructions: crate::acp::StartupInstructions) {}
+    /// Pass extra directories when the agent opens or loads the conversation.
+    fn additional_directories(&mut self, _directories: Vec<PathBuf>) {}
     /// The capability checked for the installed binary before configuring the app's HTTP server.
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
