@@ -2122,7 +2122,13 @@ impl CodeRunner {
         &self,
         path: String,
     ) -> futures::channel::oneshot::Receiver<Result<nexus_workbench::dirs::Dirs, String>> {
-        self.ask(move |api| async move { api.dirs(path).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.folders(&path).await {
+                Some(listed) => listed,
+                None => api.dirs(path).await,
+            }
+        })
     }
 
     /// Clone `source` (a URL, or GitHub's `owner/repo`) into `parent` and open it as a project. Where it stands is
