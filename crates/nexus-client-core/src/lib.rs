@@ -7,6 +7,7 @@
 //! - [`agent_sessions`]: the paths that steer an agent session a conversation started.
 //! - [`chat`]: Gateway's chat routes, each path named once, and the typed calls every client makes on them.
 //! - [`library`]: the paths of the artifacts people share and the pages they make.
+//! - [`usage`]: the read-only organization Usage month, checked against the signed-in tenant.
 //! - [`org`]: the organization's settings, and whether its chats may search the web.
 //! - [`search`]: search over everything a person can see.
 //! - [`skills`]: the skills a chat can use, and the `/` that names one.
@@ -20,11 +21,13 @@ pub mod chat;
 pub mod error;
 pub mod http;
 pub mod library;
+pub mod notifications;
 pub mod org;
 pub mod search;
 pub mod skills;
 pub mod sse;
 pub mod url;
+pub mod usage;
 
 /// Nexus's own Gateway.
 pub const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";

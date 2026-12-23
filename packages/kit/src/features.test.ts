@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { agentSessionAuditOn, appsOn, wikiOn } from "./features";
+import { agentSessionAuditOn, appsOn, botsOn, wikiOn } from "./features";
+
+describe("botsOn", () => {
+  it("is on only when the Gateway says so", () => {
+    expect(botsOn({ features: { wiki: false, bots: true } })).toBe(true);
+    expect(botsOn({ features: { wiki: false, bots: false } })).toBe(false);
+    expect(botsOn({ features: { wiki: true } })).toBe(false);
+    expect(botsOn(null)).toBe(false);
+  });
+});
 
 describe("wikiOn", () => {
   it("is on only when the Gateway says so", () => {
