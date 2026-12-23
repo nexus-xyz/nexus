@@ -212,7 +212,8 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      helpers the app's tests use sit behind its `test-support` feature.
    - `nexus-desktop-composer` (`crates/nexus-desktop-composer`): done. The prompt box's state, view and cached
      drawing, its menus, and the transcript pieces the session view and the side chat share (tool rows, entries,
-     status marks). The app draws the box's contents through a hook (`Workspace::render_composer`).
+     status marks). It builds for a browser too, so it reads nothing from a computer: a window gives it the files and
+     pull requests of its menus. A chat's skills menu (`skills_menu`) is the browser app's as well. The app draws the box's contents through a hook (`Workspace::render_composer`).
    - `nexus-desktop-side-chat` (`crates/nexus-desktop-side-chat`): done. The side chat beside a Code session. Its
      window is its host (`host::SideHost`). The app keeps the window's side in `workspace/side_chat`: opening,
      binding, creation, retention, dictation and budget. The fake Workbench (`fakes`) and a few test reads sit behind
