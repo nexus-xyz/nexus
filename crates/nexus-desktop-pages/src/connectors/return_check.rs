@@ -1,0 +1,202 @@
+//! Confirm a connection only after a fresh account list shows a new active account in the requested scope.
+
+use super::*;
+use std::collections::HashSet;
+use std::time::Duration;
+
+const EVERY: Duration = Duration::from_secs(3);
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+struct ReturnCheck {
+    connector: String,
+    scope: &'static str,
+    before: HashSet<String>,
+}
+
+impl ReturnCheck {
+    fn start(connector: String, scope: &'static str, accounts: &[Connection]) -> Self {
+        let before = accounts
+            .iter()
+            .filter(|item| {
+                item.connector == connector && item.scope == scope && !item.needs_reconnect && !item.suspended
+            })
+            .map(|item| item.account.clone())
+            .collect();
+        Self {
+            connector,
+            scope,
+            before,
+        }
+    }
+
+    fn confirmed(&self, accounts: &[Connection]) -> bool {
+        accounts.iter().any(|item| {
+            item.connector == self.connector
+                && item.scope == self.scope
+                && !item.needs_reconnect
+                && !item.suspended
+                && !self.before.contains(&item.account)
+        })
+    }
+}
+
+/// The display parser accepts incomplete legacy rows. An incomplete row cannot prove that an account is active.
+pub(super) fn snapshot(answer: &Value) -> Result<Vec<Connection>, String> {
+    let invalid = || "Could not verify the account list. Refresh to try again.".to_string();
+    let items = answer
+        .get("connections")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
+    if items.iter().any(|item| {
+        !matches!(item.get("scope").and_then(Value::as_str), Some("user" | "org"))
+            || !matches!(
+                item.get("status").and_then(Value::as_str),
+                Some("active" | "needs_reconnect")
+            )
+            || item.get("suspended").is_some_and(|flag| !flag.is_boolean())
+    }) {
+        return Err(invalid());
+    }
+    let accounts = parse_connections(answer);
+    if accounts.len() != items.len() {
+        return Err(invalid());
+    }
+    Ok(accounts)
+}
+
+impl ConnectorsPage {
+    /// Read immediately before opening the browser. A prior account edit can still be refreshing the gallery.
+    pub(super) fn open_consent(&mut self, url: String, connector: String, scope: &'static str, cx: &mut Context<Self>) {
+        if !matches!(self.me, Load::Ready(rights) if rights.own) {
+            crate::external_link::open(&url, cx);
+            self.done(
+                &connector,
+                Ok("Approve in your browser. You cannot verify accounts here.".into()),
+            );
+            return;
+        }
+        let revision = self.revision;
+        self.accounts_revision += 1;
+        let request = self.ctx.gateway.query(nexus_client::connectors::CONNECTIONS.into());
+        fetch(cx, request, move |page, answer, cx| {
+            if page.revision != revision || !page.ctx.gateway.current() {
+                page.busy = None;
+                return;
+            }
+            crate::external_link::open(&url, cx);
+            let next = match answer.and_then(|answer| snapshot(&answer)) {
+                Ok(accounts) => {
+                    page.watch_oauth(ReturnCheck::start(connector.clone(), scope, &accounts), cx);
+                    page.connections = Load::Ready(accounts);
+                    page.update_gallery();
+                    "Waiting for an active account."
+                }
+                Err(_) => "Could not verify the account list. Refresh after approval.",
+            };
+            page.done(&connector, Ok(format!("Approve in your browser. {next}")));
+        });
+    }
+
+    fn watch_oauth(&mut self, check: ReturnCheck, cx: &mut Context<Self>) {
+        let deadline = cx.background_executor().now() + TIMEOUT;
+        let revision = self.revision;
+        self._oauth_poll = cx.spawn(async move |page, cx| {
+            use futures::future::{Either, select};
+            let mut delay = EVERY;
+            loop {
+                let left = deadline.saturating_duration_since(cx.background_executor().now());
+                cx.background_executor().timer(delay.min(left)).await;
+                delay = crate::wakeups::pace(EVERY, cx);
+                let left = deadline.saturating_duration_since(cx.background_executor().now());
+                if left.is_zero() {
+                    break;
+                }
+                let Ok(Some((epoch, request))) = page.update(cx, |page, _| {
+                    if page.revision != revision || !page.ctx.gateway.current() {
+                        return None;
+                    }
+                    page.accounts_revision += 1;
+                    Some((
+                        page.accounts_revision,
+                        page.ctx.gateway.query(nexus_client::connectors::CONNECTIONS.into()),
+                    ))
+                }) else {
+                    return;
+                };
+                let Either::Left((answer, _)) = select(request, cx.background_executor().timer(left)).await else {
+                    break;
+                };
+                if cx.background_executor().now() >= deadline {
+                    break;
+                }
+                let result = page.update(cx, |page, cx| {
+                    if page.revision != revision || !page.ctx.gateway.current() {
+                        return true;
+                    }
+                    if page.accounts_revision != epoch {
+                        return false;
+                    }
+                    let answer = answer.and_then(|raw| snapshot(&raw));
+                    let active = answer.as_ref().is_ok_and(|items| check.confirmed(items));
+                    refreshed(
+                        &mut page.connections,
+                        answer.map_err(|error| plain(&error)),
+                        &mut page.refresh_errors,
+                        "connections",
+                    );
+                    page.update_gallery();
+                    if active {
+                        if check.connector == "github" && check.scope == "user" {
+                            cx.set_global(crate::CloudSetupChanged);
+                        }
+                        page.notice = Some((check.connector.clone(), Ok("The account is active.".into())));
+                    }
+                    cx.notify();
+                    active
+                });
+                if !matches!(result, Ok(false)) {
+                    return;
+                }
+            }
+            let _ = page.update(cx, |page, cx| {
+                if page.revision == revision && page.ctx.gateway.current() {
+                    page.notice = Some((
+                        check.connector,
+                        Err("Could not confirm the account. Refresh to check again.".into()),
+                    ));
+                    cx.notify();
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_reconnect_counts_but_another_scope_or_suspended_account_does_not() {
+        let mut rows = json!({"connections":[
+            {"connector":"one","scope":"user","account":"a","status":"active"},
+            {"connector":"one","scope":"user","account":"b","status":"needs_reconnect"}
+        ]});
+        let check = ReturnCheck::start("one".into(), "user", &snapshot(&rows).unwrap());
+        for change in [
+            json!({"connector":"one","scope":"org","account":"c","status":"active"}),
+            json!({"connector":"one","scope":"user","account":"b","status":"active","suspended":true}),
+            json!({"connector":"two","scope":"user","account":"b","status":"active"}),
+        ] {
+            rows["connections"][1] = change;
+            assert!(!check.confirmed(&snapshot(&rows).unwrap()));
+        }
+        rows["connections"][1]["connector"] = json!("one");
+        assert!(check.confirmed(&snapshot(&rows).unwrap()));
+        for key in ["scope", "status", "account", "suspended"] {
+            let mut invalid = rows.clone();
+            invalid["connections"][1][key] = Value::Null;
+            assert!(snapshot(&invalid).is_err());
+        }
+    }
+}
