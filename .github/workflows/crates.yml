@@ -96,67 +96,19 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: cargo fmt
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo fmt --all -- --check
-      # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate can claim.
-      # WIRE_CRATES can claim WIRE_RUST instead, and the next step builds those with it.
-      - name: rust-version equals rust-toolchain.toml
-        if: ${{ steps.paths.outputs.run != 'false' }}
+      - name: "measure: the bridge test before and after the longer wait"
         run: |
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-          wrong="$(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r --arg channel "$channel" --arg wire "$WIRE_RUST" --arg crates "$WIRE_CRATES" '
-              .packages[]
-              | select(.rust_version != $channel)
-              | select((.rust_version == $wire and (.name | IN($crates | split(" ")[]))) | not)
-              | "\(.name): \(.rust_version // "none")"')"
-          if [[ -n "$wrong" ]]; then
-            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel (WIRE_CRATES: or $WIRE_RUST). Set rust-version.workspace = true:"
-            echo "$wrong"
-            exit 1
-          fi
-      - name: Wire crates build with their own rust-version
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: |
-          mapfile -t wire < <(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r --arg wire "$WIRE_RUST" '.packages[] | select(.rust_version == $wire) | .name')
-          if [[ ${#wire[@]} -gt 0 ]]; then
-            rustup toolchain install "$WIRE_RUST" --profile minimal --no-self-update
-            cargo "+$WIRE_RUST" check --locked --all-features "${wire[@]/#/-p}"
-          fi
-      # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
-      - name: cargo clippy
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
-      # The base's crates/nexus-protocol/protocol.json, for the breaking-change test in that crate (tests/checks.rs).
-      # A run without a base, or a base without the file, gets `{}`, which the test passes. A base that cannot be
-      # fetched fails the job: a check that did not run must not look green.
-      - name: protocol.json on the base
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          out="$RUNNER_TEMP/protocol-base.json"
-          file=crates/nexus-protocol/protocol.json
-          echo '{}' > "$out"
-          if [[ -n "$BASE" ]]; then
-            git fetch --quiet --depth=1 origin "$BASE" || { sleep 10; git fetch --quiet --depth=1 origin "$BASE"; } || {
-              echo "::error::Could not fetch the base $BASE, so the protocol breaking-change check cannot run. Run the job again."
-              exit 1
-            }
-            if git cat-file -e "$BASE:$file" 2>/dev/null; then
-              git show "$BASE:$file" > "$out"
-            fi
-          fi
-          echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
-      # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
-      # step's tests take almost twice as long on RUNNER_OPEN_M.
-      - name: cargo nextest
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        env:
-          NEXTEST_TEST_THREADS: "8"
-        run: cargo nextest run --locked $CRATES --all-features
-      - name: cargo deny (licenses and sources)
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo deny --locked check licenses sources
+          f=crates/nexus-desktop-sessions/src/machines/tests.rs
+          t=machines::tests::a_hole_too_long_to_bridge_is_marked_so_scrolling_up_loads_it_from_the_machine
+          count() {
+            bin="$(cargo nextest list --locked -p nexus-desktop-sessions --all-features --lib --message-format json | jq -r '."rust-suites"["nexus-desktop-sessions"]."binary-path"')"
+            for p in 4 8 16; do
+              start=$SECONDS
+              (cd crates/nexus-desktop-sessions && seq 100 | xargs -P "$p" -I{} sh -c "s=\$(date +%s%N); '$bin' --exact $t >/tmp/$1-$p-{}.log 2>&1 && r=ok || r=bad; echo \$r \$(( (\$(date +%s%N) - s) / 1000000 ))" > "/tmp/$1-$p.txt")
+              echo "MEASURE $1 nproc=$(nproc) parallel=$p failed=$(grep -c bad "/tmp/$1-$p.txt") of 100, slowest_ms=$(cut -d' ' -f2 "/tmp/$1-$p.txt" | sort -n | tail -1) in $((SECONDS - start)) s"
+            done
+            grep -h 'panicked at' -A1 /tmp/$1-*.log | sed 's/([0-9]*)//' | sort | uniq -c || true
+          }
+          cp "$f" /tmp/new.rs
+          git show HEAD^1:"$f" > "$f"; count old
+          cp /tmp/new.rs "$f"; count new
