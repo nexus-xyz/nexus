@@ -1251,9 +1251,9 @@ impl Render for NexusWeb {
                 mirror.sync(snapshot);
             }
         }
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         // The kit draws Markdown, inputs and scrollbars from its own theme.
-        kit_theme::apply(crate::shell::is_dark(window), window, cx);
+        kit_theme::apply(crate::shell::is_dark(window, cx), window, cx);
         self.sync_placeholder(window, cx);
         let root = div()
             .relative()

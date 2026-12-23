@@ -397,7 +397,7 @@ impl Changes {
 
 impl Render for Changes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         let pane = v_flex()
             .size_full()
             .font_family(tokens::UI_FONT)
