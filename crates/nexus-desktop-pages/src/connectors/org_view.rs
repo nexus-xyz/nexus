@@ -271,14 +271,39 @@ impl ConnectorsPage {
                 } else {
                     "Chat cannot make changes. Module grants still apply."
                 };
-                let busy = !self.may_edit_chat() || self.chat_editor.review.is_some();
-                let switch = ui::switch("chat-writes", enabled, busy, palette);
-                let switch = if busy {
-                    switch
+                let busy =
+                    !self.may_edit_chat() || self.chat_editor.review.is_some() || self.chat_editor.draft.is_some();
+                if let Some(owner) = self
+                    .chat_editor
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.owner(self.chat_editor.saved.as_ref()?))
+                {
+                    let cancel = ui::button("cancel-pending-writes", "Cancel", palette)
+                        .debug_selector(|| "cancel-pending-writes".into())
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.chat_editor.draft = None;
+                            page.chat_editor.review = None;
+                            cx.notify();
+                        }));
+                    Some(ui::setting_row(
+                        "Changes from chat",
+                        format!(
+                            "Pending permissions for {}. Open the connector to review.",
+                            connector_name(owner)
+                        ),
+                        cancel,
+                        palette,
+                    ))
                 } else {
-                    switch.on_click(cx.listener(|this, _, _, cx| this.review_chat(cx)))
-                };
-                Some(ui::setting_row("Changes from chat", detail, switch, palette))
+                    let switch = ui::switch("chat-writes", enabled, busy, palette);
+                    let switch = if busy {
+                        switch
+                    } else {
+                        switch.on_click(cx.listener(|this, _, _, cx| this.review_chat(None, cx)))
+                    };
+                    Some(ui::setting_row("Changes from chat", detail, switch, palette))
+                }
             }
         };
         let web = self.ctx.clone();
@@ -306,7 +331,7 @@ impl ConnectorsPage {
                 ],
                 palette,
             ))
-            .children(self.render_chat_review(palette, cx))
+            .children(self.render_chat_review(None, palette, cx))
             .children(notice)
     }
 }

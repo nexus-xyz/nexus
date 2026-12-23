@@ -87,11 +87,84 @@ fn an_expanded_service_uses_only_the_current_list_of_writes(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn only_an_explicit_review_can_replace_the_complete_chat_allowlist(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"reviewed\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    *gateway.version.lock().unwrap() = Some("\"later\"".into());
+    page.update(cx, |page, cx| {
+        page.open = Some("github".into());
+        let detail = json!({"name":"github", "operations":[
+            {"name":"monitor_list", "effect":"read"},
+            {"name":"monitor_create", "effect":"mutate"},
+            {"name":"monitor_update", "effect":"mutate"},
+            {"name":"monitor_pause", "effect":"mutate"},
+            {"name":"monitor_delete", "effect":"mutate"}
+        ]});
+        let groups = super::write_groups::groups("github", &super::policy::writes("github", &detail));
+        assert_eq!(groups["monitor"].len(), 4);
+        page.chat_editor.details.insert("github".into(), detail);
+        page.select_writes("github", &["monitor_list".into()], true, cx);
+        assert!(page.chat_editor.draft.is_none());
+        page.select_writes("github", &groups["monitor"], true, cx);
+        page.select_writes("github", &["monitor_delete".into()], false, cx);
+        page.save_chat(cx);
+        page.review_chat(None, cx);
+        assert!(page.chat_editor.review.is_none());
+        page.review_chat(Some("github"), cx);
+        let review = page.chat_editor.review.as_ref().expect("review the batch");
+        assert!(review.removed.is_empty());
+        assert_eq!(
+            review.added,
+            ["monitor_create", "monitor_pause", "monitor_update"].map(|id| ("github".to_owned(), id.to_owned()))
+        );
+        assert!(gateway.pending.lock().unwrap().is_empty());
+        page.save_chat(cx);
+        page.save_chat(cx);
+    });
+    let write = gateway.take("/v1/policies/chat-writes");
+    let matched = gateway.matched.lock().unwrap().clone();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].1, "\"reviewed\"");
+    *gateway.version.lock().unwrap() = None;
+    assert_eq!(
+        write.body,
+        Some(json!({"enabled": true, "operations":[
+            {"connector":"github", "operation":"monitor_create"},
+            {"connector":"github", "operation":"monitor_pause"},
+            {"connector":"github", "operation":"monitor_update"},
+            {"connector":"other", "operation":"keep"}
+        ]}))
+    );
+    answer(write, json!({"enabled":true}), cx);
+    settle_refresh(&gateway, "available", true, cx);
+    let detail = gateway.take("/v1/connectors/github");
+    page.read_with(cx, |page, _| {
+        assert!(
+            matches!(page.notice, Some((_, Err(_)))),
+            "the switch alone cannot confirm an allowlist"
+        );
+        assert!(page.chat_editor.details.is_empty());
+        assert!(page.chat_editor.review.is_none());
+        assert!(!page.may_edit_chat());
+    });
+    answer(detail, json!({"name":"github","operations":[]}), cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.chat_editor.details.contains_key("github"));
+        assert!(
+            !page.may_edit_chat(),
+            "new detail does not replace a missing policy version"
+        );
+    });
+    assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn the_switch_requires_an_explicit_review_of_the_current_version(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);
     settle_refresh(&gateway, "available", true, cx);
     page.update(cx, |page, cx| {
-        page.review_chat(cx);
+        page.review_chat(None, cx);
         assert!(page.chat_editor.review.is_none());
         *gateway.version.lock().unwrap() = Some("\"reviewed\"".into());
         page.load(cx);
@@ -100,7 +173,7 @@ fn the_switch_requires_an_explicit_review_of_the_current_version(cx: &mut TestAp
     *gateway.version.lock().unwrap() = Some("\"later\"".into());
     page.update(cx, |page, cx| {
         page.save_chat(cx);
-        page.review_chat(cx);
+        page.review_chat(None, cx);
         assert!(page.chat_editor.review.is_some());
         page.review_access("github".into(), "enabled_for_all", cx);
         assert!(page.access_review.is_none());
@@ -133,7 +206,7 @@ fn refresh_during_a_save_still_checks_the_result_and_reloads_the_policy(cx: &mut
     *gateway.version.lock().unwrap() = Some("\"one\"".into());
     settle_refresh(&gateway, "available", true, cx);
     page.update(cx, |page, cx| {
-        page.review_chat(cx);
+        page.review_chat(None, cx);
         page.save_chat(cx);
     });
     let write = gateway.take("/v1/policies/chat-writes");
@@ -162,7 +235,7 @@ fn a_conflict_requires_another_review_and_never_replays_the_write(cx: &mut TestA
     settle_refresh(&gateway, "available", true, cx);
     for status in [412, 428, 403] {
         page.update(cx, |page, cx| {
-            page.review_chat(cx);
+            page.review_chat(None, cx);
             page.save_chat(cx);
         });
         let write = gateway.take("/v1/policies/chat-writes");
@@ -187,6 +260,60 @@ fn a_conflict_requires_another_review_and_never_replays_the_write(cx: &mut TestA
         });
         assert!(gateway.pending.lock().unwrap().is_empty());
     }
+}
+
+#[gpui_kit::test]
+fn reopening_checks_the_current_writes_without_cancelling_a_switch_review(cx: &mut TestAppContext) {
+    let (page, gateway, window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"current\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    let toggle = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |page, cx| {
+                let Load::Ready(catalog) = &page.catalog else {
+                    panic!("catalog")
+                };
+                let card = super::card(&catalog[0], &[], None, Rights::default());
+                page.toggle(&card, window, cx);
+            });
+        })
+        .unwrap();
+    };
+    page.update(cx, |page, cx| page.review_chat(None, cx));
+    toggle(cx);
+    page.update(cx, |page, _| assert!(page.chat_editor.review.take().is_some()));
+    let writes = json!({"name":"github", "operations":[{"name":"edit","effect":"mutate"}]});
+    answer(gateway.take("/v1/connectors/github"), writes.clone(), cx);
+    page.update(cx, |page, cx| page.select_writes("github", &["edit".into()], true, cx));
+    toggle(cx);
+    let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("cancel-pending-writes").is_some());
+    toggle(cx);
+    page.update(cx, |page, cx| {
+        assert!(page.chat_editor.details.is_empty());
+        page.review_chat(Some("github"), cx);
+        assert!(page.chat_editor.review.is_none());
+    });
+    answer(gateway.take("/v1/connectors/github"), writes, cx);
+    page.update(cx, |page, cx| {
+        page.review_chat(Some("github"), cx);
+        assert!(page.chat_editor.review.is_some());
+    });
+    toggle(cx);
+    toggle(cx);
+    answer(
+        gateway.take("/v1/connectors/github"),
+        json!({"name":"github","operations":[]}),
+        cx,
+    );
+    page.update(cx, |page, cx| {
+        page.review_chat(Some("github"), cx);
+        page.save_chat(cx);
+        assert!(page.chat_editor.draft.is_none());
+        assert!(matches!(page.notice, Some((_, Err(_)))));
+    });
+    assert!(gateway.pending.lock().unwrap().is_empty());
 }
 
 #[gpui_kit::test]
@@ -356,7 +483,7 @@ fn a_refresh_cancels_an_access_review(cx: &mut TestAppContext) {
     page.update(cx, |page, cx| {
         page.review_access("github".into(), "enabled_for_all", cx);
         assert!(page.access_review.is_some());
-        page.review_chat(cx);
+        page.review_chat(None, cx);
         assert!(page.chat_editor.review.is_none());
         page.load(cx);
         assert!(page.access_review.is_none());

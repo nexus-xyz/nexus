@@ -302,7 +302,7 @@ impl ConnectorsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let connector = &card.connector;
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+        let busy = self.account_action_busy();
         let mut holder = v_flex().gap(px(8.));
         for (ix, item) in accounts.iter().enumerate() {
             let mut sub: Vec<String> = Vec::new();
@@ -433,7 +433,7 @@ impl ConnectorsPage {
                 palette,
             ));
         }
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+        let busy = self.account_action_busy();
         let id = SharedString::from(format!("connect-{scope}"));
         let in_flight = self.busy.as_deref() == Some(format!("{}|{scope}|connect", connector.name).as_str());
         let text = if in_flight { "Connecting…".to_string() } else { label };

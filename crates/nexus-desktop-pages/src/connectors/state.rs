@@ -175,6 +175,9 @@ impl ConnectorsPage {
     /// Open or close a row. Opening makes the inputs its forms need.
     pub(super) fn toggle(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
         self.access_review = None;
+        if self.chat_editor.draft.is_some() {
+            self.chat_editor.review = None;
+        }
         if self.open.as_deref() == Some(card.connector.name.as_str()) {
             self.open = None;
             cx.notify();
@@ -183,7 +186,11 @@ impl ConnectorsPage {
         self.open = Some(card.connector.name.clone());
         self.confirm = None;
         let name = &card.connector.name;
-        if (self.side == Side::Org || !card.connector.operations.is_empty()) && !self.abilities.contains_key(name) {
+        let needs_detail = match self.side {
+            Side::Org => !matches!(self.abilities.get(name), Some(Load::Loading)),
+            Side::Mine => !card.connector.operations.is_empty() && !self.abilities.contains_key(name),
+        };
+        if needs_detail {
             self.load_abilities(name.clone(), cx);
         }
         for scope in ["user", "org"] {
@@ -203,6 +210,7 @@ impl ConnectorsPage {
 
     /// Read what a connector lets agents do: the list's operations carry no effect, so Read and Change need its detail.
     fn load_abilities(&mut self, name: String, cx: &mut Context<Self>) {
+        self.chat_editor.details.remove(&name);
         self.abilities.insert(name.clone(), Load::Loading);
         let path = wire::connector(&name);
         self.read_current(&path, cx, move |this, answer, _| {
@@ -220,6 +228,14 @@ impl ConnectorsPage {
                         this.abilities.insert(name.clone(), Load::Failed(plain(&error).into()));
                     }
                 }
+            }
+            if !this.chat_editor.current_additions(&name) {
+                this.chat_editor.draft = None;
+                this.chat_editor.review = None;
+                this.notice = Some((
+                    name,
+                    Err("Could not verify the selected writes. Select them again.".into()),
+                ));
             }
         });
     }
@@ -297,6 +313,14 @@ impl ConnectorsPage {
         cx.notify();
     }
 
+    pub(super) fn account_action_busy(&self) -> bool {
+        self.busy.is_some()
+            || !self.refresh_errors.is_empty()
+            || self.access_review.is_some()
+            || self.chat_editor.draft.is_some()
+            || self.chat_editor.review.is_some()
+    }
+
     /// Connect an account with a key form.
     pub(super) fn connect(
         &mut self,
@@ -305,7 +329,7 @@ impl ConnectorsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        if self.account_action_busy() {
             return;
         }
         let mut body = Map::new();
@@ -356,7 +380,7 @@ impl ConnectorsPage {
 
     /// Connect with OAuth: the vendor's consent page opens in the browser, and Nexus UI finishes it.
     pub(super) fn start_oauth(&mut self, connector: String, scope: &'static str, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        if self.account_action_busy() {
             return;
         }
         self.busy = Some(format!("{connector}|{scope}|connect"));
@@ -416,7 +440,7 @@ impl ConnectorsPage {
 
     /// Disconnect an account: the first click asks, the second does it.
     pub(super) fn disconnect(&mut self, item: &Connection, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() {
+        if self.account_action_busy() {
             return;
         }
         let picked = (item.connector.clone(), item.account.clone(), item.scope.clone());
