@@ -36,8 +36,6 @@ use serde_json::{Value, json};
 
 use crate::artifact_refs::{self, ArtifactRef};
 
-const MB: usize = 1024 * 1024;
-
 /// The data files Gateway reads in a chat, by extension (`CHAT_FILE_LIMITS.types` in `api.ts`).
 const DATA_FILE_TYPES: [(&str, &str); 7] = [
     ("csv", "text/csv"),
