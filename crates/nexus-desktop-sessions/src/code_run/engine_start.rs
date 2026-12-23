@@ -116,7 +116,7 @@ impl Engine {
     async fn create(self, args: CreateSessionArgs) -> Result<String, Why> {
         match self {
             Engine::Own(api, input) => Ok(with_desktop_input(input, api.create_session(args)).await?.session),
-            Engine::Service(client) => Ok(client.call::<CreateSession>(&args).await?.session.id),
+            Engine::Service(client) => Ok(client.call::<CreateSession>(&args).await?.row.id),
         }
     }
 
