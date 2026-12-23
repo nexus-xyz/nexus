@@ -82,6 +82,7 @@ fn all_edits_to_one_file_are_in_the_card() {
 #[test]
 fn edits_to_several_files_show_the_full_input() {
     let input = json!({ "patch": "--- first.txt\n-before\n+after\n--- second.txt\n-old\n+new" });
+    let content = json!([diff("first.txt", "before", "after"), diff("second.txt", "old", "new")]);
     let out = ask(
         &mut driver(true),
         json!({
@@ -89,11 +90,14 @@ fn edits_to_several_files_show_the_full_input() {
             "kind": "edit",
             "name": "apply_patch",
             "title": "Editing two files",
-            "content": [diff("first.txt", "before", "after"), diff("second.txt", "old", "new")],
+            "content": content,
             "rawInput": input
         }),
     );
-    assert_eq!(approval(&out), Some(("apply_patch", &input)));
+    assert_eq!(
+        approval(&out),
+        Some(("apply_patch", &json!({ "input": input, "content": content })))
+    );
 }
 
 #[test]
@@ -178,17 +182,21 @@ fn replacing_every_occurrence_shows_the_raw_input() {
             ]
         }),
     ] {
+        let content = json!([diff("notes.txt", "old", "new")]);
         let out = ask(
             &mut driver(true),
             json!({
                 "toolCallId": "edit",
                 "kind": "edit",
                 "title": "Editing notes.txt",
-                "content": [diff("notes.txt", "old", "new")],
+                "content": content,
                 "rawInput": input
             }),
         );
-        assert_eq!(approval(&out), Some(("Editing notes.txt", &input)));
+        assert_eq!(
+            approval(&out),
+            Some(("Editing notes.txt", &json!({ "input": input, "content": content })))
+        );
     }
 }
 
@@ -222,25 +230,33 @@ fn process_input_is_shown_under_its_own_title() {
 }
 
 #[test]
-fn fewer_diffs_than_input_changes_show_the_full_input() {
-    let input = json!({
-        "filePath": "notes.txt",
-        "changes": [
-            { "oldString": "old first", "newString": "new first" },
-            { "oldString": "old second", "newString": "new second" }
-        ]
-    });
-    let out = ask(
-        &mut driver(true),
-        json!({
-            "toolCallId": "edit",
-            "kind": "edit",
-            "title": "Editing notes.txt",
-            "rawInput": input,
-            "content": [diff("notes.txt", "old first", "new first")]
-        }),
-    );
-    assert_eq!(approval(&out), Some(("Editing notes.txt", &input)));
+fn a_count_mismatch_shows_the_raw_input_and_every_diff() {
+    let change = json!({ "oldString": "old first", "newString": "new first" });
+    let first = diff("notes.txt", "old first", "new first");
+    let second = diff("notes.txt", "old second", "new second");
+    for (changes, content) in [
+        (json!([change]), json!([first, second])),
+        (
+            json!([change, { "oldString": "old second", "newString": "new second" }]),
+            json!([first]),
+        ),
+    ] {
+        let input = json!({ "filePath": "notes.txt", "changes": changes });
+        let out = ask(
+            &mut driver(true),
+            json!({
+                "toolCallId": "edit",
+                "kind": "edit",
+                "title": "Editing notes.txt",
+                "rawInput": input,
+                "content": content
+            }),
+        );
+        assert_eq!(
+            approval(&out),
+            Some(("Editing notes.txt", &json!({ "input": input, "content": content })))
+        );
+    }
 }
 
 #[test]
@@ -294,7 +310,7 @@ fn a_delete_without_a_target_cancels_the_request() {
 }
 
 #[test]
-fn a_new_turn_does_not_reuse_the_previous_turns_call_preview() {
+fn a_late_result_keeps_its_original_tool_but_its_preview_expires() {
     use crate::driver::Say;
 
     let mut driver = driver(true);
@@ -311,6 +327,7 @@ fn a_new_turn_does_not_reuse_the_previous_turns_call_preview() {
         json!({
             "toolCallId": "edit",
             "kind": "edit",
+            "rawOutput": "saved output",
             "content": [diff("notes.txt", "old", "new")]
         }),
     );
@@ -331,4 +348,78 @@ fn a_new_turn_does_not_reuse_the_previous_turns_call_preview() {
     let out = ask(&mut driver, json!({"toolCallId": "edit"}));
     assert!(approval(&out).is_none());
     assert_eq!(sent(&out)[0]["result"]["outcome"]["outcome"], "cancelled");
+    let late = update(
+        &mut driver,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit", "status": "completed"}),
+    );
+    assert!(
+        !late
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+    );
+    assert!(late.iter().any(|event| matches!(
+        event,
+        Out::Event(WbEvent::ToolResult { id, output, .. }) if id == "edit" && output == "saved output"
+    )));
+}
+
+#[test]
+fn new_input_without_content_does_not_reuse_the_earlier_diff() {
+    let mut driver = driver(true);
+    let first = ask(
+        &mut driver,
+        json!({
+            "toolCallId": "edit",
+            "kind": "edit",
+            "title": "Editing notes.txt",
+            "rawInput": {"filePath": "notes.txt", "oldString": "old", "newString": "first"},
+            "content": [diff("notes.txt", "old", "first")]
+        }),
+    );
+    assert_eq!(
+        approval(&first),
+        Some((
+            "Edit",
+            &json!({ "file_path": "notes.txt", "old_string": "old", "new_string": "first" })
+        ))
+    );
+    let input = json!({ "filePath": "notes.txt", "oldString": "old", "newString": "second" });
+    let changed = update(
+        &mut driver,
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "edit", "rawInput": input }),
+    );
+    assert_eq!(sent(&changed)[0]["result"]["outcome"]["outcome"], "cancelled");
+    let second = ask(&mut driver, json!({"toolCallId": "edit"}));
+    assert_eq!(approval(&second), Some(("Editing notes.txt", &input)));
+}
+
+#[test]
+fn mcp_preview_changes_expire_the_request_but_repeated_input_does_not() {
+    let mut driver = driver(true);
+    driver.profile.mcp_tool_name = Some(|update, _| {
+        update["name"].as_str().map(|name| super::McpTool {
+            name: name.to_owned(),
+            input: update.get("rawInput").map(std::borrow::Cow::Borrowed),
+        })
+    });
+    let name = "mcp__docs__get_page";
+    let input = json!({ "id": "first" });
+    let out = ask(
+        &mut driver,
+        json!({ "toolCallId": "mcp", "kind": "other", "name": name, "rawInput": input }),
+    );
+    assert_eq!(approval(&out), Some(("mcp__docs__get_page", &input)));
+    let repeat = update(
+        &mut driver,
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "mcp", "name": name, "rawInput": input }),
+    );
+    assert!(sent(&repeat).is_empty());
+    let changed = update(
+        &mut driver,
+        json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "mcp", "rawInput": {"id": "second"}
+        }),
+    );
+    assert_eq!(sent(&changed)[0]["result"]["outcome"]["outcome"], "cancelled");
+    assert!(driver.asking.is_empty());
 }

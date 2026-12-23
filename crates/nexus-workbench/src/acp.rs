@@ -322,6 +322,8 @@ struct Call {
     raw_output: Value,
     status: String,
     permission_snapshot: permission::ToolSnapshot,
+    /// A turn ended after this call. Its result can still arrive.
+    approval_expired: bool,
     /// Its `Tool` event went out.
     shown: bool,
     /// Its `ToolResult` went out.
@@ -1010,12 +1012,21 @@ impl Driver {
         self.own_turn && !self.running && self.asking.is_empty() && self.open_calls.is_empty()
     }
 
+    fn expire_call_previews(&mut self) {
+        if self.profile.lists_every_change {
+            for call in self.calls.values_mut() {
+                call.approval_expired = true;
+            }
+        }
+    }
+
     /// The agent's own turn ends: its last text, then its result.
     fn end_own_turn(&mut self, interrupted: bool) -> Vec<Out> {
         self.own_turn = false;
         let error = self.tool_failure.take();
         let interrupted = interrupted && error.is_none();
         self.open_calls.clear();
+        self.expire_call_previews();
         let mut out = self.end_text();
         out.push(Out::Result {
             total_cost_usd: None,
@@ -1152,9 +1163,11 @@ impl Driver {
             }
             out.push(Out::Cancelled { request_id });
         }
-        if validates_approval {
+        if self.profile.is_generic() {
             // A peer can reuse a tool ID on its next prompt.
             self.calls.clear();
+        } else {
+            self.expire_call_previews();
         }
         self.running = false;
         out.push(Out::Result {
@@ -1669,19 +1682,23 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
-        let pending_preview = (self.profile.lists_every_change
-            && !generic
-            && call.mcp_name.is_none()
-            && change_preview::applies_to(&call.kind)
+        let complete_preview = self.profile.lists_every_change && !generic;
+        if complete_preview
+            && (call.approval_expired || call.ended)
+            && field(update, "sessionUpdate") == Some("tool_call")
+        {
+            *call = Call::default();
+        }
+        let pending_preview = (complete_preview
             && self.asking.values().any(|ask| ask.call.as_deref() == Some(id.as_str())))
-        .then(|| {
-            let input_changed = update.get("rawInput").is_some_and(|input| input != &call.raw_input);
-            (
-                input_changed,
-                call.kind.clone(),
-                Self::tool_preview(call, &self.profile),
-            )
-        });
+        .then(|| Self::approval_preview(call, &self.profile));
+        let raw_input = update.get("rawInput");
+        if complete_preview && raw_input.is_some_and(|input| input != &call.raw_input) {
+            call.mcp_input = None;
+            if !update["content"].is_array() {
+                call.content.clear();
+            }
+        }
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1731,7 +1748,7 @@ impl Driver {
                 call.path = None;
             }
         }
-        if let Some(input) = update.get("rawInput") {
+        if let Some(input) = raw_input {
             call.raw_input = input.clone();
         }
         if let Some(output) = update.get("rawOutput") {
@@ -1755,10 +1772,11 @@ impl Driver {
             self.open_calls.insert(id.clone());
         }
         // An answer must apply to the preview the person saw.
-        if let Some((input_changed, kind, preview)) = pending_preview
-            && (ended || input_changed || kind != call.kind || preview != Self::tool_preview(call, &self.profile))
-        {
+        if pending_preview.is_some_and(|preview| ended || preview != Self::approval_preview(call, &self.profile)) {
             out.extend(self.cancel_tool_approvals(&id));
+            if asked && !ended {
+                self.open_calls.insert(id.clone());
+            }
         }
         let call = self.calls.entry(id.clone()).or_default();
         let waits_for_kind = self.profile.wait_for_tool_kind
@@ -1877,6 +1895,16 @@ impl Driver {
         Vec::new()
     }
 
+    fn approval_preview(call: &Call, profile: &Profile) -> Option<(String, Value)> {
+        if profile.lists_every_change && (call.approval_expired || call.ended) {
+            return None;
+        }
+        match call.result_wrapper {
+            Some(wrapper) => Some((wrapper.into(), call.raw_input.clone())),
+            None => Self::tool_preview(call, profile),
+        }
+    }
+
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
         let call = &params["toolCall"];
@@ -1903,10 +1931,7 @@ impl Driver {
         let tool_use_id = tool_use_id.map(String::from);
         let preview = match tool_use_id.as_deref().and_then(|id| self.calls.get(id)) {
             Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
-            Some(call) => match call.result_wrapper {
-                Some(wrapper) => Some((wrapper.into(), call.raw_input.clone())),
-                None => Self::tool_preview(call, &self.profile),
-            },
+            Some(call) => Self::approval_preview(call, &self.profile),
             None if self.profile.lists_every_change => None,
             None => Some((self.profile.name.to_string(), Value::Null)),
         };

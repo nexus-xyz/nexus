@@ -8,22 +8,41 @@ pub(super) fn applies_to(kind: &str) -> bool {
 }
 
 pub(super) fn shown_as(call: &Call) -> Option<(String, Value)> {
+    let input = usable_input(&call.raw_input);
     let preview = match call.kind.as_str() {
-        "edit" if !replaces_every_occurrence(&call.raw_input) => edits(call),
-        "execute" => shell_command(&call.raw_input),
+        "execute" => {
+            return shell_command(&call.raw_input).or_else(|| input.cloned().map(|input| raw_preview(call, input)));
+        }
+        "edit" if !replaces_every_occurrence(&call.raw_input) => edits(call, input),
         _ => None,
     };
     preview.or_else(|| {
-        let input = &call.raw_input;
-        let empty = match input {
-            Value::Null => true,
-            Value::Object(map) => map.is_empty(),
-            Value::Array(values) => values.is_empty(),
-            Value::String(text) => text.trim().is_empty(),
-            _ => false,
+        let content = &call.content;
+        let input = match (input, content.as_slice()) {
+            (Some(input), []) => input.clone(),
+            (Some(input), content) => json!({ "input": input, "content": content }),
+            (None, content) if !content.is_empty() && content.iter().all(|diff| Change::from_diff(diff).is_some()) => {
+                json!(content)
+            }
+            _ => return None,
         };
-        (!empty).then(|| (tool_name(call).into(), input.clone()))
+        Some(raw_preview(call, input))
     })
+}
+
+fn raw_preview(call: &Call, input: Value) -> (String, Value) {
+    (tool_name(call).into(), input)
+}
+
+fn usable_input(input: &Value) -> Option<&Value> {
+    let empty = match input {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        Value::Array(values) => values.is_empty(),
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
+    };
+    (!empty).then_some(input)
 }
 
 pub(super) fn tool_name(call: &Call) -> &str {
@@ -35,10 +54,7 @@ pub(super) fn tool_name(call: &Call) -> &str {
 
 fn replaces_every_occurrence(input: &Value) -> bool {
     let replace_all = |entry: &Value| entry["replaceAll"] == true || entry["replace_all"] == true;
-    replace_all(input)
-        || input["changes"]
-            .as_array()
-            .is_some_and(|changes| changes.iter().any(replace_all))
+    replace_all(input) || input_changes(input).is_some_and(|changes| changes.iter().any(replace_all))
 }
 
 fn shell_command(input: &Value) -> Option<(String, Value)> {
@@ -72,11 +88,21 @@ impl<'a> Change<'a> {
     }
 }
 
-fn edits(call: &Call) -> Option<(String, Value)> {
-    if call.raw_input["changes"]
-        .as_array()
-        .is_some_and(|changes| changes.len() != call.content.len())
-    {
+fn input_changes(input: &Value) -> Option<&Vec<Value>> {
+    ["changes", "edits"].iter().find_map(|key| input[*key].as_array())
+}
+
+fn edit_count(input: &Value) -> Option<usize> {
+    input_changes(input).map(Vec::len).or_else(|| {
+        ["oldString", "old_string", "content"]
+            .iter()
+            .any(|key| input[*key].is_string())
+            .then_some(1)
+    })
+}
+
+fn edits(call: &Call, input: Option<&Value>) -> Option<(String, Value)> {
+    if input.is_some_and(|input| edit_count(input) != Some(call.content.len())) {
         return None;
     }
     let changes: Vec<_> = call.content.iter().map(Change::from_diff).collect::<Option<_>>()?;
