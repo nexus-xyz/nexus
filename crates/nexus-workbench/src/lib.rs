@@ -116,6 +116,9 @@ pub mod mcp_servers;
 pub mod memory;
 pub mod memory_sharing;
 pub mod mentions;
+// Tests only, until the engine runs on it.
+#[cfg(test)]
+mod message_queue;
 pub mod moving;
 #[cfg(feature = "muse")]
 pub mod muse;
