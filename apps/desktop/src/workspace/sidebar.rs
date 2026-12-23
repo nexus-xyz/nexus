@@ -125,8 +125,8 @@ pub(super) use nexus_desktop_composer::status_marks::status_mark;
 pub(super) use nexus_desktop_sidebar::rows::{
     CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head, hint,
     icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row, place_row_with,
-    render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint, small_button, state_slot,
-    state_word, thread_row, thread_row_marked,
+    project_count, project_head, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint,
+    small_button, state_slot, state_word, thread_row, thread_row_marked,
 };
 #[cfg(test)]
 pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};
@@ -319,14 +319,15 @@ impl Workspace {
     /// the gutters around the card match the pane and only the card shows the desktop more. It follows the card as the
     /// sidebar opens and shuts. None on Opaque, where the wash is the same solid color. It leaves out the strip a Code
     /// session's transcript paints itself at its foot, as the wash does (`foot_fade.rs`).
-    pub(super) fn render_pane_ground(&self, look: crate::frost::Look) -> Option<AnyElement> {
+    pub(super) fn render_pane_ground(&self, look: crate::frost::Look, compact: bool) -> Option<AnyElement> {
         use super::foot_fade::paint_ground;
         use crate::frost::INSET;
         if look.wash == look.veil {
             return None;
         }
         let veil = look.veil;
-        if !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
+        if compact
+            || !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
             || (!self.sidebar.open && self.sidebar.toggles == 0)
         {
             let ground = canvas(
@@ -1159,9 +1160,7 @@ impl Workspace {
                 cx,
             );
             let checked = check.is_some();
-            let head = h_flex()
-                .id(SharedString::from(format!("project-{}", project.id)))
-                .debug_selector(|| format!("project-{}", project.id))
+            let head = project_head(&project.id, palette)
                 .on_hover({
                     let id = project.id.clone();
                     sb.on(move |sb, hovered: &bool, _, cx| {
@@ -1172,15 +1171,6 @@ impl Workspace {
                         cx.notify();
                     })
                 })
-                .relative()
-                .h(px(ROW))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(crate::tokens::radius::CONTROL))
-                .text_size(px(ROW_TEXT))
-                .text_color(palette.secondary)
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
                 // A project just made or imported is the one picked, until the next click on the sidebar.
                 .when(
                     self.org_scope.projects_mode.read(cx).made() == Some(project.id.as_str()),
@@ -1257,20 +1247,13 @@ impl Workspace {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
                 })
                 .when(project.pinned, |row| row.child(glyph(Lucide::Pin, palette.faint)))
+                // Its schedules: a clock, or "Off · waiting for you" for an agent's schedule nobody turned on.
+                .children(super::sidebar_schedules::mark(self, &project.id, &ids, palette, cx))
                 // In select mode the group's check takes the count's place.
                 .when_some(check, |row, check| row.child(check))
                 // A project with no sessions has no count, and no empty space for one next to the actions.
                 .when(total > 0 && !checked, |row| {
-                    let selector = format!("project-count-{}", project.id);
-                    row.child(
-                        div()
-                            .debug_selector(move || selector.clone())
-                            .min_w(px(16.))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .child(hint(total.to_string(), palette)),
-                    )
+                    row.child(project_count(&project.id, total, palette))
                 })
                 .when(!checked, |row| {
                     row.child({

@@ -105,11 +105,7 @@ impl Session {
     }
 }
 
-/// A session id: `cs_` and 40 lowercase hex digits, as Gateway makes them. Nothing else goes in a path.
-pub fn valid_id(id: &str) -> bool {
-    id.strip_prefix("cs_")
-        .is_some_and(|rest| rest.len() == 40 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-}
+pub use nexus_client_core::url::valid_session_id as valid_id;
 
 /// A session from Gateway's answer. An answer that is not a session, or names no valid id, is an error.
 pub fn session_of(answer: Value) -> Result<Session> {

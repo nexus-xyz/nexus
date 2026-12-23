@@ -10,9 +10,14 @@
 //! Each run is a new session through [`Workbench::create_thread_once`], the start a person's new session takes, so the
 //! host checks the organization's policy, opens the Gateway session that applies its budgets, and routes the agent as
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
+//!
+//! Only the person turns a schedule on: in Settings, or with Turn on on the card an agent asks for ([`approval`]).
 
 pub mod agents;
+pub mod approval;
+pub mod elsewhere;
 pub mod local_bots;
+pub mod newer;
 pub mod to_bots;
 pub mod trigger;
 pub mod when;
@@ -35,6 +40,11 @@ pub const MAX_RUNS_PER_DAY: u32 = 48;
 pub const DEFAULT_RUNS_PER_DAY: u32 = 12;
 /// A run this late was missed: the app was closed or the computer slept through its time.
 pub const LATE_MS: i64 = 5 * 60_000;
+/// Why a schedule that moved to a local bot is not deleted here: its bot runs it now.
+pub const MOVED: &str = "It runs as a local bot now. Turn it off or delete it on the bot's page: deleting it here would leave the bot running.";
+/// Why a schedule a newer Nexus wrote is not run or changed here ([`newer`]).
+pub const NEWER: &str =
+    "A newer Nexus made this schedule. Update Nexus to run or change it. You can turn it off or delete it here.";
 /// The runs a schedule remembers, newest first.
 const KEPT_RUNS: usize = 20;
 
@@ -182,6 +192,36 @@ pub struct Schedule {
     /// It moved to a local bot ([`to_bots`]): it stays here turned off, naming the bot it became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<to_bots::Moved>,
+    /// When the person last turned it on, and where. None: never, or before Nexus kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turned_on: Option<TurnedOn>,
+    /// A newer Nexus wrote it in a shape this build cannot read ([`newer`]). It is listed, turned off and deleted, but
+    /// never run, edited or saved whole. The store never holds this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newer: bool,
+    /// Top-level fields a newer Nexus added. A save here writes them back as they were read.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The person turned a schedule on: when, and where they clicked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnedOn {
+    pub at: i64,
+    pub from: TurnedOnFrom,
+    /// The session whose card the person answered, with [`TurnedOnFrom::Card`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnedOnFrom {
+    /// The person's own save in Settings.
+    Settings,
+    /// Turn on, on the card an agent asked for (`request_schedule_enable`).
+    Card,
 }
 
 /// A schedule as the app's window sees it: with its webhook's address while the trigger listens.
@@ -269,6 +309,17 @@ impl Schedule {
             runs: previous.map(|previous| previous.runs.clone()).unwrap_or_default(),
             webhook: previous.is_some_and(|previous| previous.webhook),
             moved: previous.and_then(|previous| previous.moved.clone()),
+            turned_on: match previous {
+                Some(previous) if previous.enabled || !input.enabled => previous.turned_on.clone(),
+                _ if input.enabled => Some(TurnedOn {
+                    at: now,
+                    from: TurnedOnFrom::Settings,
+                    session: None,
+                }),
+                _ => None,
+            },
+            newer: false,
+            extra: previous.map(|previous| previous.extra.clone()).unwrap_or_default(),
         };
         schedule.next_run_at = schedule.next(now, tz);
         Ok(schedule)
@@ -313,6 +364,18 @@ impl Schedule {
         }
         self.runs_on_day += 1;
         Ok(())
+    }
+
+    /// Turns it off: it keeps everything else, and runs only when the person turns it on again.
+    pub fn pause(&mut self) {
+        self.enabled = false;
+        self.next_run_at = None;
+    }
+
+    /// An agent added it and it is still off: it runs only once the person turns it on. A schedule that moved to a
+    /// local bot is off here because its bot runs it. One a newer Nexus wrote is not turned on here at all.
+    pub fn waits_for_person(&self) -> bool {
+        self.created_by.is_some() && !self.enabled && self.moved.is_none() && !self.newer
     }
 
     /// Remembers a run, newest first.
@@ -404,10 +467,10 @@ fn new_id() -> String {
 }
 
 impl Workbench {
-    /// The signed-in organization's schedules on this computer, oldest first.
+    /// The signed-in organization's schedules on this computer, oldest first: also the ones a newer Nexus wrote.
     pub fn schedules(&self) -> Result<Vec<ScheduleView>> {
         let scope = self.config().scope;
-        let schedules = self.store().schedules(&scope)?;
+        let schedules = self.store().listed_schedules(&scope)?;
         Ok(schedules
             .into_iter()
             .map(|schedule| self.schedule_view(schedule))
@@ -444,17 +507,27 @@ impl Workbench {
         ScheduleView { schedule, webhook_url }
     }
 
-    /// The schedule `id` in the signed-in organization.
+    /// The schedule `id` in the signed-in organization, also one a newer Nexus wrote.
     fn schedule_in_scope(&self, id: &str) -> Result<Schedule> {
         self.store()
-            .schedule(id)?
+            .listed_schedule(id)?
             .filter(|(scope, _)| self.in_scope(scope))
             .map(|(_, schedule)| schedule)
             .ok_or_else(|| "That schedule no longer exists.".to_string())
     }
 
+    /// Refuses a run or a change to a schedule a newer Nexus wrote ([`NEWER`]).
+    fn refuse_newer(store: &crate::store::Store, id: &str) -> Result<()> {
+        match store.listed_schedule(id)? {
+            Some((_, schedule)) if schedule.newer => Err(NEWER.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Adds a schedule (`id` None) or changes one, and answers with what was saved. `created_by`: the session whose
-    /// agent adds it.
+    /// agent adds or changes it. An agent's save never turns a schedule on: a new one starts off, and a change to
+    /// anything the person approved ([`approval::Approved`]) turns it off until the person turns it on again. A save
+    /// that changes none of it keeps it as it was.
     pub fn save_schedule(
         &self,
         id: Option<&str>,
@@ -474,30 +547,83 @@ impl Workbench {
             return Err("That project is no longer open.".into());
         }
         let previous = match id {
-            Some(id) => Some(
-                store
-                    .schedule(id)?
-                    .filter(|(at, _)| *at == scope)
-                    .map(|(_, schedule)| schedule)
-                    .ok_or_else(|| "That schedule no longer exists.".to_string())?,
-            ),
+            Some(id) => {
+                Self::refuse_newer(&store, id)?;
+                Some(
+                    store
+                        .schedule(id)?
+                        .filter(|(at, _)| *at == scope)
+                        .map(|(_, schedule)| schedule)
+                        .ok_or_else(|| "That schedule no longer exists.".to_string())?,
+                )
+            }
             None => {
-                if store.schedules(&scope)?.len() >= MAX_SCHEDULES {
+                if store.listed_schedules(&scope)?.len() >= MAX_SCHEDULES {
                     return Err(format!("Nexus keeps at most {MAX_SCHEDULES} schedules."));
                 }
                 None
             }
         };
         let id = previous.as_ref().map_or_else(new_id, |previous| previous.id.clone());
-        let schedule = Schedule::build(input, id, previous.as_ref(), created_by, now, &Local)?;
+        let by_agent = created_by.is_some();
+        if by_agent {
+            input.enabled = false;
+        }
+        let mut schedule = Schedule::build(input, id, previous.as_ref(), created_by, now, &Local)?;
+        if by_agent && let Some(previous) = &previous {
+            approval::keep_approval(previous, &mut schedule, now, &Local);
+        }
         store.save_schedule(&scope, &schedule)?;
         drop(store);
         Ok(self.schedule_view(schedule))
     }
 
+    /// Deletes schedule `id`. One that moved to a local bot is refused ([`MOVED`]): its bot would run on, unlisted.
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
-        self.schedule_in_scope(id)?;
+        if self.schedule_in_scope(id)?.moved.is_some() {
+            return Err(MOVED.into());
+        }
         self.store().delete_schedule(id)
+    }
+
+    /// Schedule `id` in the signed-in organization, as the app's window sees it.
+    pub fn schedule_view_of(&self, id: &str) -> Result<ScheduleView> {
+        Ok(self.schedule_view(self.schedule_in_scope(id)?))
+    }
+
+    /// Turns schedule `id` off, from what the store holds now (`wb_schedule_pause`, `schedule.pause`, Settings' Turn
+    /// off). Only `enabled` and the next run change, patched in the stored JSON ([`crate::store::Store::pause_schedule`]):
+    /// no full save, and no check of the project, so it works on a closed or removed project and on a schedule a newer
+    /// Nexus wrote. It never turns a schedule on, and changes nothing when it is off already. Answers the schedule as it
+    /// was before.
+    pub fn pause_schedule(&self, id: &str) -> Result<Schedule> {
+        let store = self.store();
+        let (_, before) = store
+            .listed_schedule(id)?
+            .filter(|(scope, _)| self.in_scope(scope))
+            .ok_or_else(|| "That schedule no longer exists.".to_string())?;
+        if before.enabled {
+            store.pause_schedule(id)?;
+        }
+        Ok(before)
+    }
+
+    /// Puts back a schedule an undo kept, turned off: an undo never turns a schedule on. Its webhook's token went with
+    /// the delete, so its webhook stays off until the person adds a new one.
+    pub fn restore_schedule(&self, mut schedule: Schedule) -> Result<ScheduleView> {
+        let scope = self.config().scope;
+        let store = self.store();
+        if store.listed_schedule(&schedule.id)?.is_some() {
+            return Err("That schedule is back already.".into());
+        }
+        if store.listed_schedules(&scope)?.len() >= MAX_SCHEDULES {
+            return Err(format!("Nexus keeps at most {MAX_SCHEDULES} schedules."));
+        }
+        schedule.pause();
+        schedule.webhook = false;
+        store.save_schedule(&scope, &schedule)?;
+        drop(store);
+        Ok(self.schedule_view(schedule))
     }
 
     /// Turns the schedule's webhook on with a new token (which replaces any earlier one), or off. On: its address
@@ -510,6 +636,7 @@ impl Workbench {
         };
         let token = on.then(crate::orchestra::grant::new_token);
         let store = self.store();
+        Self::refuse_newer(&store, id)?;
         let (scope, mut schedule) = store
             .schedule(id)?
             .filter(|(scope, _)| self.in_scope(scope))
@@ -525,6 +652,7 @@ impl Workbench {
 
     /// Run now, from Settings: a run outside its times, even while it is off, counted against the day's cap.
     pub async fn run_schedule_now(&self, id: &str) -> Result<ThreadSummary> {
+        Self::refuse_newer(&self.store(), id)?;
         let schedule = self.claim_run(id, false).map_err(trigger::Refusal::message)?;
         self.start_run(schedule, Trigger::Now, uuid::Uuid::new_v4().to_string(), None)
             .await

@@ -1,24 +1,36 @@
-//! The operations that change a session. The commands of one session run in the order the app sent them, and so do the
-//! chunks of one upload; anything else waits for neither. A command the host took goes on when its app leaves.
+//! The operations that change a session. The commands of one session run in the order the app sent them. So do the
+//! changes in its folder, the calls to one terminal, and the chunks of one upload. None of these waits for another. A command the host took goes on
+//! when its app leaves.
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
 
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, RewindSessionArgs, RowAnswer,
-    SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs, UploadAttachmentAnswer, UploadAttachmentArgs,
+    AddProjectArgs, AddSessionCardArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs,
+    DeleteSessionAnswer, DeleteSessionArgs, Empty, ProjectAnswer, RewindSessionArgs, RowAnswer, SendSessionMessageArgs,
+    SessionCommandArgs, StopSessionArgs, UpdateSessionArgs, UploadAttachmentAnswer, UploadAttachmentArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::related::{FinishSessionArgs, StartFromSessionArgs};
+use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
+use nexus_protocol::start::CreateSessionAnswer;
 use nexus_workbench::command_answers::Kept;
 use nexus_workbench::session_commands::Refusal;
+use nexus_workbench::start_resolver::{NotStarted, Started};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
-use super::calls::{Answer, Client, args, failed, no_session, ok, read};
+use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
+use super::{agent_work, extras, project_settings};
+use crate::server::Peer;
 
 /// The operations this host offers that change something.
 const OFFERED: &[&str] = &[
+    ops::AddProject::INFO.name,
+    ops::CreateSession::INFO.name,
     ops::SendSessionMessage::INFO.name,
     ops::ChangeQueuedMessage::INFO.name,
     ops::AnswerSessionPrompt::INFO.name,
@@ -29,27 +41,115 @@ const OFFERED: &[&str] = &[
     ops::StopSession::INFO.name,
     ops::UpdateSession::INFO.name,
     ops::DeleteSession::INFO.name,
+    ops::StartFromSession::INFO.name,
+    ops::FinishSession::INFO.name,
+    ops::AddSessionCard::INFO.name,
+    ops::AnswerSessionRequest::INFO.name,
+    ops::UndoSessionAction::INFO.name,
+    ops::WriteSessionFile::INFO.name,
+    ops::RunSessionGit::INFO.name,
+    ops::OpenSessionPullRequest::INFO.name,
+    ops::OpenTerminal::INFO.name,
+    ops::WriteTerminal::INFO.name,
+    ops::ResizeTerminal::INFO.name,
+    ops::ChangeTerminal::INFO.name,
+    ops::CloseTerminal::INFO.name,
+    ops::RunAppAction::INFO.name,
+    ops::UndoAppAction::INFO.name,
 ];
 
-/// These can wait for an agent to start or to stop, so the session's pushes do not wait for them.
+/// The app actions. They name no session.
+const ACTIONS: &[&str] = &[ops::RunAppAction::INFO.name, ops::UndoAppAction::INFO.name];
+
+/// The person's part in what a session's agent asks of the app.
+const REQUESTS: &[&str] = &[ops::AnswerSessionRequest::INFO.name, ops::UndoSessionAction::INFO.name];
+
+/// These hold back only the output of their terminal, and wait only for each other.
+const ON_TERMINAL: &[&str] = &[
+    ops::OpenTerminal::INFO.name,
+    ops::WriteTerminal::INFO.name,
+    ops::ResizeTerminal::INFO.name,
+    ops::ChangeTerminal::INFO.name,
+    ops::CloseTerminal::INFO.name,
+];
+
+/// The app makes these by itself, for a terminal on screen or for its watch of pull requests, so they are not the
+/// person at work.
+const QUIET: &[&str] = &[
+    ops::ResizeTerminal::INFO.name,
+    ops::CloseTerminal::INFO.name,
+    ops::ChangeSessionPullRequests::INFO.name,
+];
+
+/// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
+const ON_FOLDER: &[&str] = &[
+    ops::WriteSessionFile::INFO.name,
+    ops::WriteSessionUpload::INFO.name,
+    ops::RunSessionGit::INFO.name,
+    ops::OpenSessionPullRequest::INFO.name,
+];
+
+/// These can wait for an agent to start or to stop, for a folder to be made, or for a window, so the session's pushes do not wait for them.
 const SLOW: &[&str] = &[
     ops::SendSessionMessage::INFO.name,
     ops::ConfigureSession::INFO.name,
     ops::RewindSession::INFO.name,
+    ops::StartFromSession::INFO.name,
+    ops::FinishSession::INFO.name,
+    ops::AnswerSessionRequest::INFO.name,
+    ops::UndoSessionAction::INFO.name,
 ];
 
 pub(super) fn is_command(name: &str) -> bool {
-    OFFERED.contains(&name)
+    [
+        OFFERED,
+        extras::COMMANDS,
+        agent_work::COMMANDS,
+        project_settings::COMMANDS,
+    ]
+    .iter()
+    .any(|commands| commands.contains(&name))
 }
 
 /// What the calls of one order share.
 fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
-        format!("{}\n{}", field("session"), field("upload"))
+        format!("upload\n{}\n{}", field("session"), field("upload"))
+    } else if [ops::CreateSession::INFO.name, ops::StartFromSession::INFO.name].contains(&call.call.as_str()) {
+        // The new session waits for no other, so a stop of the one it comes from never waits behind it.
+        format!("new\n{}", field("idempotencyKey"))
+    } else if call.call == ops::AddProject::INFO.name || project_settings::COMMANDS.contains(&call.call.as_str()) {
+        "projects".to_owned()
+    } else if call.call == ops::SetProjectCommands::INFO.name {
+        // It can name a project alone, and the last list the app sent is the one that stays.
+        "project commands".to_owned()
+    } else if ACTIONS.contains(&call.call.as_str()) {
+        "actions".to_owned()
+    } else if REQUESTS.contains(&call.call.as_str()) {
+        // So an answer never waits behind a message that starts the agent.
+        format!("request\n{}", field("session"))
+    } else if agent_work::AT_ONCE.contains(&call.call.as_str()) {
+        format!("at once\n{}", field("session"))
+    } else if ON_FOLDER.contains(&call.call.as_str()) {
+        // So an interrupt never waits behind a slow `pull`.
+        format!("folder\n{}", field("session"))
+    } else if ON_TERMINAL.contains(&call.call.as_str()) {
+        format!("terminal\n{}\n{}", field("session"), field("terminal"))
     } else {
         field("session").to_owned()
     }
+}
+
+/// How long a call that ends what a terminal runs waits for the calls before it. A program that reads no keys can keep a
+/// `writeTerminal` waiting for as long as it runs, and only such a call frees it.
+const ENDS_WITHIN: Duration = Duration::from_secs(1);
+
+/// Whether `call` ends what its terminal runs.
+fn ends_terminal(call: &Call) -> bool {
+    call.call == ops::CloseTerminal::INFO.name
+        || call.call == ops::ChangeTerminal::INFO.name
+            && call.args.get("change").and_then(|change| change.get("kind")) == Some(&json!("stop"))
 }
 
 /// The order of one connection's commands.
@@ -62,6 +162,8 @@ pub(super) struct Lanes {
 /// A command's place in its lane. The next command starts when this is dropped.
 pub(super) struct Turn {
     before: Option<oneshot::Receiver<()>>,
+    /// The longest it waits. `None`: until the command before it has ended.
+    within: Option<Duration>,
     _ends: oneshot::Sender<()>,
 }
 
@@ -72,6 +174,7 @@ impl Lanes {
         let (ends, last) = oneshot::channel();
         Turn {
             before: self.last.insert(lane(call), last),
+            within: ends_terminal(call).then_some(ENDS_WITHIN),
             _ends: ends,
         }
     }
@@ -79,8 +182,14 @@ impl Lanes {
 
 impl Turn {
     pub(super) async fn comes(&mut self) {
-        if let Some(before) = self.before.take() {
-            let _ = before.await;
+        let Some(before) = self.before.take() else { return };
+        match self.within {
+            Some(within) => {
+                let _ = tokio::time::timeout(within, before).await;
+            }
+            None => {
+                let _ = before.await;
+            }
         }
     }
 }
@@ -88,53 +197,108 @@ impl Turn {
 /// The sessions with a quick command under way on a connection. A watch holds its pushes for that long, so an app
 /// gets the answer to its command before what the command did.
 #[derive(Clone)]
-pub(super) struct Running(watch::Sender<HashMap<String, usize>>);
+pub(super) struct Running {
+    counts: watch::Sender<HashMap<Held, usize>>,
+    /// How many commands on a folder had their answer.
+    on_folder: watch::Sender<u64>,
+}
+
+/// The pushes that wait for a command.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Held {
+    /// Of the session's log and text.
+    Log(String),
+    /// Of the changes in its folder.
+    Folder(String),
+    /// Of one terminal.
+    Terminal(String),
+}
 
 pub(super) struct Runs {
     running: Running,
-    session: Option<String>,
+    held: Option<Held>,
 }
 
 impl Running {
     pub(super) fn new() -> Running {
-        Running(watch::Sender::new(HashMap::new()))
+        Running {
+            counts: watch::Sender::new(HashMap::new()),
+            on_folder: watch::Sender::new(0),
+        }
     }
 
     pub(super) fn starts(&self, call: &Call) -> Runs {
+        let name = call.call.as_str();
         let session = call.args.get("session").and_then(Value::as_str).map(str::to_owned);
-        let quick = is_command(&call.call) && !SLOW.contains(&call.call.as_str());
-        let session = session.filter(|_| quick);
-        if let Some(session) = &session {
-            self.0
-                .send_modify(|running| *running.entry(session.clone()).or_default() += 1);
+        let held = if ON_FOLDER.contains(&name) {
+            session.map(Held::Folder)
+        } else if ON_TERMINAL.contains(&name) {
+            let terminal = call.args.get("terminal").and_then(Value::as_str);
+            terminal.map(|terminal| Held::Terminal(terminal.to_owned()))
+        } else if is_command(name) && !SLOW.contains(&name) && !agent_work::SLOW.contains(&name) {
+            session.map(Held::Log)
+        } else {
+            None
+        };
+        self.holds(held)
+    }
+
+    /// A call that names no session changes the log of `session`.
+    pub(super) fn starts_on(&self, session: String) -> Runs {
+        self.holds(Some(Held::Log(session)))
+    }
+
+    fn holds(&self, held: Option<Held>) -> Runs {
+        if let Some(held) = &held {
+            self.counts
+                .send_modify(|running| *running.entry(held.clone()).or_default() += 1);
         }
         Runs {
             running: self.clone(),
-            session,
+            held,
         }
     }
 
     /// Until every quick command on `session` has its answer.
     pub(super) async fn answered(&self, session: &str) {
-        let _ = self
-            .0
-            .subscribe()
-            .wait_for(|running| !running.contains_key(session))
-            .await;
+        self.none(Held::Log(session.to_owned())).await;
+    }
+
+    /// Until every command on the folder of `session` has its answer.
+    pub(super) async fn answered_on_folder(&self, session: &str) {
+        self.none(Held::Folder(session.to_owned())).await;
+    }
+
+    /// Until every call to `terminal` has its answer.
+    pub(super) async fn answered_in_terminal(&self, terminal: &str) {
+        self.none(Held::Terminal(terminal.to_owned())).await;
+    }
+
+    async fn none(&self, held: Held) {
+        let mut counts = self.counts.subscribe();
+        let _ = counts.wait_for(|running| !running.contains_key(&held)).await;
+    }
+
+    /// Moves when a command on a folder had its answer.
+    pub(super) fn folder_commands(&self) -> watch::Receiver<u64> {
+        self.on_folder.subscribe()
     }
 }
 
 impl Drop for Runs {
     fn drop(&mut self) {
-        let Some(session) = &self.session else { return };
-        self.running.0.send_modify(|running| {
-            if let Some(count) = running.get_mut(session) {
+        let Some(held) = &self.held else { return };
+        self.running.counts.send_modify(|running| {
+            if let Some(count) = running.get_mut(held) {
                 *count -= 1;
                 if *count == 0 {
-                    running.remove(session);
+                    running.remove(held);
                 }
             }
         });
+        if matches!(held, Held::Folder(_)) {
+            self.running.on_folder.send_modify(|answered| *answered += 1);
+        }
     }
 }
 
@@ -146,10 +310,18 @@ fn refused(refusal: Refusal) -> ErrorObject {
         Refusal::NoTurn => {
             ErrorObject::new("turn_not_found", "The session has no message with this turn.").with_param("message")
         }
+        Refusal::NameTaken => ErrorObject::new("name_taken", "Another session has this name.").with_param("name"),
         Refusal::Argument(name, reason) => ErrorObject::new("invalid_request", reason).with_param(name),
         Refusal::Confirm(reason) => ErrorObject::new("confirmation_required", reason),
         // The same call gets the same answer, so it is no fault of the host's that an app would try again.
         Refusal::Refused(reason) => ErrorObject::new("invalid_request", reason),
+    }
+}
+
+pub(super) fn not_started(why: NotStarted) -> ErrorObject {
+    match why {
+        NotStarted::Refused(error) => error,
+        NotStarted::Failed(refusal) => refused(refusal),
     }
 }
 
@@ -188,9 +360,15 @@ fn first(mut kept: Value) -> Answer {
 impl Client {
     pub(super) async fn command(&self, call: Call) -> Answer {
         self.reachable()?;
+        if ACTIONS.contains(&call.call.as_str()) {
+            // Before the key: this refusal is no answer to keep.
+            self.offers_actions(&call.call)?;
+        }
         let key = key(&call)?;
-        // The person is at work here: an idle machine stays up.
-        self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
+        if !QUIET.contains(&call.call.as_str()) {
+            // The person is at work here: an idle machine stays up.
+            self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
+        }
         let (name, mut args) = (call.call.clone(), call.args.clone());
         args.remove("idempotencyKey");
         let run = async {
@@ -208,7 +386,7 @@ impl Client {
         }
     }
 
-    async fn held(&self, session: &str) -> Answer<()> {
+    pub(super) async fn held(&self, session: &str) -> Answer<()> {
         let id = session.to_owned();
         read(self.workbench(), move |workbench| {
             match workbench.holds_session(&id).map_err(failed)? {
@@ -219,7 +397,7 @@ impl Client {
         .await
     }
 
-    async fn row(&self, session: String) -> Answer<RowAnswer> {
+    pub(super) async fn row(&self, session: String) -> Answer<RowAnswer> {
         let place = self.place.clone();
         read(self.workbench(), move |workbench| {
             let now = workbench.session_now(&session, &place).map_err(failed)?;
@@ -234,20 +412,48 @@ impl Client {
         let api = &self.server.api;
         let done = Empty {};
         match call.call.as_str() {
+            name if name == ops::CreateSession::INFO.name => {
+                let args = args::<ops::CreateSession>(call.args)?;
+                let Started { session, start, turn } = api.create_session(args).await.map_err(not_started)?;
+                let RowAnswer { row } = self.row(session).await?;
+                ok::<ops::CreateSession>(&CreateSessionAnswer { row, start, turn })
+            }
+            name if name == ops::AddProject::INFO.name => {
+                let AddProjectArgs { folder, picked, .. } = args::<ops::AddProject>(call.args)?;
+                let folder = folder.trim().to_owned();
+                let refused = |reason: String| ErrorObject::new("invalid_request", reason).with_param("folder");
+                // Any other path would be read from this process's own folder.
+                if !folder.starts_with('~') && !Path::new(&folder).is_absolute() {
+                    return Err(refused(format!("{folder} is not a full path.")));
+                }
+                // Nobody at this computer picked a folder that comes from another device, so its settings wait for a yes.
+                let picked = picked && self.peer == Peer::Local;
+                let added = api.project_add(folder, picked).await.map_err(refused)?;
+                ok::<ops::AddProject>(&ProjectAnswer {
+                    project: project(added),
+                })
+            }
             name if name == ops::SendSessionMessage::INFO.name => {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;
-                ok::<ops::SendSessionMessage>(&api.send_session_message(&args).await.map_err(refused)?)
+                let typed = &self.server.hub.typed;
+                let sent = typed.run(&args.idempotency_key, api.send_session_message(&args)).await;
+                ok::<ops::SendSessionMessage>(&sent.map_err(refused)?)
             }
             name if name == ops::ChangeQueuedMessage::INFO.name => {
                 let args: ChangeQueuedMessageArgs = args::<ops::ChangeQueuedMessage>(call.args)?;
                 self.held(&args.session).await?;
-                api.change_queued_message(args).await.map_err(refused)?;
+                let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
+                typed
+                    .run(&key, api.change_queued_message(args))
+                    .await
+                    .map_err(refused)?;
                 ok::<ops::ChangeQueuedMessage>(&done)
             }
             name if name == ops::AnswerSessionPrompt::INFO.name => {
                 let args: AnswerSessionPromptArgs = args::<ops::AnswerSessionPrompt>(call.args)?;
                 self.held(&args.session).await?;
+                self.may_close(&args.session, &args.request_id)?;
                 api.answer_session_prompt(args).await.map_err(refused)?;
                 ok::<ops::AnswerSessionPrompt>(&done)
             }
@@ -258,9 +464,13 @@ impl Client {
                 ok::<ops::InterruptSession>(&done)
             }
             name if name == ops::StopSession::INFO.name => {
-                let SessionCommandArgs { session, .. } = args::<ops::StopSession>(call.args)?;
+                let StopSessionArgs { session, restart, .. } = args::<ops::StopSession>(call.args)?;
                 self.held(&session).await?;
-                api.stop(&session).map_err(|reason| refused(reason.into()))?;
+                let stopped = match restart {
+                    Some(true) => api.restart(&session),
+                    _ => api.stop(&session),
+                };
+                stopped.map_err(|reason| refused(reason.into()))?;
                 ok::<ops::StopSession>(&done)
             }
             name if name == ops::RewindSession::INFO.name => {
@@ -286,10 +496,51 @@ impl Client {
                 ok::<ops::UpdateSession>(&self.row(session).await?)
             }
             name if name == ops::DeleteSession::INFO.name => {
-                let SessionCommandArgs { session, .. } = args::<ops::DeleteSession>(call.args)?;
+                let args: DeleteSessionArgs = args::<ops::DeleteSession>(call.args)?;
+                self.held(&args.session).await?;
+                let discard = args.discard_uncommitted == Some(true);
+                let left = api.delete_session(&args.session, discard).await.map_err(refused)?;
+                self.close_terminals(args.session).await;
+                ok::<ops::DeleteSession>(&DeleteSessionAnswer { left })
+            }
+            name if name == ops::StartFromSession::INFO.name => {
+                let args: StartFromSessionArgs = args::<ops::StartFromSession>(call.args)?;
+                self.held(&args.session).await?;
+                let started = api.start_from_session(args).await.map_err(refused)?;
+                ok::<ops::StartFromSession>(&self.row(started).await?)
+            }
+            name if name == ops::FinishSession::INFO.name => {
+                let FinishSessionArgs { session, how, .. } = args::<ops::FinishSession>(call.args)?;
                 self.held(&session).await?;
-                api.delete_session(&session).await.map_err(refused)?;
-                ok::<ops::DeleteSession>(&done)
+                let finished = api.finish_session(&session, how).await.map_err(refused)?;
+                if finished.deleted {
+                    self.close_terminals(session).await;
+                }
+                ok::<ops::FinishSession>(&finished)
+            }
+            name if name == ops::AddSessionCard::INFO.name => {
+                let AddSessionCardArgs { session, card, .. } = args::<ops::AddSessionCard>(call.args)?;
+                self.held(&session).await?;
+                api.add_session_card(session, card).await.map_err(refused)?;
+                ok::<ops::AddSessionCard>(&done)
+            }
+            name if name == ops::AnswerSessionRequest::INFO.name => {
+                let args: AnswerSessionRequestArgs = args::<ops::AnswerSessionRequest>(call.args)?;
+                self.held(&args.session).await?;
+                let answered = api
+                    .answer_session_request(args.session, args.request, args.answer)
+                    .await;
+                answered.map_err(|refusal| match refusal {
+                    Refusal::PromptNotOpen => super::ui::not_open(),
+                    refusal => refused(refusal),
+                })?;
+                ok::<ops::AnswerSessionRequest>(&done)
+            }
+            name if name == ops::UndoSessionAction::INFO.name => {
+                let UndoSessionActionArgs { session, run, .. } = args::<ops::UndoSessionAction>(call.args)?;
+                self.held(&session).await?;
+                api.undo_session_action(session, run).await.map_err(refused)?;
+                ok::<ops::UndoSessionAction>(&done)
             }
             name if name == ops::UploadAttachment::INFO.name => {
                 let args: UploadAttachmentArgs = args::<ops::UploadAttachment>(call.args)?;
@@ -299,6 +550,15 @@ impl Client {
                 let attachment = api.upload_attachment(args).await.map_err(refused)?;
                 ok::<ops::UploadAttachment>(&UploadAttachmentAnswer { attachment })
             }
+            name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
+            name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
+            name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
+            name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
+            name if agent_work::COMMANDS.contains(&name) => self.change_agent_work(call).await,
+            name if project_settings::COMMANDS.contains(&name) => self.change_project(call).await,
+            name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
+            name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
+            name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),

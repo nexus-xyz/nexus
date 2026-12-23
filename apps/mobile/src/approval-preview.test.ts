@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { approvalPreview } from "./approval-preview";
 
@@ -7,8 +8,20 @@ describe("an approval's preview, as the desktop's dock shows it", () => {
     expect(preview.verb).toBe("Wants to run");
     expect(preview.detail).toBe("npm test -- decoder");
     expect(preview.code).toBe(true);
-    expect(preview.body).toEqual({ kind: "command", text: "npm test -- decoder" });
+    expect(preview.body).toEqual({ kind: "command", text: "npm test -- decoder\n" });
     expect(preview.choices).toEqual({ allow: "Allow once", deny: "Deny", always: "Always allow" });
+  });
+
+  const fixture: Array<{ name: string; agent: string | null; tool: string; input: unknown; command: string | null; folder: string | null }> =
+    JSON.parse(readFileSync(new URL("../../../crates/nexus-session-types/fixtures/approval_preview.json", import.meta.url), "utf8"));
+
+  it.each(fixture)("$name", ({ agent, tool, input, command, folder }) => {
+    const preview = approvalPreview(tool, input, agent ?? undefined);
+    expect(preview.body).toEqual(command === null
+      ? { kind: "input", text: JSON.stringify(input, null, 2) }
+      : { kind: "command", text: command });
+    expect(preview.folder).toBe(folder ?? undefined);
+    expect(preview.choices.allow).toBe("Allow once");
   });
 
   it("shows an edit as its lines, and a write as added lines", () => {

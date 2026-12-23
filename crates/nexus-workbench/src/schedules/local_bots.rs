@@ -132,17 +132,14 @@ pub fn agent_of(id: &str) -> Option<SessionAgent> {
     if id == CLAUDE_SESSIONS_ID {
         return Some(SessionAgent::Claude);
     }
-    let agents = [
-        SessionAgent::Claude,
-        SessionAgent::Codex,
-        SessionAgent::Nexus,
-        SessionAgent::Antigravity,
-        #[cfg(feature = "opencode")]
-        SessionAgent::Opencode,
-        #[cfg(feature = "grok")]
-        SessionAgent::Grok,
-    ];
-    agents.into_iter().find(|agent| agent_id(*agent) == Some(id))
+    SessionAgent::ALL.into_iter().find(|agent| agent_id(*agent) == Some(id))
+}
+
+fn claim_mode(agent: SessionAgent, mode: &Value) -> Result<PermissionMode, String> {
+    if mode.is_null() {
+        return crate::start_resolver::rules::unchosen_mode(agent);
+    }
+    serde_json::from_value(mode.clone()).map_err(|_| "the run's trigger names an unreadable permission mode".into())
 }
 
 /// The Gateway projects bot `claim["bot"]` works in (its Works in).
@@ -187,15 +184,18 @@ pub fn bot_project(claim: &Value, links: &[ProjectLink]) -> std::result::Result<
 /// project is the trigger's, else the bot's here ([`bot_project`], from `links`).
 pub fn new_thread(claim: &Value, orchestration: bool, links: &[ProjectLink]) -> std::result::Result<NewThread, String> {
     let bot = &claim["bot"];
+    let agent_name = bot["agent"].as_str().unwrap_or_default();
+    #[cfg(feature = "muse")]
+    if agent_name == SessionAgent::Muse.as_str() {
+        return Err(super::to_bots::MUSE_BOT_REFUSAL.into());
+    }
     let workbench = &claim["trigger"]["filter"]["workbench"];
     let project_id = match workbench["projectId"].as_str().filter(|id| !id.is_empty()) {
         Some(id) => id.to_string(),
         None => bot_project(claim, links)?,
     };
-    let agent_name = bot["agent"].as_str().unwrap_or_default();
     let agent = agent_of(agent_name).ok_or_else(|| format!("this app does not run the agent {agent_name:?}"))?;
-    let permission_mode: PermissionMode =
-        serde_json::from_value(workbench["permissionMode"].clone()).unwrap_or(PermissionMode::Default);
+    let permission_mode = claim_mode(agent, &workbench["permissionMode"])?;
     let effort: Option<Effort> = serde_json::from_value(workbench["effort"].clone()).unwrap_or(None);
     let via: Via = serde_json::from_value(workbench["via"].clone()).unwrap_or(match bot["pays"].as_str() {
         Some("plan") => Via::Subscription,

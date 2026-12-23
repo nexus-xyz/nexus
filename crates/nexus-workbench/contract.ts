@@ -34,7 +34,7 @@ export interface StoredProjectDefaults {
   /** Where `start_session` with `location: "auto"` runs a subsession. Absent: this computer. */
   runsOn?: "local" | "cloud";
 }
-/** What a project's own Claude settings would turn on (`.claude/settings*.json`, `.mcp.json`, and the skills, subagents and commands under `.claude`), or its OpenCode config (`opencode.json(c)`, `.opencode/`). */
+/** What a project's settings would turn on for an agent. */
 export interface ClaudeSettingsFound {
   hooks: number;
   allowed: number;
@@ -47,12 +47,14 @@ export interface ClaudeSettingsFound {
 }
 /** Whether a project's agents share notes with the person's other projects. */
 export type MemorySharing = "shared" | "repository" | "off";
-/** A project's answer about its own Claude settings and OpenCode config. `trusted` null: never asked. */
+/** A project's answer about its own agent settings. Null means the person has never been asked. */
 export interface ClaudeTrust {
   trusted: boolean | null;
   found: ClaudeSettingsFound;
   /** What the project's OpenCode config would turn on. Absent from an older runner. */
   opencode?: ClaudeSettingsFound;
+  /** Hooks and MCP servers Muse Code would load. Absent when the runner does not support Muse Code. */
+  muse?: ClaudeSettingsFound;
 }
 /** The agent's reasoning effort on each turn. */
 export type Effort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
@@ -212,6 +214,29 @@ export interface Schedule {
   webhook: boolean;
   /** The webhook's address while its listener runs. */
   webhookUrl?: string;
+  /** When the person last turned it on: in Settings, or with Turn on on an agent's card (`session`). Absent: never. */
+  turnedOn?: { at: number; from: "settings" | "card"; session?: string };
+}
+
+/**
+ * A schedule as its approval card shows it (`request_schedule_enable`): the whole schedule, and its first run once it
+ * is on. `nextRun` is that run in the time zone the schedule runs in.
+ */
+export interface ScheduleCard {
+  scheduleId: string;
+  title: string;
+  prompt: string;
+  agent: Agent;
+  via: Via;
+  model: string | null;
+  permissionMode: PermissionMode;
+  worktree: boolean;
+  when: ScheduleWhen;
+  nextRunAt: number | null;
+  nextRun: string | null;
+  maxRunsPerDay: number;
+  catchUp: boolean;
+  webhook: boolean;
 }
 
 /** A webhook's address and token, shown once when it is turned on or its token replaced. */
@@ -815,12 +840,16 @@ export interface ThreadSummary {
   /** It is at the deepest level linked sessions go: its agent gets no tools, and its orchestration can't be turned on. Never stored. */
   atDepthLimit?: boolean;
 }
-/** A Confirm-tier app action an agent asked to run, such as `session.delete`: its card asks `question`. */
+/**
+ * A Confirm-tier app action an agent asked to run, such as `session.delete`: its card asks `question`. With action
+ * `schedule.enable`, the card asks to turn `schedule` on.
+ */
 export interface AppActionRequest {
   id: string;
   action: string;
   question: string;
   detail: string;
+  schedule?: ScheduleCard;
 }
 export type SessionStartPreference = "ask" | "new" | "here";
 /** Where a subsession runs: this computer, the cloud, or where the agent asks. */
@@ -918,6 +947,7 @@ export interface SessionConnection {
   version: string | null;
   effort: string | null;
   permissions: string | null;
+  modelEfforts?: { model: string; levels: Effort[] };
   attribution: SessionAttribution;
   selectedAccount: string | null;
   account: RuntimeAccount | null;
@@ -1101,6 +1131,8 @@ export type WbEvent =
       suggestions: PermissionSuggestion[];
       /** The sub-agent that asks: its Agent call's id, or its task id when its call is not known. Absent: the session's own agent, or not said. */
       parent?: string | null;
+      /** A tool that waits for an app with this feature: only that app answers it, and anyone else can only say no. */
+      feature?: string | null;
     }
   /** `expired`: the agent stopped before the person answered. */
   | { kind: "approvalResolved"; requestId: string; decision: Decision | "expired"; message: string | null }
@@ -1459,7 +1491,7 @@ export interface Commands {
   wb_pick_folder: { args: Record<string, never>; result: string | null };
   /**
    * Adds the folder at `path` as a project. `own` is set by the app's Add a project only, never by an agent's tool: a
-   * project never answered then starts trusted for its own Claude and OpenCode settings.
+   * project never answered then starts trusted for its own agent settings.
    */
   wb_project_add: { args: { path: string; own?: boolean }; result: Project };
   /**
@@ -1517,7 +1549,7 @@ export interface Commands {
   wb_project_defaults_set: { args: { projectId: string; defaults: StoredProjectDefaults }; result: StoredProjectDefaults };
   /** The project's answer about its own Claude settings (null: never asked) and what they would turn on. */
   wb_project_claude_trust: { args: { projectId: string }; result: ClaudeTrust };
-  /** Keeps the answer. Untrusted, Claude and OpenCode sessions there load only the person's own settings. */
+  /** Keeps the answer. Until trusted, Claude, OpenCode and Muse Code load only the person's own settings. */
   wb_project_claude_trust_set: { args: { projectId: string; trusted: boolean }; result: ClaudeTrust };
   /** The project's Memory choice. "shared" is the default. "repository" keeps notes in this repository. "off" disables shared memory. */
   wb_project_memory_sharing: { args: { projectId: string }; result: MemorySharing };
@@ -1528,6 +1560,8 @@ export interface Commands {
   /** Adds a schedule (no `scheduleId`) or replaces one, and answers with what was saved. Refused with a reason Settings shows. */
   wb_schedule_save: { args: { scheduleId?: string | null; schedule: ScheduleInput }; result: Schedule };
   wb_schedule_delete: { args: { scheduleId: string }; result: null };
+  /** Turns it off, whatever its project's state, and answers with it. Only `enabled` changes; it never turns one on. */
+  wb_schedule_pause: { args: { scheduleId: string }; result: Schedule };
   /** Run now: its session starts at once, even while it is off, counted against its daily cap. */
   wb_schedule_run: { args: { scheduleId: string }; result: ThreadSummary };
   /** Turns its webhook on with a new token, shown only in this answer, or off (null). Refused where webhooks are not available (a remote host). */
@@ -1695,6 +1729,22 @@ export interface Commands {
   wb_pull_requests: { args: { projectId: string }; result: PullRequestInfo[] };
   /** What a new worktree in the project can start from: the default base (`origin/main`) first, then the checked-out branch, then the other branches, most recent first. */
   wb_worktree_bases: { args: { projectId: string }; result: string[] };
+  /**
+   * How a new session starts, with where each value came from and what the person may pick instead. It starts nothing.
+   * `intent`, `start` and `choices` are nexus-protocol's `StartIntent` and `ResolveSessionStartAnswer`. `person` is what
+   * the app keeps of their own: the last picks (the desktop's `newSession` settings), the place they keep for this
+   * project, and `cloud: false` when they can start no cloud machine now. A value asked for that cannot run is `refused`,
+   * and `param` names it.
+   */
+  wb_start_resolve: {
+    args: {
+      intent: { project: string; text: string } & Record<string, unknown>;
+      person?: { picks?: Record<string, unknown>; where?: { kind: string; machine?: string } | null; cloud?: boolean };
+    };
+    result:
+      | { start: Record<string, { value: unknown; from: string }>; choices: Record<string, unknown> }
+      | { refused: { type: string; code: string; message: string; param?: string } };
+  };
   wb_open_in: { args: { threadId: string; repo?: string; editor: string }; result: null };
   /**
    * Opens one file of the session in `editor` (an id from `wb_editors`), at `line` and `col` (1-based) when the editor

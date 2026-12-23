@@ -41,6 +41,7 @@ fn a_claim_without_a_project_or_with_an_unknown_agent_starts_nothing() {
     // No payment named: the bot's own.
     let plain = new_thread(&claim(json!({ "projectId": "p_1" })), false, &[]).expect("a session");
     assert_eq!(plain.via, Via::Subscription);
+    assert_eq!(plain.permission_mode, PermissionMode::Default);
     assert!(plain.worktree.is_none());
 }
 
@@ -216,4 +217,115 @@ fn the_store_keeps_held_runs_across_a_restart() {
     assert_eq!(store.held_bot_runs("org").expect("reads"), [second, first.clone()]);
     store.forget_held_bot_run("brun_2").expect("forgets");
     assert_eq!(store.held_bot_runs("org").expect("reads"), [first]);
+}
+
+#[test]
+fn only_a_missing_or_null_claim_mode_gets_an_implicit_mode() {
+    for mode in [json!("future"), json!(12)] {
+        let claim = claim(json!({"projectId": "p_1", "permissionMode": mode}));
+        assert_eq!(
+            new_thread(&claim, false, &[]).err().as_deref(),
+            Some("the run's trigger names an unreadable permission mode")
+        );
+    }
+    let claim = claim(json!({"projectId": "p_1", "permissionMode": null}));
+    assert_eq!(
+        new_thread(&claim, false, &[]).expect("null mode").permission_mode,
+        PermissionMode::Default
+    );
+}
+
+#[cfg(feature = "muse")]
+#[tokio::test]
+async fn a_muse_claim_finishes_without_beginning_or_creating_a_session() {
+    use std::convert::Infallible;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use futures::future::BoxFuture;
+    use http_body_util::{BodyExt, Full};
+    use hyper::{
+        Request, Response,
+        body::{Bytes, Incoming},
+        server::conn::http1,
+        service::service_fn,
+    };
+    use hyper_util::rt::TokioIo;
+
+    struct NoLaunch;
+
+    impl crate::Host for NoLaunch {
+        fn launch(&self, _: crate::LaunchRequest) -> BoxFuture<'static, crate::Result<crate::Launch>> {
+            panic!("a refused bot must not launch");
+        }
+        fn ended(&self, _: String, _: crate::ProcessEnd) -> BoxFuture<'static, bool> {
+            Box::pin(async { true })
+        }
+        fn price(&self, _: &str, _: &crate::event::Usage) -> Option<f64> {
+            None
+        }
+        fn emit(&self, _: crate::Emit) {}
+    }
+
+    nexus_client::install_tls();
+    let wb = Workbench::new(
+        crate::Store::in_memory().expect("store"),
+        Arc::new(NoLaunch),
+        crate::Config::default(),
+    )
+    .expect("workbench");
+    let folder = tempfile::tempdir().expect("project folder");
+    let project = wb.add_project(folder.path()).expect("project");
+    let mut claim = claim(json!({"projectId": project.id, "permissionMode": "plan"}));
+    claim["bot"]["agent"] = json!("muse");
+    assert_eq!(agent_of("muse"), None);
+    let run = HeldRun {
+        run_id: "brun_1".into(),
+        token: "tok".into(),
+        lease_until_ms: 100,
+        claimed_at: 1,
+        began: false,
+        thread_id: None,
+        claim,
+    };
+    wb.hold_bot_run(&run);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let gateway = nexus_client::Client::new(nexus_client::ClientOptions::new(&format!(
+        "http://{}",
+        listener.local_addr().expect("address")
+    )));
+    let serve = async {
+        let (stream, _) = listener.accept().await.expect("request");
+        drop(listener);
+        let service = service_fn(|request: Request<Incoming>| async move {
+            assert_eq!(request.method(), "POST");
+            assert_eq!(request.uri().path(), "/v1/bots/local/runs/brun_1/finish");
+            let bytes = request.into_body().collect().await.expect("body").to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).expect("finish body");
+            assert_eq!(
+                body,
+                json!({
+                    "token": "tok", "done": false, "outcome": "Muse Code cannot run bots in this version of Nexus.",
+                })
+            );
+            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"{}"))))
+        });
+        http1::Builder::new()
+            .keep_alive(false)
+            .serve_connection(TokioIo::new(stream), service)
+            .await
+            .expect("finish response");
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(serve, wb.start_local_run(&gateway, run));
+    })
+    .await
+    .expect("the claim finishes");
+    assert!(
+        wb.store()
+            .held_bot_runs(&wb.config().scope)
+            .expect("held runs")
+            .is_empty()
+    );
+    assert!(wb.threads().expect("sessions").is_empty());
 }

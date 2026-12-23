@@ -18,6 +18,10 @@ pub struct Snapshot {
     /// The open chat's id. None: a new chat.
     pub chat: Option<String>,
     pub messages: Vec<Line>,
+    /// What the text field is for, when it is not a message to Nexus.
+    pub field: Option<&'static str>,
+    /// What goes with the message the person writes.
+    pub attached: Option<String>,
     pub error: Option<String>,
 }
 
@@ -33,6 +37,8 @@ pub struct Link {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub mine: bool,
+    /// Who wrote it, in Channels. None: the person, or Nexus.
+    pub from: Option<String>,
     /// As stored. An answer's Markdown becomes its words ([`plain`]) when the line joins the copy, not on each frame.
     pub text: String,
 }
@@ -120,13 +126,15 @@ mod dom {
         pages: Element,
         heading: Element,
         log: Element,
+        /// Says what is attached.
+        attached: Element,
         alert: Element,
         last: Snapshot,
     }
 
     impl Mirror {
-        /// Calls `open` with the address of a chat link the person follows.
-        pub fn new(open: impl Fn(String) + 'static) -> Option<Mirror> {
+        /// Calls `open` with the address of a link the person follows. False: the page goes there itself.
+        pub fn new(open: impl Fn(String) -> bool + 'static) -> Option<Mirror> {
             let document = web_sys::window()?.document()?;
             let root = element(&document, "div", &[("id", "nexus-a11y")])?;
             // Out of sight, still read and found: the usual visually-hidden pattern.
@@ -158,14 +166,15 @@ mod dom {
                 &[("role", "log"), ("aria-live", "polite"), ("aria-label", "Messages")],
             )?;
             let alert = element(&document, "div", &[("role", "alert")])?;
-            for child in [&heading, &log, &alert] {
+            let attached = element(&document, "div", &[("role", "status")])?;
+            for child in [&heading, &log, &attached, &alert] {
                 main.append_child(child).ok()?;
             }
             root.append_child(&nav).ok()?;
             root.append_child(&main).ok()?;
             root.append_child(&account).ok()?;
             document.body()?.append_child(&root).ok()?;
-            follow_links(&nav, open);
+            follow_links(&root, open);
             Some(Mirror {
                 document,
                 new_chat,
@@ -173,6 +182,7 @@ mod dom {
                 pages,
                 heading,
                 log,
+                attached,
                 alert,
                 last: Snapshot::default(),
             })
@@ -212,10 +222,13 @@ mod dom {
                     self.log.remove_attribute("aria-busy").ok();
                 }
             }
+            if next.attached != self.last.attached {
+                self.attached.set_text_content(next.attached.as_deref());
+            }
             if next.error != self.last.error {
                 self.alert.set_text_content(next.error.as_deref());
             }
-            self.label_composer();
+            self.label_composer(next.field);
             self.last = next;
         }
 
@@ -245,7 +258,8 @@ mod dom {
                 // as right to left.
                 let text = element(&self.document, "p", &[("dir", "auto")]);
                 if let (Some(who), Some(text)) = (who, text) {
-                    who.set_text_content(Some(if line.mine { "You" } else { "Nexus" }));
+                    let name = if line.mine { "You" } else { "Nexus" };
+                    who.set_text_content(Some(line.from.as_deref().unwrap_or(name)));
                     // Answers are Markdown; a person's own text stays as they typed it.
                     if line.mine {
                         text.set_text_content(Some(&line.text));
@@ -260,11 +274,12 @@ mod dom {
         }
 
         /// GPUI types through a hidden text area it creates; name it, so a screen reader says what it is for.
-        fn label_composer(&self) {
+        fn label_composer(&self, name: Option<&str>) {
+            let name = name.unwrap_or("Message Nexus");
             if let Ok(Some(area)) = self.document.query_selector("body > textarea")
-                && !area.has_attribute("aria-label")
+                && area.get_attribute("aria-label").as_deref() != Some(name)
             {
-                area.set_attribute("aria-label", "Message Nexus").ok();
+                area.set_attribute("aria-label", name).ok();
             }
         }
     }
@@ -277,8 +292,8 @@ mod dom {
         Some(element)
     }
 
-    /// A chat link opens the chat in place, as a click on its row does: `open` gets its address.
-    fn follow_links(nav: &Element, open: impl Fn(String) + 'static) {
+    /// A link to a place of the app opens it in place, as a click on its row does: `open` gets its address.
+    fn follow_links(nav: &Element, open: impl Fn(String) -> bool + 'static) {
         let listener = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
             let link = event
                 .target()
@@ -290,8 +305,9 @@ mod dom {
             if event.ctrl_key() || event.meta_key() || event.shift_key() || event.button() != 0 {
                 return;
             }
-            event.prevent_default();
-            open(href);
+            if open(href) {
+                event.prevent_default();
+            }
         });
         if nav
             .add_event_listener_with_callback("click", listener.as_ref().unchecked_ref())
@@ -313,6 +329,7 @@ mod tests {
                 .iter()
                 .map(|text| Line {
                     mine: false,
+                    from: None,
                     text: text.to_string(),
                 })
                 .collect(),

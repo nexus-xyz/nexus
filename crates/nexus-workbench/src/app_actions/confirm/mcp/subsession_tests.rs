@@ -403,6 +403,7 @@ async fn a_cloud_result_in_a_wait_answer_removes_setup_rights() {
             base: None,
             changes: None,
             tests: None,
+            started_by_person: false,
             seq: 42,
         }],
     );

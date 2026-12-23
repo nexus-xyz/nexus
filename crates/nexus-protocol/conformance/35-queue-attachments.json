@@ -1,0 +1,19 @@
+{
+  "name": "queue-attachments",
+  "about": "A person adds a file to a message that waits. A file that the server does not have is refused, and the message stays as it was.",
+  "covers": ["queue"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"}, "events": [{"kind": "user", "text": "Fix it"}, {"kind": "turnStart", "turnId": "tu_1"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Then the tests", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"turn": "$save:turn", "queued": true}}},
+    {"send": {"id": 2, "call": "changeQueuedMessage", "args": {"session": "cs_a", "message": "$var:turn", "change": {"kind": "edit", "text": "Then these tests", "attachments": ["at_none"]}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "error": {"code": "invalid_request", "param": "attachments"}}},
+    {"send": {"id": 3, "call": "uploadAttachment", "args": {"session": "cs_a", "upload": "up-1", "name": "notes.txt", "mediaType": "text/plain", "data": "bm90ZXM=", "done": true, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "ok": {"attachment": "$save:file"}}},
+    {"send": {"id": 4, "call": "changeQueuedMessage", "args": {"session": "cs_a", "message": "$var:turn", "change": {"kind": "edit", "text": "Then these tests", "attachments": ["$var:file"]}, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "ok": {}}}
+  ]
+}

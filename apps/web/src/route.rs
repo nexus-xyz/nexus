@@ -5,6 +5,8 @@
 //!
 //! - `<base>/<org>`: the workspace, with a new chat open.
 //! - `<base>/<org>/sessions/<id>`: chat `<id>`.
+//! - `<base>/<org>/board`: Channels, as they were last open.
+//! - `<base>/<org>/settings/preferences`: Settings.
 //!
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
@@ -16,6 +18,12 @@
 /// The org segment of the preview's sample chats.
 pub const PREVIEW_ORG: &str = "preview";
 
+/// The page of Channels, at nexus.inc's own address for them.
+const BOARD: &str = "board";
+/// Settings' address, and the one page they have here. Any other page of nexus.inc's Settings opens this one.
+const SETTINGS: &str = "settings";
+const PREFERENCES: &str = "preferences";
+
 /// Where the app is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Route {
@@ -23,6 +31,10 @@ pub struct Route {
     pub org: Option<String>,
     /// The open chat. None: a new chat.
     pub chat: Option<String>,
+    /// Channels are open, over whatever chat.
+    pub board: bool,
+    /// Settings are open, over whatever chat or channel.
+    pub settings: bool,
 }
 
 impl Route {
@@ -45,10 +57,13 @@ impl Route {
             [org, sessions, id, ..] if sessions == "sessions" => Route {
                 org: Some(org.clone()),
                 chat: Some(id.clone()),
+                ..Route::default()
             },
-            [org, ..] => Route {
+            [org, rest @ ..] => Route {
                 org: Some(org.clone()),
                 chat: None,
+                board: rest.first().is_some_and(|page| page == BOARD),
+                settings: rest.first().is_some_and(|page| page == SETTINGS),
             },
         }
     }
@@ -58,6 +73,8 @@ impl Route {
         let base = base.trim_end_matches('/');
         match (&self.org, &self.chat) {
             (None, _) => format!("{base}/"),
+            (Some(org), _) if self.settings => format!("{base}/{}/{SETTINGS}/{PREFERENCES}", encode(org)),
+            (Some(org), _) if self.board => format!("{base}/{}/{BOARD}", encode(org)),
             (Some(org), None) => format!("{base}/{}", encode(org)),
             (Some(org), Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),
         }
@@ -94,6 +111,21 @@ pub struct Boot {
     pub session: Option<String>,
     /// Where Sign out goes, with a full page load.
     pub sign_out: Option<String>,
+    /// Where Gateway speaks the core protocol: a `wss://` address, or a path on this page's origin. A page's own origin
+    /// may not carry WebSockets to Gateway, and only the page knows Gateway's own address.
+    pub core: Option<String>,
+    /// Where the Board of the organization in the address answers, a path on this page's origin that ends with the
+    /// organization's id. None: the organization has no Channels.
+    pub board: Option<String>,
+    /// The workspace pages this app draws at nexus.inc's root, below the organization. The others are nexus.inc's own.
+    #[serde(default)]
+    pub owns: Vec<Owned>,
+}
+
+/// One page of [`Boot::owns`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Owned {
+    pub pattern: String,
 }
 
 impl Boot {
@@ -121,6 +153,8 @@ pub const NEXUS_ORIGIN: &str = "https://nexus.inc";
 const SIGN_IN: &str = "/app/sign-in";
 /// nexus.inc's session route, when the boot data names none.
 const SESSION: &str = "/app/api/session";
+/// Gateway's core protocol, when the boot data names no address.
+pub const CORE: &str = "/v1/core";
 /// nexus.inc's sign-out before its pages named one in their boot data.
 const LEGACY_SIGN_OUT: &str = "/app/gpui/sign-out";
 /// nexus.inc's way into the person's last workspace.
@@ -165,6 +199,35 @@ impl Links {
         self.boot.session.as_deref().unwrap_or(SESSION)
     }
 
+    /// The core protocol's socket: the boot data's, else [`CORE`] on `origin`, this page's origin.
+    pub fn core(&self, origin: &str) -> String {
+        let core = self.boot.core.as_deref().unwrap_or(CORE);
+        let url = if core.starts_with('/') {
+            format!("{origin}{core}")
+        } else {
+            core.to_string()
+        };
+        // `http` to `ws`, and `https` to `wss`.
+        match url.strip_prefix("http") {
+            Some(rest) => format!("ws{rest}"),
+            None => url,
+        }
+    }
+
+    /// The organization's Board on `origin`, this page's origin. The person's token goes there, so an address anywhere
+    /// else counts as none.
+    pub fn board(&self, origin: &str) -> Option<String> {
+        let path = self.boot.board.as_deref()?;
+        let plain = !path.contains(['?', '#', '\\']);
+        (path.starts_with('/') && !path.starts_with("//") && plain).then(|| format!("{origin}{path}"))
+    }
+
+    /// Whether Settings open in this app. At nexus.inc's root they are nexus.inc's own page until it hands them over.
+    pub fn settings_here(&self) -> bool {
+        let ours = |page: &Owned| page.pattern == format!("/{SETTINGS}/{PREFERENCES}");
+        !self.on_nexus || !self.base.is_empty() || self.boot.owns.iter().any(ours)
+    }
+
     /// nexus.inc's sign-in, coming back to `here` (path, query and fragment of this page). From the bundle's own host
     /// it goes to nexus.inc, which opens the person's last workspace after sign-in.
     pub fn sign_in(&self, here: &str) -> String {
@@ -197,6 +260,11 @@ impl Links {
     /// The person's own last workspace.
     pub fn app(&self) -> String {
         self.page(APP)
+    }
+
+    /// nexus.inc's page at `path` of the organization `org`.
+    pub fn workspace(&self, org: &str, path: &str) -> String {
+        self.page(&format!("{APP}/{}/{path}", encode(org)))
     }
 
     /// nexus.inc's account picker, for someone in an organization that is not theirs.
@@ -302,6 +370,7 @@ mod tests {
         Route {
             org: org.map(String::from),
             chat: chat.map(String::from),
+            ..Route::default()
         }
     }
 
@@ -318,7 +387,94 @@ mod tests {
             route(Some("acme"), Some("cs_1"))
         );
         // A workspace area GPUI does not have yet still names the org.
-        assert_eq!(Route::parse("", "/acme/settings"), route(Some("acme"), None));
+        assert_eq!(Route::parse("", "/acme/artifacts"), route(Some("acme"), None));
+    }
+
+    #[test]
+    fn channels_have_the_address_nexus_inc_gives_them() {
+        let board = Route {
+            board: true,
+            ..route(Some("acme"), None)
+        };
+        assert_eq!(Route::parse("", "/acme/board"), board);
+        assert_eq!(board.path(""), "/acme/board");
+        // The chat behind them is not in it.
+        let over = Route {
+            chat: Some("cs_1".into()),
+            ..board.clone()
+        };
+        assert_eq!(over.path("/app/gpui"), "/app/gpui/acme/board");
+        assert_eq!(Route::parse("", "/board"), route(Some("board"), None));
+    }
+
+    #[test]
+    fn settings_have_the_address_nexus_inc_gives_them() {
+        let settings = Route {
+            settings: true,
+            ..route(Some("acme"), None)
+        };
+        assert_eq!(settings.path("/app/gpui"), "/app/gpui/acme/settings/preferences");
+        assert_eq!(Route::parse("", "/acme/settings/preferences"), settings);
+        assert_eq!(Route::parse("", "/acme/settings"), settings);
+    }
+
+    #[test]
+    fn settings_stay_nexus_incs_page_until_it_hands_them_over() {
+        let at = |base: &str, owns: &str| {
+            let boot = Boot::read(&format!(r#"{{"v":1,"owns":{owns}}}"#)).expect("boot data");
+            Links::new(Some(boot), base, true).settings_here()
+        };
+        let chats = r#"[{"pattern":""},{"pattern":"/sessions/:id","not":["cloud"]}]"#;
+        assert!(!at("", chats), "at the root the React page has every setting");
+        assert!(at("", r#"[{"pattern":"/settings/preferences"}]"#));
+        assert!(at("/app/gpui", chats), "the app's own page");
+        assert!(Links::new(None, "", false).settings_here(), "the bundle's own host");
+    }
+
+    #[test]
+    fn the_board_is_on_this_origin_or_nowhere() {
+        let at = |board: Option<&str>| {
+            let boot = Boot {
+                board: board.map(String::from),
+                ..Boot::default()
+            };
+            Links::new(Some(boot), "", true).board("https://nexus.inc")
+        };
+        assert_eq!(
+            at(Some("/app/api/board/ten_1")).as_deref(),
+            Some("https://nexus.inc/app/api/board/ten_1")
+        );
+        for elsewhere in [
+            "https://board.example/ten_1",
+            "//board.example/ten_1",
+            "/\\board.example/ten_1",
+            "board/ten_1",
+            "/board/ten_1?to=x",
+        ] {
+            assert_eq!(at(Some(elsewhere)), None, "{elsewhere}");
+        }
+        assert_eq!(at(None), None);
+    }
+
+    #[test]
+    fn the_core_socket_is_on_this_origin_or_where_the_page_says() {
+        let at = |core: Option<&str>| {
+            let boot = Boot {
+                core: core.map(String::from),
+                ..Boot::default()
+            };
+            Links::new(Some(boot), "", true).core("https://nexus.inc")
+        };
+        assert_eq!(at(None), "wss://nexus.inc/v1/core");
+        assert_eq!(at(Some("/socket")), "wss://nexus.inc/socket");
+        assert_eq!(
+            at(Some("wss://gateway.example/v1/core")),
+            "wss://gateway.example/v1/core"
+        );
+        assert_eq!(
+            Links::new(None, "", false).core("http://localhost:3000"),
+            "ws://localhost:3000/v1/core"
+        );
     }
 
     #[test]

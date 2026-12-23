@@ -347,6 +347,11 @@ impl Engine {
         self.service.as_ref()
     }
 
+    /// The app's own commands, while the app holds the store. None: the service does.
+    pub fn own(&self) -> Option<&Arc<Api>> {
+        self.service.is_none().then_some(&self.api)
+    }
+
     /// The app's workbench: the store's when the app holds it, else one in memory.
     pub fn workbench(&self) -> &Workbench {
         self.api.workbench()
@@ -1289,6 +1294,14 @@ impl Engine {
                 .await
                 .map(drop),
             None => self.api.schedule_delete(schedule_id).await,
+        }
+    }
+
+    /// Turns the schedule off, whatever its project's state: never on.
+    pub async fn schedule_pause(&self, schedule_id: String) -> Result<ScheduleView, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_schedule_pause", json!({ "scheduleId": schedule_id })).await,
+            None => self.api.schedule_pause(schedule_id).await,
         }
     }
 

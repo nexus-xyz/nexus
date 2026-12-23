@@ -2,9 +2,11 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use nexus_protocol::conformance::AsyncTarget;
+use futures::FutureExt;
+use nexus_protocol::conformance::{AsyncTarget, Received};
 use serde_json::{Value, json};
 
+use super::commands::Lanes;
 use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame, host};
 
@@ -28,6 +30,23 @@ async fn events(host: &mut Host, kind: &str) -> Vec<Value> {
 async fn asks(host: &mut Host, approval: Value) {
     let event = serde_json::from_value(approval).expect("an approval");
     host.sessions["a"].does(event).expect("stored");
+}
+
+#[test]
+fn a_start_says_which_argument_is_at_fault() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        for (args, code, param) in [
+            (json!({"project": "none", "text": "Go"}), "start_refused", "project"),
+            (json!({"project": "none", "text": " "}), "invalid_request", "text"),
+        ] {
+            let answer = command(&mut host, "createSession", args).await;
+            assert_eq!(answer["error"]["code"], code, "{answer}");
+            assert_eq!(answer["error"]["param"], param, "{answer}");
+        }
+        let preview = call(&mut host, "resolveSessionStart", json!({"project": "none", "text": ""})).await;
+        assert_eq!(preview["error"]["param"], "project", "{preview}");
+    });
 }
 
 #[test]
@@ -67,6 +86,124 @@ fn queued_messages_change_by_their_turn() {
         assert_eq!(events(&mut host, "queueCancel").await[0]["seq"], seqs[1]);
         let now = call(&mut host, "getSession", json!({"session": "a"})).await;
         assert_eq!(now["ok"]["row"]["queued"], 2);
+    });
+}
+
+/// The rules are the workbench's. The host says each refusal with its argument.
+#[test]
+fn a_session_from_another_one_starts_and_ends() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let mut start =
+            async |start: Value| command(&mut host, "startFromSession", json!({"session": "a", "start": start})).await;
+        for (args, param) in [
+            (json!({"kind": "child", "text": " "}), json!("text")),
+            (json!({"kind": "fork", "account": "me"}), json!("account")),
+            (json!({"kind": "fork", "agent": "nobody"}), json!("agent")),
+        ] {
+            let refused = start(args).await;
+            assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+            assert_eq!(refused["error"]["param"], param, "{refused}");
+        }
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let side = start(json!({"kind": "sideChat"})).await;
+            assert_eq!(side["ok"]["row"]["mode"], "plan", "{side}");
+            ids.push(side["ok"]["row"]["id"].clone());
+        }
+        assert_ne!(ids[0], ids[1]);
+
+        let mut finish = async |session: &Value, how: &str| {
+            command(&mut host, "finishSession", json!({"session": session, "how": how})).await
+        };
+        for how in ["sendBack", "merge", "keep", "discard", "close"] {
+            let refused = finish(&json!("a"), how).await;
+            assert_eq!(refused["error"]["code"], "invalid_request", "{how}: {refused}");
+        }
+        assert_eq!(finish(&json!("a"), "later").await["error"]["param"], "how");
+        let early = finish(&ids[0], "sendBack").await;
+        assert_eq!(early["error"]["code"], "invalid_request", "no answer yet: {early}");
+        assert_eq!(finish(&ids[0], "close").await["ok"], json!({"deleted": true}));
+        assert_eq!(finish(&ids[0], "close").await["error"]["code"], "session_not_found");
+        assert_eq!(finish(&ids[1], "close").await["ok"], json!({"deleted": true}));
+    });
+}
+
+/// The next `sessionQueue`, past the events that come before it: each message's turn, text and hold.
+async fn queue(host: &mut Host) -> Value {
+    loop {
+        let push = frame(host).await;
+        match push["event"].as_str() {
+            Some("sessionEvents") => {}
+            Some("sessionQueue") => return push["payload"]["queue"].clone(),
+            _ => panic!("{push}"),
+        }
+    }
+}
+
+/// An app that starts again has the words of what waits. It gets the whole list after each change, and only then.
+#[test]
+fn an_app_gets_the_words_of_the_messages_that_wait() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let send = json!({"session": "a", "text": "Add a run"});
+        let one = command(&mut host, "sendSessionMessage", send).await["ok"]["turn"].take();
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+        assert!(frame(&mut host).await["hello"].is_object());
+        let watched = call(&mut host, "watchSession", json!({"session": "a", "after": 3})).await;
+        assert_eq!(watched["ok"]["head"], 3, "{watched}");
+        let said = |turn: &Value, text: &str, held: bool| json!({"turn": turn, "text": text, "held": held});
+        let live = frame(&mut host).await;
+        assert_eq!(
+            live["payload"]["queue"],
+            json!([said(&one, "Add a run", false)]),
+            "{live}"
+        );
+
+        let send = json!({"session": "a", "text": "Then a swim"});
+        let two = command(&mut host, "sendSessionMessage", send).await["ok"]["turn"].take();
+        let both = json!([said(&one, "Add a run", false), said(&two, "Then a swim", false)]);
+        assert_eq!(queue(&mut host).await, both);
+
+        let changes = [
+            (
+                &one,
+                json!({"kind": "edit", "text": "Add two runs"}),
+                json!([said(&one, "Add two runs", false), said(&two, "Then a swim", false)]),
+            ),
+            (
+                &two,
+                json!({"kind": "move", "position": 1}),
+                json!([said(&two, "Then a swim", false), said(&one, "Add two runs", false)]),
+            ),
+            (
+                &one,
+                json!({"kind": "hold", "held": true}),
+                json!([said(&two, "Then a swim", false), said(&one, "Add two runs", true)]),
+            ),
+            (
+                &two,
+                json!({"kind": "cancel"}),
+                json!([said(&one, "Add two runs", true)]),
+            ),
+        ];
+        for (turn, change, now) in changes {
+            let args = json!({"session": "a", "message": turn, "change": change});
+            let changed = command(&mut host, "changeQueuedMessage", args).await;
+            assert_eq!(changed["ok"], json!({}), "{changed}");
+            assert_eq!(queue(&mut host).await, now);
+        }
+
+        // The hold it has already, and an event of the turn that runs, say nothing of the queue.
+        let again = json!({"session": "a", "message": one, "change": {"kind": "hold", "held": true}});
+        assert_eq!(command(&mut host, "changeQueuedMessage", again).await["ok"], json!({}));
+        let text = json!({"kind": "text", "id": "m_1", "text": "Done", "parent": null});
+        host.sessions["a"]
+            .does(serde_json::from_value(text).expect("an event"))
+            .expect("stored");
+        assert_eq!(frame(&mut host).await["event"], "sessionEvents");
+        assert!(matches!(host.receive().await, Received::Quiet));
     });
 }
 
@@ -127,6 +264,68 @@ fn a_question_takes_its_answer_as_text() {
     });
 }
 
+/// Each question gets its own answer, not the one text the log keeps.
+#[test]
+fn each_question_takes_its_own_answer() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let questions = json!([{"question": "Which one?"}, {"question": "Which colours?", "id": "colours"}]);
+        let question = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "AskUserQuestion",
+            "input": {"questions": questions}, "description": null, "suggestions": []});
+        asks(&mut host, question).await;
+        let args = |decision: &str, answers: Value| {
+            json!({"session": "a", "requestId": "rq", "decision": decision, "message": "For the log",
+                "answers": answers})
+        };
+        let denied = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("deny", json!({"colours": ["red"]})),
+        )
+        .await;
+        assert_eq!(denied["error"]["param"], "answers", "{denied}");
+        let unknown = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("allow", json!({"Which?": ["red"]})),
+        )
+        .await;
+        assert_eq!(unknown["error"]["param"], "answers", "{unknown}");
+        let partial = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("allow", json!({"colours": ["red"]})),
+        )
+        .await;
+        assert_eq!(partial["error"]["param"], "answers", "{partial}");
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"][0]["requestId"], "rq", "still open: {now}");
+        let given = json!({"Which one?": ["The first", "The second"], "colours": ["red", "blue"]});
+        let answered = command(&mut host, "answerSessionPrompt", args("allow", given)).await;
+        assert_eq!(answered["ok"], json!({}), "{answered}");
+        host.settle().await;
+        let told = host.sessions.get_mut("a").expect("the session").told().join("\n");
+        assert!(told.contains(r#""Which one?":"The first, The second""#), "{told}");
+        assert!(told.contains(r#""colours":["red","blue"]"#), "{told}");
+    });
+}
+
+/// Answers cannot go out with a permission: it asks nothing, so nobody would read them.
+#[test]
+fn a_permission_takes_no_answers() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let approval = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "Bash",
+            "input": {"command": "npm test"}, "description": null, "suggestions": []});
+        asks(&mut host, approval).await;
+        let args = json!({"session": "a", "requestId": "rq", "decision": "allow", "answers": {"colours": ["red"]}});
+        let refused = command(&mut host, "answerSessionPrompt", args).await;
+        assert_eq!(refused["error"]["param"], "answers", "{refused}");
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"][0]["requestId"], "rq", "still open: {now}");
+    });
+}
+
 /// The agent gets its own rule back unchanged, so it saves it where it said.
 #[test]
 fn always_allow_hands_the_agent_its_saved_rule() {
@@ -178,14 +377,99 @@ fn a_retry_after_a_reconnect_gets_the_first_answer() {
 }
 
 #[test]
-fn a_setting_that_no_row_shows_is_refused() {
+fn an_interrupt_does_not_wait_behind_a_pull() {
+    let mut lanes = Lanes::default();
+    let mut line_up = |name: &str| {
+        let call = json!({"id": 1, "call": name, "args": {"session": "a"}});
+        lanes.line_up(&serde_json::from_value(call).expect("a call"))
+    };
+    let pull = line_up("runSessionGit");
+    let mut write = line_up("writeSessionFile");
+    assert!(line_up("interruptSession").comes().now_or_never().is_some());
+    assert!(write.comes().now_or_never().is_none(), "one folder has one order");
+    drop(pull);
+}
+
+#[test]
+fn only_a_call_that_ends_a_terminal_stops_waiting_for_the_keys_before_it() {
+    on_a_still_clock(async {
+        let mut lanes = Lanes::default();
+        let mut line_up = |name: &str, change: Value| {
+            let args = json!({"session": "a", "terminal": "t", "change": change});
+            let call = json!({"id": 1, "call": name, "args": args});
+            lanes.line_up(&serde_json::from_value(call).expect("a call"))
+        };
+        let ends = [
+            ("closeTerminal", Value::Null),
+            ("changeTerminal", json!({"kind": "stop"})),
+        ];
+        for (name, change) in ends {
+            let keys = line_up("writeTerminal", Value::Null);
+            let mut end = line_up(name, change.clone());
+            assert!(end.comes().now_or_never().is_none(), "{name} keeps the order at first");
+            drop(keys);
+            let keys = line_up("writeTerminal", Value::Null);
+            let mut end = line_up(name, change);
+            let waited = tokio::time::Instant::now();
+            end.comes().await;
+            assert_eq!(waited.elapsed().as_secs(), 1, "{name}");
+            drop(keys);
+        }
+        let keys = line_up("writeTerminal", Value::Null);
+        let mut rename = line_up("changeTerminal", json!({"kind": "rename", "title": "x"}));
+        let waits = tokio::time::timeout(std::time::Duration::from_secs(60), rename.comes()).await;
+        assert!(waits.is_err(), "any other call waits");
+        drop(keys);
+    });
+}
+
+#[test]
+fn a_restart_is_told_apart_from_a_stop() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;
-        let fast = command(&mut host, "configureSession", json!({"session": "a", "fast": true})).await;
-        assert_eq!(fast["error"]["code"], "invalid_request", "{fast}");
-        assert_eq!(fast["error"]["param"], "fast");
-        let later = json!({"session": "a", "continueAtReset": true});
-        let later = command(&mut host, "updateSession", later).await;
-        assert_eq!(later["error"]["param"], "continueAtReset", "{later}");
+        let restarts = |notices: Vec<Value>| {
+            let restarts = notices
+                .iter()
+                .filter(|notice| notice["noticeKind"]["type"] == "agentRestarted");
+            restarts.count()
+        };
+        let stopped = command(&mut host, "stopSession", json!({"session": "a", "restart": false})).await;
+        assert_eq!(stopped["ok"], json!({}), "{stopped}");
+        assert_eq!(restarts(events(&mut host, "notice").await), 0);
+        host.sessions.clear();
+        let restarted = command(&mut host, "stopSession", json!({"session": "a", "restart": true})).await;
+        assert_eq!(restarted["ok"], json!({}), "{restarted}");
+        let notices = events(&mut host, "notice").await;
+        assert_eq!(restarts(notices.clone()), 1, "{notices:?}");
+    });
+}
+
+#[test]
+fn a_session_changes_who_pays_only_with_its_agent() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        for (args, param) in [
+            (json!({"via": "nexus"}), json!("via")),
+            (json!({"agent": "codex", "via": "a friend"}), json!("via")),
+            (
+                json!({"agent": "codex", "expectedAgent": "nobody"}),
+                json!("expectedAgent"),
+            ),
+            (
+                json!({"agent": "codex", "expectedAgent": "antigravity"}),
+                json!("expectedAgent"),
+            ),
+        ] {
+            let mut args = args;
+            args["session"] = "a".into();
+            let refused = command(&mut host, "configureSession", args).await;
+            assert_eq!(refused["error"]["param"], param, "{refused}");
+        }
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await["ok"]["row"]["agent"].clone();
+        let args = json!({"session": "a", "agent": now, "expectedAgent": now, "orchestration": false});
+        let allowed = command(&mut host, "configureSession", args).await;
+        assert_eq!(allowed["ok"]["row"]["agent"], now, "{allowed}");
+        let summary = host.server.api.workbench().threads().expect("sessions").remove(0);
+        assert!(!summary.orchestration, "{summary:?}");
     });
 }

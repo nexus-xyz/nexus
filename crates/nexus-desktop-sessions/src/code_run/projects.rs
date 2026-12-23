@@ -11,6 +11,9 @@ use nexus_workbench::claude_trust::ClaudeTrust;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::scripts::ProjectScript;
 
+use crate::core_workspace::save_project_commands;
+
+use super::local_projects::update;
 use super::{Answer, GpuiHost, Sweeps, ask, sweep_once};
 use nexus_remote::engine::Engine;
 
@@ -231,7 +234,15 @@ impl Projects {
     /// Set the setup script (blank takes it away); answers with what was saved.
     pub fn set_setup(&self, project: String, script: String) -> Answer<Option<String>> {
         let script = Some(script.trim().to_string()).filter(|script| !script.is_empty());
+        let logs = self.host.session_logs.clone();
         ask(&self.api, &self.runtime, move |api| async move {
+            // A blank script takes it away.
+            let args = update(project.clone(), |args| {
+                args.setup = Some(script.clone().unwrap_or_default())
+            });
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|project| project.setup);
+            }
             api.project_setup_set(project, script).await
         })
     }
@@ -245,14 +256,27 @@ impl Projects {
 
     /// Replace the commands; the workbench refuses a list it could not run and says why.
     pub fn set_scripts(&self, project: String, scripts: Vec<ProjectScript>) -> Answer<Vec<ProjectScript>> {
+        let engine = self.host.session_logs.client();
         ask(&self.api, &self.runtime, move |api| async move {
+            if let Some(engine) = engine
+                && let Some(saved) = save_project_commands(engine, project.clone(), scripts.clone()).await
+            {
+                return saved.map_err(String::from);
+            }
             api.project_scripts_set(project, scripts).await
         })
     }
 
     /// Pin or unpin, archive or bring back; None leaves that one as it is.
     pub fn update(&self, project: String, pinned: Option<bool>, archived: Option<bool>) -> Answer<()> {
+        let logs = self.host.session_logs.clone();
         ask(&self.api, &self.runtime, move |api| async move {
+            let args = update(project.clone(), |args| {
+                (args.pinned, args.archived) = (pinned, archived)
+            });
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(drop);
+            }
             api.project_update(project, pinned, archived).await
         })
     }

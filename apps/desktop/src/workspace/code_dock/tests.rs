@@ -1,5 +1,6 @@
 // Not `super::*`: GPUI's prelude has a `test` attribute of its own.
-use super::{KEEP_PLANNING, MODES, PLAN_ANSWERS, PermissionMode, SessionAgent, mode_words, next_prompt_mode};
+use super::{MODES, PermissionMode, SessionAgent, mode_words, next_prompt_mode};
+use nexus_desktop_transcript::prompts::plan::{KEEP_PLANNING, PLAN_ANSWERS};
 
 /// A menu item's hover is `menu_hover`, which differs from the menu's own color in both themes: the Frost
 /// board's selected-row ink, white at 8% in dark and black at 5% in light.

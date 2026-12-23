@@ -3,17 +3,23 @@
 //! [`LocalService`] is a [`Link`]: a [`crate::machine::Remote`] over it reconnects, catches up from the event log and
 //! replaces a service of another version once it is idle, exactly as for a server.
 //!
-//! - **Started detached.** Its own process group, standard input and output closed, its errors in `service.log` in the
-//!   app's data folder. It is not the app's child for long: when the app quits or crashes it keeps running.
-//! - **Reached only by this person.** A Unix socket (0600, in a 0700 folder), never a TCP port, and the token in the
-//!   service's folder (0600) in the hello.
+//! - **Started detached.** Its own process group (on Windows also no console window), standard input and output
+//!   closed, its errors in `service.log` in the app's data folder. It is not the app's child for long: when the app
+//!   quits or crashes it keeps running.
+//! - **Reached only by this person.** A Unix socket (0600, in a 0700 folder), and the token in the service's folder
+//!   (0600) in the hello. Windows has no such socket here: the service listens on a free loopback port, written to
+//!   `run/host.port`, and the token in the hello is what keeps other users out.
 //! - **Signed in by the app.** Each hello carries the app's Gateway sign-in; with none (signed out) no service starts.
-//! - **Stopped with its agents.** SIGTERM: the service stops every agent's whole process group, as quitting the app
-//!   does, then lets go of its lock. One that has not after a minute is killed.
+//! - **Stopped with its agents.** SIGTERM on Unix, a `host_stop` request over a connection of its own on Windows (no
+//!   signals there): the service stops every agent's whole process group, as quitting the app does, then lets go of
+//!   its lock. On Unix one that has not after a minute is killed.
 //!
-//! The store keeps `run/host.lock` and `workbench.sqlite3`. With the sandbox off, it also keeps the token.
-//! With the sandbox on, Desktop keeps the token and socket under its closed `~/.nexus` folder.
+//! The store keeps `run/host.lock` (held while it runs, with its process id, which Windows keeps unreadable while the
+//! lock is held) and `workbench.sqlite3`, and on Windows `run/host.port`. With the sandbox off, it also keeps the
+//! token. With the sandbox on (macOS and Linux), Desktop keeps the token and socket under its closed `~/.nexus` folder.
 
+#[cfg(unix)]
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,8 +27,8 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use crate::Result;
 use crate::machine::{Link, Opened};
+use crate::{Duplex, Result};
 
 /// How long a new service has to start listening.
 const START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -33,9 +39,13 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 /// The log is started over once it is this big.
 const LOG_LIMIT: u64 = 1 << 20;
 
+/// The call that stops the app's own service on Windows, which has no SIGTERM (nexus-host's `Server::stop_service`).
+pub const STOP_CALL: &str = "host_stop";
+
 /// The app's Gateway sign-in now, as the service takes it (`{ gateway, token, scope }`); None when signed out.
 pub type SignIn = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
 
+#[cfg(unix)]
 const MODE_GRACE: Duration = Duration::from_millis(350);
 
 /// What a protected window says when an older service already runs.
@@ -70,15 +80,27 @@ pub struct LocalService {
 }
 
 /// Locate either service mode, and apply the window's setting on the next start.
+#[cfg(unix)]
 #[derive(Clone)]
 pub struct ProtectedCredentials {
     pub paths: nexus_workbench::desktop_service::ProtectedPaths,
     pub wanted: bool,
 }
 
+/// Windows has no protected credentials: its service keeps the token in the app's data folder.
+#[cfg(not(unix))]
+#[derive(Clone)]
+pub enum ProtectedCredentials {}
+
 impl LocalService {
     fn lock(&self) -> PathBuf {
         self.data.join("run").join("host.lock")
+    }
+
+    /// Where a Windows service writes its loopback port (nexus-host's `Paths::port`).
+    #[cfg(not(unix))]
+    fn port_path(&self) -> PathBuf {
+        self.data.join("run").join("host.port")
     }
 
     pub fn log(&self) -> PathBuf {
@@ -108,9 +130,15 @@ impl LocalService {
         args
     }
 
-    /// The running service's process id; None when none runs.
+    /// Whether a service runs: it holds its lock.
+    pub fn is_running(&self) -> bool {
+        held(&self.lock())
+    }
+
+    /// The running service's process id; None when none runs, and always on Windows, where the held lock keeps the
+    /// file unreadable (use [`LocalService::is_running`] there).
     pub fn running(&self) -> Option<i32> {
-        held(&self.lock()).then(|| {
+        self.is_running().then(|| {
             std::fs::read_to_string(self.lock())
                 .ok()
                 .and_then(|pid| pid.trim().parse().ok())
@@ -127,6 +155,7 @@ impl LocalService {
         Ok(token.to_string())
     }
 
+    #[cfg(unix)]
     fn wanted_protection(&self) -> Option<&nexus_workbench::desktop_service::ProtectedPaths> {
         self.protected_credentials
             .as_ref()
@@ -134,6 +163,19 @@ impl LocalService {
             .map(|credentials| &credentials.paths)
     }
 
+    /// Whether this window wants a service with protected credentials (never on Windows).
+    fn wants_protection(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.wanted_protection().is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    #[cfg(unix)]
     fn observe(&self) -> Result<Availability> {
         let Some(pid) = self.running() else {
             return Ok(Availability::Waiting);
@@ -148,8 +190,12 @@ impl LocalService {
             (Some(_), false) => return Ok(Availability::Mismatch(LEGACY_SERVICE)),
             (None, true) => return Ok(Availability::Mismatch(PROTECTED_SERVICE)),
         };
-        if !socket.exists() {
-            return Ok(Availability::Waiting);
+        // A killed service leaves its socket file. The next one holds the lock a moment before it replaces the file.
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+                return Ok(Availability::Waiting);
+            }
+            _ => {}
         }
         let token = match self.wanted_protection() {
             Some(paths) => paths.token()?,
@@ -161,18 +207,48 @@ impl LocalService {
         Ok(Availability::Ready(SocketAccess { socket, token }))
     }
 
+    /// Windows: a running service is ready once it wrote its loopback port and its token. The lock, not the process
+    /// id in it (unreadable while held), says whether it runs.
+    #[cfg(not(unix))]
+    fn observe(&self) -> Result<Availability> {
+        if !self.is_running() {
+            return Ok(Availability::Waiting);
+        }
+        let Some(port) = port(&self.port_path()) else {
+            return Ok(Availability::Waiting);
+        };
+        match self.legacy_token() {
+            Ok(token) => Ok(Availability::Ready(SocketAccess { port, token })),
+            Err(_) => Ok(Availability::Waiting),
+        }
+    }
+
+    /// Where the running service listens now. This starts none, and an error says that none is ready.
+    pub async fn access(&self) -> Result<SocketAccess> {
+        let local = self.clone();
+        let found = nexus_task::spawn_blocking(move || local.observe());
+        match found.await.map_err(|error| error.to_string())?? {
+            Availability::Ready(access) => Ok(access),
+            Availability::Waiting => Err("The background service is not ready.".into()),
+            #[cfg(unix)]
+            Availability::Mismatch(error) => Err(error.into()),
+        }
+    }
+
     /// Starts the service unless one runs, and waits until it listens.
     pub async fn start(&self) -> Result<()> {
         self.start_and_locate().await.map(drop)
     }
 
-    async fn start_and_locate(&self) -> Result<SocketAccess> {
+    /// Starts the service unless one runs, and says where it listens.
+    pub async fn start_and_locate(&self) -> Result<SocketAccess> {
+        #[cfg(unix)]
         if let Some(paths) = self.wanted_protection() {
             paths.socket()?;
         }
         let local = self.clone();
         nexus_task::spawn_blocking(move || {
-            if local.running().is_none() {
+            if !local.is_running() {
                 local.spawn()?;
             }
             Ok::<_, String>(())
@@ -202,9 +278,9 @@ impl LocalService {
     }
 
     fn spawn(&self) -> Result<()> {
-        use std::os::unix::process::CommandExt as _;
         create_data(&self.data)?;
         let log = open_log(&self.log())?;
+        // No console window on Windows (`process::command`).
         let mut command = nexus_workbench::process::command(&self.program);
         command
             .args(&self.command)
@@ -212,12 +288,9 @@ impl LocalService {
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(log)
-            // Its own group: a Ctrl-C or a hangup meant for the app's terminal does not reach it.
-            .process_group(0);
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("Could not start the background service: {e}"))?;
+            .stderr(log);
+        let mut child =
+            spawn_detached(&mut command).map_err(|e| format!("Could not start the background service: {e}"))?;
         // Reaped when it ends while the app still runs; after the app is gone, the system reaps it.
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -228,13 +301,10 @@ impl LocalService {
     /// Stops the running service and waits for it: its agents, their MCP servers and shells end first. True when one
     /// ran.
     pub async fn stop(&self) -> Result<bool> {
-        use nix::sys::signal::{Signal, kill};
-        use nix::unistd::Pid;
-        let Some(pid) = self.running() else {
+        let pid = self.running();
+        if !self.ask_to_stop(pid).await? {
             return Ok(false);
-        };
-        kill(Pid::from_raw(pid), Signal::SIGTERM)
-            .map_err(|e| format!("Could not stop the background service ({pid}): {e}"))?;
+        }
         let started = Instant::now();
         while started.elapsed() < STOP_TIMEOUT {
             if !held(&self.lock()) {
@@ -242,11 +312,47 @@ impl LocalService {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        Err(format!(
-            "The background service ({pid}) did not stop within a minute and was killed."
-        ))
+        Err(force_stop(pid).await)
+    }
+
+    /// Asks the running service (`pid`, its process id) to stop: SIGTERM. False when none runs.
+    #[cfg(unix)]
+    async fn ask_to_stop(&self, pid: Option<i32>) -> Result<bool> {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+        let Some(pid) = pid.filter(|pid| *pid > 0) else {
+            return Ok(false);
+        };
+        kill(Pid::from_raw(pid), Signal::SIGTERM)
+            .map_err(|e| format!("Could not stop the background service ({pid}): {e}"))?;
+        Ok(true)
+    }
+
+    /// Asks the running service to stop: Windows has no SIGTERM, so a `host_stop` request over a connection of its
+    /// own, with the token. False when none runs.
+    #[cfg(not(unix))]
+    async fn ask_to_stop(&self, _pid: Option<i32>) -> Result<bool> {
+        if !self.is_running() {
+            return Ok(false);
+        }
+        let failed = |e: String| format!("Could not stop the background service: {e}");
+        let port = port(&self.port_path()).ok_or_else(|| failed("it has not said where it listens yet.".into()))?;
+        let token = self.legacy_token().map_err(failed)?;
+        let access = SocketAccess { port, token };
+        let stream = access
+            .connect()
+            .await
+            .map_err(|e| failed(format!("Could not reach it: {e}")))?;
+        let (connection, _, _) = crate::client::open(stream, &access.token, None)
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        // The service may close the connection before its answer leaves: only a refusal is an error.
+        let asked = connection.call(STOP_CALL, Value::Null).await;
+        connection.close();
+        match asked {
+            Err(crate::CallError::Refused(error)) => Err(failed(error)),
+            _ => Ok(true),
+        }
     }
 
     /// End a sign-in's service and wait for the store lock. Leave a slow service running for Retry.
@@ -255,18 +361,14 @@ impl LocalService {
     }
 
     async fn wait_for_sign_out(&self, timeout: Duration) -> Result<()> {
-        use nix::sys::signal::{Signal, kill};
-        use nix::unistd::Pid;
         let lock = self.lock();
         if !held(&lock) {
             return Ok(());
         }
-        let pid = self.running().filter(|pid| *pid > 0);
-        if let Some(pid) = pid
-            && let Err(error) = kill(Pid::from_raw(pid), Signal::SIGTERM)
+        if let Err(error) = self.ask_to_stop(self.running()).await
             && held(&lock)
         {
-            return Err(format!("Could not stop the background service: {error}"));
+            return Err(error);
         }
         let started = Instant::now();
         while held(&lock) {
@@ -279,13 +381,29 @@ impl LocalService {
     }
 }
 
-struct SocketAccess {
-    socket: PathBuf,
-    token: String,
+/// Where a ready service listens, and its token: its socket, or on Windows its loopback port.
+pub struct SocketAccess {
+    #[cfg(unix)]
+    pub socket: PathBuf,
+    #[cfg(not(unix))]
+    pub port: u16,
+    pub token: String,
+}
+
+impl SocketAccess {
+    /// A stream to the service.
+    pub async fn connect(&self) -> std::io::Result<Box<dyn Duplex>> {
+        #[cfg(unix)]
+        let stream = tokio::net::UnixStream::connect(&self.socket).await?;
+        #[cfg(not(unix))]
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", self.port)).await?;
+        Ok(Box::new(stream))
+    }
 }
 
 enum Availability {
     Waiting,
+    #[cfg(unix)]
     Mismatch(&'static str),
     Ready(SocketAccess),
 }
@@ -296,17 +414,24 @@ where
     Fut: std::future::Future<Output = Result<Availability>> + Send,
 {
     let started = tokio::time::Instant::now();
+    #[cfg(unix)]
     let mut mismatch = None;
     while started.elapsed() < START_TIMEOUT {
         match observe().await? {
             Availability::Ready(access) => return Ok(Some(access)),
+            #[cfg(unix)]
             Availability::Mismatch(error) => {
                 let since = mismatch.get_or_insert_with(tokio::time::Instant::now);
                 if since.elapsed() >= MODE_GRACE {
                     return Err(error.into());
                 }
             }
-            Availability::Waiting => mismatch = None,
+            Availability::Waiting => {
+                #[cfg(unix)]
+                {
+                    mismatch = None;
+                }
+            }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -318,10 +443,12 @@ impl Link for LocalService {
         Box::pin(async move {
             let sign_in = (self.sign_in)().ok_or("Sign in to Nexus to run Code sessions.")?;
             let mut access = self.start_and_locate().await?;
-            let stream = match tokio::net::UnixStream::connect(access.socket.clone()).await {
+            let stream = match access.connect().await {
                 Ok(stream) => stream,
-                // Only the legacy connection keeps its existing automatic recovery.
-                Err(_) if self.wanted_protection().is_none() => {
+                // Only the legacy connection keeps its existing automatic recovery (a Unix socket removed with the
+                // runtime folder, a Windows port gone stale): start it over.
+                Err(_) if !self.wants_protection() => {
+                    #[cfg(unix)]
                     if let Some(credentials) = &self.protected_credentials {
                         let until = tokio::time::Instant::now() + MODE_GRACE;
                         loop {
@@ -340,14 +467,15 @@ impl Link for LocalService {
                     }
                     self.stop().await?;
                     access = self.start_and_locate().await?;
-                    tokio::net::UnixStream::connect(access.socket.clone())
+                    access
+                        .connect()
                         .await
                         .map_err(|error| format!("Could not reach the background service: {error}"))?
                 }
                 Err(error) => return Err(format!("Could not reach the protected background service: {error}")),
             };
             Ok(Opened {
-                stream: Box::new(stream),
+                stream,
                 token: access.token,
                 version: self.version.clone(),
                 keep: None,
@@ -398,16 +526,70 @@ fn create_data(data: &Path) -> Result<()> {
     std::fs::create_dir_all(data).map_err(|e| format!("Could not create {}: {e}", data.display()))
 }
 
-/// `service.log`, readable by this person only, started over once it is large.
+/// The service's loopback port, as its port file says; None when there is none (yet). Windows only.
+#[cfg_attr(unix, allow(dead_code))]
+fn port(path: &Path) -> Option<u16> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|port| *port > 0)
+}
+
+/// Starts `command` apart from the app: its own process group, so a Ctrl-C or a hangup meant for the app's terminal
+/// does not reach it.
+#[cfg(unix)]
+fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt as _;
+    command.process_group(0).spawn()
+}
+
+/// Starts `command` apart from the app: a process group of its own, and out of the app's job when the app runs in
+/// one (a terminal's or a launcher's job may end its processes when it closes). A job that refuses to let it out
+/// (access denied) leaves it in, as any other child.
+#[cfg(windows)]
+fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const ACCESS_DENIED: i32 = 5;
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+        Err(error) if error.raw_os_error() == Some(ACCESS_DENIED) => command.creation_flags(flags).spawn(),
+        spawned => spawned,
+    }
+}
+
+/// What the service's stop does when it has not let go of its lock after a minute: on Unix it is killed (SIGKILL).
+#[cfg(unix)]
+async fn force_stop(pid: Option<i32>) -> String {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let Some(pid) = pid else {
+        return "The background service did not stop within a minute.".into();
+    };
+    let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    format!("The background service ({pid}) did not stop within a minute and was killed.")
+}
+
+/// On Windows its process id cannot be read while it holds its lock: it is left running, and the error says so.
+#[cfg(not(unix))]
+async fn force_stop(_pid: Option<i32>) -> String {
+    "The background service did not stop within a minute.".into()
+}
+
+/// `service.log`, readable by this person only, started over once it is large. On Windows the user profile's
+/// permissions keep the app's data folder to its person.
 fn open_log(path: &Path) -> Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let large = std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_LIMIT);
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(!large)
-        .write(true)
-        .truncate(large)
-        .mode(0o600)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(!large).write(true).truncate(large);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
         .open(path)
         .map_err(|e| format!("Could not open {}: {e}", path.display()))
 }
@@ -462,6 +644,7 @@ mod tests {
         assert_eq!(local.running(), None);
     }
 
+    #[cfg(unix)]
     fn credentials_fixture(wanted: bool) -> (tempfile::TempDir, LocalService) {
         let temp = tempfile::tempdir().expect("service fixture");
         let mut local = service(temp.path().join("data"));
@@ -475,8 +658,10 @@ mod tests {
         (temp, local)
     }
 
+    #[cfg(unix)]
     const LEGACY_TOKEN: &str = "legacy-token-fixture-legacy-token-fixture";
 
+    #[cfg(unix)]
     fn hold_lock(path: &Path, pid: u32) -> std::fs::File {
         let file = std::fs::File::create(path).expect("lock file");
         file.lock().expect("hold service lock");
@@ -484,6 +669,7 @@ mod tests {
         file
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_protected_window_refuses_a_live_legacy_service_before_connecting() {
         use futures::FutureExt;
@@ -498,6 +684,22 @@ mod tests {
         assert_eq!(local.running(), Some(pid as i32));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_socket_file_that_a_killed_service_left_is_not_ready() {
+        let (_temp, local) = credentials_fixture(false);
+        let _lock = hold_lock(&local.lock(), std::process::id());
+        std::fs::write(local.data.join("token"), LEGACY_TOKEN).expect("legacy token");
+        drop(tokio::net::UnixListener::bind(&local.socket).expect("the killed service's listener"));
+        assert!(local.socket.exists());
+        assert!(local.access().await.is_err());
+
+        std::fs::remove_file(&local.socket).expect("the next service clears the file");
+        let _listener = tokio::net::UnixListener::bind(&local.socket).expect("the next service's listener");
+        assert_eq!(local.access().await.expect("ready").token, LEGACY_TOKEN);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_window_with_the_sandbox_off_uses_legacy_credentials_with_an_invalid_marker() {
         let (_temp, local) = credentials_fixture(false);
@@ -514,6 +716,7 @@ mod tests {
         assert_eq!(opened.version, local.version);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_window_with_the_sandbox_off_refuses_a_protected_service_before_connecting() {
         use futures::FutureExt;
@@ -527,6 +730,7 @@ mod tests {
         assert!(listener.accept().now_or_never().is_none());
     }
 
+    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn waits_for_a_protected_service_to_publish_its_mode() {
         let mut attempts = 0;
@@ -548,6 +752,19 @@ mod tests {
         .expect("the marker appears during startup");
         assert_eq!(attempts, 2);
         assert!(access.is_some());
+    }
+
+    #[test]
+    fn reads_the_port_a_windows_service_wrote() {
+        let dir = std::env::temp_dir().join(format!("nexus-remote-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let file = dir.join("host.port");
+        assert_eq!(port(&file), None, "no port file yet");
+        for (written, read) in [("4242\n", Some(4242)), ("0\n", None), ("not a port", None)] {
+            std::fs::write(&file, written).expect("port file");
+            assert_eq!(port(&file), read, "{written:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

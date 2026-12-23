@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use nexus_protocol::args::{
     Empty, GetTurnArgs, ListModelsAnswer, ListProjectsAnswer, ListProjectsArgs, ListSessionEventsArgs,
-    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs,
+    ListSessionsAnswer, ListSessionsArgs, PingAnswer, SessionArgs, SignInEngineArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
@@ -26,7 +26,11 @@ pub(super) struct Client {
     pub(super) peer: Peer,
     pub(super) limits: Limits,
     pub(super) place: Place,
+    /// The name in its hello, for the person.
+    pub(super) name: String,
     pub(super) running: super::commands::Running,
+    /// The features of the app's hello: the work it does for this host's agents.
+    pub(super) offers: Vec<nexus_protocol::hello::Feature>,
 }
 
 /// A call's arguments. A missing field gets `invalid_request` with its name.
@@ -59,6 +63,15 @@ pub(super) fn failed(message: impl Into<String>) -> ErrorObject {
 
 pub(super) fn no_session(id: &str) -> ErrorObject {
     ErrorObject::new("session_not_found", format!("This Nexus host has no session {id}.")).with_param("session")
+}
+
+/// A project here is a folder, which no organization owns.
+pub(super) fn project(project: nexus_workbench::event::Project) -> Project {
+    Project {
+        id: project.id,
+        name: project.name,
+        org: None,
+    }
 }
 
 /// Reads the store off the async threads.
@@ -99,6 +112,20 @@ impl Client {
             name if name == ops::ListProjects::INFO.name => {
                 ok::<ops::ListProjects>(&self.projects(args::<ops::ListProjects>(call.args)?).await?)
             }
+            // An app on this computer signs in the service of its own. A server and a cloud machine sign themselves in.
+            name if name == ops::SignInEngine::INFO.name && self.peer == Peer::Local && self.server.local.is_some() => {
+                let SignInEngineArgs { gateway, token, org } = args::<ops::SignInEngine>(call.args)?;
+                let gateway = gateway.trim().trim_end_matches('/').to_owned();
+                for (param, value) in [("gateway", gateway.as_str()), ("org", org.trim())] {
+                    if value.is_empty() {
+                        let error = ErrorObject::new("invalid_request", format!("{param} is empty."));
+                        return Err(error.with_param(param));
+                    }
+                }
+                let signed_in = self.server.sign_in_account(&gateway, token.expose(), org.trim());
+                signed_in.map_err(|reason| ErrorObject::new("invalid_request", reason))?;
+                ok::<ops::SignInEngine>(&Empty {})
+            }
             name if name == ops::ListSessions::INFO.name => {
                 ok::<ops::ListSessions>(&self.sessions(args::<ops::ListSessions>(call.args)?).await?)
             }
@@ -122,6 +149,21 @@ impl Client {
                     agents: agents_to_pick(agents),
                 })
             }
+            name if name == ops::ResolveSessionStart::INFO.name => {
+                let intent = args::<ops::ResolveSessionStart>(call.args)?;
+                let resolved = self.server.api.resolve_session_start(&intent).await;
+                ok::<ops::ResolveSessionStart>(&resolved.map_err(super::commands::not_started)?)
+            }
+            name if name == ops::ListSessionTools::INFO.name => self.tools(call).await,
+            name if name == ops::ListAppActions::INFO.name => self.list_actions(call),
+            name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
+            name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
+            name if name == ops::ListAgentInputs::INFO.name => self.agent_inputs(call).await,
+            name if super::agent_work::READS.contains(&name) => self.read_agent_work(call).await,
+            name if name == ops::ListFolders::INFO.name => self.folders(call).await,
+            name if name == ops::GetProjectSettings::INFO.name => self.project_settings(call).await,
+            name if super::extras::READS.contains(&name) => self.read_extras(call).await,
+            name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",
                 format!("This Nexus host does not offer {name}."),
@@ -129,7 +171,7 @@ impl Client {
         }
     }
 
-    /// A project here is a folder, which no organization owns. An archived one is out of every picker.
+    /// An archived project is out of every picker, and no organization owns one here.
     async fn projects(&self, args: ListProjectsArgs) -> Answer<ListProjectsAnswer> {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
@@ -137,14 +179,7 @@ impl Client {
         read(self.workbench(), |workbench| {
             let projects = workbench.projects().map_err(failed)?.into_iter();
             Ok(ListProjectsAnswer {
-                projects: projects
-                    .filter(|project| !project.archived)
-                    .map(|project| Project {
-                        id: project.id,
-                        name: project.name,
-                        org: None,
-                    })
-                    .collect(),
+                projects: projects.filter(|project| !project.archived).map(project).collect(),
             })
         })
         .await

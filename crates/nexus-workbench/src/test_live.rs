@@ -20,6 +20,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
     let agent = SessionAgent::Claude;
     let live = Arc::new(Live {
         saved_provider: false,
+        context_from_usage_update: protocol.context_from_usage_update(),
         idle_result_seq: None,
         started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),
@@ -30,10 +31,13 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         antigravity_launch: None,
         scope: scope.into(),
         protocol: Mutex::new(protocol),
+        protocol_wake: tokio::sync::Notify::new(),
         status: Mutex::new(()),
         turn_order: Mutex::new(()),
         tx,
         exited,
+        #[cfg(feature = "muse")]
+        launch_stop: tokio::sync::Notify::new(),
         state: Mutex::new(LiveState {
             sandbox: None,
             pid: None,
@@ -78,6 +82,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
             release_queued: false,
             interrupt_after_release: None,
             settling_turn: false,
+            results_next: false,
             spend_notice_pending: false,
             unsent: VecDeque::new(),
             unreserved_steers: Default::default(),

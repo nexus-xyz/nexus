@@ -245,6 +245,23 @@ pub(crate) fn about(root: &Path, thread_id: &str, id: &str) -> Result<(About, Pa
     Ok((about, done))
 }
 
+/// The owner of an upload that a session which does not exist yet will take. No session has this id.
+pub(crate) const NO_SESSION: &str = "new";
+
+/// Gives session `thread_id` the finished upload `id` of [`NO_SESSION`]'s. The upload stays there until it is stale, so
+/// a start that fails can be tried again under another id.
+pub(crate) fn take_unowned(root: &Path, thread_id: &str, id: &str) -> Result<()> {
+    let (_, from) = upload_paths(root, Some(NO_SESSION), id)?;
+    let (_, to) = upload_paths(root, Some(thread_id), id)?;
+    if to.exists() && about_path(&to).exists() {
+        return Ok(());
+    }
+    for (from, to) in [(&from, &to), (&about_path(&from), &about_path(&to))] {
+        std::fs::copy(from, to).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 /// Deletes an upload for session `thread_id` (None: one from an older app), finished or not (nothing there is fine).
 pub fn cancel(root: &Path, thread_id: Option<&str>, upload_id: &str) -> Result<()> {
     let (part, done) = upload_paths(root, thread_id, upload_id)?;

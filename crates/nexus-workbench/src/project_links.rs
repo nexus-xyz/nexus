@@ -133,6 +133,27 @@ pub(crate) fn own_copy(db: &Connection, local: &str) -> crate::Result<bool> {
     .map_err(sql)
 }
 
+/// Whether local project `local` is in a Gateway project of the ledger's `scope` (`gateway|organization`). Links name
+/// their Gateway with the person between the two (`gateway|person|organization`).
+pub(crate) fn in_gateway_project(db: &Connection, local: &str, scope: &str) -> crate::Result<bool> {
+    let Some((gateway, org)) = scope.rsplit_once('|').filter(|(gateway, _)| !gateway.is_empty()) else {
+        return Ok(false);
+    };
+    let gateway = gateway.trim_end_matches('/');
+    let mut stmt = db
+        .prepare("select distinct gateway from project_links where local_project_id = ?1")
+        .map_err(sql)?;
+    let keys = stmt.query_map([local], |row| row.get::<_, String>(0)).map_err(sql)?;
+    for key in keys {
+        let key = key.map_err(sql)?;
+        let mut parts = key.rsplitn(3, '|');
+        if parts.next() == Some(org) && parts.next().is_some() && parts.next() == Some(gateway) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Replace `gateway`'s automatic links with the automatic ones in `links`, in one transaction. Manual links stay. A
 /// manual link in `links` is saved when it is newer than its folder's pick and drop in the store: it moves the folder's
 /// earlier pick, if any. One no newer is from a window that hasn't seen a later change, and is left out. The same pick
