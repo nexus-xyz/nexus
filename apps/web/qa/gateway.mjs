@@ -45,7 +45,7 @@ export class Gateway {
     this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
-    /** Sign-ins ended early, on another device. Gateway tells the two apart by the close code. */
+    /** Sign-ins ended early, on another device. Gateway refuses each call at once, and closes the connection only at its next check. */
     this.withdrawn = new Set();
     this.titles = ["Release plan", "Wasm size", "Trip to Lisbon", "Hiring loop"];
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
