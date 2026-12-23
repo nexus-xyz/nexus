@@ -2175,10 +2175,8 @@ impl CodeRunner {
         let host = self.host.clone();
         let marker = host.token().as_deref().map(nexus_desktop_core::secrets::marker);
         let sessions = self.local_sessions();
-        // A saved provider and a custom agent are this app's own: the engine starts neither.
-        let engine = (new.provider.is_none() && profile.is_none())
-            .then(|| self.engine_to_start(&authority))
-            .flatten();
+        // A custom agent is this app's own: the engine does not start it.
+        let engine = profile.is_none().then(|| self.engine_to_start(&authority)).flatten();
         self.run(move |api| async move {
             let made = async move {
                 let current: crate::services::browser_calls::Guard = Arc::new(move || {
@@ -2195,6 +2193,9 @@ impl CodeRunner {
                         !new.attachments.files.is_empty(),
                     )?;
                 }
+                if new.provider.is_some() && !new.attachments.files.is_empty() {
+                    return Err("This build cannot save shared files for a local provider session.".into());
+                }
                 let mut request = None;
                 if let Some(engine) = engine {
                     match engine.start(&new, &source).await? {
@@ -2208,9 +2209,6 @@ impl CodeRunner {
                         .await?;
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
                     new.base = rules::usual_base(&bases).cloned();
-                }
-                if new.provider.is_some() && !new.attachments.files.is_empty() {
-                    return Err("This build cannot save shared files for a local provider session.".into());
                 }
                 // Larger files go up first, in pieces, for the session this request makes; a retry sends them again.
                 let asked = request.is_some();
@@ -2832,6 +2830,10 @@ impl Host for GpuiHost {
 
     fn saved_server_models(&self, provider: &nexus_workbench::provider::InstanceId) -> Result<Vec<String>, String> {
         nexus_desktop_core::provider_settings::saved_server_models(provider)
+    }
+
+    fn saved_providers(&self) -> Result<nexus_workbench::provider::ProviderSettings, String> {
+        nexus_desktop_core::provider_settings::read_saved_providers()
     }
 
     fn while_saved_provider_allowed(&self, action: &mut dyn FnMut()) -> Result<(), String> {
