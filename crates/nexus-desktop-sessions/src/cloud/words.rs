@@ -391,6 +391,10 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
     }
+    // The machine is fine: the person did not finish Codex's sign-in on it.
+    if let Some(line) = nexus_cloud::desktop::codex_sign_in::told(error) {
+        return line.into();
+    }
     match error {
         NOT_STARTED
         | STOPPED

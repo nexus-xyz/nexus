@@ -287,6 +287,17 @@ async fn a_start_gateway_ended_at_its_deadline_says_gateways_reason() {
     );
 }
 
+/// The reported bug: the person did not enter Codex's code in time, and the start said that the machine could not start.
+#[test]
+fn an_expired_codex_code_is_not_a_machine_failure() {
+    let start = start(Via::Subscription);
+    start.run.with(|state| state.machine = Some("cm_1".into()));
+    let expired = "The ChatGPT code expired before it was entered. Start the session again for a new code.";
+    assert_eq!(words::start_failure(&start, expired), expired);
+    let machine = words::start_failure(&start, "The cloud machine failed: raw detail");
+    assert!(machine.contains("machine could not start"), "{machine}");
+}
+
 /// A session Gateway ended at its start deadline, as `reason` says.
 fn timed_out(reason: &str) -> CloudSession {
     let mut ended = session(State::Failed, None, Some(reason));
