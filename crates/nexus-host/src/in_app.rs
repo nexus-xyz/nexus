@@ -26,15 +26,9 @@ pub enum Said {
 }
 
 /// The workbench's news, for the protocol's watches in this program.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct InApp {
     hub: Hub,
-}
-
-impl Default for InApp {
-    fn default() -> Self {
-        InApp { hub: Hub::new() }
-    }
 }
 
 impl InApp {
