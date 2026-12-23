@@ -133,6 +133,9 @@ export class Core {
         return tab.socket.close(1008);
       }
     }
+    if (frame.call && this.gateway.withdrawn.has(tab.token)) {
+      return tab.socket.send(JSON.stringify({ id: frame.id, error: { type: "authentication_error", code: "invalid_token", message: "The token does not sign a person in. Get a new one." } }));
+    }
     if (frame.call) this.calls.push({ call: frame.call, args: frame.args ?? {}, at: Date.now() });
     if (fault?.status) {
       const [type, code] = REFUSED[fault.status];
@@ -147,6 +150,7 @@ export class Core {
   flush() {
     for (const tab of this.tabs) {
       if (this.gateway.expired.has(tab.token)) { tab.socket.close(4001); continue; }
+      if (this.gateway.withdrawn.has(tab.token)) continue;
       for (;;) {
         const next = this.fake.as(tab.app, () => this.fake.receive());
         if (next.frame) tab.socket.send(JSON.stringify(next.frame));
