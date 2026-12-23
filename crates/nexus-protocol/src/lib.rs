@@ -16,6 +16,8 @@
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
 //! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
+//! - [`folders`]: the folders of the engine's computer.
+//! - [`project_settings`]: a project's name, its place in the list and its setup script.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
@@ -30,10 +32,12 @@ pub mod details;
 pub mod envelope;
 pub mod error;
 pub mod extras;
+pub mod folders;
 pub mod fuzz;
 pub mod hello;
 pub mod lint;
 pub mod ops;
+pub mod project_settings;
 pub mod prompt_events;
 pub mod related;
 pub mod requests;
