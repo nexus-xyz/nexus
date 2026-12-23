@@ -325,8 +325,8 @@ export function MicButton({ view, theme, onPress, onHold, disabled }: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={finishing ? "Finishing" : "Dictate"}
-      accessibilityHint={onHold ? "Tap to dictate. Touch and hold to start voice chat." : "Speak, and Nexus types it into your message"}
-      accessibilityActions={onHold ? [{ name: "voiceChat", label: "Start voice chat" }] : undefined}
+      accessibilityHint={onHold ? "Tap to dictate. Touch and hold to talk to Nexus." : "Speak, and Nexus types it into your message"}
+      accessibilityActions={onHold ? [{ name: "voiceChat", label: "Talk to Nexus" }] : undefined}
       onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === "voiceChat") onHold?.(); }}
       accessibilityState={{ disabled: disabled || finishing, busy: finishing }}
       style={({ pressed }) => [styles.micTarget, pressed && styles.pressed]}
