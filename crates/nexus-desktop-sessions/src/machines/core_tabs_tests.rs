@@ -170,9 +170,15 @@ async fn a_projects_commands_come_from_the_session_of_its_machine() {
     let (_client, mut connections) = connect(&machines);
     let features = ["sessions", "fullWorkspace", "workspaceExtras"];
     let mut side = followed(&machines, "tabs6", &mut connections, &features).await;
-    let project = machines.thread("tabs6", "t1").expect("the session").project_id;
+    let summary: ThreadSummary = serde_json::from_value(json!({
+        "id": "t1", "projectId": "p1", "title": "Site", "agent": "claude", "model": null, "permissionMode": "default",
+        "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [], "contextTokens": null,
+        "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false
+    }))
+    .expect("a session");
+    machines.with_server("tabs6", |server| server.threads.insert("t1".into(), summary));
 
-    let read = machines.call("tabs6", "wb_project_scripts", json!({ "projectId": project }));
+    let read = machines.call("tabs6", "wb_project_scripts", json!({ "projectId": "p1" }));
     let call = next(&mut side).await;
     assert_eq!(
         (&call["call"], &call["args"]),

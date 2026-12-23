@@ -232,7 +232,10 @@ async fn a_projects_commands_are_saved_through_the_engine() {
     let _serial = LOCAL_DRAFT_TEST.lock().await;
     let app = App::new();
     app.serves().await;
-    let folder = app.folder.to_string_lossy().into_owned();
+    // The session has no project, and works in `app.folder`.
+    let folder = app._root.path().join("website");
+    std::fs::create_dir(&folder).expect("a folder");
+    let folder = folder.to_string_lossy().into_owned();
     let project = app.api.project_add(folder, true).await.expect("a project").id;
     let script = |name: &str| ProjectScript {
         id: name.to_lowercase(),

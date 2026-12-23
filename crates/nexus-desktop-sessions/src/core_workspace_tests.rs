@@ -105,6 +105,7 @@ async fn engine(workbench: &Workbench, call: &str, args: Value, upload: &mut Upl
         "writeSessionUpload" => {
             assert_eq!(args["attachment"], "up_1");
             let mut args = args;
+            args["encoding"] = "utf8".into();
             args["content"] = String::from_utf8(std::mem::take(upload)).expect("text").into();
             done(args, |args| wb.write_session_file(args, u32::MAX)).await
         }
