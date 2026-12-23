@@ -1376,6 +1376,47 @@
       }
     },
     {
+      "name": "watchPullRequests",
+      "summary": "The pull requests of every session as the server last read them, then each change, and what is new.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "pullRequestWatch",
+      "idempotencyKey": false,
+      "pushes": [
+        "pullRequestsChanged",
+        "pullRequestNews",
+        "lagged",
+        "subscriptionEnded"
+      ],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchAnswer"
+      }
+    },
+    {
+      "name": "changePullRequestWatch",
+      "summary": "Turns the watch of one session on or off, for the person or for its agent, or marks it as seen.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "pullRequestWatch",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangePullRequestWatchArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/WatchedPullRequests"
+      }
+    },
+    {
       "name": "getProjectCommands",
       "summary": "The shell commands that the person keeps for a project.",
       "level": "internal",
@@ -1628,6 +1669,18 @@
       }
     },
     {
+      "name": "pullRequestsChanged",
+      "payload": {
+        "$ref": "#/$defs/PullRequestsChanged"
+      }
+    },
+    {
+      "name": "pullRequestNews",
+      "payload": {
+        "$ref": "#/$defs/PullRequestNews"
+      }
+    },
+    {
       "name": "accountChanged",
       "payload": {
         "$ref": "#/$defs/AccountChanged"
@@ -1789,6 +1842,11 @@
       "code": "code_host_failed",
       "type": "invalid_request_error",
       "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
+    },
+    {
+      "code": "watch_elsewhere",
+      "type": "invalid_request_error",
+      "meaning": "Another app on that computer runs the watch of the pull requests. Change it there."
     },
     {
       "code": "terminal_not_found",
@@ -2691,6 +2749,25 @@
         "idempotencyKey"
       ]
     },
+    "ChangePullRequestWatchArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/WatchChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangeQueuedMessageArgs": {
       "type": "object",
       "properties": {
@@ -3517,6 +3594,7 @@
         "projects",
         "noProject",
         "pullRequests",
+        "pullRequestWatch",
         "machines"
       ],
       "x-nexus-open": true
@@ -5407,6 +5485,130 @@
       ],
       "description": "One model of an agent."
     },
+    "NewsItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkFailed"
+            },
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checksPassed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Every check is done and none failed, after some had not passed."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reviewed"
+            },
+            "author": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/ReviewState"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "author",
+            "state",
+            "body"
+          ],
+          "description": "`state` is `approved`, `changesRequested` or `commented`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commented"
+            },
+            "author": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "author",
+            "body"
+          ],
+          "description": "A comment on the whole pull request."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conflicts"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "It has conflicts with its base branch now."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "merged"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "closed"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Closed without a merge."
+        }
+      ],
+      "description": "One new thing on a pull request."
+    },
     "OpenPrompt": {
       "type": "object",
       "properties": {
@@ -6230,6 +6432,35 @@
         "text"
       ]
     },
+    "PullRequestNews": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "news": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewsItem"
+          },
+          "description": "One for each thing that is new, in no order."
+        },
+        "agentTold": {
+          "type": "boolean",
+          "description": "The agent got it as a message, so the person has nothing to do."
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "news",
+        "agentTold"
+      ],
+      "description": "`pullRequestNews`: what changed for the better or the worse, once, for a notification. The first read is no news."
+    },
     "PullRequestPage": {
       "type": "object",
       "properties": {
@@ -6396,6 +6627,34 @@
         }
       ],
       "description": "What happens to a session's pull requests. None of it is activity of the session."
+    },
+    "PullRequestsChanged": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "type": "boolean",
+          "default": false
+        },
+        "more": {
+          "type": "boolean",
+          "default": false
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WatchedPullRequests"
+          },
+          "default": []
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "description": "`pullRequestsChanged`: the first pushes carry `reset` and every session with a pull request, in pages, with `more`\nuntil the last page. Later pushes carry `sessions` to add or replace, and `removed` ids."
     },
     "Push": {
       "type": "object",
@@ -10076,6 +10335,93 @@
       ],
       "description": "The answer to every `watch…` call: the new subscription's number."
     },
+    "WatchAsked": {
+      "type": "object",
+      "properties": {
+        "byAgent": {
+          "type": "boolean",
+          "description": "The agent asked to be told of every change."
+        },
+        "byPerson": {
+          "type": "boolean",
+          "description": "The person asked for this session, whatever the setting is."
+        },
+        "tellsAgent": {
+          "type": "boolean",
+          "description": "The agent is told by itself when there is something to fix."
+        }
+      },
+      "required": [
+        "byAgent",
+        "byPerson",
+        "tellsAgent"
+      ],
+      "description": "Who asked for what, beside the setting for every session."
+    },
+    "WatchChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "person"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "The person wants this session watched, whatever the setting is, or no more."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopAgent"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The watch that the agent asked for ends."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tellAgent"
+            },
+            "on": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "on"
+          ],
+          "description": "Whether the agent is told by itself when there is something to fix."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "seen"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The person looked: `needsYou` goes."
+        }
+      ]
+    },
     "WatchSessionAnswer": {
       "type": "object",
       "properties": {
@@ -10206,6 +10552,65 @@
         "session",
         "terminal"
       ]
+    },
+    "WatchedPullRequests": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "pullRequests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PullRequestFacts"
+          },
+          "description": "The latest first."
+        },
+        "shown": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The URL of the one to show: the one that most needs the person."
+        },
+        "readAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent: not read yet."
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the last read failed, for the person. The facts are from the read before."
+        },
+        "watching": {
+          "type": "boolean",
+          "description": "The server reads them again and again, and pushes what changes."
+        },
+        "needsYou": {
+          "type": "boolean",
+          "description": "Something is there to fix, and nobody took it: neither the agent, nor the person with `seen`."
+        },
+        "asked": {
+          "$ref": "#/$defs/WatchAsked"
+        }
+      },
+      "required": [
+        "session",
+        "pullRequests",
+        "watching",
+        "needsYou",
+        "asked"
+      ],
+      "description": "A session's pull requests, as the server read them last."
     },
     "WhoamiAnswer": {
       "type": "object",

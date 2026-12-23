@@ -6,6 +6,7 @@ use nexus_protocol::Push;
 use nexus_protocol::args::{WatchAnswer, WatchSessionAnswer};
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::error::{ErrorObject, ErrorType};
+use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::session::{SessionEvents, SessionPush, SubscriptionEnded};
 use nexus_protocol::terminals::{TerminalPush, WatchTerminalAnswer};
 use nexus_protocol::wire::{Bytes, Seq};
@@ -250,6 +251,7 @@ impl Subject {
             Subject::Account { .. } => ("watchAccount", Map::new()),
             Subject::Projects { .. } => ("watchProjects", Map::new()),
             Subject::Machines { .. } => ("watchMachines", Map::new()),
+            Subject::PullRequests { .. } => ("watchPullRequests", Map::new()),
             Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
             Subject::Terminal {
                 session,
@@ -270,6 +272,7 @@ impl Subject {
             Subject::Account { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Projects { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Machines { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::PullRequests { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
@@ -285,6 +288,7 @@ impl Subject {
             Subject::Account { items } => items.send(WatchItem::Ended(error)),
             Subject::Projects { items } => items.send(WatchItem::Ended(error)),
             Subject::Machines { items } => items.send(WatchItem::Ended(error)),
+            Subject::PullRequests { items } => items.send(WatchItem::Ended(error)),
             Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
@@ -316,6 +320,10 @@ impl Subject {
             Subject::Account { items } => list_push(items, "accountChanged", push, bytes),
             Subject::Projects { items } => list_push(items, "projectsChanged", push, bytes),
             Subject::Machines { items } => list_push(items, "machinesChanged", push, bytes),
+            Subject::PullRequests { items } => match push.event.as_str() {
+                "pullRequestNews" => pass(items, push.payload, bytes, PullRequestPush::News),
+                _ => list_push_as(items, "pullRequestsChanged", push, bytes, PullRequestPush::Changed),
+            },
             Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
@@ -329,6 +337,7 @@ impl Subject {
             Subject::Account { items } => items.behind(),
             Subject::Projects { items } => items.behind(),
             Subject::Machines { items } => items.behind(),
+            Subject::PullRequests { items } => items.behind(),
             Subject::Changes { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }
@@ -424,20 +433,23 @@ fn keep_next(after: &mut Seq, page: &mut SessionEvents) -> bool {
 }
 
 fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push, bytes: usize) -> (bool, Then) {
+    list_push_as(items, name, push, bytes, |push| push)
+}
+
+/// Passes a list's push on as one of the kinds that its subscription has.
+fn list_push_as<Q: DeserializeOwned, P>(
+    items: &Items<P>,
+    name: &str,
+    push: Push,
+    bytes: usize,
+    kind: impl Fn(Q) -> P,
+) -> (bool, Then) {
     match push.event.as_str() {
         event if event == name => {
             // Each watch starts from the first page, so a list that never gets to its last page got nowhere.
             let whole = push.payload.get("more") != Some(&Value::Bool(true));
-            match serde_json::from_value(push.payload) {
-                Ok(push) => {
-                    items.push(push, bytes);
-                    (whole, Then::GoOn)
-                }
-                Err(error) => {
-                    items.send(WatchItem::Ended(unreadable(&error)));
-                    (false, Then::Remove { unwatch: true })
-                }
-            }
+            let (read, then) = pass(items, push.payload, bytes, kind);
+            (read && whole, then)
         }
         "lagged" => (false, Then::WatchAgain { unwatch: false }),
         "subscriptionEnded" => {
@@ -449,6 +461,20 @@ fn list_push<P: DeserializeOwned>(items: &Items<P>, name: &str, push: Push, byte
             (false, Then::Remove { unwatch: false })
         }
         _ => (false, Then::GoOn),
+    }
+}
+
+/// Gives the app a push. Returns whether it could be read.
+fn pass<Q: DeserializeOwned, P>(items: &Items<P>, payload: Value, bytes: usize, kind: impl Fn(Q) -> P) -> (bool, Then) {
+    match serde_json::from_value(payload) {
+        Ok(push) => {
+            items.push(kind(push), bytes);
+            (true, Then::GoOn)
+        }
+        Err(error) => {
+            items.send(WatchItem::Ended(unreadable(&error)));
+            (false, Then::Remove { unwatch: true })
+        }
     }
 }
 

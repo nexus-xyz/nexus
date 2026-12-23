@@ -611,6 +611,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "44-pull-request",
     "45-pull-request-owner-only",
     "46-pull-request-third-party",
+    "47-pull-request-watch",
     "48-agent-asks",
     "49-start-request",
     "50-machines",

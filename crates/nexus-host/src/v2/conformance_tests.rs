@@ -52,6 +52,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "pull-request",
         "the code host is behind this computer's `gh` (`pull_requests_tests.rs` has a stand-in)",
     ),
+    (
+        "pull-request-watch",
+        "the watch asks this computer's `gh` (`pull_request_watch_tests.rs` tells it what it read)",
+    ),
     ("pull-request-owner-only", GUEST),
     ("pull-request-third-party", GUEST),
     (

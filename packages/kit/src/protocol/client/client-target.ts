@@ -195,6 +195,9 @@ export class ClientTarget implements Target {
       case "watchProjects":
         subscription.watch = client.watchProjects(named(LISTS[call]));
         return;
+      case "watchPullRequests":
+        subscription.watch = client.watchPullRequests(take);
+        return;
       default:
         throw new Error(`the client has no ${call}`);
     }

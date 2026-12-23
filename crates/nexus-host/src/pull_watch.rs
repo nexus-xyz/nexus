@@ -6,9 +6,12 @@
 //! connects, and the same news is never told twice. Each time the last app leaves, a new watch starts ([`Shift`]). Its
 //! first read is its baseline: what the app told already is not news.
 //!
+//! An app of the core protocol runs no watch, so this one stays on beside it, and tells it on the [`Board`].
+//!
 //! It shows no notifications: those are the app's. It does not watch the sessions on the person's servers and cloud
 //! machines, which only the app reads.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,12 +20,15 @@ use std::time::Duration;
 
 use nexus_desktop_core::notify::Notifier;
 use nexus_desktop_core::settings::Settings;
-use nexus_pull_requests::watch::{self, PullWatch, Shell, Watches};
+use nexus_protocol::pull_requests::WatchChange;
+use nexus_pull_requests::pull_request::PullRequestStatus;
+use nexus_pull_requests::watch::{self, News, PullWatch, Shell, Watches};
 use nexus_task::SpawnBoxed;
 use nexus_workbench::Emit;
 use nexus_workbench::Workbench;
 use nexus_workbench::event::WbEvent;
 use serde_json::Value;
+use tokio::sync::broadcast;
 
 use crate::server::Hub;
 
@@ -44,8 +50,64 @@ struct Shift {
     over: AtomicBool,
 }
 
+/// What the watch tells a client that follows it.
+#[derive(Clone)]
+pub(crate) enum Told {
+    /// The session has another state on the [`Board`].
+    Changed(String),
+    News(Arc<Heard>),
+}
+
+/// Something new on one of a session's pull requests.
+pub(crate) struct Heard {
+    pub session: String,
+    pub status: PullRequestStatus,
+    pub news: News,
+    pub agent_told: bool,
+}
+
+/// The last state of each session the watch read, kept from one [`Shift`] to the next.
+pub(crate) struct Board {
+    last: Mutex<HashMap<String, PullWatch>>,
+    told: broadcast::Sender<Told>,
+}
+
+impl Board {
+    fn new() -> Board {
+        Board {
+            last: Mutex::default(),
+            told: broadcast::channel(256).0,
+        }
+    }
+
+    pub fn keep(&self, state: &PullWatch) {
+        let before = lock(&self.last).insert(state.thread_id.clone(), state.clone());
+        if before.as_ref() != Some(state) {
+            self.tell(Told::Changed(state.thread_id.clone()));
+        }
+    }
+
+    pub fn tell(&self, told: Told) {
+        // An error: nobody follows it.
+        let _ = self.told.send(told);
+    }
+
+    pub fn follow(&self) -> broadcast::Receiver<Told> {
+        self.told.subscribe()
+    }
+
+    pub fn last(&self, session: &str) -> Option<PullWatch> {
+        lock(&self.last).get(session).cloned()
+    }
+
+    pub fn sessions(&self) -> Vec<String> {
+        lock(&self.last).keys().cloned().collect()
+    }
+}
+
 /// The service's watch.
 pub(crate) struct PullRequests {
+    pub board: Arc<Board>,
     shell: Mutex<Option<ServiceShell>>,
     hub: Hub,
     settings: Arc<dyn WatchSettings>,
@@ -69,6 +131,7 @@ impl PullRequests {
         path: impl Fn() -> String + Send + Sync + 'static,
     ) -> Arc<PullRequests> {
         let pulls = Arc::new(PullRequests {
+            board: Arc::new(Board::new()),
             shell: Mutex::default(),
             hub: hub.clone(),
             settings,
@@ -106,6 +169,7 @@ impl PullRequests {
                 watches: Watches::default(),
                 over: AtomicBool::new(false),
             }),
+            board: self.board.clone(),
             hub: self.hub.clone(),
             settings: self.settings.clone(),
             path: self.path.clone(),
@@ -146,6 +210,28 @@ impl PullRequests {
         Some(self.runtime.block_on(watch::answer(&shell, thread, message)))
     }
 
+    /// The person's change to the watch of one session, and its state after. None while an app that runs its own watch
+    /// is connected. Writes the settings' file, so never on the runtime.
+    pub fn change(&self, session: &str, change: &WatchChange) -> Option<Result<PullWatch, String>> {
+        let shell = self.now()?;
+        Some(match change {
+            WatchChange::Person { on } => watch::set_person_watch(&shell, session, *on),
+            WatchChange::StopAgent => watch::agent_off(&shell, session),
+            WatchChange::TellAgent { on } => watch::set_auto(&shell, session, *on),
+            WatchChange::Seen => {
+                watch::seen(&shell, session);
+                Ok(self.board.last(session).unwrap_or_default())
+            }
+        })
+    }
+
+    /// The person wrote on a pull request of the session or merged it: the watch reads it now.
+    pub fn read_again(&self, session: &str) {
+        if let Some(shell) = self.now() {
+            watch::linked(&shell, session);
+        }
+    }
+
     /// Whether it watches a pull request an agent or the person asked for: the service stays up for it.
     pub fn armed(&self) -> bool {
         self.now().is_some_and(|shell| watch::armed(&shell))
@@ -168,6 +254,7 @@ fn look(shell: &ServiceShell) {
 #[derive(Clone)]
 struct ServiceShell {
     shift: Arc<Shift>,
+    board: Arc<Board>,
     hub: Hub,
     settings: Arc<dyn WatchSettings>,
     path: Arc<dyn Fn() -> String + Send + Sync>,
@@ -194,7 +281,22 @@ impl Shell for ServiceShell {
         Some(&self.shift.watches)
     }
 
-    fn emit(&self, _state: &PullWatch) {}
+    fn emit(&self, state: &PullWatch) {
+        if self.on() {
+            self.board.keep(state);
+        }
+    }
+
+    fn news(&self, thread_id: &str, status: &PullRequestStatus, news: &News, agent_told: bool) {
+        if self.on() {
+            self.board.tell(Told::News(Arc::new(Heard {
+                session: thread_id.to_owned(),
+                status: status.clone(),
+                news: news.clone(),
+                agent_told,
+            })));
+        }
+    }
 
     fn settings(&self) -> Settings {
         self.settings.load()

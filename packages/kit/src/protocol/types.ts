@@ -265,6 +265,12 @@ export type ChangePullRequestArgs = {
   idempotencyKey: string;
 };
 
+export type ChangePullRequestWatchArgs = {
+  session: string;
+  change: WatchChange;
+  idempotencyKey: string;
+};
+
 export type ChangeQueuedMessageArgs = {
   session: string;
   /** The queued message: its `turn` from `sendSessionMessage`. */
@@ -539,7 +545,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "machines" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "machines" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1122,6 +1128,30 @@ export type Model = {
   default?: boolean;
 };
 
+/** One new thing on a pull request. */
+export type NewsItem = {
+  kind: "checkFailed";
+  name: string;
+  url?: string | null;
+} | {
+  kind: "checksPassed";
+} | {
+  kind: "reviewed";
+  author: string;
+  state: ReviewState;
+  body: string;
+} | {
+  kind: "commented";
+  author: string;
+  body: string;
+} | {
+  kind: "conflicts";
+} | {
+  kind: "merged";
+} | {
+  kind: "closed";
+};
+
 /**
  * A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.
  * A `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here
@@ -1393,6 +1423,16 @@ export type PullRequestFooter = {
   ownReposOnly?: boolean;
 };
 
+/** `pullRequestNews`: what changed for the better or the worse, once, for a notification. The first read is no news. */
+export type PullRequestNews = {
+  session: string;
+  url: string;
+  /** One for each thing that is new, in no order. */
+  news: NewsItem[];
+  /** The agent got it as a message, so the person has nothing to do. */
+  agentTold: boolean;
+};
+
 /** A pull request with its talk and its merge, read from the host for this call. */
 export type PullRequestPage = {
   pullRequest: PullRequestFacts;
@@ -1432,6 +1472,17 @@ export type PullRequestsChange = {
   number: number;
   /** It goes to the archive too. */
   archive?: boolean;
+};
+
+/**
+ * `pullRequestsChanged`: the first pushes carry `reset` and every session with a pull request, in pages, with `more`
+ * until the last page. Later pushes carry `sessions` to add or replace, and `removed` ids.
+ */
+export type PullRequestsChanged = {
+  reset?: boolean;
+  more?: boolean;
+  sessions?: WatchedPullRequests[];
+  removed?: string[];
 };
 
 /** A message the server sends on its own. A push of a subscription carries its `sub`. */
@@ -2573,6 +2624,28 @@ export type WatchAnswer = {
   sub: number;
 };
 
+/** Who asked for what, beside the setting for every session. */
+export type WatchAsked = {
+  /** The agent asked to be told of every change. */
+  byAgent: boolean;
+  /** The person asked for this session, whatever the setting is. */
+  byPerson: boolean;
+  /** The agent is told by itself when there is something to fix. */
+  tellsAgent: boolean;
+};
+
+export type WatchChange = {
+  kind: "person";
+  on: boolean;
+} | {
+  kind: "stopAgent";
+} | {
+  kind: "tellAgent";
+  on: boolean;
+} | {
+  kind: "seen";
+};
+
 export type WatchSessionAnswer = {
   sub: number;
   /** The session's last stored `seq` when the watch began. */
@@ -2619,6 +2692,24 @@ export type WatchTerminalArgs = {
   terminal: string;
   /** The cursor after the last byte the app has, or 0 for none. Past the last byte: `invalid_request`. */
   after?: Bytes;
+};
+
+/** A session's pull requests, as the server read them last. */
+export type WatchedPullRequests = {
+  session: string;
+  /** The latest first. */
+  pullRequests: PullRequestFacts[];
+  /** The URL of the one to show: the one that most needs the person. */
+  shown?: string | null;
+  /** Absent: not read yet. */
+  readAt?: Time | null;
+  /** Why the last read failed, for the person. The facts are from the read before. */
+  problem?: string | null;
+  /** The server reads them again and again, and pushes what changes. */
+  watching: boolean;
+  /** Something is there to fix, and nobody took it: neither the agent, nor the person with `seen`. */
+  needsYou: boolean;
+  asked: WatchAsked;
 };
 
 export type WhoamiAnswer = {
@@ -2811,6 +2902,10 @@ export interface Operations {
   changePullRequest: { args: ChangePullRequestArgs; answer: Empty };
 
   mergePullRequest: { args: MergePullRequestArgs; answer: Empty };
+
+  watchPullRequests: { args: Empty; answer: WatchAnswer };
+
+  changePullRequestWatch: { args: ChangePullRequestWatchArgs; answer: WatchedPullRequests };
 
   getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
 
@@ -3705,6 +3800,33 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "watchPullRequests",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "pullRequestWatch",
+    "idempotencyKey": false,
+    "pushes": [
+      "pullRequestsChanged",
+      "pullRequestNews",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "changePullRequestWatch",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "pullRequestWatch",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
     "name": "getProjectCommands",
     "level": "internal",
     "scope": null,
@@ -3852,6 +3974,10 @@ export interface Pushes {
 
   projectsChanged: ProjectsChanged;
 
+  pullRequestsChanged: PullRequestsChanged;
+
+  pullRequestNews: PullRequestNews;
+
   accountChanged: AccountChanged;
 
   machinesChanged: MachinesChanged;
@@ -3994,6 +4120,11 @@ export const ERROR_CODES = [
     "code": "code_host_failed",
     "type": "invalid_request_error",
     "meaning": "The code host did not do this. `nexus.reason` is `notInstalled`, `signedOut`, `timeout`, `unsupported`, `refused` or `failed`."
+  },
+  {
+    "code": "watch_elsewhere",
+    "type": "invalid_request_error",
+    "meaning": "Another app on that computer runs the watch of the pull requests. Change it there."
   },
   {
     "code": "terminal_not_found",
