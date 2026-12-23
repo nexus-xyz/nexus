@@ -20,8 +20,12 @@ const FIGURE_GAP: f32 = 24.;
 /// The most white space, in points, between a figure's drawing and its caption.
 const CAPTION_GAP: f32 = 40.;
 
-/// The most lines of a caption a band shows.
-const CAPTION_LINES: usize = 6;
+/// The most lines of a caption a band shows: a long one (a figure with its panels explained) runs past six.
+const CAPTION_LINES: usize = 12;
+
+/// The popover's padding around the page band, and the height of the page label under it.
+pub const PAD: f32 = 4.;
+pub const FOOTER: f32 = 24.;
 
 /// Points shown above where a link lands, so the line it lands on is not cut by the popover's top edge, and around
 /// the page's text.
@@ -121,7 +125,9 @@ fn caption_end(glyphs: &[PageGlyph], caption: f32) -> f32 {
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut line, mut end, mut lines) = (caption, caption, 0);
     for (top, bottom) in rows {
-        if (top - line).abs() < 3. {
+        // A glyph that starts well above the next line's baseline (a superscript, a tall symbol) is still on the line
+        // it overlaps: only one that starts below the line's first half opens another.
+        if top < line + em * 0.6 {
             end = end.max(bottom);
             continue;
         }
@@ -191,6 +197,30 @@ pub fn scale(band: [f32; 4], view_width: f32, room: f32, chrome: (f32, f32)) -> 
     ((width(view_width) - chrome.0) / wide)
         .min((room - chrome.1) / tall)
         .max(0.)
+}
+
+/// What a popover of a page band looks like at `scale` pixels per point, in pixels: the band's width and height, the
+/// popover's width and height, and where its page label starts (from the popover's top, right under the band).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub inner: f32,
+    pub band_high: f32,
+    pub wide: f32,
+    pub high: f32,
+    pub footer_top: f32,
+}
+
+/// The popover around `band` drawn at `scale`: the band whole, the label under it.
+pub fn frame(band: [f32; 4], scale: f32) -> Frame {
+    let (inner, band_high) = ((band[2] - band[0]) * scale, (band[3] - band[1]) * scale);
+    let footer_top = PAD + band_high;
+    Frame {
+        inner,
+        band_high,
+        wide: inner + 2. * PAD,
+        high: footer_top + FOOTER,
+        footer_top,
+    }
 }
 
 /// Where a popover of `size` goes for the link at `link`, both in window pixels, inside `view` (`[left, top, right,
@@ -336,6 +366,61 @@ mod tests {
             band(LETTER, Some(497.), &text, &below),
             band(LETTER, Some(497.), &text, &[])
         );
+    }
+
+    /// A tall figure (100 to 420 down) with a caption of nine lines from 440, 11 points apart in a 10 point font, one of
+    /// them with a superscript that starts above its line, and body text well below it.
+    fn long_caption_page() -> (Vec<PageGlyph>, Vec<[f32; 4]>, f32) {
+        let mut text = vec![glyph("Body", [72., 72., 540., 84.])];
+        for line in 0..9 {
+            let top = 440. + line as f32 * 11.;
+            let words = if line == 0 {
+                "Figure 1.1 A long caption"
+            } else {
+                "A long caption line"
+            };
+            text.push(glyph(words, [72., top, 540., top + 10.]));
+            if line == 4 {
+                text.push(glyph("2", [200., top - 2.5, 206., top + 4.]));
+            }
+        }
+        text.push(glyph("Body again", [72., 600., 540., 612.]));
+        let ink = vec![[100., 100., 500., 420.]];
+        (text, ink, 440.)
+    }
+
+    #[test]
+    fn a_figures_band_includes_every_line_of_a_long_caption() {
+        let (text, ink, caption) = long_caption_page();
+        let [_, _, _, bottom] = band(LETTER, Some(caption - 2.), &text, &ink);
+        let last = 440. + 8. * 11. + 10.;
+        assert!(bottom >= last, "the ninth line ends at {last}: {bottom}");
+        assert!(bottom < 600., "and the body below it is no part: {bottom}");
+    }
+
+    #[test]
+    fn a_popover_never_cuts_its_band_and_scales_it_down_to_the_room() {
+        let (text, ink, caption) = long_caption_page();
+        let band = band(LETTER, Some(caption - 2.), &text, &ink);
+        let view = [0., 0., 720., 900.];
+        for room in [900., 400., 250.] {
+            let shown = scale(band, 720., room, (2. * PAD, PAD + FOOTER));
+            let frame = frame(band, shown);
+            assert!(frame.high <= room + 1e-3, "inside the room {room}: {}", frame.high);
+            assert!(frame.wide <= width(view[2]) + 1e-3);
+            // The whole band is drawn: its pixels are its points at the scale, none left out.
+            assert!((frame.band_high - (band[3] - band[1]) * shown).abs() < 1e-3);
+            assert!((frame.inner - (band[2] - band[0]) * shown).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn the_pages_label_sits_under_the_band_and_covers_none_of_it() {
+        let (text, ink, caption) = long_caption_page();
+        let band = band(LETTER, Some(caption - 2.), &text, &ink);
+        let frame = frame(band, 0.5);
+        assert!(frame.footer_top >= PAD + frame.band_high, "under the band");
+        assert_eq!(frame.high, frame.footer_top + FOOTER, "and inside the popover");
     }
 
     #[test]

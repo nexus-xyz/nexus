@@ -2,10 +2,10 @@
 //! under the pointer (or the one selected) and L again puts it back; a card dragged off its page and dropped beside the
 //! pages lifts there; its right-click menu has Lift off and Put back. A lifted note keeps its home on the page untouched
 //! (page and points, `Note::lifted` holds only its place on the desk), so putting it back lands it on the same point at
-//! any zoom and in any layout, and its spot stays outlined (dashed, in its hue) until it is back. On the desk it lies
-//! beside the pages with a Put back pill under it, or, when the pages leave too little room, in the "Desk · N" pile at
-//! the view's bottom right, which opens into a column over the pages (`pdf_desk_place.rs` holds the geometry). The
-//! lifted state is saved with the notes.
+//! any zoom and in any layout, and its spot stays outlined (dashed, two-toned, tinted in its hue) until it is back. On
+//! the desk it lies beside the pages with a Put back pill under it, or, when the pages leave too little room, in the
+//! "Desk · N" pile at the view's bottom right, which opens into a column over the pages (`pdf_desk_place.rs` holds the
+//! geometry). The lifted state is saved with the notes.
 //!
 //! Esc: a drag off the page is cancelled first (the card stays home, `pdf_cards.rs`); the open pile closes with the
 //! page's popovers. Screen readers hear a lifted note as lifted, and from which page; Put back is a button.
@@ -26,6 +26,8 @@ pub const LIFT_KEYS: &str = "l";
 /// The dashed outline left at a lifted note's home: its width, and its dashes and gaps (logical pixels).
 const HOME_LINE: f32 = 1.5;
 const HOME_DASH: [f32; 2] = [4., 3.];
+/// The opacity of the hue that tints the spot inside the outline.
+const HOME_TINT: f32 = 0.2;
 /// The size of a desk card's foot (its page, "lifted"), in points as the card's words.
 const FOOT_SIZE: f32 = 10.;
 
@@ -338,7 +340,8 @@ pub(super) fn with_lift_keys<E: InteractiveElement>(element: E, cx: &mut Context
     }))
 }
 
-/// A lifted card's home on the page `place` paints: its box at `at`, `size` big (points), outlined dashed in its hue.
+/// A lifted card's home on the page `place` paints: its box at `at`, `size` big (points), outlined dashed in two tones
+/// over a tint of its hue.
 pub(super) fn home(note: &Note, place: PagePlace, at: [f32; 2], size: [f32; 2]) -> AnyElement {
     let [left, top] = place.at(at);
     let (wide, high) = (size[0] * place.scale, size[1] * place.scale);
@@ -364,10 +367,22 @@ pub(super) fn home(note: &Note, place: PagePlace, at: [f32; 2], size: [f32; 2]) 
                         point(right, bottom),
                         point(left, bottom),
                     ];
-                    let mut line = PathBuilder::stroke(px(HOME_LINE)).dash_array(&HOME_DASH.map(px));
-                    line.add_polygon(&corners, true);
-                    if let Ok(path) = line.build() {
-                        window.paint_path(path, hue);
+                    // The hue, faint, tints the spot; the dashes are two-toned, the ink over a halo 1 px wider each
+                    // side (`pdf_outline.rs`): a pastel line alone is under 3:1 on a light page.
+                    let mut tint = PathBuilder::fill();
+                    tint.add_polygon(&corners, true);
+                    if let Ok(path) = tint.build() {
+                        window.paint_path(path, Hsla { a: HOME_TINT, ..hue });
+                    }
+                    for (width, colour) in [
+                        (HOME_LINE + 2., super::pdf_outline::halo()),
+                        (HOME_LINE, super::pdf_outline::ink()),
+                    ] {
+                        let mut line = PathBuilder::stroke(px(width)).dash_array(&HOME_DASH.map(px));
+                        line.add_polygon(&corners, true);
+                        if let Ok(path) = line.build() {
+                            window.paint_path(path, colour);
+                        }
                     }
                 },
             )
@@ -557,7 +572,7 @@ fn desk_card(
         y: at[1] * scale,
     });
     let points = card.size;
-    let ring = selected.then_some(palette.foreground);
+    let ring = selected.then(super::pdf_outline::ink);
     let page = note.page().map(|page| pdf.page_name(page)).unwrap_or_default();
     let name = format!("pdf-desk-note-{}", id.0);
     let words_px = (WORDS_SIZE * scale).max(WORDS_LEAST);

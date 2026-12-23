@@ -17,7 +17,6 @@
 //! Pages: `PagePlace::page` is the page's index from 0, as the canvas and the engine count; notes name file pages from
 //! 1 (`pdf_notes::PagePoint::page`). Match them with `PagePlace::file_page`.
 
-use super::super::pdf_engine::Key;
 use super::super::pdf_notes::{self, Notes};
 use super::pdf_memory::Held;
 use super::*;
@@ -50,8 +49,10 @@ pub(super) struct PdfNotes {
     pub(super) selected: Option<pdf_notes::NoteId>,
     /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
     pub(super) cards: super::pdf_cards::Cards,
-    /// Ink: the stroke being drawn, what ⌘Z takes back, and each page's ink bitmaps (`pdf_ink.rs`).
+    /// Ink: the stroke being drawn, and each page's ink bitmaps (`pdf_ink.rs`).
     pub(super) ink: super::pdf_ink::PdfInk,
+    /// What ⌘Z takes back: strokes, erases and deleted notes (`pdf_undo.rs`).
+    pub(super) undo: super::pdf_undo::History,
     /// Highlights and passage notes: where each is found, and their popover (`pdf_passages.rs`).
     pub(super) passages: super::pdf_passages::Passages,
     /// The card the pointer rests on and ⌥ held, which peek (`pdf_peek.rs`).
@@ -73,7 +74,7 @@ impl PdfNotes {
     }
 
     /// Let go of the page ink bitmap at `key` for the cap, to be freed with `free_image`.
-    pub(super) fn let_go_ink(&mut self, key: Key) -> Option<Arc<RenderImage>> {
+    pub(super) fn let_go_ink(&mut self, key: super::pdf_ink::InkKey) -> Option<Arc<RenderImage>> {
         self.ink.let_go(key)
     }
 }
