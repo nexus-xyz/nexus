@@ -18,6 +18,8 @@ pub struct Snapshot {
     /// The open chat's id. None: a new chat.
     pub chat: Option<String>,
     pub messages: Vec<Line>,
+    /// What the text field is for, when it is not a message to Nexus.
+    pub field: Option<&'static str>,
     /// What goes with the message the person writes.
     pub attached: Option<String>,
     pub error: Option<String>,
@@ -35,6 +37,8 @@ pub struct Link {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub mine: bool,
+    /// Who wrote it, in Channels. None: the person, or Nexus.
+    pub from: Option<String>,
     /// As stored. An answer's Markdown becomes its words ([`plain`]) when the line joins the copy, not on each frame.
     pub text: String,
 }
@@ -224,7 +228,7 @@ mod dom {
             if next.error != self.last.error {
                 self.alert.set_text_content(next.error.as_deref());
             }
-            self.label_composer();
+            self.label_composer(next.field);
             self.last = next;
         }
 
@@ -254,7 +258,8 @@ mod dom {
                 // as right to left.
                 let text = element(&self.document, "p", &[("dir", "auto")]);
                 if let (Some(who), Some(text)) = (who, text) {
-                    who.set_text_content(Some(if line.mine { "You" } else { "Nexus" }));
+                    let name = if line.mine { "You" } else { "Nexus" };
+                    who.set_text_content(Some(line.from.as_deref().unwrap_or(name)));
                     // Answers are Markdown; a person's own text stays as they typed it.
                     if line.mine {
                         text.set_text_content(Some(&line.text));
@@ -269,11 +274,12 @@ mod dom {
         }
 
         /// GPUI types through a hidden text area it creates; name it, so a screen reader says what it is for.
-        fn label_composer(&self) {
+        fn label_composer(&self, name: Option<&str>) {
+            let name = name.unwrap_or("Message Nexus");
             if let Ok(Some(area)) = self.document.query_selector("body > textarea")
-                && !area.has_attribute("aria-label")
+                && area.get_attribute("aria-label").as_deref() != Some(name)
             {
-                area.set_attribute("aria-label", "Message Nexus").ok();
+                area.set_attribute("aria-label", name).ok();
             }
         }
     }
@@ -322,6 +328,7 @@ mod tests {
                 .iter()
                 .map(|text| Line {
                     mine: false,
+                    from: None,
                     text: text.to_string(),
                 })
                 .collect(),

@@ -15,9 +15,14 @@ fn headings_name_their_group() {
 
 #[test]
 fn the_empty_line_says_why() {
-    assert_eq!(empty_text(true, true), "No model matches.", "a search wins");
-    assert_eq!(empty_text(false, true), "Loading models…");
-    assert_eq!(empty_text(false, false), "No agent is installed here.");
+    assert_eq!(empty_text(true, true, None), "No model matches.", "a search wins");
+    assert_eq!(empty_text(false, true, None), "Loading models…");
+    assert_eq!(empty_text(false, false, None), "No agent is installed here.");
+    assert_eq!(
+        empty_text(true, false, Some("Claude Code")),
+        "Claude Code has not listed its models yet.",
+        "nothing was searched"
+    );
 }
 
 fn rows(host: &FakeHost, cx: &mut Context<FakeHost>) -> AnyElement {

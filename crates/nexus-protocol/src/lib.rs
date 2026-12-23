@@ -13,6 +13,7 @@
 //! - [`rows`], [`turns`] and [`session`]: rows, turns and prompts, and what subscriptions push.
 //! - [`start`]: a new session's intent, the start it resolves to, and the values the caller may pick.
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
+//! - [`agent_work`]: the agent's tasks, its context, its connection, and the files and the folder it works on.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
@@ -22,6 +23,7 @@
 //! - [`conformance`]: the scenario format and runner every server and client library must pass.
 //! - [`fuzz`]: broken frames, to test a server's reader with.
 
+pub mod agent_work;
 pub mod args;
 pub mod compat;
 pub mod conformance;
@@ -36,6 +38,7 @@ pub mod ops;
 pub mod project_settings;
 pub mod prompt_events;
 pub mod related;
+pub mod requests;
 pub mod rows;
 pub mod schema;
 pub mod session;

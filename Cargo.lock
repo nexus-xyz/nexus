@@ -6347,6 +6347,7 @@ dependencies = [
  "nexus-desktop-rich-text",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-settings",
  "nexus-desktop-setup",
  "nexus-desktop-side",
  "nexus-desktop-side-chat",
@@ -6497,6 +6498,7 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-settings",
  "nexus-desktop-setup",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
@@ -6697,6 +6699,18 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "nexus-desktop-settings"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui-kit",
+ "nexus-desktop-ui",
+ "nexus-session-types",
+ "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -7038,6 +7052,7 @@ dependencies = [
  "nexus-agent-memory",
  "nexus-agents",
  "nexus-credentials",
+ "nexus-process-tree",
  "nexus-providers",
  "nexus-task",
  "nix 0.31.3",
@@ -7236,7 +7251,9 @@ dependencies = [
  "hex",
  "js-sys",
  "log",
+ "nexus-board-client",
  "nexus-client-core",
+ "nexus-desktop-channels",
  "nexus-desktop-command-tray",
  "nexus-desktop-new-session",
  "nexus-desktop-protocol",

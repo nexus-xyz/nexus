@@ -35,6 +35,7 @@ use crate::Workbench;
 use crate::event::Project;
 use crate::linked::{OrchCode, OrchError};
 use crate::store::ThreadRecord;
+pub(crate) use confirm::NOT_WAITING;
 pub(crate) use confirm::Requests;
 pub use confirm::{ActionRequest, MAX_WAITING, mcp};
 pub use owned::Owned;

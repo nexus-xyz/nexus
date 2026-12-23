@@ -5,11 +5,13 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::agent_work::*;
 use crate::args::*;
 use crate::extras::*;
 use crate::folders::*;
 use crate::project_settings::*;
 use crate::related::*;
+use crate::requests::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -131,11 +133,13 @@ macro_rules! operations {
 
 const SESSIONS: Option<&str> = Some("sessions");
 const RELATED_SESSIONS: Option<&str> = Some("relatedSessions");
+const SESSION_REQUESTS: Option<&str> = Some("sessionRequests");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
+const AGENT_WORK: Option<&str> = Some("agentWork");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
 const FOLDERS: Option<&str> = Some("folders");
 const TERMINALS: Option<&str> = Some("terminals");
@@ -285,6 +289,49 @@ operations! {
     /// Sends back, merges, keeps, discards or closes a session that comes from another one.
     FinishSession = "finishSession" (FinishSessionArgs => FinishSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
+    }
+    /// Answers an agent's request to start a session or to run an app action.
+    AnswerSessionRequest = "answerSessionRequest" (AnswerSessionRequestArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: SESSION_REQUESTS, changes_state: true, pushes: []
+    }
+    /// Undoes an app action that a session's agent ran.
+    UndoSessionAction = "undoSessionAction" (UndoSessionActionArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: SESSION_REQUESTS, changes_state: true, pushes: []
+    }
+    /// Stops a sub-agent or a command of the agent, or moves its command to the background.
+    ChangeTask = "changeTask" (ChangeTaskArgs => ChangeTaskAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// The latest output of a command that the agent runs in the background.
+    ReadTaskOutput = "readTaskOutput" (ReadTaskOutputArgs => ReadTaskOutputAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: false,
+        pushes: []
+    }
+    /// Makes the agent sum up the conversation, so its context has room.
+    CompactSession = "compactSession" (CompactSessionArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// What the agent's process says of itself now: model, payer, account, MCP servers and skills.
+    GetSessionConnection = "getSessionConnection" (SessionArgs => GetSessionConnectionAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: false,
+        pushes: []
+    }
+    /// Stops the project's setup script. The messages that wait then go to the agent.
+    StopSessionSetup = "stopSessionSetup" (SessionCommandArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// Puts the files back as they were at the end of a turn, or counts them.
+    RestoreSessionFiles = "restoreSessionFiles" (RestoreSessionFilesArgs => RestoreSessionFilesAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
+    }
+    /// Moves the session to a worktree of its own, or removes its worktree.
+    ChangeSessionWorktree = "changeSessionWorktree" (ChangeSessionWorktreeArgs => RowAnswer) {
+        scope: None, level: Internal, servers: Both, feature: AGENT_WORK, changes_state: true,
+        pushes: []
     }
     /// The action catalog this server offers.
     ListAppActions = "listAppActions" (Empty => ListAppActionsAnswer) {

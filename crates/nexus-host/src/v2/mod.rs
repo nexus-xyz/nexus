@@ -14,6 +14,9 @@
 mod actions;
 #[cfg(test)]
 mod actions_tests;
+mod agent_work;
+#[cfg(test)]
+mod agent_work_tests;
 mod calls;
 mod commands;
 #[cfg(test)]
@@ -162,7 +165,9 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::SessionLifecycle,
         Feature::RelatedSessions,
         Feature::SessionCards,
+        Feature::SessionRequests,
         Feature::WorkspaceExtras,
+        Feature::AgentWork,
         Feature::ProjectSettings,
         Feature::Folders,
     ];

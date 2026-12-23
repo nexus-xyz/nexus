@@ -10,3 +10,13 @@ pub mod plan;
 pub mod question;
 pub mod queue;
 pub mod words;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{Div, px};
+use nexus_desktop_command_tray::CARD_MIN;
+
+/// A card no taller than `room`: what scrolls in it gives way, and its answers stay in view. In less room than any card
+/// fits, it keeps its height and the dock scrolls it.
+fn fitted(card: Div, room: f32) -> Div {
+    card.when(room >= CARD_MIN, |card| card.max_h(px(room)))
+}

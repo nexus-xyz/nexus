@@ -169,7 +169,7 @@ impl Workspace {
             self.show_notice(undo_failed_text(GONE), None, notice::NOTICE, cx);
             return;
         };
-        let answer = runs.call("wb_app_action_undo", json!({ "token": token }));
+        let answer = runs.call("wb_app_action_undo", json!({ "threadId": thread_id, "token": token }));
         cx.spawn(async move |this, cx| {
             let failed = match answer.await {
                 Ok(Ok(_)) => None,

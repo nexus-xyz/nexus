@@ -95,6 +95,8 @@ open_enum! {
         RelatedSessions = "relatedSessions",
         SessionCards = "sessionCards",
         WorkspaceExtras = "workspaceExtras",
+        SessionRequests = "sessionRequests",
+        AgentWork = "agentWork",
         ProjectSettings = "projectSettings",
         Folders = "folders",
     }
