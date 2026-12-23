@@ -233,7 +233,7 @@ impl ConnectorsPage {
                 this.chat_editor.draft = None;
                 this.chat_editor.review = None;
                 this.notice = Some((
-                    name,
+                    name.clone(),
                     Err("Could not verify the selected writes. Select them again.".into()),
                 ));
             }
