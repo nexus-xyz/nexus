@@ -6,10 +6,9 @@
 //! page's logical pixels, so text can be selected (`reader.rs`), and so are the page's links.
 
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::sync::Arc;
 
-use gpui_kit::{Image, ImageFormat};
+use gpui_kit::RenderImage;
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::kurbo::Point;
@@ -43,11 +42,13 @@ pub struct Drawn {
     pub links: Arc<Vec<PageLink>>,
 }
 
-/// One drawn page: its number (from 1), its image, its size in logical pixels, and how far from the left it sits.
+/// One drawn page: its number (from 1), its image, its size in logical pixels, and how far from the left it sits. The
+/// image is GPUI's BGRA pixels, as the canvas's drawings are: no PNG for GPUI to decode and cache, and the view lets
+/// it go from the GPU once it no longer shows it (`FileView::release_pdf_images`).
 #[derive(Clone)]
 pub struct Sheet {
     pub page: usize,
-    pub image: Arc<Image>,
+    pub image: Arc<RenderImage>,
     pub size: (f32, f32),
     pub left: f32,
 }
@@ -140,14 +141,7 @@ fn draw_inner(
                 bg_color: WHITE,
             },
         );
-        let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-        // Opaque on white, so its premultiplied pixels are its plain ones.
-        let mut pixels = pixmap.data_as_u8_slice().to_vec();
-        theme.recolour(&mut pixels, false);
-        let rgba = ::image::RgbaImage::from_raw(wide, high, pixels).ok_or("The page did not draw.")?;
-        let mut png = Vec::new();
-        rgba.write_to(&mut Cursor::new(&mut png), ::image::ImageFormat::Png)
-            .map_err(|error| error.to_string())?;
+        let image = super::pdf_engine::bgra(pixmap, theme).ok_or("The page did not draw.")?;
         // From the page's points to the drawn pages' logical pixels, as hayro draws: a box lands on its glyph.
         let start = Affine::translate((f64::from(left), 0.))
             * Affine::scale(f64::from(scale))
@@ -159,7 +153,7 @@ fn draw_inner(
         let size = (base_width * scale, base_height * scale);
         sheets.push(Sheet {
             page,
-            image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+            image,
             size,
             left,
         });
@@ -549,31 +543,37 @@ pub(crate) mod tests {
         let drawn = draw(Arc::new(pdf(3)), 2, 306., 2.).expect("the page draws");
         assert_eq!(drawn.pages, 3);
         assert!((drawn.size.0 - 306.).abs() < 0.01 && (drawn.size.1 - 396.).abs() < 0.01);
-        let png = ::image::load_from_memory(&drawn.sheets[0].image.bytes).expect("a PNG");
+        let image = &drawn.sheets[0].image;
         // Twice the logical size on a 2x screen.
-        assert_eq!((png.width(), png.height()), (612, 792));
-        let png = png.to_rgba8();
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (612, 792));
         // The square is black and the rest white (PDF's origin is at the bottom).
-        assert_eq!(png.get_pixel(200, 792 - 200).0, [0, 0, 0, 255]);
-        assert_eq!(png.get_pixel(10, 10).0, [255, 255, 255, 255]);
+        assert_eq!(rgba_at(image, 200, 792 - 200), [0, 0, 0, 255]);
+        assert_eq!(rgba_at(image, 10, 10), [255, 255, 255, 255]);
+    }
+
+    /// The colour of pixel `(x, y)` of a drawn page, its BGRA read as RGBA.
+    pub(crate) fn rgba_at(image: &RenderImage, x: usize, y: usize) -> [u8; 4] {
+        let wide = image.size(0).width.0 as usize;
+        let at = (y * wide + x) * 4;
+        let bgra = &image.as_bytes(0).expect("one frame")[at..at + 4];
+        [bgra[2], bgra[1], bgra[0], bgra[3]]
     }
 
     #[test]
     fn one_page_at_a_time_draws_in_the_page_theme_too() {
         let drawn = draw_pages(Arc::new(pdf(1)), 1, 1, 306., 2., Theme::Sepia).expect("the page draws");
-        let png = ::image::load_from_memory(&drawn.sheets[0].image.bytes)
-            .expect("a PNG")
-            .to_rgba8();
+        let image = &drawn.sheets[0].image;
         let close = |pixel: [u8; 4], hex: u32| {
             let rgb = [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
             pixel[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 2) && pixel[3] == 255
         };
         assert!(
-            close(png.get_pixel(200, 792 - 200).0, Theme::Sepia.ink()),
+            close(rgba_at(image, 200, 792 - 200), Theme::Sepia.ink()),
             "the square in the ink"
         );
         assert!(
-            close(png.get_pixel(10, 10).0, Theme::Sepia.paper()),
+            close(rgba_at(image, 10, 10), Theme::Sepia.paper()),
             "the margin in the paper"
         );
     }
@@ -690,7 +690,7 @@ pub(crate) mod tests {
         assert_eq!(lands, [Some(292.), Some(592.), Some(392.), None]);
     }
 
-    /// Drawing a page per request (parse, render, PNG) against a document kept open with raw pixels, on a real PDF:
+    /// Drawing a page per request (parse, render) against a document kept open, on a real PDF:
     /// `PDF_BENCH=book.pdf cargo test --release -p nexus-desktop-side -- pdf::tests::render_bench --ignored --nocapture`.
     /// `PDF_BENCH_EVERY` samples every Nth page (default 10). Without `PDF_BENCH` it does nothing.
     #[test]
@@ -731,23 +731,19 @@ pub(crate) mod tests {
             );
         };
         let report = |name: &str, times: Vec<f64>| report_in(name, "ms", times);
-        // Today: every draw parses the PDF, renders with a new cache, encodes a PNG (and GPUI decodes it again).
+        // One page at a time: every draw parses the PDF and renders with a new cache, to GPUI's pixels.
         for (label, width, ratio) in [
             ("1x (612 px wide, 1x screen)", 612., 1.),
             ("2x (612 px wide, 2x screen)", 612., 2.),
         ] {
-            let (mut total, mut decode) = (Vec::new(), Vec::new());
+            let mut total = Vec::new();
             for &page in &sample {
                 let since = Instant::now();
-                let drawn = draw(bytes.clone(), page, width, ratio).expect("the page draws");
+                let _ = draw(bytes.clone(), page, width, ratio).expect("the page draws");
                 total.push(ms(since));
-                let since = Instant::now();
-                let _ = ::image::load_from_memory(&drawn.sheets[0].image.bytes).expect("a PNG");
-                decode.push(ms(since));
             }
-            println!("today, {label}:");
-            report("draw (parse + render + PNG + text + links)", total);
-            report("PNG decode (GPUI does this on upload)", decode);
+            println!("one page at a time, {label}:");
+            report("draw (parse + render + text + links)", total);
         }
         // Kept open: one parsed document, one render cache, raw pixels; text and links timed apart.
         let cache = RenderCache::new();

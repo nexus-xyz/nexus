@@ -203,6 +203,9 @@ struct PdfPages {
     leaving: Option<(Vec<super::pdf::Sheet>, bool)>,
     flip: Option<Flip>,
     _flip: Option<Task<()>>,
+    /// One page at a time, the page images the last frame showed: each one the next frame no longer shows leaves the
+    /// GPU then (`FileView::release_pdf_images`).
+    painted: Vec<Arc<RenderImage>>,
     /// The shown page's glyphs and their boxes, for selecting text (PDF reader, `reader.rs`).
     glyphs: Arc<Vec<super::pdf::PageGlyph>>,
     /// The selection on the shown page, from the glyph pressed on to the glyph under the pointer, and whether the
@@ -263,7 +266,48 @@ impl PdfPages {
             leaving: None,
             flip: None,
             _flip: None,
+            painted: Vec::new(),
         }
+    }
+
+    /// The page images one page at a time shows: the pages drawn, and those left behind while the next ones draw or
+    /// turn over onto them. None in the canvas's layouts.
+    fn page_images(&self) -> Vec<Arc<RenderImage>> {
+        if self.mode == ReadMode::OnePage {
+            self.sheet_images()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The page images held one page at a time, each once.
+    fn sheet_images(&self) -> Vec<Arc<RenderImage>> {
+        let drawn = self.drawn.iter().flat_map(|(sheets, _)| sheets);
+        let leaving = self.leaving.iter().flat_map(|(sheets, _)| sheets);
+        let flip = self.flip.iter().flat_map(|flip| &flip.from);
+        let mut images: Vec<Arc<RenderImage>> = Vec::new();
+        for sheet in drawn.chain(leaving).chain(flip) {
+            if !images.iter().any(|image| Arc::ptr_eq(image, &sheet.image)) {
+                images.push(sheet.image.clone());
+            }
+        }
+        images
+    }
+
+    /// Let go of every page image one page at a time holds, to free them (the view goes).
+    fn take_page_images(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut images = self.sheet_images();
+        for image in std::mem::take(&mut self.painted) {
+            if !images.iter().any(|kept| Arc::ptr_eq(kept, &image)) {
+                images.push(image);
+            }
+        }
+        self.drawn = None;
+        self.leaving = None;
+        self.flip = None;
+        self._flip = None;
+        self.asked = None;
+        images
     }
 
     fn page_name(&self, page: usize) -> String {
@@ -558,8 +602,14 @@ impl FileView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::unread(place, saved, guard);
+        Self::free_pdf_on_release(cx);
         view.read(window, cx);
         view
+    }
+
+    /// A PDF's drawn pages leave the GPU with the view, in any layout.
+    fn free_pdf_on_release(cx: &mut Context<Self>) {
+        cx.on_release(|this, cx| this.free_pdf_drawings(cx)).detach();
     }
 
     pub(super) fn resume(
@@ -570,6 +620,7 @@ impl FileView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::unread(place, saved.view, guard);
+        Self::free_pdf_on_release(cx);
         match saved.draft {
             // A machine's file moves with its unsaved edits while the machine sleeps too.
             Some(draft) if view.is_current() && (view.saves() || view.remote()) => {
@@ -621,6 +672,7 @@ impl FileView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::unread(place, saved, guard);
+        Self::free_pdf_on_release(cx);
         view.pending_preview = Some(pending);
         view.read(window, cx);
         view
@@ -1714,6 +1766,7 @@ impl FileView {
         if !self.is_current() {
             return;
         }
+        self.release_pdf_images(window, cx);
         let permit = self.lifetime.capture();
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -1908,6 +1961,13 @@ impl FileView {
             pdf.mode = mode;
             pdf.asked = None;
             pdf.leaving = None;
+            // The canvas draws its own pages: one page at a time lets go of its own, to draw them again if it comes
+            // back (`release_pdf_images` frees them from the GPU at the next frame).
+            if mode != ReadMode::OnePage {
+                pdf.drawn = None;
+                pdf.flip = None;
+                pdf._flip = None;
+            }
             if let Some(canvas) = pdf.canvas.as_mut().filter(|_| mode != ReadMode::OnePage) {
                 canvas.relayout(mode == ReadMode::Book, spot);
                 pdf.page = spot.page;
@@ -1932,7 +1992,7 @@ impl FileView {
         pdf.asked = None;
         pdf.leaving = None;
         if let Some(canvas) = pdf.canvas.as_mut() {
-            canvas.retheme(theme, cx);
+            canvas.retheme(theme);
         }
         cx.notify();
     }
@@ -2173,7 +2233,7 @@ fn sheet_at(sheet: &super::pdf::Sheet, left: f32, wide: f32, shade: f32) -> Div 
         .h(px(sheet.size.1))
         .overflow_hidden()
         .child(
-            img(ImageSource::Image(sheet.image.clone()))
+            img(ImageSource::Render(sheet.image.clone()))
                 .size_full()
                 .object_fit(ObjectFit::Fill),
         )
@@ -3060,11 +3120,18 @@ mod tests {
         assert!(pdf.ask((2, 2, 400, 100, Theme::Sepia)));
     }
 
+    /// A drawn page's image, one blank pixel.
+    fn blank_page() -> Arc<RenderImage> {
+        Arc::new(RenderImage::new(vec![::image::Frame::new(::image::RgbaImage::new(
+            1, 1,
+        ))]))
+    }
+
     #[test]
     fn a_turn_keeps_the_pages_shown_to_turn_them_over_and_a_turn_to_the_same_page_keeps_none() {
         let sheet = super::super::pdf::Sheet {
             page: 4,
-            image: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+            image: blank_page(),
             size: (300., 400.),
             left: 0.,
         };
@@ -3090,7 +3157,7 @@ mod tests {
     fn a_turn_over_a_spread_covers_the_new_pages_with_the_old_ones_until_half_way() {
         let sheet = |page: usize, left: f32| super::super::pdf::Sheet {
             page,
-            image: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+            image: blank_page(),
             size: (300., 400.),
             left,
         };
