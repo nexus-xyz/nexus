@@ -60,6 +60,8 @@ pub enum Error {
     DataExpired,
     /// Gateway's 402 `budget_exceeded`: the organization spent its budget, so nothing starts or wakes until it is raised.
     OverBudget,
+    /// A wake waited this many seconds for a sleep in progress, and the machine still had not stopped.
+    StillStopping(u64),
     /// The machine is gone (deleted, or a create that never got a machine).
     NotFound,
     /// The API key was refused (wrong, revoked or expired).
@@ -99,6 +101,10 @@ impl fmt::Display for Error {
             Error::OverBudget => write!(
                 f,
                 "Your org is over its budget, so a cloud machine can't start or wake."
+            ),
+            Error::StillStopping(seconds) => write!(
+                f,
+                "The machine is still going to sleep after {seconds} seconds, so it cannot wake yet. Try again in a few minutes."
             ),
             Error::NotFound => write!(f, "This cloud machine no longer exists."),
             Error::Unauthorized(message) => write!(f, "{message}"),
@@ -156,6 +162,7 @@ impl Error {
             | Error::AgentModel { .. }
             | Error::DataExpired
             | Error::OverBudget
+            | Error::StillStopping(_)
             | Error::NotFound
             | Error::Unauthorized(_) => false,
             Error::Other(message) => nexus_remote::machine::heals(message),
@@ -385,10 +392,7 @@ pub async fn wait_stopped(provider: &dyn Provider, id: &str, deadline: Duration)
             return Ok(machine);
         }
         if started.elapsed() >= deadline {
-            return Err(Error::Other(format!(
-                "The cloud machine was still going to sleep after {} seconds.",
-                deadline.as_secs()
-            )));
+            return Err(Error::StillStopping(deadline.as_secs()));
         }
         tokio::time::sleep(POLL).await;
     }
