@@ -1234,6 +1234,46 @@ fn two_pdfs_closed_and_opened_again_each_open_where_they_were_left(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_pdfs_notes_load_as_it_opens_save_once_changed_and_follow_its_bytes_to_another_name(cx: &mut TestAppContext) {
+    use super::super::pdf_notes::{Hue, Kind, Note, PagePoint};
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("paper.pdf"), super::super::pdf::tests::pdf(4)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let only_path = |path: &str| FileViewState {
+        path: path.into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), only_path("paper.pdf"), cx);
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        let notes = pdf_of(view).notes.notes.as_mut().expect("loaded with the PDF");
+        assert!(notes.is_empty());
+        let card = Note::new(
+            Kind::Spot {
+                at: PagePoint::new(2, 100., 200.),
+            },
+            Hue::Mint,
+            None,
+        );
+        notes.add(card).unwrap();
+        view.notes_changed(cx);
+    });
+    // Closing saves at once, without waiting for the notes to settle.
+    view.update(cx, |view, cx| view.retire(cx));
+    cx.run_until_parked();
+    std::fs::rename(dir.path().join("paper.pdf"), dir.path().join("renamed.pdf")).unwrap();
+    let again = open_laid_out(&host, dir.path(), only_path("renamed.pdf"), cx);
+    cx.run_until_parked();
+    again.update(cx, |view, _| {
+        let notes = pdf_of(view).notes.notes.as_ref().expect("loaded");
+        assert_eq!(notes.all().len(), 1, "the notes follow the file's bytes");
+        assert_eq!((notes.all()[0].page(), notes.all()[0].hue), (Some(2), Hue::Mint));
+    });
+}
+
+#[gpui_kit::test]
 fn switching_the_layout_and_fitting_the_zoom_keep_the_line_read(cx: &mut TestAppContext) {
     use super::super::pdf_layout::{GAP, Zoom};
     init(cx);

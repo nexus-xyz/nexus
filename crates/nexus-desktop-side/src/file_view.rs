@@ -43,6 +43,7 @@ mod merge;
 mod pdf_canvas;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_marks;
 mod pdf_memory;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
@@ -245,6 +246,8 @@ struct PdfPages {
     find: pdf_find::PdfFind,
     /// Whether the toolbar's View menu is open (`pdf_toolbar.rs`).
     view_menu: bool,
+    /// The notes, and the markup tool in hand (`pdf_marks.rs`).
+    notes: pdf_marks::PdfNotes,
 }
 
 impl PdfPages {
@@ -274,6 +277,7 @@ impl PdfPages {
             contents: Default::default(),
             find: Default::default(),
             view_menu: false,
+            notes: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             theme: Theme::Light,
@@ -871,6 +875,7 @@ impl FileView {
     }
 
     fn release_document(&mut self, cx: &mut Context<Self>) {
+        self.save_pdf_notes_now(cx);
         self.free_pdf_drawings(cx);
         // A rendered child or an old test/tool handle may still retain the WebView entity.
         // Explicitly dispose a CEF document owner before dropping its presentation state.
@@ -1207,6 +1212,7 @@ impl FileView {
                         State::Ready { preview, body }
                     }
                 };
+                this.load_pdf_notes(cx);
                 this.place_at_line(cx);
                 if std::mem::take(&mut this.focus_on_load) {
                     this.focus_source(window, cx);
@@ -2484,20 +2490,21 @@ fn selectable_page(
         .selection
         .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
         .unwrap_or_default();
+    let tint = |([left, top, right, bottom], colour): ([f32; 4], Hsla)| {
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+            .bg(colour)
+    };
     // The find's matches on the page, under the selection.
     let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs, pdf.theme);
-    let tints = found
-        .into_iter()
-        .chain(boxes.into_iter().map(|line| (line, pdf.theme.selection())))
-        .map(|([left, top, right, bottom], colour)| {
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(right - left))
-                .h(px(bottom - top))
-                .bg(colour)
-        });
+    let found = found.into_iter().map(tint);
+    let tints = boxes.into_iter().map(move |line| tint((line, pdf.theme.selection())));
+    // The pages' notes, layered as on the canvas (`pdf_marks.rs`).
+    let notes = pdf_marks::paint_sheets(pdf, cx);
     // Only the pointer's shape: the page's own listeners select and follow.
     let links = pdf.links.iter().enumerate().map(|(n, link)| {
         let [left, top, right, bottom] = link.rect;
@@ -2547,8 +2554,12 @@ fn selectable_page(
         .cursor(CursorStyle::IBeam)
         .child(picture)
         .children(page_edge(pdf.theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
+        .children(notes.under)
+        .children(found)
+        .children(notes.ink)
         .children(tints)
         .children(links)
+        .children(notes.over)
         .child(
             canvas(move |painted, _, _| bounds.set(Some(painted)), |_, _, _, _| {})
                 .absolute()
@@ -3253,6 +3264,7 @@ mod tests {
             image: blank_page(),
             size: (300., 400.),
             left: 0.,
+            scale: 0.5,
         };
         let mut pdf = PdfPages {
             page: 4,
@@ -3279,6 +3291,7 @@ mod tests {
             image: blank_page(),
             size: (300., 400.),
             left,
+            scale: 0.5,
         };
         let (from, to) = ([sheet(14, 0.), sheet(15, 300.)], [sheet(16, 0.), sheet(17, 300.)]);
         // Forward: the old left page and the old right page narrowing into the spine; then the new left page opening.

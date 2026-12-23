@@ -42,15 +42,17 @@ pub struct Drawn {
     pub links: Arc<Vec<PageLink>>,
 }
 
-/// One drawn page: its number (from 1), its image, its size in logical pixels, and how far from the left it sits. The
-/// image is GPUI's BGRA pixels, as the canvas's drawings are: no PNG for GPUI to decode and cache, and the view lets
-/// it go from the GPU once it no longer shows it (`FileView::release_pdf_images`).
+/// One drawn page: its number (from 1), its image, its size in logical pixels, how far from the left it sits, and its
+/// scale in logical pixels per point (to place what is in page points on it, as notes are). The image is GPUI's BGRA
+/// pixels, as the canvas's drawings are: no PNG for GPUI to decode and cache, and the view lets it go from the GPU once
+/// it no longer shows it (`FileView::release_pdf_images`).
 #[derive(Clone)]
 pub struct Sheet {
     pub page: usize,
     pub image: Arc<RenderImage>,
     pub size: (f32, f32),
     pub left: f32,
+    pub scale: f32,
 }
 
 /// One glyph on a drawn page: its text, its box `[left, top, right, bottom]` in logical pixels from the page's
@@ -156,6 +158,7 @@ fn draw_inner(
             image,
             size,
             left,
+            scale,
         });
         left += size.0;
         tallest = tallest.max(size.1);

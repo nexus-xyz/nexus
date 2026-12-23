@@ -1418,6 +1418,22 @@ pub(super) fn element(
                 .collect()
         })
         .unwrap_or_default();
+    // Each page shown paints its notes (`pdf_marks.rs`): highlights under find's tints, ink under the selection, cards
+    // over the page and its links.
+    let (mut notes_under, mut notes_ink, mut notes_over) = (Vec::new(), Vec::new(), Vec::new());
+    for (page, ..) in &canvas.shown {
+        let origin = placed.pages[*page];
+        let place = pdf_marks::PagePlace {
+            page: *page,
+            origin: [origin[0], origin[1]],
+            scale,
+        };
+        let marks = pdf_marks::paint_page(pdf, place, cx);
+        notes_under.extend(marks.under);
+        notes_ink.extend(marks.ink);
+        notes_over.extend(marks.over);
+    }
+    let view_marks = pdf_marks::paint_view(pdf, canvas.view_size(placed.width), cx);
     // Each link shows the pointing hand, and resting on it previews where it goes.
     let link_boxes: Vec<(usize, usize, [f32; 4])> = canvas
         .shown
@@ -1492,9 +1508,12 @@ pub(super) fn element(
         .h(px(placed.height))
         .cursor(CursorStyle::IBeam)
         .children(pages)
+        .children(notes_under)
         .children(found)
+        .children(notes_ink)
         .children(tints)
         .children(links)
+        .children(notes_over)
         // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
         .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
             let zooming = if cfg!(target_os = "macos") {
@@ -1583,6 +1602,7 @@ pub(super) fn element(
                 }))
                 .child(page_document),
         )
+        .children(view_marks)
         .children(chip)
         .children(bar)
         .children(menu)
