@@ -6,9 +6,11 @@
 //! which it writes to `DevToolsActivePort` in the profile.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use tokio::io::AsyncReadExt as _;
 
 /// The variable that names the browser's program, over the search.
 pub(crate) const PROGRAM_VAR: &str = "NEXUS_BROWSER";
@@ -19,6 +21,8 @@ pub(crate) const WIDTH: u32 = 1280;
 pub(crate) const HEIGHT: u32 = 800;
 /// How long the browser has to write its port.
 const START_WAIT: Duration = Duration::from_secs(15);
+/// How much of a browser's error output is kept, to say why it stopped.
+const SAID_KEPT: usize = 16 * 1024;
 
 /// A started browser: its DevTools address, and its process when the host started one.
 pub(crate) struct Launched {
@@ -46,11 +50,23 @@ impl Chromium {
             Chromium::ThisComputer => NO_BROWSER_HERE,
         }
     }
+
+    /// Why a browser that ended with `status` before it was ready did so, from what it `said`.
+    pub(crate) fn stopped(self, status: std::process::ExitStatus, said: &str) -> String {
+        if !said.contains("No usable sandbox") {
+            return format!("The machine's browser stopped at start ({status}).");
+        }
+        match self {
+            Chromium::CloudMachine => NO_SANDBOX,
+            Chromium::ThisComputer => NO_SANDBOX_HERE,
+        }
+        .into()
+    }
 }
 
 impl Launch for Chromium {
     fn launch(&self, profile: PathBuf) -> BoxFuture<'static, Result<Launched, String>> {
-        let missing = self.missing();
+        let kind = *self;
         Box::pin(async move {
             // Cloud machines run Linux; Windows has no root to refuse.
             #[cfg(unix)]
@@ -64,17 +80,22 @@ impl Launch for Chromium {
                 installed(&home),
                 &home,
             )
-            .ok_or(missing)?;
+            .ok_or(kind.missing())?;
             let mut command = nexus_workbench::process::async_command(&program);
             command
                 .args(arguments(&profile))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
             let mut process = command
                 .spawn()
                 .map_err(|error| format!("The machine's browser did not start: {error}"))?;
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let reading = process
+                .stderr
+                .take()
+                .map(|stderr| nexus_task::spawn(read(stderr, said.clone())));
             let started = Instant::now();
             loop {
                 if let Some(url) = std::fs::read_to_string(profile.join("DevToolsActivePort"))
@@ -87,7 +108,12 @@ impl Launch for Chromium {
                     });
                 }
                 if let Ok(Some(status)) = process.try_wait() {
-                    return Err(format!("The machine's browser stopped at start ({status})."));
+                    // A process it left behind may still hold the pipe.
+                    if let Some(reading) = reading {
+                        let _ = tokio::time::timeout(Duration::from_secs(1), reading).await;
+                    }
+                    let said = said.lock().unwrap_or_else(PoisonError::into_inner);
+                    return Err(kind.stopped(status, &String::from_utf8_lossy(&said)));
                 }
                 if started.elapsed() > START_WAIT {
                     let _ = process.kill().await;
@@ -99,6 +125,23 @@ impl Launch for Chromium {
     }
 }
 
+/// Reads all a browser writes to its error output, so that it never waits on a full pipe, and keeps the start.
+async fn read(mut stderr: tokio::process::ChildStderr, said: Arc<Mutex<Vec<u8>>>) {
+    let mut part = [0; 4096];
+    while let Ok(count @ 1..) = stderr.read(&mut part).await {
+        let mut said = said.lock().unwrap_or_else(PoisonError::into_inner);
+        if said.len() < SAID_KEPT {
+            said.extend_from_slice(&part[..count]);
+        }
+    }
+}
+
+/// Linux may not let a browser it does not know make its sandbox, and the host never starts one without it.
+const NO_SANDBOX: &str = "This cloud machine does not let its Chrome or Chromium use its sandbox, so the browser \
+                          tools do not work here. Go on without the browser.";
+const NO_SANDBOX_HERE: &str = "The Nexus app is closed, and this computer does not let the Chrome or Chromium that \
+                               Nexus found use its sandbox. Go on without the browser, or ask the person to open \
+                               Nexus.";
 pub(crate) const NO_BROWSER: &str = "This cloud machine has no Chrome or Chromium for the browser tools.";
 /// On the person's computer, while the app that has a browser of its own is closed.
 pub(crate) const NO_BROWSER_HERE: &str = "The Nexus app is closed, and this computer has no Chrome or Chromium for \

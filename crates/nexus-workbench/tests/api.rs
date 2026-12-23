@@ -1786,12 +1786,14 @@ async fn schedules_are_kept_over_the_wire() {
             "runs",
             "runsOnDay",
             "title",
+            "turnedOn",
             "via",
             "webhook",
             "when",
             "worktree"
         ]
     );
+    assert_eq!(saved["turnedOn"]["from"], "settings");
     let changed = call(
         &s.api,
         "wb_schedule_save",

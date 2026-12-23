@@ -3,7 +3,7 @@
 use chrono::TimeZone;
 use nexus_workbench::driver::label as agent_label;
 use nexus_workbench::event::PermissionMode;
-use nexus_workbench::schedules::{Schedule, ScheduleView};
+use nexus_workbench::schedules::{Schedule, ScheduleView, TurnedOnFrom};
 
 /// The group of the schedules whose project is no longer open here.
 pub(crate) const CLOSED: &str = "Closed projects";
@@ -39,12 +39,28 @@ pub(crate) fn state(schedule: &Schedule, next: impl Fn(i64) -> String) -> String
     }
 }
 
-/// The row's faint line: when, the agent and its mode, on or off and the next run, who added it, and the last run.
+/// Who turned an on schedule on, and when: "You turned it on from its card, Thu, Oct 29, 01:00 (Europe/Lisbon)".
+/// None while it is off, or when Nexus did not keep it. `at` writes the time.
+pub(crate) fn turned_on(schedule: &Schedule, at: impl Fn(i64) -> String) -> Option<String> {
+    let on = schedule.turned_on.as_ref().filter(|_| schedule.enabled)?;
+    let from = match on.from {
+        TurnedOnFrom::Settings => "in Settings",
+        TurnedOnFrom::Card => "from its card",
+    };
+    Some(format!("You turned it on {from}, {}", at(on.at)))
+}
+
+/// The row's faint line: when, the agent and its mode, on or off and the next run, who added it and turned it on,
+/// and the last run.
 pub(crate) fn detail(schedule: &Schedule, next: impl Fn(i64) -> String) -> String {
-    let who = if schedule.created_by.is_some() {
+    let added = if schedule.created_by.is_some() {
         "Added by an agent"
     } else {
         "Added by you"
+    };
+    let who = match turned_on(schedule, &next) {
+        Some(on) => format!("{added} · {on}"),
+        None => added.to_string(),
     };
     let last = schedule.runs.first().map_or_else(
         || "Never ran".to_string(),
