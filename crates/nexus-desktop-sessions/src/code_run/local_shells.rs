@@ -50,7 +50,14 @@ struct Follower {
 
 /// The commands whose output this app follows.
 #[derive(Default)]
-pub(super) struct LocalShells(Mutex<Vec<Follower>>);
+pub(super) struct LocalShells(Mutex<Followed>);
+
+#[derive(Default)]
+struct Followed {
+    followers: Vec<Follower>,
+    /// [`forget_idle`] runs.
+    looks: bool,
+}
 
 /// Whether `op` goes over the protocol.
 fn goes(op: &str, args: &Value) -> bool {
@@ -316,7 +323,7 @@ impl Follower {
 }
 
 impl LocalShells {
-    fn with<T>(&self, change: impl FnOnce(&mut Vec<Follower>) -> T) -> T {
+    fn with<T>(&self, change: impl FnOnce(&mut Followed) -> T) -> T {
         change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
@@ -344,20 +351,20 @@ impl LocalShells {
         let terminal = args["id"].as_str()?;
         let after = args["after"].as_u64().unwrap_or(0);
         let most = args["max_bytes"].as_u64().unwrap_or(READ);
-        let known = self.with(|followers| {
+        let known = self.with(|followed| {
             let is = |one: &Follower| one.at == after && one.terminal == terminal && one.session == session;
-            let at = followers.iter().position(is)?;
-            Some(followers.swap_remove(at))
+            let at = followed.followers.iter().position(is)?;
+            Some(followed.followers.swap_remove(at))
         });
         let new = known.is_none();
         let mut follower = known.unwrap_or_else(|| Follower::new(client, session, terminal, after));
         let read = follower.read(new, usize::try_from(most).unwrap_or(usize::MAX)).await?;
         let next = follower.at;
-        let first = self.with(|followers| {
-            followers.push(follower);
-            followers.len() == 1
+        let looks = self.with(|followed| {
+            followed.followers.push(follower);
+            std::mem::replace(&mut followed.looks, true)
         });
-        if first {
+        if !looks {
             tokio::runtime::Handle::current().spawn_boxed(forget_idle(Arc::downgrade(self)));
         }
         Some(json!({ "bytes": read.bytes, "next": next, "truncated": read.truncated }))
@@ -369,11 +376,12 @@ async fn forget_idle(shells: Weak<LocalShells>) {
     loop {
         tokio::time::sleep(IDLE).await;
         let Some(shells) = shells.upgrade() else { return };
-        let none = shells.with(|followers| {
-            followers.retain(|one| one.read.elapsed() < IDLE);
-            followers.is_empty()
+        let looks = shells.with(|followed| {
+            followed.followers.retain(|one| one.read.elapsed() < IDLE);
+            followed.looks = !followed.followers.is_empty();
+            followed.looks
         });
-        if none {
+        if !looks {
             return;
         }
     }
