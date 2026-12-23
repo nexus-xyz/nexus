@@ -358,16 +358,16 @@ fn the_agent_lists_come_from_the_catalog() {
 }
 
 #[test]
-fn copilot_guidance_needs_both_the_feature_and_the_launcher() {
-    assert_eq!(copilot_plan(false, false), "");
-    assert_eq!(copilot_plan(false, true), "");
-    let registered = copilot_plan(true, false);
-    assert!(registered.contains("GitHub Copilot CLI"));
-    assert!(!registered.contains("`copilot login`"));
-    assert!(!registered.contains("`nexus copilot`"));
-    let launchable = copilot_plan(true, true);
-    assert!(launchable.contains("`copilot login`"));
-    assert!(launchable.contains("`nexus copilot`"));
+fn plan_help_offers_copilot_on_builds_that_ship_it() {
+    let (_, text) = read("plan-agents", &offline);
+    for line in [
+        "## GitHub Copilot",
+        "`copilot login`",
+        "**Trust project**",
+        "--agent copilot",
+    ] {
+        assert_eq!(text.contains(line), cfg!(feature = "copilot"), "{line}");
+    }
 }
 
 #[test]
