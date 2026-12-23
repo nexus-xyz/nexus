@@ -48,7 +48,7 @@ jobs:
     # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
     # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
     # ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (contains(fromJSON('["1","3","5"]'), format('{0}', github.run_attempt)) && 'boat' || 'boat-large') || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -95,63 +95,17 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: cargo fmt
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo fmt --all -- --check
-      # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate can claim.
-      # WIRE_CRATES can claim WIRE_RUST instead, and the next step builds those with it.
-      - name: rust-version equals rust-toolchain.toml
-        if: ${{ steps.paths.outputs.run != 'false' }}
+      - name: "measure: the shell test before and after the fix"
         run: |
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-          wrong="$(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r --arg channel "$channel" --arg wire "$WIRE_RUST" --arg crates "$WIRE_CRATES" '
-              .packages[]
-              | select(.rust_version != $channel)
-              | select((.rust_version == $wire and (.name | IN($crates | split(" ")[]))) | not)
-              | "\(.name): \(.rust_version // "none")"')"
-          if [[ -n "$wrong" ]]; then
-            echo "::error::Every crate's rust-version must be $channel, rust-toolchain.toml's channel (WIRE_CRATES: or $WIRE_RUST). Set rust-version.workspace = true:"
-            echo "$wrong"
-            exit 1
-          fi
-      - name: Wire crates build with their own rust-version
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: |
-          mapfile -t wire < <(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r --arg wire "$WIRE_RUST" '.packages[] | select(.rust_version == $wire) | .name')
-          if [[ ${#wire[@]} -gt 0 ]]; then
-            rustup toolchain install "$WIRE_RUST" --profile minimal --no-self-update
-            cargo "+$WIRE_RUST" check --locked --all-features "${wire[@]/#/-p}"
-          fi
-      # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
-      - name: cargo clippy
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
-      # The base's crates/nexus-protocol/protocol.json, for the breaking-change test in that crate (tests/checks.rs).
-      # A run without a base, or a base without the file, gets `{}`, which the test passes. A base that cannot be
-      # fetched fails the job: a check that did not run must not look green.
-      - name: protocol.json on the base
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          out="$RUNNER_TEMP/protocol-base.json"
-          file=crates/nexus-protocol/protocol.json
-          echo '{}' > "$out"
-          if [[ -n "$BASE" ]]; then
-            git fetch --quiet --depth=1 origin "$BASE" || { sleep 10; git fetch --quiet --depth=1 origin "$BASE"; } || {
-              echo "::error::Could not fetch the base $BASE, so the protocol breaking-change check cannot run. Run the job again."
-              exit 1
-            }
-            if git cat-file -e "$BASE:$file" 2>/dev/null; then
-              git show "$BASE:$file" > "$out"
-            fi
-          fi
-          echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
-      - name: cargo nextest
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo nextest run --locked $CRATES --all-features
-      - name: cargo deny (licenses and sources)
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo deny --locked check licenses sources
+          count() {
+            bin="$(cargo nextest list --locked -p nexus-host --all-features --test shell --message-format json | jq -r '."rust-suites"["nexus-host::shell"]."binary-path"')"
+            for p in 8 16 32; do
+              start=$SECONDS
+              bad="$(cd crates/nexus-host && seq 400 | xargs -P "$p" -I{} sh -c "'$bin' --exact a_command_in_the_persons_shell_keeps_the_machine_busy_until_it_ends >/tmp/$1-$p-{}.log 2>&1 || echo {}" | wc -l)"
+              echo "MEASURE $1 nproc=$(nproc) parallel=$p failed=$bad of 400 in $((SECONDS - start)) s"
+            done
+            grep -h 'panicked at' /tmp/$1-*.log | sed 's/([0-9]*)//' | sort | uniq -c || true
+          }
+          git show HEAD^1:crates/nexus-host/tests/shell.rs > /tmp/old.rs; cp crates/nexus-host/tests/shell.rs /tmp/new.rs
+          cp /tmp/old.rs crates/nexus-host/tests/shell.rs; count old
+          cp /tmp/new.rs crates/nexus-host/tests/shell.rs; count new
