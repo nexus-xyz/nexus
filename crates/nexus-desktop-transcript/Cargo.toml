@@ -20,7 +20,7 @@ nexus-desktop-values = { path = "../nexus-desktop-values" }
 # The agents a session can run on are the app's choice of features, not this crate's.
 nexus-session-types = { workspace = true }
 base64 = "=0.22.1"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 web-time = "=1.1.0"
 

@@ -44,11 +44,11 @@ nexus-pull-requests = { path = "../nexus-pull-requests" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
 nexus-remote = { path = "../nexus-remote" }
 # A cloud machine's heartbeat sends its times as RFC 3339. The workbench's own version.
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 # Pinned to the desktop app's versions.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-tokio = { version = "=1.53.3", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.54.2", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "=0.3.34"
 bytes.workspace = true
 aho-corasick = "=1.1.5"
@@ -61,16 +61,16 @@ reqwest = { workspace = true, features = ["rustls-no-provider"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # Session sync (src/session_sync.rs): the device key file is base64url, and its text is wiped after use.
 base64 = "=0.22.1"
-zeroize = "=1.9.1"
+zeroize = "=1.9.2"
 # Cloud history (src/cloud_history/shrink.rs): a screenshot over Gateway's per-event cap is drawn smaller as a JPEG.
 # The desktop app's version, so the lockfile gains no crate.
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Codex's own config.toml, read to hand a native session's fence to the person's MCP servers (src/agent_files.rs).
-toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
+toml = { version = "=1.2.0", default-features = false, features = ["std", "parse", "serde"] }
 tempfile = "=3.27.0"
 # Project memory (src/project_memory): the record of each write sent, and its note IDs. The workbench's versions.
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
-uuid = { version = "=1.28.0", features = ["v5", "v7"] }
+uuid = { version = "=1.29.3", features = ["v5", "v7"] }
 # A project note's version names its note and its cache (src/project_memory/request.rs), as Desktop's does.
 sha2.workspace = true
 
@@ -85,7 +85,7 @@ rustix = { version = "=1.1.6", features = ["event", "process"] }
 
 [dev-dependencies]
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.
-tokio = { version = "=1.53.3", features = ["test-util"] }
+tokio = { version = "=1.54.2", features = ["test-util"] }
 # The protocol's scenarios act on a session with no agent process (src/v2/conformance_tests.rs).
 nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 
