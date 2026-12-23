@@ -28,6 +28,8 @@ nexus-providers = { path = "../nexus-providers" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The pieces a page is drawn with (`src/ui.rs`).
+nexus-desktop-settings = { path = "../nexus-desktop-settings" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }

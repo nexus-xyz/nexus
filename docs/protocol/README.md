@@ -72,16 +72,19 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard` and `deleteSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession`, `addSessionCard`, `compactSession`, `restoreSessionFiles`, `changeSessionWorktree` and `deleteSession` |
+| What a session's agent asks of the app | `answerSessionRequest` and `undoSessionAction` |
 | A session's workspace changes | `writeSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
 
 - So `sendSessionMessage` followed by `interruptSession` does what it says.
   An interrupt never waits behind a slow `pull`.
+- `changeTask` and `stopSessionSetup` of a session wait only for each other: they end what its other commands wait for.
 - An app that watches a session gets the answer to its command before the pushes that the command caused.
-  `answerUiRequest` keeps this order too. Three commands can wait for an agent, so their pushes can come first:
-  `sendSessionMessage`, `configureSession` and `rewindSession`.
+  `answerUiRequest` keeps this order too. Some commands can wait for an agent or for git, so their pushes can come
+  first: `sendSessionMessage`, `configureSession`, `rewindSession`, and every one under `agentWork` but
+  `stopSessionSetup`.
 - A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
   can run before the calls sent before them. On the engine they wait 1 second first.
 - Reads have no order. A read sees every change that answered before the read was sent.
@@ -122,8 +125,10 @@ The server answers:
   - `changeQueuedMessage` takes `attachments` with an `edit`.
 - A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
 - A server lists `sessionCards` when it offers `addSessionCard`.
+- A server lists `sessionRequests` when it offers `answerSessionRequest` and `undoSessionAction`.
 - A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
+- A server lists `agentWork` when it offers the operations on the work of a session's agent.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -214,6 +219,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
 | `startFromSession` | Starts a fork, a side chat or a subsession of a session. | both | none | internal |
 | `finishSession` | Sends back, merges, keeps, discards or closes a session that comes from another one. | both | none | internal |
+| `answerSessionRequest` | Answers an agent's request to start a session or to run an app action. | both | none | internal |
+| `undoSessionAction` | Undoes an app action that a session's agent ran. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |
@@ -264,6 +271,22 @@ Large saves, pull requests and a project's commands, under the `workspaceExtras`
 | `changeSessionPullRequests` | Links pull requests to a session, takes them off, or says that one merged. | none | internal |
 | `getProjectCommands` | The shell commands that the person keeps for a project. | none | internal |
 | `setProjectCommands` | Replaces the commands of a project. It starts none. | none | internal |
+
+<!-- /protocol.json -->
+
+The work of a session's agent, under the `agentWork` feature:
+
+<!-- protocol.json: agentWork -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `changeTask` | Stops a sub-agent or a command of the agent, or moves its command to the background. | none | internal |
+| `readTaskOutput` | The latest output of a command that the agent runs in the background. | none | internal |
+| `compactSession` | Makes the agent sum up the conversation, so its context has room. | none | internal |
+| `getSessionConnection` | What the agent's process says of itself now: model, payer, account, MCP servers and skills. | none | internal |
+| `stopSessionSetup` | Stops the project's setup script. The messages that wait then go to the agent. | none | internal |
+| `restoreSessionFiles` | Puts the files back as they were at the end of a turn, or counts them. | none | internal |
+| `changeSessionWorktree` | Moves the session to a worktree of its own, or removes its worktree. | none | internal |
 
 <!-- /protocol.json -->
 
@@ -547,6 +570,27 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   - `close`, for a side chat: it is deleted when nobody wrote in it. Then the answer has `deleted`.
 - `discarded` has the sessions that went to the archive. `updateSession` brings one back.
 
+### The work of a session's agent
+
+These operations, under the `agentWork` feature, act on what runs in a session. All are internal and owner-only:
+
+- `changeTask` takes a `change` with a `kind`. `stop` ends a sub-agent or a command, by its `task` id.
+  One that ended already gets the same answer.
+  `background` moves a command that runs, by its `toolCall`. `backgrounded: false` means that the agent did not move it.
+- `readTaskOutput` gives the last 8 KiB that a command in the background wrote. Read again for more. No push says it.
+- `compactSession` works only between turns. `instructions` says what the summary must keep.
+  The answer comes when the agent takes the request. The session's events say when it is done.
+- `getSessionConnection` asks the agent's process. `connection` has the fields of the `connection` event.
+- `stopSessionSetup` ends the project's setup script, and the first message goes to the agent. Without a script that runs,
+  it does nothing.
+- `restoreSessionFiles` puts the files back as they were at the end of the turn `after`, and the agent forgets the later
+  turns. It is refused while the agent works. With `dryRun: true` it only counts the files.
+- `changeSessionWorktree` takes `move` or `remove`, and answers the row.
+  `move` takes the changes that are not committed along, and leaves the project's folder clean.
+  `remove` is refused when work would be lost.
+- An act that the agent or the session cannot do now gets `invalid_request`, with the reason in its message.
+  When no agent runs, that is the answer to `background`, `compactSession`, `readTaskOutput` and `getSessionConnection`.
+
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
@@ -597,6 +641,26 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 An app can add what it did itself in a session: a voice call that ended, or a purchase that the person approved.
 `addSessionCard`, under the `sessionCards` feature, takes the event as `card`. Its `kind` is `voiceCall` or `receipt`.
 The server refuses every other kind with `invalid_request`. The agent does not get the card.
+
+### What an agent asks of the app
+
+An agent can ask to start another session, or to run an app action that needs the person's yes.
+Both are requests beside the prompts of a turn. This protocol does not list them yet, so the two operations are internal:
+the app must know the request from the engine that runs beside it.
+
+`answerSessionRequest`, under the `sessionRequests` feature, takes the `session`, the `request` and an `answer`:
+
+- `new` starts the session. `place` is `computer` or `cloud`. Without it, the session starts where the request says.
+- `here` starts none. The agent does the task in its own session.
+- `dismiss` closes a request to start a session, with neither.
+- `approve` runs the action. `decline` does not.
+- `remember`, with `new` or `here`, saves the answer for the project's later requests.
+  `later` then says where those start: `computer`, `cloud`, or `agent` for the place that each request names.
+- The first answer wins. A later one gets `prompt_not_open`.
+
+`undoSessionAction`, under the same feature, takes back an action that the session's agent ran. `run` names it.
+An undo works once, for 30 minutes. The person's own undo shows no notice.
+The pushes that these two cause can come before their answer.
 
 ## Remote control
 
@@ -731,7 +795,7 @@ Access:
 - `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
   Read one only when the person asks to see it.
 - So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput`, every terminal operation and
-  every operation under `workspaceExtras` are internal, and owner-only, in this version.
+  every operation under `workspaceExtras` and `agentWork` are internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - A person the owner shares the session with may read files, changes and git state.

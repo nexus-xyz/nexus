@@ -178,7 +178,7 @@ async fn a_notice_deadline_releases_the_persons_parked_prompt_without_a_sweep() 
     assert!(!state.steered_notices.holds());
 }
 
-fn finished_child(wb: &Workbench, answer: &str) -> (ThreadRecord, i64) {
+fn insert_child(wb: &Workbench, status: ThreadStatus) -> ThreadRecord {
     let mut parent = wb.reader().thread("t").expect("read parent").expect("parent");
     parent.summary.orchestration = true;
     wb.store().save_thread(&parent).expect("save parent");
@@ -186,7 +186,13 @@ fn finished_child(wb: &Workbench, answer: &str) -> (ThreadRecord, i64) {
     child.summary.id = "child".into();
     child.summary.parent_thread_id = Some("t".into());
     child.native_id = "native-child".into();
+    child.summary.status = status;
     wb.store().insert_thread(&child).expect("save child");
+    child
+}
+
+fn finished_child(wb: &Workbench, answer: &str) -> (ThreadRecord, i64) {
+    let child = insert_child(wb, ThreadStatus::Idle);
     let turn_id = "turn".to_owned();
     for event in [
         WbEvent::User {
@@ -386,4 +392,77 @@ async fn a_watch_notice_releasing_its_hold_gives_the_inbox_first_turn() {
     )
     .expect("finish the inbox turn");
     assert_eq!(framed(&next_prompt(&mut input).await), [("child".into(), result)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unspawned_child_keeps_the_wait_open_for_its_first_result() {
+    use crate::steered_notices::TurnCause;
+    use futures::FutureExt;
+
+    let (wb, _, parent) = fixture();
+    parent.state().spawned = true;
+    assert!(
+        wb.begin_turn("t", &parent, false, None, true, TurnCause::Ordinary)
+            .expect("parent turn")
+    );
+    insert_child(&wb, ThreadStatus::Starting);
+    // Workbench::start registers the live run before it records the first turn.
+    let (child, _input) = live_in(Box::new(Silent), "scope");
+    wb.inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("child".into(), child.clone());
+    let mut waiting = std::pin::pin!(wb.wait_children("t", Wait::default()));
+    if let Some(answer) = waiting.as_mut().now_or_never() {
+        panic!("the wait answered before the first turn: {answer:?}");
+    }
+
+    assert!(
+        wb.begin_turn("child", &child, false, None, false, TurnCause::Ordinary)
+            .expect("child turn")
+    );
+    child.state().spawned = true;
+    child.state().initialized = true;
+    wb.append(
+        "child",
+        WbEvent::Text {
+            id: "answer".into(),
+            text: "Finished".into(),
+            parent: None,
+        },
+    )
+    .expect("child message");
+    wb.handle(
+        "child",
+        &child,
+        Out::Result {
+            total_cost_usd: None,
+            duration_ms: 0,
+            error: None,
+            interrupted: false,
+            context_window: None,
+        },
+    )
+    .expect("finish the child turn");
+    let end = wb.last_end("child").expect("read end").expect("turn end");
+    let answer = waiting.await.expect("child result");
+    assert!(!answer.timed_out && !answer.superseded, "{answer:?}");
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    assert_eq!(answer.results[0].session_id, "child");
+    assert_eq!(answer.results[0].last_message, "Finished");
+    assert_eq!(answer.results[0].seq, end.seq);
+    assert_eq!(answer.results[0].status, ResultStatus::Completed);
+
+    // After the parent reads the result, the idle child no longer holds a wait open.
+    wb.tool_result_logged("t", &answer.text());
+    let idle = wb
+        .wait_children("t", Wait::default())
+        .now_or_never()
+        .expect("immediate answer")
+        .expect("idle child");
+    assert!(
+        idle.results.is_empty() && !idle.timed_out && !idle.superseded,
+        "{idle:?}"
+    );
 }

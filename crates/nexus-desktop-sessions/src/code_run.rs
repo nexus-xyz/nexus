@@ -404,6 +404,7 @@ where
 }
 
 mod active_secrets;
+mod agent_work;
 pub mod app_hooks;
 pub(crate) mod engine_start;
 mod local_commands;
@@ -418,6 +419,7 @@ mod service_handoff;
 mod session_drafts;
 mod session_list;
 pub mod session_logs;
+mod session_requests;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
 pub use service_handoff::State as ServiceHandoff;
@@ -1704,6 +1706,12 @@ impl CodeRunner {
             if let Some(done) = logs.related_call(name, &args, &data).await {
                 return done;
             }
+            if let Some(done) = logs.request_call(name, &args).await {
+                return done.map(|()| Value::Null);
+            }
+            if let Some(done) = logs.work_call(name, &args).await {
+                return done;
+            }
             if let Some(answer) = logs.delete_call(name, &args).await {
                 return answer;
             }
@@ -1897,7 +1905,13 @@ impl CodeRunner {
         thread_id: String,
         turn: i64,
     ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
-        self.ask(move |api| async move { api.revert_preview(&thread_id, turn).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.restore_files(&thread_id, turn, true).await {
+                Some(done) => done,
+                None => api.revert_preview(&thread_id, turn).await,
+            }
+        })
     }
 
     /// Put the session's files back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`).
@@ -1906,7 +1920,13 @@ impl CodeRunner {
         thread_id: String,
         turn: i64,
     ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
-        self.ask(move |api| async move { api.revert_to_turn(&thread_id, turn).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.restore_files(&thread_id, turn, false).await {
+                Some(done) => done,
+                None => api.revert_to_turn(&thread_id, turn).await,
+            }
+        })
     }
 
     /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
@@ -2037,7 +2057,14 @@ impl CodeRunner {
 
     /// Take the session's worktree off the disk, unless that would lose work (`wb_worktree_remove`).
     pub fn remove_worktree(&self, thread_id: String) {
-        self.run(move |api| async move { api.worktree_remove(&thread_id).await.map(|_| None) });
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            match logs.remove_worktree(&thread_id).await {
+                Some(done) => done,
+                None => api.worktree_remove(&thread_id).await.map(drop),
+            }
+            .map(|()| None)
+        });
     }
 
     /// A new session that goes on from turn `turn` (the latest when None), in a worktree of its own: its id.

@@ -20,6 +20,7 @@
     reason = "a test fake that answers errors as often as values"
 )]
 
+mod agent_work;
 mod calls;
 mod clock;
 mod computer;
@@ -204,7 +205,9 @@ impl FakeServer {
                 Feature::SessionLifecycle,
                 Feature::RelatedSessions,
                 Feature::SessionCards,
+                Feature::SessionRequests,
                 Feature::WorkspaceExtras,
+                Feature::AgentWork,
                 Feature::SessionDetails,
             ],
             limits: self.limits,

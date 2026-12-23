@@ -87,7 +87,7 @@ fn native_switch_and_button_support_keyboard_and_skip_disabled_controls() {
 /// `Input` set its own 14 px and ignored the box's 13 px.
 #[gpui_kit::test]
 fn a_settings_field_draws_its_text_at_the_pages_13_px(cx: &mut TestAppContext) {
-    cx.update(|cx| gpui_kit::init(cx));
+    cx.update(gpui_kit::init);
     let cx = cx.add_empty_window();
     cx.update(|window, cx| {
         let state = cx.new(|cx| InputState::new(window, cx));

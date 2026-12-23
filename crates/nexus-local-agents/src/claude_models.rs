@@ -11,6 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::models::{Effort, Model};
 use crate::output;
 
+/// How long Claude Code may take to answer. On a busy computer it starts in more than five seconds.
+const DEADLINE: Duration = Duration::from_secs(12);
+
 /// Read the same model metadata as Agent SDK's `supportedModels()`, without starting a model turn.
 pub async fn discover(program: &Path, path: &str) -> Option<Vec<Model>> {
     discover_with_env(program, path, None).await.ok().flatten()
@@ -44,7 +47,7 @@ pub(crate) async fn discover_with_env(
         .env("PATH", path)
         .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
         .current_dir(std::env::temp_dir());
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + DEADLINE;
     let protected = crate::probe::command_async(
         crate::Agent::Claude,
         command,
@@ -171,6 +174,25 @@ mod tests {
             parse(&json!({"response":{"subtype":"error","error":"unavailable"}})),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn waits_for_an_agent_that_starts_slowly() {
+        let dir = std::env::temp_dir().join(format!("nexus-claude-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).expect("directory");
+        let program = dir.join("claude");
+        crate::output::write_fake_script(
+            &program,
+            r#"#!/bin/sh
+read -r request
+sleep 6
+printf '%s\n' '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"slow-model"}]}}}'
+"#,
+        );
+        let models = discover(&program, "/usr/bin:/bin").await.expect("catalog");
+        assert_eq!(models[0].id, "slow-model");
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[cfg(unix)]

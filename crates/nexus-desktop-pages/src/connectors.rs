@@ -73,6 +73,7 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
             availability: None,
             access_review: None,
             chat: None,
+            chat_editor: Default::default(),
             open: None,
             inputs: HashMap::new(),
             busy: None,
@@ -132,10 +133,12 @@ pub fn row_anchor(connector: &str) -> Option<&'static str> {
 mod access_review;
 /// Discover (`assistant_views/discover.rs`) reads its `short_line` too.
 pub(super) mod cards;
+mod chat_review;
 mod gallery;
 mod mine_view;
 mod model;
 mod org_view;
+mod policy;
 mod shelves;
 mod state;
 #[cfg(test)]

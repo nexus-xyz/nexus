@@ -945,6 +945,7 @@ export interface SessionConnection {
   version: string | null;
   effort: string | null;
   permissions: string | null;
+  modelEfforts?: { model: string; levels: Effort[] };
   attribution: SessionAttribution;
   selectedAccount: string | null;
   account: RuntimeAccount | null;
