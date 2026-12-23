@@ -789,15 +789,27 @@ impl Workspace {
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
+        let gallery = !locked && !account_loading && section == SettingsSection::Page(crate::pages::PageId::Connectors);
         let mut header = v_flex()
             .w_full()
             // Settings that a setup fix opened: the way back to the session (`setup_fix.rs`).
             .children(self.fix_back(palette, cx))
             .child(
                 h_flex()
-                    .h(px(28.))
+                    .h(px(if gallery { 42. } else { 28. }))
                     .gap(px(12.))
-                    .child(page_title(title, palette))
+                    .child(
+                        page_title(title, palette).when(gallery, |title| title.text_size(px(26.)).line_height(px(34.))),
+                    )
+                    .when(gallery, |row| {
+                        row.child(
+                            ui::button("connectors-mcp", "+ Custom MCP", palette)
+                                .h(px(40.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx);
+                                })),
+                        )
+                    })
                     .when(locked, |row| row.child(ui::requires_sign_in(palette))),
             );
         if !locked && section == SettingsSection::Page(crate::pages::PageId::Policy) {
