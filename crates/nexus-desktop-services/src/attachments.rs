@@ -821,6 +821,8 @@ pub fn paths_for_shell(paths: &[PathBuf], windows: bool) -> String {
 mod tests {
     use super::*;
 
+    const MB: usize = 1024 * 1024;
+
     fn bytes(name: &str, data: Vec<u8>) -> Incoming {
         Incoming {
             name: name.into(),
