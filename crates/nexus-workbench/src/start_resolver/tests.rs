@@ -208,6 +208,21 @@ fn a_value_the_start_cannot_have_is_refused_by_name() {
     }
 }
 
+/// Signed out, nothing pays for OpenCode until the caller names the server that runs it.
+#[test]
+#[cfg(feature = "opencode")]
+fn a_saved_server_runs_only_its_own_agent_and_only_when_named() {
+    let server = json!({ "signedOut": true, "plansAllowed": false, "access": null,
+        "providers": [{ "id": "server:1", "name": "My server", "agents": ["opencode"], "models": ["llama"] }] });
+    for asks in [
+        json!({ "agent": "opencode" }),
+        json!({ "agent": "nexus", "provider": "server:1" }),
+    ] {
+        let refused = resolve(&intent(&asks), &facts(&server)).expect_err(&asks.to_string());
+        assert_eq!(refused.param.as_deref(), Some("agent"), "{asks}");
+    }
+}
+
 #[test]
 fn the_choices_are_those_of_the_start_beside_them() {
     let agents = json!([

@@ -1,8 +1,9 @@
-//! The commands that the agents of this computer's sessions share with the person, over the core protocol.
+//! The commands that a session's agent shares with the person, over the core protocol: for the sessions on this computer,
+//! and on a server over SSH (`machines/core_servers.rs`).
 //!
 //! The Commands pane makes the calls of the workbench's shared terminal ([`nexus_workbench::Workbench::terminal`]).
 //! Here they become the protocol's. The engine is this app's own workbench or the background service
-//! (`CodeRunner::core`).
+//! (`CodeRunner::core`), or the server's host.
 //!
 //! The older call answers for an engine that is away or too old, and for a list or output that the protocol refused. A
 //! change that got no answer never goes the older way too: it would happen twice.
@@ -80,7 +81,7 @@ impl Listed {
 
 /// The commands whose output this app follows, and the lists it read.
 #[derive(Default)]
-pub(super) struct LocalShells(Mutex<Followed>);
+pub(crate) struct LocalShells(Mutex<Followed>);
 
 #[derive(Default)]
 struct Followed {
@@ -288,7 +289,11 @@ impl Change {
             rows: side("rows", SIZE.1),
             idempotency_key: Client::new_key(),
         };
-        once::<ResizeTerminal>(&self.client, &resize).await.map(|_| Value::Null)
+        match once::<ResizeTerminal>(&self.client, &resize).await {
+            // It ended, so it has no size. The person asked for nothing: the pane sends its own size.
+            Err(CallError::Refused(error)) if error.code == "terminal_wrong_state" => Ok(Value::Null),
+            done => done.map(|_| Value::Null),
+        }
     }
 
     /// Takes a command that ended off the list.
@@ -372,7 +377,7 @@ impl LocalShells {
 
     /// `op` on a command of `session`, as [`nexus_workbench::Workbench::terminal`] answers it. None: the older call
     /// has to answer.
-    pub(super) async fn call(
+    pub(crate) async fn call(
         self: &Arc<Self>,
         client: Option<Client>,
         session: &str,
@@ -516,4 +521,4 @@ async fn forget_idle(shells: Weak<LocalShells>) {
 
 #[cfg(test)]
 #[path = "local_shells_tests.rs"]
-mod tests;
+pub(crate) mod tests;

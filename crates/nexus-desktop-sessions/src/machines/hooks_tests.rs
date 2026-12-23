@@ -33,6 +33,7 @@ fn cloud_server(cloud: CloudSetting) -> Server {
         followed: Default::default(),
         since_read: None,
         engine: None,
+        shells: Default::default(),
     }
 }
 

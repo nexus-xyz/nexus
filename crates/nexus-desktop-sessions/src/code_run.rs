@@ -87,7 +87,7 @@ use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::start_resolver::rules;
 
-mod draft_admission;
+pub(crate) mod draft_admission;
 use draft_admission::{LocalDraftSource, ServiceDraftGeneration};
 mod draft_recovery;
 use draft_recovery::LocalRunner;
@@ -408,7 +408,7 @@ mod local_commands;
 mod local_log;
 mod local_projects;
 mod local_rows;
-mod local_shells;
+pub(crate) mod local_shells;
 mod mcp_setup;
 mod projects;
 mod related_sessions;

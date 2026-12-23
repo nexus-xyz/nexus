@@ -24,6 +24,7 @@ pub mod prompts;
 pub mod read;
 pub mod reading;
 pub mod receipts;
+pub mod rewind_card;
 pub mod rows;
 pub mod setup_row;
 pub mod stacked_replies;

@@ -392,6 +392,10 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
     })
     .await;
 
+    // The engine of the new host answers too.
+    let engine = machines.server_engine("m1").await.expect("the new host's engine");
+    println!("the new host's engine over ssh: {:?}", engine.status());
+
     machines.shutdown();
     until("closed", 10, || status(&machines) == Status::Closed).await;
     stop_host(&sshd.dir);

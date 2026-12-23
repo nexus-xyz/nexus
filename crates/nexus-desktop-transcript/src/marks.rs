@@ -44,6 +44,27 @@ pub fn maker_mark(maker: &str, size: f32, palette: Palette) -> AnyElement {
     }
 }
 
+/// Which maker's mark a model ID carries.
+pub fn maker_of(model: &str) -> Option<&'static str> {
+    let model = model.to_ascii_lowercase();
+    if model.starts_with("xai/") {
+        return Some("xai");
+    }
+    let model = model.rsplit('/').next().unwrap_or(&model);
+    if model.starts_with("claude") || ["opus", "sonnet", "haiku"].iter().any(|name| model.starts_with(name)) {
+        Some("anthropic")
+    } else if model.starts_with("gpt") || model.contains("codex") || model.starts_with("o3") || model.starts_with("o4")
+    {
+        Some("openai")
+    } else if model.starts_with("gemini") {
+        Some("google")
+    } else if model.starts_with("grok") {
+        Some("xai")
+    } else {
+        None
+    }
+}
+
 /// The maker's first letter, for a maker with no artwork.
 pub fn maker_initial(maker: &str) -> String {
     maker_name(maker).chars().take(1).flat_map(char::to_uppercase).collect()
