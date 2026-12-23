@@ -100,6 +100,7 @@ impl Workspace {
         // Gateway's rows may name the open cloud session's own id (`session_key.rs`), or an ending machine's rows.
         self.cloud_event(crate::session_model::Event::GatewayRows, cx);
         self.roll_up_pulls();
+        self.read_told_session();
         self.probe_controlled_from(cx);
         cx.notify();
     }
@@ -304,6 +305,7 @@ impl Workspace {
                 }
                 // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
                 // (`plan_probe.rs`).
+                this.read_told_session();
                 this.probe_controlled_from(cx);
                 this.probe_plans_in_view(cx);
                 // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
