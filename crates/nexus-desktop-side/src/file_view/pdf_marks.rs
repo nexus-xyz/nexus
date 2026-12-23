@@ -73,7 +73,7 @@ impl PdfNotes {
     }
 
     /// Let go of the page ink bitmap at `key` for the cap, to be freed with `free_image`.
-    pub(super) fn let_go_ink(&mut self, key: Key) -> Option<Arc<RenderImage>> {
+    pub(super) fn let_go_ink(&mut self, key: super::pdf_ink::InkKey) -> Option<Arc<RenderImage>> {
         self.ink.let_go(key)
     }
 }
