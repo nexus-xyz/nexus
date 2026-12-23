@@ -21,6 +21,7 @@
 
 pub mod agent_context;
 pub mod agent_files;
+mod alone;
 pub mod app_relay;
 mod child_gateway;
 pub mod client;
@@ -48,6 +49,7 @@ mod plan_accounts;
 mod project_memory;
 pub mod project_secrets;
 pub mod provision;
+pub mod pull_watch;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;
@@ -568,6 +570,21 @@ pub async fn serve_locked(
                 }));
                 relay.browse_here(browsers);
             }
+            // The app's service runs what needs no app itself while none is connected.
+            if local.is_some()
+                && let Some(relay) = &relay
+            {
+                if let Some(settings) = local::watch_settings() {
+                    let path = {
+                        let machine = machine.clone();
+                        move || nexus_workbench::api::Machine::tool_path(machine.as_ref())
+                    };
+                    let watch = pull_watch::PullRequests::start(workbench.clone(), hub.clone(), settings, path);
+                    host.set_pull_watch(watch);
+                }
+                let browsers = cloud_browser::Browsers::on_this_computer(hub.clone(), paths.dir.join("run/headless"));
+                relay.work_alone(alone::Alone::new(host.pull_watch().cloned(), browsers));
+            }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
                 relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
@@ -667,7 +684,16 @@ pub async fn serve_locked(
         });
     ready(&listening);
 
-    let own_account = own_source.map(|source| nexus_task::spawn(own_account::sign_in(server.clone(), source)));
+    let own_account = own_source.map(|source| {
+        let (server, host) = (server.clone(), host.clone());
+        nexus_task::spawn(async move {
+            own_account::sign_in(server, source).await;
+            // The organization's sessions show from now on.
+            if let Some(watch) = host.pull_watch() {
+                watch.look();
+            }
+        })
+    });
 
     let upkeep = nexus_task::spawn({
         let workbench = workbench.clone();
@@ -838,6 +864,12 @@ pub async fn serve_locked(
     upkeep.abort();
     if let Some(own_account) = own_account {
         own_account.abort();
+    }
+    if let Some(watch) = host.pull_watch() {
+        watch.stop();
+    }
+    if let Some(alone) = host.app_tools().and_then(|tools| tools.relay.clone()?.alone().cloned()) {
+        alone.close().await;
     }
     if let Some(heartbeat) = heartbeat {
         heartbeat.abort();

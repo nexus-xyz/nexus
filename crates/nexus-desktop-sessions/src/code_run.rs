@@ -3154,9 +3154,7 @@ impl Host for GpuiHost {
                         if let Some(home) = agent_home(request.agent, &env) {
                             accounts::share(dir, request.agent, &home);
                         }
-                        if let Some(variable) = accounts::account_variable(request.agent) {
-                            env.insert(variable.into(), dir.to_string_lossy().into_owned());
-                        }
+                        accounts::set_account_dir_env(&mut env, request.agent, dir);
                     }
                     let configured_mcp = Some(if in_session {
                         session_mcp.names()
