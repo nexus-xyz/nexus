@@ -322,6 +322,8 @@ fn a_saved_write_without_detail_wraps_its_full_id_in_narrow_settings(cx: &mut Te
     let (page, gateway, window) = fixture(cx);
     *gateway.version.lock().unwrap() = Some("\"current\"".into());
     settle_refresh(&gateway, "available", true, cx);
+    // The drawer slides in: measure it at rest.
+    cx.update(|cx| cx.set_reduce_motion(true));
     page.update(cx, |page, cx| {
         page.open = Some("github".into());
         let saved = page.chat_editor.saved.as_mut().unwrap();
