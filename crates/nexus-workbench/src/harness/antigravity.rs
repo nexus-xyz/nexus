@@ -270,6 +270,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     mcp_tool_output: None,
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
 };
 
 /// Whether Auto runs as agy's own `auto` mode, whose classifier decides what runs: only once agy said it offers it

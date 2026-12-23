@@ -15,8 +15,8 @@ test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/t
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
-nexus-desktop-pages = { path = "../nexus-desktop-pages" }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false }
+nexus-desktop-pages = { path = "../nexus-desktop-pages", default-features = false }
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
@@ -57,7 +57,7 @@ alacritty_terminal = "=0.26.0"
 tempfile = "=3.27.0"
 
 [dev-dependencies]
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions", features = ["test-support"] }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false, features = ["test-support"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }

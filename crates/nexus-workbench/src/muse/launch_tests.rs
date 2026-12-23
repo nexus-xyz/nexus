@@ -322,7 +322,7 @@ async fn only_a_subscription_spawns_muse_on_start_and_resume() {
         ("inactive", "signed in without an active subscription"),
         ("saved", "has a saved API key"),
         ("cloud", "uses a cloud endpoint"),
-        ("out", "is signed out"),
+        ("out", "is not signed in"),
         ("unknown", "could not check the Muse Code account"),
         ("environment", "uses an API key from its environment"),
     ]
@@ -462,7 +462,11 @@ async fn a_refused_plan_ends_the_prepared_run_and_sandbox_failure_reports_start_
     f.touch("record-session");
     f.account("out");
     let thread = f.wb.create_thread(f.new_thread()).await.expect("create record");
-    f.refused(&thread.id, 0, "signed out");
+    f.refused(
+        &thread.id,
+        0,
+        "Muse Code is not signed in. Run `muse login` in a terminal.",
+    );
     assert_eq!(*f.host.ended.lock().expect("ended sessions"), ["test-nexus-muse"]);
     assert_eq!(*f.host.revoked.lock().expect("revoked grants"), ["test-local-muse"]);
 

@@ -89,8 +89,8 @@ fn the_export_is_what_every_customer_s_assistant_may_read() {
 }
 
 /// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
-/// The file is the shipped build's export: `grok`, a default feature, adds its agent to the topics' agent lists.
-#[cfg(all(feature = "grok", not(feature = "copilot")))]
+/// The file is the shipped build's export, with its default Grok and Muse Code features.
+#[cfg(all(feature = "grok", feature = "muse", not(feature = "copilot")))]
 #[test]
 fn knowledge_json_is_fresh() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
@@ -277,6 +277,7 @@ fn the_agent_lists_come_from_the_catalog() {
     }
     let grok = Agent::ALL.contains(&Agent::Grok);
     let copilot = cfg!(feature = "copilot");
+    let muse = cfg!(feature = "muse");
     let mut plan_names = vec!["Antigravity".into(), "OpenCode".into()];
     let mut launcher_names = vec![
         "`nexus claude`".into(),
@@ -293,6 +294,9 @@ fn the_agent_lists_come_from_the_catalog() {
         if Agent::Copilot.entry().session.has_cli_launcher() {
             launcher_names.push("`nexus copilot`".into());
         }
+    }
+    if muse {
+        plan_names.push("Muse Code".into());
     }
     let plan_agents = prose_list(&plan_names, "and");
     assert_eq!(
@@ -327,6 +331,7 @@ fn the_agent_lists_come_from_the_catalog() {
     assert!(read("overview", &offline).1.contains(&overview));
     let plan = read("plan-agents", &offline).1;
     assert_eq!(plan.contains("## GitHub Copilot"), copilot);
+    assert_eq!(plan.contains("## Muse Code"), muse);
     assert_eq!(
         plan.contains("`nexus copilot`"),
         copilot && Agent::Copilot.entry().session.has_cli_launcher()

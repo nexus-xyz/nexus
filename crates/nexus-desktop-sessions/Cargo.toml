@@ -11,7 +11,7 @@ publish = false
 license = "MIT"
 
 [features]
-default = ["grok"]
+default = ["grok", "muse"]
 grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
 copilot = ["nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
 vibe = ["nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]

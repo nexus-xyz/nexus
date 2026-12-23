@@ -32,6 +32,7 @@ use steering::SteerOrigin;
 pub use steering::Steering;
 
 mod app_http;
+mod change_preview;
 pub use app_http::AppHttp;
 pub(crate) use app_http::{
     AppDiscovery, advertises_http, app_http_unavailable, app_http_unchecked, requires_http_advertisement,
@@ -94,6 +95,8 @@ pub struct Profile {
     pub tool_session_failure: Option<ToolSessionFailure>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
+    /// Use the latest edit content and show every change before approval.
+    pub lists_every_change: bool,
     /// A wrapper whose MCP name comes from its result. Its approval displays the wrapper and raw input.
     pub mcp_result_wrapper: Option<&'static str>,
     /// A quiet period ends a turn the agent started without a prompt request.
@@ -319,6 +322,8 @@ struct Call {
     raw_output: Value,
     status: String,
     permission_snapshot: permission::ToolSnapshot,
+    /// A turn ended after this call. Its result can still arrive.
+    approval_expired: bool,
     /// Its `Tool` event went out.
     shown: bool,
     /// Its `ToolResult` went out.
@@ -1007,12 +1012,21 @@ impl Driver {
         self.own_turn && !self.running && self.asking.is_empty() && self.open_calls.is_empty()
     }
 
+    fn expire_call_previews(&mut self) {
+        if self.profile.lists_every_change {
+            for call in self.calls.values_mut() {
+                call.approval_expired = true;
+            }
+        }
+    }
+
     /// The agent's own turn ends: its last text, then its result.
     fn end_own_turn(&mut self, interrupted: bool) -> Vec<Out> {
         self.own_turn = false;
         let error = self.tool_failure.take();
         let interrupted = interrupted && error.is_none();
         self.open_calls.clear();
+        self.expire_call_previews();
         let mut out = self.end_text();
         out.push(Out::Result {
             total_cost_usd: None,
@@ -1142,16 +1156,18 @@ impl Driver {
             )),
             _ => None,
         });
-        let generic = self.profile.is_generic();
+        let validates_approval = self.profile.is_generic() || self.profile.lists_every_change;
         for (request_id, asking) in self.asking.drain() {
-            if generic && !self.closed {
+            if validates_approval && !self.closed {
                 out.push(Self::cancelled_approval(&asking.rpc));
             }
             out.push(Out::Cancelled { request_id });
         }
-        if generic {
+        if self.profile.is_generic() {
             // A peer can reuse a tool ID on its next prompt.
             self.calls.clear();
+        } else {
+            self.expire_call_previews();
         }
         self.running = false;
         out.push(Out::Result {
@@ -1658,6 +1674,25 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
+        let complete_preview = self.profile.lists_every_change && !generic;
+        if complete_preview
+            && (call.approval_expired || call.ended)
+            && field(update, "sessionUpdate") == Some("tool_call")
+        {
+            *call = Call::default();
+        }
+        let raw_input = update.get("rawInput");
+        let has_tool_details = raw_input.is_some()
+            || ["content", "kind", "name", "title", "locations"]
+                .iter()
+                .any(|key| update.get(key).is_some())
+            || update.pointer("/_meta/tool_name").is_some();
+        if complete_preview && raw_input.is_some() {
+            call.mcp_input = None;
+            if !update["content"].is_array() {
+                call.content.clear();
+            }
+        }
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1680,6 +1715,13 @@ impl Driver {
             && (call.name == wrapper || call.title == wrapper)
         {
             call.result_wrapper = Some(wrapper);
+        }
+        if complete_preview
+            && mcp_tool.is_none()
+            && (update.get("name").is_some() || update.pointer("/_meta/tool_name").is_some())
+        {
+            call.mcp_name = None;
+            call.mcp_input = None;
         }
         if self.profile.mcp_result_wrapper.is_some() {
             if update.get("rawOutput").is_some() && !asked {
@@ -1707,16 +1749,16 @@ impl Driver {
                 call.path = None;
             }
         }
-        if let Some(input) = update.get("rawInput") {
+        if let Some(input) = raw_input {
             call.raw_input = input.clone();
         }
         if let Some(output) = update.get("rawOutput") {
             call.raw_output = output.clone();
         }
-        // The first diff is what the person approved; the agent's last one can differ in its trailing line breaks.
         let ended = matches!(call.status.as_str(), "completed" | "failed");
         let take_content = if !generic && call.kind == "edit" {
-            call.content.is_empty()
+            // Older profiles keep the original diff when the final one differs in trailing line breaks.
+            self.profile.lists_every_change || call.content.is_empty()
         } else {
             self.profile.tool_presentation.is_none() || (ended && !asked)
         };
@@ -1724,6 +1766,9 @@ impl Driver {
             && take_content
         {
             call.content = content.clone();
+        }
+        if complete_preview && (asked || has_tool_details || ended) {
+            out.extend(self.cancel_tool_approvals(&id));
         }
         if ended {
             self.open_calls.remove(&id);
@@ -1847,6 +1892,19 @@ impl Driver {
         Vec::new()
     }
 
+    fn approval_preview(call: &Call, profile: &Profile) -> Option<(String, Value)> {
+        if profile.lists_every_change && (call.approval_expired || call.ended) {
+            return None;
+        }
+        match call.result_wrapper {
+            Some(wrapper) => Some((wrapper.into(), call.raw_input.clone())),
+            None if profile.lists_every_change && call.mcp_name.is_none() && change_preview::applies_to(&call.kind) => {
+                change_preview::shown_as(call)
+            }
+            None => Some(Self::shown_as(call, profile)),
+        }
+    }
+
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
         let call = &params["toolCall"];
@@ -1867,23 +1925,34 @@ impl Driver {
             }
             id
         };
+        let repeated_rpc = self.profile.lists_every_change
+            && self
+                .asking
+                .values()
+                .any(|ask| ask.rpc == rpc && ask.call.as_deref() == tool_use_id);
         self.own_output();
         let mut out = self.taken(true);
         out.extend(self.tool(call, true));
+        if repeated_rpc {
+            return out;
+        }
         let tool_use_id = tool_use_id.map(String::from);
-        let (tool, input) = tool_use_id
-            .as_ref()
-            .and_then(|id| self.calls.get(id))
-            .map(|call| {
-                if generic {
-                    return ("ACP tool".into(), call.permission_snapshot.approval_input());
-                }
-                match call.result_wrapper {
-                    Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
-                    None => Self::shown_as(call, &self.profile),
-                }
-            })
-            .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
+        let preview = match tool_use_id.as_deref().and_then(|id| self.calls.get(id)) {
+            Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
+            Some(call) => Self::approval_preview(call, &self.profile),
+            None if self.profile.lists_every_change => None,
+            None => Some((self.profile.name.to_string(), Value::Null)),
+        };
+        let Some((tool, input)) = preview else {
+            if let Some(id) = &tool_use_id {
+                self.open_calls.remove(id);
+            }
+            out.push(Self::cancelled_approval(&rpc));
+            out.push(Out::Event(WbEvent::notice(
+                "Nexus cancelled the approval because the agent did not send enough information to show what the tool would do.",
+            )));
+            return out;
+        };
         let suggestions = options
             .iter()
             .filter(|option| !generic && field(option, "kind") == Some(permission::ALLOW_ALWAYS))
