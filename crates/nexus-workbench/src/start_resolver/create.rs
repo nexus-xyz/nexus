@@ -141,7 +141,7 @@ impl Api {
                         branch: start.branch.value.clone(),
                         base: start.base.value.clone(),
                         review,
-                        branch_prefix: None,
+                        branch_prefix: intent.branch_prefix,
                     }),
                     orchestration: None,
                     name: None,
