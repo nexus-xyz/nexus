@@ -184,6 +184,35 @@ fn a_reload_gives_back_the_project_and_what_did_not_go_out(cx: &mut TestAppConte
     assert_eq!(kept(cx).texts[&id], "Then the docs", "the server has the first one");
 }
 
+/// The server says that it starts a session without a project, which none does yet: the message that made a chat then
+/// starts a session, on the machine that the page names.
+#[gpui_kit::test]
+fn with_no_project_a_server_that_offers_it_starts_a_session(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut setup = projects();
+    setup.start.projects.insert(String::new(), serde_json::Map::new());
+    let (app, mut server, made, cx) = signed_in_with(&setup, None, cx);
+    assert_eq!(project(&app, cx), None);
+    assert!(drawn("launch-machine", cx), "it runs on a machine of its own");
+    assert!(
+        !drawn("composer-attach", cx),
+        "a session takes no files in the browser yet"
+    );
+    cx.simulate_input("Where to eat?");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    draw(cx);
+    assert_eq!(made.get(), 0, "no chat is made");
+    let calls = server.calls("createSession");
+    assert_eq!(calls.len(), 1, "one session: {calls:?}");
+    assert_eq!(
+        (&calls[0]["project"], &calls[0]["text"]),
+        (&json!(""), &json!("Where to eat?"))
+    );
+    app.read_with(cx, |app, _| assert!(app.open().code, "it opens as a session"));
+    assert_eq!(shown(&app, cx), ["Where to eat?"]);
+}
+
 /// Such as a Gateway with no cloud machines, or an account with no project.
 #[gpui_kit::test]
 fn a_server_with_nothing_to_start_in_offers_no_project(cx: &mut TestAppContext) {

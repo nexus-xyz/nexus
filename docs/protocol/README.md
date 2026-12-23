@@ -129,6 +129,7 @@ The server answers:
 - A server lists `sessionDetails` when its lists of sessions take `details`. A server without it ignores the argument.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - A server lists `agentWork` when it offers the operations on the work of a session's agent.
+- A server lists `noProject` when a session can start without a project.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
@@ -540,6 +541,8 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 
 - Send an intent. Only `project` and `text` are required.
   Optional: `where`, `agent`, `model`, `effort`, `mode`, `provider`, `worktree`, `base`, `branch`, `review` and `attachments`.
+- An empty `project` starts the session in an empty folder, and its row has `project: null`. Send it only to a server that
+  lists `noProject`.
 - `resolveSessionStart` answers `start` and `choices`, and changes nothing.
   `text` may be empty there, while the person still types.
 - In `start`, each field is `{value, from}`. `from` says where the value came from:

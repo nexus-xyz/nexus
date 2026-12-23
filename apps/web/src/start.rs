@@ -1,6 +1,7 @@
 //! Starting a Code session: the where line under a new chat's composer, with Desktop's own chips and menu rows
 //! (`nexus-desktop-new-session`). The person picks a project, and the first message starts a session in it, on a cloud
-//! machine of its own. With no project, that message starts a chat.
+//! machine of its own. With no project, that message starts a chat, until the server offers to start a session there
+//! too (`Feature::NoProject`). No server does yet.
 //!
 //! The model, the effort and the mode are the composer's picker's (`cloud/settings.rs`). The server fills in what the
 //! person did not pick, as it does for every app.
@@ -36,6 +37,8 @@ pub struct Start {
     side: MenuSide,
     /// The server has offered Code sessions. That stays through a reconnect.
     offered: bool,
+    /// The server starts them without a project too. That stays as well.
+    no_project: bool,
     /// The most width a menu has in this window.
     room: Cell<f32>,
 }
@@ -46,6 +49,7 @@ impl Default for Start {
             project: None,
             side: MenuSide::default(),
             offered: false,
+            no_project: false,
             room: Cell::new(MENU),
         }
     }
@@ -56,6 +60,7 @@ impl NexusWeb {
     pub(crate) fn follow_start(&mut self, cx: &App) {
         if let Some(hello) = self.cloud.read(cx).hello() {
             self.start.offered = hello.features.contains(&Feature::Sessions);
+            self.start.no_project = self.start.offered && hello.features.contains(&Feature::NoProject);
         }
     }
 
@@ -64,7 +69,13 @@ impl NexusWeb {
         self.start.offered && !self.is_preview() && !self.cloud.read(cx).projects(cx).is_empty()
     }
 
-    /// The project the open new chat starts in. None: it is a chat, or it started already.
+    /// Whether the next message starts a Code session, in a project or without one.
+    pub(crate) fn starts_session(&self, cx: &App) -> bool {
+        let new = self.open().id.is_none() && !self.is_preview();
+        (new && self.start.no_project) || self.start_project(cx).is_some()
+    }
+
+    /// The project the open new chat starts in. None: it has none, or it started already.
     pub(crate) fn start_project<'a>(&self, cx: &'a App) -> Option<&'a Project> {
         if self.open().id.is_some() || !self.starts_code(cx) {
             return None;
@@ -77,14 +88,16 @@ impl NexusWeb {
             .find(|project| project.id == *picked)
     }
 
-    /// The project a message from the composer starts a session in. A page that has loaded again can send before the
+    /// The project a message from the composer starts a session in, empty when it starts without one. None: it starts a
+    /// chat. A page that has loaded again can send before the
     /// server tells the projects: the message still goes to the one the person picked.
     pub(crate) fn start_id(&self, cx: &App) -> Option<String> {
         if let Some(project) = self.start_project(cx) {
             return Some(project.id.clone());
         }
         let waits = self.open().id.is_none() && !self.is_preview() && !self.cloud.read(cx).knows_projects(cx);
-        self.start.project.clone().filter(|_| waits)
+        let picked = self.start.project.clone().filter(|_| waits);
+        picked.or_else(|| self.starts_session(cx).then(String::new))
     }
 
     /// A new session in `project`, from its "+" in the sidebar.
@@ -109,7 +122,7 @@ impl NexusWeb {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if !self.starts_code(cx) {
+        if !self.starts_code(cx) && !self.starts_session(cx) {
             return None;
         }
         let room = f32::from(window.viewport_size().width) - 2. * menu_side::MARGIN;
@@ -118,7 +131,7 @@ impl NexusWeb {
         let look = WhereLook {
             plain: project.is_none(),
             // A chat has no machine to name.
-            machine: project.is_some().then_some(RunPlace::Cloud),
+            machine: self.starts_session(cx).then_some(RunPlace::Cloud),
             project: project.map_or_else(|| tr("No project"), SharedString::from),
             short_project: tier.short_project,
             project_by_tab: true,

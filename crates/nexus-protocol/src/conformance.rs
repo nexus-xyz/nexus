@@ -113,7 +113,8 @@ pub struct Setup {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupStart {
-    /// Each project's settings, by its id.
+    /// Each project's settings, by its id. An empty id: the server also starts sessions without a project, and lists
+    /// `noProject`.
     #[serde(default)]
     pub projects: BTreeMap<String, Map<String, Value>>,
     /// The person's settings.
@@ -616,6 +617,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "start/02-refused",
     "start/03-narrowed",
     "start/04-create",
+    "start/05-no-project",
     "terminals/01-shell",
     "terminals/02-resume",
     "terminals/03-kept-bytes",

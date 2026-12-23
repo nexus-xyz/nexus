@@ -580,7 +580,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", ...(this.start.projects?.[""] ? ["noProject" as const] : [])],
       limits: this.limits,
       now: this.now(),
     };
@@ -1010,7 +1010,7 @@ export class FakeServer implements Target {
       state: "running",
       where: value("where"),
       org: null,
-      project: String(args.project),
+      project: args.project ? String(args.project) : null,
       agent: value("agent"),
       model: value("model"),
       parent: null,

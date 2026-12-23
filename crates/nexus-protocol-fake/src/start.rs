@@ -41,9 +41,10 @@ impl FakeServer {
         self.session_counter += 1;
         self.turn_counter += 1;
         let now = self.now();
+        let project = Some(&intent.project).filter(|project| !project.is_empty());
         let row = json!({
             "id": id, "kind": "code", "title": intent.text, "state": "running", "where": start["where"]["value"],
-            "org": null, "project": intent.project, "agent": start["agent"]["value"],
+            "org": null, "project": project, "agent": start["agent"]["value"],
             "model": start["model"]["value"], "parent": null, "archived": false, "createdAt": now, "updatedAt": now,
         });
         let workspace = Workspace::new(&SetupWorkspace::default(), &now);

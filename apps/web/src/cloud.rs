@@ -16,7 +16,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
 use nexus_protocol::args::{DeleteSessionArgs, StopSessionArgs, UpdateSessionArgs, WatchSessionsArgs};
-use nexus_protocol::hello::ServerHello;
+use nexus_protocol::hello::{Feature, ServerHello};
 use nexus_protocol::ops::{CreateSession, DeleteSession, Operation, StopSession, UpdateSession};
 use nexus_protocol::rows::{Place, PlaceKind, Project, SessionKind, SessionRow};
 use nexus_protocol::start::{CreateSessionArgs, StartIntent};
@@ -276,6 +276,12 @@ impl Cloud {
         self.client.as_ref()?.hello()
     }
 
+    /// Whether the server starts a session without a project.
+    pub(crate) fn starts_without_project(&self) -> bool {
+        self.hello()
+            .is_some_and(|hello| hello.features.contains(&Feature::NoProject))
+    }
+
     /// The person's projects, as far as the server tells them.
     pub fn projects<'a>(&self, cx: &'a App) -> &'a [Project] {
         match &self.account {
@@ -497,7 +503,7 @@ impl Cloud {
     }
 
     /// Sends `message` in `chat`, and makes the chat first when it is a new one: a Code session when there is a
-    /// `project` for it.
+    /// `project` for it. An empty one: a session without a project.
     pub fn send(
         &mut self,
         chat: &Entity<Conversation>,
@@ -568,7 +574,7 @@ impl Cloud {
     }
 }
 
-/// A start in `project`, on a cloud machine of its own. The server picks what `settings` does not name.
+/// A start in `project`, or in none when that is empty, on a cloud machine of its own. The server picks what `settings` does not name.
 fn in_the_cloud(project: String, text: String, settings: Settings) -> StartIntent {
     StartIntent {
         project,

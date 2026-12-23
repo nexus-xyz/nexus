@@ -11,6 +11,8 @@ use crate::rows::{Place, SessionRow};
 /// `start_refused`, with `param` naming the field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StartIntent {
+    /// The project's id. Empty: no project, so the session starts in an empty folder. Only a server that lists
+    /// `noProject` takes that.
     pub project: String,
     /// The first message. It may be empty in `resolveSessionStart`, while the person still types.
     pub text: String,

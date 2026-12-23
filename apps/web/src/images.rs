@@ -260,7 +260,7 @@ impl NexusWeb {
     /// Whether the open chat takes images and files. Code sessions, and the start of one, do not in the browser, and the
     /// samples go nowhere.
     fn takes_files(&self, cx: &App) -> bool {
-        !self.open().code && self.start_project(cx).is_none() && !self.is_preview()
+        !self.open().code && !self.starts_session(cx) && !self.is_preview()
     }
 
     /// The composer's "+", which opens the browser's file picker.
@@ -312,7 +312,7 @@ impl NexusWeb {
         }
         self.words_follow = words;
         cx.notify();
-        self.paste_note = match (self.open().code || self.start_project(cx).is_some(), self.is_preview()) {
+        self.paste_note = match (self.open().code || self.starts_session(cx), self.is_preview()) {
             (true, _) => Some(NOT_IN_CODE.into()),
             (_, true) => Some(NOT_IN_SAMPLES.into()),
             _ => None,

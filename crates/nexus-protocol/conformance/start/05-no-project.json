@@ -1,0 +1,17 @@
+{
+  "name": "start-no-project",
+  "about": "A server that lists noProject starts a session from an empty project: the person's settings decide, and the row's project is null. A project that is not there is still refused.",
+  "covers": ["start"],
+  "needs": ["start"],
+  "setup": {"start": {"projects": {"": {}, "pr_app": {"agent": "codex"}}, "person": {"where": {"kind": "cloud"}, "agent": "claude"}, "choices": {"where": [{"kind": "local"}, {"kind": "cloud"}], "agent": ["claude", "codex"]}}},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "resolveSessionStart", "args": {"project": "", "text": "Where to eat?"}}},
+    {"expect": {"id": 1, "ok": {"start": {"agent": {"value": "claude", "from": "person"}, "where": {"value": {"kind": "cloud"}, "from": "person"}}}}},
+    {"send": {"id": 2, "call": "createSession", "args": {"project": "", "text": "Where to eat?", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"row": {"kind": "code", "title": "Where to eat?", "project": "$absent", "agent": "claude"}, "turn": "$save:turn"}}},
+    {"send": {"id": 3, "call": "createSession", "args": {"project": "pr_gone", "text": "Where to eat?", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "start_refused", "param": "project"}}}
+  ]
+}
