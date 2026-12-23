@@ -644,19 +644,20 @@ fn page_place(pdf: &PdfPages, page: usize) -> Option<(PagePlace, [f32; 2])> {
 }
 
 /// Where the card of `id` is drawn, as a place for its own points (its top left the origin), and its size in points: a
-/// card stuck on a page at its spot, a passage's at its offset from the passage's first line as marked.
+/// card stuck on a page at its spot, a passage's at its offset from the passage's first line where it is found now
+/// (`pdf_passages::card_at`, where the card is drawn), so the pen lands on the card the reader sees.
 fn card_place(pdf: &PdfPages, id: &NoteId) -> Option<(PagePlace, [f32; 2])> {
     let note = pdf.notes.notes.as_ref()?.get(id)?;
     let card = note.card.as_ref()?;
     let at = match &note.kind {
-        Kind::Spot { at } => [at.x, at.y],
-        Kind::Passage(passage) => [passage.at.x + card.offset[0], passage.at.y + card.offset[1]],
+        Kind::Spot { at } => *at,
+        Kind::Passage(_) => super::pdf_passages::card_at(pdf, note)?,
         Kind::Desk { .. } | Kind::Ink { .. } => return None,
     };
-    let (page, _) = page_place(pdf, note.page()?.checked_sub(1)?)?;
+    let (page, _) = page_place(pdf, at.page.checked_sub(1)?)?;
     let place = PagePlace {
         page: page.page,
-        origin: page.at(at),
+        origin: page.at([at.x, at.y]),
         scale: page.scale,
     };
     Some((place, card.size))
