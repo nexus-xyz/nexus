@@ -21,7 +21,6 @@ fn compact_command<'a>(agent: Option<SessionAgent>, tool: &str, input: &'a Value
     }
     let claude_shell = agent == Some(SessionAgent::Claude) && tool == "Bash";
     let codex_shell = agent == Some(SessionAgent::Codex);
-    let antigravity_shell = agent == Some(SessionAgent::Antigravity) && tool == "Bash";
     let mut folders = FOLDER_KEYS.iter().filter_map(|key| input.get(*key));
     match (folders.next(), folders.next(), folders.next()) {
         (None, None, None) => {}
@@ -33,7 +32,6 @@ fn compact_command<'a>(agent: Option<SessionAgent>, tool: &str, input: &'a Value
         !(FOLDER_KEYS.contains(&key.as_str())
             || matches!(key.as_str(), "description" | "timeout")
             || (claude_shell && key.as_str() == "run_in_background")
-            || (antigravity_shell && key.as_str() == "toolSummary")
             || (codex_shell
                 && (matches!(
                     key.as_str(),

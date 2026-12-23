@@ -29,13 +29,6 @@ pub fn display_name(name: &str) -> &str {
 /// The fields used by agents to carry shell command text.
 pub const COMMAND_KEYS: [&str; 4] = ["command", "cmd", "Command", "CommandLine"];
 
-/// Read a string command from any supported field.
-pub fn command_text(input: &serde_json::Value) -> Option<&str> {
-    COMMAND_KEYS
-        .iter()
-        .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str))
-}
-
 /// The folder a request reports. A disagreement must not fall back to the session's folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestFolder<'a> {

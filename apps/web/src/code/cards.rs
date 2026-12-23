@@ -2,7 +2,6 @@
 //! dock says how the machine is, holds the permissions the agent asks for over the composer, and gives the composer's
 //! place to a question or a plan.
 
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -17,7 +16,7 @@ use nexus_desktop_transcript::prompts::permission::{
 };
 use nexus_desktop_transcript::prompts::plan::{OnPlan, PlanAct, PlanCard, plan_card};
 use nexus_desktop_transcript::prompts::question::{OnQuestion, QuestionAct, QuestionCard, question_card};
-use nexus_desktop_transcript::prompts::words::{RunsOn, ask_title, input_summary, needs_label, place_line};
+use nexus_desktop_transcript::prompts::words::{RunsOn, ask_title, needs_label, place_line};
 use nexus_desktop_transcript::todo_bar::todo_bar;
 use nexus_desktop_ui::composer_parts::{HALO_WIDTH, halo_room};
 use nexus_desktop_ui::foot_fade;
@@ -30,6 +29,7 @@ use nexus_session_types::tool_rows::{RequestFolder, request_folder};
 use serde_json::Value;
 
 use super::CodeSession;
+use super::log::collapsed_approval_summary;
 use crate::chat::column;
 
 /// Desktop's words while a session's machine comes up (`nexus-desktop-sessions/src/cloud/words.rs`).
@@ -294,11 +294,7 @@ impl CodeSession {
                 place: place_line(&RunsOn::Cloud),
             });
             let agent = Some(self.agent);
-            let summary = if matches!(tool.as_str(), "Bash" | "exec_command") {
-                Cow::Owned(input_summary(agent, tool, input))
-            } else {
-                Cow::Borrowed(summary.as_str())
-            };
+            let summary = collapsed_approval_summary(self.agent, tool, input, summary);
             let cwd = match request_folder(input) {
                 RequestFolder::Reported(folder) => Some(folder.to_owned()),
                 RequestFolder::Absent => Some(tr(FOLDER).to_string()),

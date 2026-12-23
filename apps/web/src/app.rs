@@ -696,7 +696,7 @@ impl NexusWeb {
         }
         let side = self.shell.side.then(|| self.shell.offered_tab()).flatten();
         code.update(cx, |code, cx| {
-            code.listed_as(row.as_ref(), listed.into_iter());
+            code.listed_as(row.as_ref(), listed.into_iter(), cx);
             code.show_side(side, cx);
         });
     }
