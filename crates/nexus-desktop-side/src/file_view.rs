@@ -2490,20 +2490,21 @@ fn selectable_page(
         .selection
         .map(|(a, b)| super::reader::line_boxes(&pdf.glyphs, a, b))
         .unwrap_or_default();
+    let tint = |([left, top, right, bottom], colour): ([f32; 4], Hsla)| {
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+            .bg(colour)
+    };
     // The find's matches on the page, under the selection.
     let found = pdf.find.tints_on(pdf.page.saturating_sub(1), &pdf.glyphs, pdf.theme);
-    let tints = found
-        .into_iter()
-        .chain(boxes.into_iter().map(|line| (line, pdf.theme.selection())))
-        .map(|([left, top, right, bottom], colour)| {
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(right - left))
-                .h(px(bottom - top))
-                .bg(colour)
-        });
+    let found = found.into_iter().map(tint);
+    let tints = boxes.into_iter().map(move |line| tint((line, pdf.theme.selection())));
+    // The pages' notes, layered as on the canvas (`pdf_marks.rs`).
+    let notes = pdf_marks::paint_sheets(pdf, cx);
     // Only the pointer's shape: the page's own listeners select and follow.
     let links = pdf.links.iter().enumerate().map(|(n, link)| {
         let [left, top, right, bottom] = link.rect;
@@ -2553,8 +2554,12 @@ fn selectable_page(
         .cursor(CursorStyle::IBeam)
         .child(picture)
         .children(page_edge(pdf.theme).map(|edge| div().absolute().inset_0().border_1().border_color(edge)))
+        .children(notes.under)
+        .children(found)
+        .children(notes.ink)
         .children(tints)
         .children(links)
+        .children(notes.over)
         .child(
             canvas(move |painted, _, _| bounds.set(Some(painted)), |_, _, _, _| {})
                 .absolute()
@@ -3259,6 +3264,7 @@ mod tests {
             image: blank_page(),
             size: (300., 400.),
             left: 0.,
+            scale: 0.5,
         };
         let mut pdf = PdfPages {
             page: 4,
@@ -3285,6 +3291,7 @@ mod tests {
             image: blank_page(),
             size: (300., 400.),
             left,
+            scale: 0.5,
         };
         let (from, to) = ([sheet(14, 0.), sheet(15, 300.)], [sheet(16, 0.), sheet(17, 300.)]);
         // Forward: the old left page and the old right page narrowing into the spine; then the new left page opening.
