@@ -87,8 +87,15 @@ pub(super) fn resolve<'a>(
     if let Some(asked) = asked {
         let route = routes.iter().find(|via| route_id(**via, agent).as_str() == asked);
         let saved = saved(facts, agent, on_cloud).find(|provider| provider.id.as_str() == asked);
+        let plan = Via::Subscription;
+        let unheard = facts.plans_unheard
+            && !facts.signed_out
+            && route_id(plan, agent).as_str() == asked
+            && agent.coding().is_some()
+            && (!on_cloud || cloud_agent(agent).refused(plan).is_none());
         let via = match (route, saved) {
             (Some(via), _) => *via,
+            (None, None) if unheard => plan,
             (None, Some(_)) => Via::Nexus,
             (None, None) => return Err(refused("provider", format!("{asked} cannot pay for this session."))),
         };

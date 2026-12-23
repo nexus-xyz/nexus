@@ -1311,14 +1311,14 @@ impl CodeRunner {
         // The account's scope is handed over by set_scope, after this Gateway restores its sign-in.
     }
 
-    /// Settings' worktree and review folders to the background service while it runs the sessions: its new sessions
+    /// Settings' worktree and review folders and branch prefix to the background service while it runs the sessions: its new sessions
     /// use them, as this build's own do. It took the first ones on its command line.
-    fn hand_worktree_roots(&self, worktrees: PathBuf, reviews: PathBuf) {
+    fn hand_worktree_roots(&self, worktrees: PathBuf, reviews: PathBuf, branch_prefix: String) {
         let Some(remote) = self.api.remote().cloned() else {
             return;
         };
         self.runtime.spawn_boxed(async move {
-            let roots = json!({ "worktrees": worktrees, "reviews": reviews });
+            let roots = json!({ "worktrees": worktrees, "reviews": reviews, "branchPrefix": branch_prefix });
             if let Err(error) = remote.call(nexus_workbench::WORKTREE_ROOTS_CALL, roots).await {
                 eprintln!("nexus-desktop-gpui: could not hand the background service the worktree folders: {error}");
             }
@@ -1339,7 +1339,7 @@ impl CodeRunner {
         let workbench = self.api.workbench();
         let (worktrees, reviews) = worktree_roots(&home(), settings);
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
-        self.hand_worktree_roots(worktrees, reviews);
+        self.hand_worktree_roots(worktrees, reviews, settings.branch_prefix_or_default());
         {
             // On the runtime: a tree the new limits release has its waiting results offered there.
             let _entered = self.runtime.enter();
@@ -2444,6 +2444,7 @@ pub(crate) fn service_sign_in(gateway: &str, token: &str, scope: &str) -> Value 
     );
     // Settings' plan accounts: the service's new sessions start on them, as this build's own.
     sign_in["accounts"] = json!(account_choices(&settings));
+    sign_in["branchPrefix"] = json!(settings.branch_prefix_or_default());
     sign_in
 }
 
