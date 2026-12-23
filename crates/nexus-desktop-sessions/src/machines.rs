@@ -40,6 +40,7 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 mod cloud_memory;
 mod core_calls;
 mod core_log;
+mod core_names;
 mod core_place;
 mod core_queue;
 mod core_rows;
@@ -258,6 +259,8 @@ struct Server {
     threads: HashMap<String, ThreadSummary>,
     /// The sessions a window opened, by id.
     followed: HashMap<String, Followed>,
+    /// What Gateway calls a cloud machine's other sessions (`machines/core_names.rs`).
+    names: core_names::Names,
     /// What changed while the connect's `wb_overview` read was on its way. It is newer than that read, so the read
     /// leaves it as it is.
     since_read: Option<SinceRead>,
@@ -675,6 +678,7 @@ impl Machines {
             projects: Vec::new(),
             threads: HashMap::new(),
             followed: HashMap::new(),
+            names: core_names::Names::default(),
             since_read: None,
             engine: None,
             shells: Arc::default(),

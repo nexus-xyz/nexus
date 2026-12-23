@@ -68,14 +68,7 @@ impl Machines {
 
     /// The connection and Gateway's id of session `thread` on cloud machine `machine`, open in a window or not.
     pub(super) fn on_server(&self, machine: &str, thread: &str) -> Option<(Client, String)> {
-        let session = self.with_server(machine, |server| {
-            // The machine's other sessions have no name on Gateway.
-            let cloud = server.setting.cloud.as_ref()?;
-            cloud
-                .session_id
-                .clone()
-                .filter(|_| cloud.thread_id.as_deref() == Some(thread))
-        })??;
+        let session = self.with_server(machine, |server| server.name_on_gateway(thread))??;
         let client = (self.core.lock().ok()?.clone()?)()?;
         (client.status() == Status::Up).then_some((client, session))
     }

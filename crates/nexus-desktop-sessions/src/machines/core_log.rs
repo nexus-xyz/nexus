@@ -100,17 +100,17 @@ impl Machines {
     /// the session often, so this does nothing for one that is followed.
     pub(super) fn follow_log(&self, machine: &str, thread: &str) {
         let asked = self.with_server(machine, |server| {
-            let cloud = server.setting.cloud.as_ref()?;
-            // The machine's other sessions have no name on Gateway.
-            let session = cloud
-                .session_id
-                .clone()
-                .filter(|_| cloud.thread_id.as_deref() == Some(thread))?;
+            server.setting.cloud.as_ref()?;
+            let session = server.name_on_gateway(thread);
             let followed = server.followed.get(thread)?;
             let ready = followed.loaded && matches!(followed.history, Some(HistoryRead::Kept | HistoryRead::Empty));
             (ready && matches!(followed.log, Log::Unasked)).then_some(session)
         });
         let Some(session) = asked.flatten() else { return };
+        let Some(session) = session else {
+            self.ask_name(machine, thread);
+            return;
+        };
         let core = self.core.lock().ok().and_then(|core| core.clone());
         let Some(client) = core.and_then(|core| core()) else {
             return;
