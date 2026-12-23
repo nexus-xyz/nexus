@@ -39,8 +39,14 @@ export function approvalPreview(tool: string, raw: unknown): ApprovalPreview {
   const head = { verb: verbFor(summary.verb, "asking"), detail: summary.detail, code: summary.code, ...(summary.extra ? { extra: summary.extra } : {}) };
   const choices = { allow: "Allow once", deny: "Deny", always: "Always allow" };
   switch (tool) {
-    case "Bash":
-      return { ...head, detail: firstLine(text("command"), 80), body: text("command").trim() ? { kind: "command", text: text("command").trim() } : undefined, choices };
+    case "Bash": {
+      const command = text("command").trim();
+      if (!command || ["cmd", "Command", "CommandLine", "reportedInputs"].some((key) => Object.hasOwn(input, key))) {
+        const exact = JSON.stringify(input, null, 2);
+        return { ...head, body: exact === "{}" ? undefined : { kind: "input", text: exact }, choices };
+      }
+      return { ...head, detail: firstLine(command, 80), body: { kind: "command", text: command }, choices };
+    }
     case "Edit":
       return { ...head, body: { kind: "diff", rows: diffRows(text("old_string"), text("new_string")) }, choices };
     case "Write":

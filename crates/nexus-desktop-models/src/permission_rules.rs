@@ -62,20 +62,23 @@ pub fn payload(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String
 }
 
 fn compact_command<'a>(agent: Option<SessionAgent>, tool: &str, input: &'a Value) -> Option<&'a str> {
+    if !matches!(tool, "Bash" | "exec_command") {
+        return None;
+    }
     let claude_shell = agent == Some(SessionAgent::Claude) && tool == "Bash";
-    let codex_shell = agent == Some(SessionAgent::Codex) && matches!(tool, "Bash" | "exec_command");
+    let codex_shell = agent == Some(SessionAgent::Codex);
     let antigravity_shell = agent == Some(SessionAgent::Antigravity) && tool == "Bash";
-    let mut fields = input.as_object()?.iter().filter(|(key, _)| {
+    let mut fields = input.as_object()?.iter().filter(|(key, value)| {
         !(matches!(
             key.as_str(),
             "cwd" | "workdir" | "working_directory" | "description" | "timeout"
         ) || (claude_shell && key.as_str() == "run_in_background")
             || (antigravity_shell && key.as_str() == "toolSummary")
             || (codex_shell
-                && matches!(
+                && (matches!(
                     key.as_str(),
                     "timeout_ms" | "yield_time_ms" | "max_output_tokens" | "justification"
-                )))
+                ) || (key.as_str() == "environmentId" && value.as_str() == Some("local")))))
     });
     let (key, value) = fields.next()?;
     if fields.next().is_some() || !COMMAND_KEYS.contains(&key.as_str()) {
@@ -279,7 +282,28 @@ fn tidy_path(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_workbench::driver::{Out, Start, protocol};
+    use nexus_workbench::event::{PermissionMode, WbEvent};
     use serde_json::json;
+
+    fn start() -> Start<'static> {
+        Start {
+            on_subscription: true,
+            mode: PermissionMode::Default,
+            model: None,
+            effort: None,
+            fast: false,
+            native_id: "fixture",
+            resume: false,
+            fork: false,
+            cwd: "/work/session",
+            rewind: None,
+            rewind_required: false,
+            instructions: None,
+            prompt: None,
+            name: None,
+        }
+    }
 
     #[test]
     fn compound_commands_keep_their_full_payload_and_directory() {
@@ -317,6 +341,28 @@ mod tests {
     }
 
     #[test]
+    fn everyday_codex_shell_cards_keep_the_compact_command_from_a_recorded_request() {
+        let fixture = include_str!("../../nexus-workbench/tests/fixtures/codex-0.164.0-nested-spawn.jsonl")
+            .lines()
+            .find(|line| line.contains("\"method\":\"item/commandExecution/requestApproval\""))
+            .expect("recorded command approval");
+        let request: Value = serde_json::from_str(fixture).expect("recorded approval JSON");
+        let expected = request["params"]["command"].as_str().expect("recorded command");
+        let outputs = protocol(SessionAgent::Codex, &start()).read(fixture);
+        let Some(Out::Event(WbEvent::Approval { tool, input, .. })) = outputs.first() else {
+            panic!("expected a Codex approval");
+        };
+        assert_eq!(tool, "Bash");
+        assert_eq!(input["environmentId"], "local");
+        assert_eq!(payload(Some(SessionAgent::Codex), tool, input), expected);
+        assert_eq!(directory(input), request["params"]["cwd"].as_str());
+        let mut other = input.clone();
+        other["environmentId"] = json!("fixture");
+        let full = payload(Some(SessionAgent::Codex), tool, &other);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), other);
+    }
+
+    #[test]
     fn command_cards_show_every_field_when_the_input_has_execution_options() {
         for (tool, input) in [
             (
@@ -327,6 +373,10 @@ mod tests {
             (
                 "mcp__fixture__query",
                 json!({"command":"SELECT 1","database":"fixture"}),
+            ),
+            (
+                "mcp__fixture__query",
+                json!({"command":"SELECT 1","description":"Fixture query","timeout":1000,"cwd":"/work"}),
             ),
             (
                 "Bash",

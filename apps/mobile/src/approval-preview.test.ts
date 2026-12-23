@@ -11,6 +11,22 @@ describe("an approval's preview, as the desktop's dock shows it", () => {
     expect(preview.choices).toEqual({ allow: "Allow once", deny: "Deny", always: "Always allow" });
   });
 
+  it("shows an ACP execute approval with its normalized command field", () => {
+    const preview = approvalPreview("Bash", { command: "make check", cwd: "/work/build" });
+    expect(preview.detail).toBe("make check");
+    expect(preview.body).toEqual({ kind: "command", text: "make check" });
+  });
+
+  it("keeps a structured execute request visible without one unambiguous command", () => {
+    for (const input of [
+      { args: ["--version"] },
+      { command: "make check", CommandLine: "just check" },
+      { command: "just check", reportedInputs: [{ command: "make check" }, { command: "just check" }] },
+    ]) {
+      expect(approvalPreview("Bash", input).body).toEqual({ kind: "input", text: JSON.stringify(input, null, 2) });
+    }
+  });
+
   it("shows an edit as its lines, and a write as added lines", () => {
     const edit = approvalPreview("Edit", { file_path: "/repo/src/codec/decoder.ts", old_string: "a\nb > c\nd", new_string: "a\nb >= c\nd" });
     expect(edit.verb).toBe("Wants to edit");

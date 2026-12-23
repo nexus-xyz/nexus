@@ -35,6 +35,31 @@ pub(crate) fn command_text(input: &serde_json::Value) -> Option<&str> {
         .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str))
 }
 
+/// Use the same command field for approvals, transcript rows and activity.
+/// Keep any other command field whose value differs.
+pub(crate) fn shell_input(input: &serde_json::Value) -> Option<serde_json::Value> {
+    let mut fields = input.as_object()?.clone();
+    let aliases = &COMMAND_KEYS[1..];
+    if !fields.contains_key("command") {
+        let key = aliases
+            .iter()
+            .find(|key| fields.get(**key).is_some_and(serde_json::Value::is_string))?;
+        let command = fields.remove(*key)?;
+        fields.insert("command".into(), command);
+    }
+    let command = fields["command"].clone();
+    if command.is_string() {
+        for key in aliases {
+            if fields.get(*key) == Some(&command) {
+                fields.remove(*key);
+            }
+        }
+    } else {
+        command_text(input)?;
+    }
+    Some(serde_json::Value::Object(fields))
+}
+
 /// An opened call's output, cut (`previewOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {

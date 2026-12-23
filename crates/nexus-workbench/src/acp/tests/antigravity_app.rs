@@ -183,6 +183,26 @@ fn antigravity_approval_uses_the_tools_name_and_arguments_from_the_permission_fr
 }
 
 #[test]
+fn antigravity_partial_permission_frame_keeps_the_tool_and_uses_new_arguments() {
+    let mut driver = antigravity(&start());
+    opened(&mut driver);
+    let first = wrapped_call("fixture", "lookup", &json!({"query": "old"}));
+    driver.read(
+        &json!({
+            "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":first}
+        })
+        .to_string(),
+    );
+    let fresh = json!({"query":"new","limit":2});
+    let permission = json!({"toolCallId":first["toolCallId"],"rawInput":{"Arguments":fresh}});
+    let out = driver.read(&tool_permission(&permission));
+    assert!(out.iter().any(|event| matches!(
+        event, Out::Event(WbEvent::Approval {tool,input,..})
+            if tool == "mcp__fixture__lookup" && input == &fresh
+    )));
+}
+
+#[test]
 fn antigravity_replays_recorded_mcp_approvals_and_tool_rows() {
     let mut driver = antigravity(&Start {
         mode: PermissionMode::BypassPermissions,

@@ -307,6 +307,7 @@ struct Call {
     mcp_input: Option<Value>,
     path: Option<String>,
     raw_input: Value,
+    earlier_execute_input: Option<Value>,
     content: Vec<Value>,
     raw_output: Value,
     status: String,
@@ -315,6 +316,42 @@ struct Call {
     shown: bool,
     /// Its `ToolResult` went out.
     ended: bool,
+}
+
+impl Call {
+    fn update_input(&mut self, input: &Value, wrapped_mcp: bool) {
+        if input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty) {
+            return;
+        }
+        if let (Some(previous), Some(next)) = (self.raw_input.as_object_mut(), input.as_object()) {
+            if wrapped_mcp
+                && ["ServerName", "ToolName"].iter().any(|key| {
+                    previous
+                        .get(*key)
+                        .zip(next.get(*key))
+                        .is_some_and(|(old, new)| old != new)
+                })
+            {
+                self.raw_input = input.clone();
+                return;
+            }
+            previous.extend(next.clone());
+        } else {
+            self.raw_input = input.clone();
+        }
+    }
+
+    fn update_execute_input(&mut self, input: &Value) {
+        let command = crate::tool_rows::command_text;
+        if command(&self.raw_input)
+            .zip(command(input))
+            .is_some_and(|(old, new)| old != new)
+        {
+            self.earlier_execute_input = Some(std::mem::replace(&mut self.raw_input, input.clone()));
+            return;
+        }
+        self.update_input(input, false);
+    }
 }
 
 /// Memory instructions for a conversation opening with the host-provided MCP servers.
@@ -1502,17 +1539,18 @@ impl Driver {
             return (name.clone(), input.clone());
         }
         if call.kind == "execute" {
-            if crate::tool_rows::command_text(&call.raw_input).is_some() {
-                return ("Bash".into(), call.raw_input.clone());
+            let input = if call.raw_input.is_null() {
+                json!({"command":call.title})
+            } else {
+                crate::tool_rows::shell_input(&call.raw_input).unwrap_or_else(|| call.raw_input.clone())
+            };
+            if let Some(earlier) = &call.earlier_execute_input {
+                return (
+                    "Bash".into(),
+                    json!({"command": input["command"], "reportedInputs": [earlier, &input]}),
+                );
             }
-            if call.raw_input.is_null() || call.raw_input.as_object().is_some_and(serde_json::Map::is_empty) {
-                return ("Bash".into(), json!({ "command": call.title }));
-            }
-            let title = [call.title.as_str(), call.name.as_str()]
-                .into_iter()
-                .find(|name| !name.is_empty())
-                .unwrap_or(profile.name.as_ref());
-            return (crate::tool_rows::acp_title_name(title), call.raw_input.clone());
+            return ("Bash".into(), input);
         }
         let diff = call
             .content
@@ -1596,10 +1634,6 @@ impl Driver {
         let id = id.to_string();
         out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let mcp_tool = self
-            .profile
-            .mcp_tool_name
-            .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
@@ -1624,6 +1658,21 @@ impl Driver {
         {
             call.result_wrapper = Some(wrapper);
         }
+        let wrapped_mcp = !generic && call.name == "call_mcp_tool";
+        if let Some(input) = update.get("rawInput") {
+            if wrapped_mcp {
+                call.update_input(input, true);
+            } else if !generic && call.kind == "execute" {
+                call.update_execute_input(input);
+            } else {
+                call.raw_input = input.clone();
+            }
+        }
+        let wrapped = wrapped_mcp.then(|| json!({"name":call.name,"rawInput":call.raw_input}));
+        let mcp_tool = self
+            .profile
+            .mcp_tool_name
+            .and_then(|normalize| normalize(wrapped.as_ref().unwrap_or(update), &self.mcp.names()));
         if self.profile.mcp_result_wrapper.is_some() {
             if update.get("rawOutput").is_some() && !asked {
                 call.mcp_name = mcp_tool.as_ref().map(|tool| tool.name.clone());
@@ -1649,9 +1698,6 @@ impl Driver {
             } else if locations.first().and_then(|location| field(location, "path")).is_some() {
                 call.path = None;
             }
-        }
-        if let Some(input) = update.get("rawInput") {
-            call.raw_input = input.clone();
         }
         if let Some(output) = update.get("rawOutput") {
             call.raw_output = output.clone();
