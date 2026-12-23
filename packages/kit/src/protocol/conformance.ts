@@ -76,6 +76,10 @@ export interface Setup {
   /** Limits in place of the server's own, by their name in the hello. */
   limits?: Record<string, number>;
   sessions?: SetupSession[];
+  /** The person's organizations. */
+  orgs?: JsonObject[];
+  /** The projects the person can see. */
+  projects?: JsonObject[];
   start?: SetupStart;
   /** The server is a computer's engine that opened the connection itself. The scenario is Gateway. */
   connectsOut?: boolean;

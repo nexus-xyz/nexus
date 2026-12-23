@@ -80,7 +80,6 @@ mod agent_project_create;
 #[cfg(test)]
 mod agent_project_create_tests;
 mod controlled_from;
-mod diff_fold;
 mod gateway_chat;
 mod gateway_groups;
 mod gateway_pick;
@@ -196,10 +195,9 @@ mod file_open;
 mod file_picker;
 pub(crate) mod find_bar;
 pub(crate) mod find_query;
-mod find_reveal;
 mod floating_dock;
 use crate::ui::folder_motion;
-mod foot_fade;
+use crate::ui::foot_fade;
 mod fork_points;
 #[cfg(test)]
 mod fork_tests;
@@ -2616,7 +2614,9 @@ impl Workspace {
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ide_active() {
+        if self.compact_settings(window) {
+            self.toggle_settings_nav(window, cx);
+        } else if self.ide_active() {
             self.toggle_ide_explorer(window, cx);
         } else {
             self.toggle_sidebar(cx);
@@ -3120,22 +3120,30 @@ impl Workspace {
         side_head: Option<AnyElement>,
         side_maximized: bool,
         show_navigation: bool,
+        compact_settings: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // The head starts and ends `frost::INSET` further in inside the sidebar card (`window_head::head`).
         let ide = self.ide_active();
-        let open = self.sidebar.open && !ide;
+        let open = self.sidebar.open && !ide && !compact_settings;
         let head = window_head::head(open, show_navigation, self.sidebar_width()).when(show_navigation, |head| {
             head.children(self.render_ide_explorer_toggle(palette, cx))
                 .when(!ide, |head| {
-                    let name = if open { "Hide sidebar" } else { "Show sidebar" };
+                    let name = if open || self.settings.shell.nav_overlay {
+                        "Hide sidebar"
+                    } else {
+                        "Show sidebar"
+                    };
                     head.child(
                         bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
+                            .debug_selector(|| "toggle-sidebar".into())
                             .tip_icon_with(name, move |window, cx| {
                                 Tooltip::new(name).action(&ToggleSidebar, None).build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
+                            ),
                     )
                 })
                 .child(
@@ -3147,7 +3155,7 @@ impl Workspace {
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                 )
-                .when(!open, |head| {
+                .when(!open && !compact_settings, |head| {
                     head.child(
                         bar_button("title-new-chat", Lucide::SquarePen, palette)
                             .tip_icon_with("New session", |window, cx| {
@@ -3322,6 +3330,15 @@ impl Render for Workspace {
             self.render_bottom_panel(palette, window, cx)
         };
         let bottom_maximized = self.bottom_maximized();
+        let compact = self.compact_settings(window);
+        if !compact {
+            self.settings.shell.nav_overlay = false;
+        } else if !self.settings.shell.nav_overlay
+            && (self.settings.shell.nav_focus.is_focused(window)
+                || self.settings.shell.query.read(cx).focus_handle(cx).is_focused(window))
+        {
+            window.focus(&self.focus, cx);
+        }
         let mut shows_center = false;
         let body = match self.auth {
             // First-run onboarding, in place of the workspace (`onboarding.rs`).
@@ -3378,13 +3395,14 @@ impl Render for Workspace {
                 h_flex()
                     .relative()
                     .size_full()
-                    .child(self.render_sidebar(cx))
+                    .when(!compact, |body| body.child(self.render_sidebar(cx)))
                     .child(with_bottom_panel(
                         palette,
                         std::iter::once(main.into_any_element()).chain(side_pane).collect(),
                         bottom,
                         bottom_maximized,
                     ))
+                    .children(self.settings_nav_overlay(palette, window, cx))
                     .into_any_element()
             }
             Auth::Restoring => self.render_startup_shell(palette),
@@ -3471,7 +3489,7 @@ impl Render for Workspace {
                 foot_fade::paint_ground(window, paint)
             }))
             .when(!onboarding, |root| {
-                root.when(!ide, |root| root.children(self.render_pane_ground(look)))
+                root.when(!ide, |root| root.children(self.render_pane_ground(look, compact)))
                     .child(self.render_backdrop_layer(palette, cx))
                     .when(board, |root| {
                         let solid = palette.solid();
@@ -3482,7 +3500,7 @@ impl Render for Workspace {
                         }))
                     })
                     .when(!ide && !board_workspace, |root| {
-                        root.children(self.render_sidebar_card(look))
+                        root.when(!compact, |root| root.children(self.render_sidebar_card(look)))
                     })
                     .when(!ide && board_workspace, |root| {
                         root.children(self.render_board_sidebar_ground(palette))
@@ -3490,7 +3508,7 @@ impl Render for Workspace {
             })
             .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())
-            .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, palette, cx))
+            .child(self.render_title_bar(side_head, side_maximized && !ide, show_navigation, compact, palette, cx))
             .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .children(acp_review::retry_card(self, cx).map(|card| self.dock_column().child(card)))

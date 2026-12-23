@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use nexus_workbench::tool_rows::Sign;
+use nexus_session_types::tool_rows::Sign;
 
 /// Above this many changed lines (added plus removed; context does not count), a diff starts folded.
 pub const TRANSCRIPT_DIFF_FOLD_LINES: usize = 2000;
@@ -50,7 +50,7 @@ pub fn apply(shown: &mut HashSet<String>, key: &str, action: FoldAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_workbench::tool_rows::diff_rows;
+    use nexus_session_types::tool_rows::diff_rows;
 
     fn lines(n: usize) -> String {
         (1..=n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")

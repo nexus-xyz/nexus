@@ -7,6 +7,8 @@ use gpui_kit::*;
 use nexus_desktop_ui::palette::Palette;
 
 use super::TranscriptHost;
+use super::rows::thought_key;
+use super::session::{inbox_key, message_key, setup_key};
 use crate::message_versions;
 
 pub struct TranscriptList {
@@ -24,8 +26,14 @@ pub struct TranscriptList {
 /// view is made yet.
 #[derive(Clone, PartialEq)]
 struct Row {
+    /// What names it as blocks arrive ([`TranscriptHost::key`]).
+    key: i64,
     place: Place,
     open: (bool, bool),
+    /// Whether every sub-agent above it is open, on the session page.
+    shown: bool,
+    /// The folded diffs open in it.
+    diffs: usize,
     text: bool,
     /// What the host draws in it beyond the block ([`TranscriptHost::extra`]).
     extra: u64,
@@ -70,7 +78,7 @@ impl TranscriptList {
 
     /// Row `ix`'s rail depth while it eases in or out; None at rest.
     pub(super) fn moving(&self, ix: usize) -> Option<u8> {
-        self.moving.depth(ix as i64)
+        self.moving.depth(self.rows.get(ix)?.key)
     }
 
     fn take(&mut self, blocks: &[Block], rows: Vec<Row>, tail: u64) {
@@ -89,10 +97,9 @@ impl TranscriptList {
                 .splice(prefix + in_place..old_end, new_end - prefix - in_place);
             let old: Vec<Place> = self.rows.iter().map(|row| row.place.clone()).collect();
             let new: Vec<Place> = rows.iter().map(|row| row.place.clone()).collect();
-            let old_starts: Vec<i64> = (0..old.len() as i64).collect();
-            let new_starts: Vec<i64> = (0..new.len() as i64).collect();
-            let old_keys = code_folds::fold_keys(&self.blocks, &old_starts);
-            let new_keys = code_folds::fold_keys(blocks, &new_starts);
+            let keys = |rows: &[Row]| rows.iter().map(|row| row.key).collect::<Vec<i64>>();
+            let old_keys = code_folds::fold_keys(&self.blocks, &keys(&self.rows));
+            let new_keys = code_folds::fold_keys(blocks, &keys(&rows));
             self.moving.note(&old_keys, &old, &new_keys, &new);
             self.blocks = blocks.to_vec();
             self.rows = rows;
@@ -109,16 +116,20 @@ impl TranscriptList {
 /// the host draws after the last block does.
 pub fn sync<H: TranscriptHost>(host: &mut H, palette: Palette, tail: u64, cx: &App) {
     // A row whose version look changed differs from the one measured, so the list measures it again.
+    let keys: Vec<i64> = (0..host.blocks().len()).map(|ix| host.key(ix)).collect();
     let (blocks, state, _) = host.parts_mut();
     state.versions.relayout(blocks);
-    let keys: Vec<i64> = (0..blocks.len() as i64).collect();
     let places = code_folds::layout(blocks, &keys, &state.folds, &state.all_folds);
     let rows = places
         .into_iter()
+        .zip(keys)
         .enumerate()
-        .map(|(ix, place)| Row {
+        .map(|(ix, (place, key))| Row {
+            key,
             place,
             open: open(host, ix),
+            shown: shown(host, ix),
+            diffs: diffs(host, ix),
             text: host.text(ix).is_some(),
             extra: host.extra(ix, cx),
             version: host.state().versions.row(ix),
@@ -133,8 +144,32 @@ pub fn sync<H: TranscriptHost>(host: &mut H, palette: Palette, tail: u64, cx: &A
 fn open<H: TranscriptHost>(host: &H, ix: usize) -> (bool, bool) {
     let state = host.state();
     match host.blocks()[ix].inner() {
-        Block::Thinking(..) => (state.open.contains(&format!("thought-{ix}")), false),
+        Block::Thinking(..) => (state.open.contains(&thought_key(host.key(ix))), false),
         Block::Tool { call, .. } => (state.open.contains(&call.id), state.all_output.contains(&call.id)),
+        Block::Agent(row) => (state.agents.contains(&row.call_id), false),
+        Block::Setup(row) => (state.open.contains(&setup_key(&row.id)), false),
+        Block::User { seq, .. } => (state.open.contains(&message_key(*seq)), false),
+        Block::Inbox(message) => (state.open.contains(&inbox_key(message.inbox_id)), false),
         _ => (false, false),
     }
+}
+
+/// Whether row `ix` shows: a closed sub-agent hides what it did. The smaller transcripts show every step.
+pub(super) fn shown<H: TranscriptHost>(host: &H, ix: usize) -> bool {
+    !H::SESSION
+        || host.blocks()[ix]
+            .path()
+            .iter()
+            .all(|call| host.state().agents.contains(call))
+}
+
+fn diffs<H: TranscriptHost>(host: &H, ix: usize) -> usize {
+    let Block::Tool { call, .. } = host.blocks()[ix].inner() else {
+        return 0;
+    };
+    let shown = &host.state().shown_diffs;
+    shown
+        .iter()
+        .filter(|key| key.starts_with(&format!("{}#", call.id)))
+        .count()
 }

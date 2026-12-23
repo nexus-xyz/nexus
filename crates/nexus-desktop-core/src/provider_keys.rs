@@ -69,6 +69,12 @@ mod os {
 #[path = "provider_keys_linux.rs"]
 mod os;
 
+/// A secret of any kind in the Linux Secret Service, read only when that needs no unlock prompt.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_unasked(service: &str, account: &str) -> Result<Option<String>, ()> {
+    Ok(os::read(service, account)?.map(|secret| secret.expose().to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

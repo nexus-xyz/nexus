@@ -10,7 +10,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast as mdast};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -19,7 +18,7 @@ use nexus_client::bot_sessions::RunCard;
 use nexus_client::bots::BotOwnerKind;
 use nexus_desktop_code_view::transcript_parts::render_receipt;
 use nexus_desktop_composer::transcript::{
-    self, Message, MessageSlots, RowIds, RowState, TranscriptHost, TranscriptList,
+    self, Message, MessageSlots, NoFiles, RowIds, RowState, TranscriptHost, TranscriptList,
 };
 use nexus_desktop_composer::{row_ids, transcript_lines};
 use nexus_desktop_core::chat_width::GUTTERS;
@@ -40,19 +39,6 @@ use super::run_blocks::{ChatBlocks, chat_blocks, ms};
 use super::who_pays::PlanFix;
 use crate::palette::Palette;
 use crate::ui;
-
-/// A bot's answers name no file of this computer: no file chips.
-pub struct NoFiles;
-
-impl MarkdownPlugin for NoFiles {
-    fn name(&self) -> &str {
-        "bot-no-files"
-    }
-
-    fn parse(&self, _: &mdast::Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
-        None
-    }
-}
 
 /// What the chat draws: its blocks and runs, the rows' open states, the list, and the answers' text views.
 #[derive(Default)]
@@ -113,6 +99,7 @@ struct Live {
 }
 
 impl TranscriptHost for BotPage {
+    /// A bot's answers name no file of this computer: no file chips.
     type Files = NoFiles;
     const IDS: RowIds = row_ids!("bot");
 
