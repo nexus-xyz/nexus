@@ -131,6 +131,7 @@ const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const TERMINALS: Option<&str> = Some("terminals");
+const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
 
 operations! {
@@ -224,6 +225,10 @@ operations! {
     /// Goes back to an earlier message.
     RewindSession = "rewindSession" (RewindSessionArgs => Empty) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+    }
+    /// Adds what the app itself did in the session to the log: a voice call or a purchase.
+    AddSessionCard = "addSessionCard" (AddSessionCardArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: SESSION_CARDS, changes_state: true, pushes: []
     }
     /// Uploads a file in chunks, for a later message.
     UploadAttachment = "uploadAttachment" (UploadAttachmentArgs => UploadAttachmentAnswer) {

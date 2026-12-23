@@ -11,7 +11,7 @@ use crate::envelope::SubId;
 use crate::hello::Feature;
 use crate::open_enum;
 use crate::rows::{AgentModels, Org, Person, Project, SessionRow, SessionState};
-use crate::session::StoredEvent;
+use crate::session::{EventBody, StoredEvent};
 use crate::turns::{Decision, OpenPrompt, Turn};
 use crate::wire::{Seq, Time, Token};
 
@@ -340,6 +340,15 @@ pub struct RewindSessionArgs {
     pub session: String,
     /// The `user` event to go back to: its `seq`.
     pub to: Seq,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AddSessionCardArgs {
+    pub session: String,
+    /// The event to add: a `voiceCall`, or the `receipt` of a purchase.
+    pub card: EventBody,
     pub idempotency_key: String,
 }
 

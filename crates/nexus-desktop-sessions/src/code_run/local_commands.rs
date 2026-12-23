@@ -13,16 +13,17 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use nexus_host::typed_input::Typed;
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ChangeQueuedMessageArgs, QueueChange, RewindSessionArgs, SendSessionMessageArgs,
-    SessionCommandArgs, UploadAttachmentArgs,
+    AddSessionCardArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, QueueChange, RewindSessionArgs,
+    SendSessionMessageArgs, SessionCommandArgs, UploadAttachmentArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Feature;
 use nexus_protocol::ops::{
-    AnswerSessionPrompt, ChangeQueuedMessage, InterruptSession, Operation, RewindSession, SendSessionMessage,
-    StopSession, UploadAttachment,
+    AddSessionCard, AnswerSessionPrompt, ChangeQueuedMessage, InterruptSession, Operation, RewindSession,
+    SendSessionMessage, StopSession, UploadAttachment,
 };
 use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
+use nexus_protocol::session::EventBody;
 use nexus_protocol::turns::Decision as Asked;
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client, Status};
@@ -265,6 +266,17 @@ impl SessionLogs {
         }
         let client = self.client()?;
         did(change::<StopSession>(&client, &on(id), || true).await)
+    }
+
+    /// Adds the card of a voice call or a purchase to the log.
+    pub(super) async fn add_card(&self, id: &str, card: WbEvent) -> Did {
+        let client = self.client()?;
+        let args = AddSessionCardArgs {
+            session: id.into(),
+            card: EventBody::Known(Box::new(card)),
+            idempotency_key: Client::new_key(),
+        };
+        did(change::<AddSessionCard>(&client, &args, || true).await)
     }
 
     /// Takes the conversation back to before the person's message `seq`.

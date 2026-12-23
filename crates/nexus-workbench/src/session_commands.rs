@@ -12,6 +12,7 @@ use nexus_protocol::args::{
     SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
 use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
+use nexus_protocol::session::EventBody;
 use nexus_protocol::turns::{Decision as Asked, PromptKind};
 use nexus_protocol::wire::Time;
 use serde_json::{Map, Value, json};
@@ -59,6 +60,9 @@ fn snooze_end(until: &Time) -> std::result::Result<i64, Refusal> {
         .timestamp_millis();
     Ok(if until > now_ms() { until } else { 0 })
 }
+
+/// Why another kind of event is refused: only Nexus writes those.
+const CARDS: &str = "Only a voice call or a receipt can be added.";
 
 type Done<T = ()> = std::result::Result<T, Refusal>;
 
@@ -379,6 +383,19 @@ impl Api {
             ..UpdateArgs::default()
         };
         self.thread_update(changes).await?;
+        Ok(())
+    }
+
+    /// `addSessionCard`.
+    pub async fn add_session_card(&self, session: String, card: EventBody) -> Done {
+        let EventBody::Known(card) = card else {
+            return Err(Refusal::Argument("card", CARDS.into()));
+        };
+        match *card {
+            WbEvent::VoiceCall(call) => self.voice_call(session, call).await?,
+            WbEvent::Receipt(receipt) => self.receipt(session, receipt).await?,
+            _ => return Err(Refusal::Argument("card", CARDS.into())),
+        };
         Ok(())
     }
 

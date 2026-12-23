@@ -1900,12 +1900,26 @@ impl CodeRunner {
 
     /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
     pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
-        self.run(move |api| async move { api.voice_call(thread_id, call).await.map(|()| None) });
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            match logs.add_card(&thread_id, WbEvent::VoiceCall(call.clone())).await {
+                Some(done) => done,
+                None => api.voice_call(thread_id, call).await,
+            }
+            .map(|()| None)
+        });
     }
 
     /// Record a purchase's receipt in the session's log (`wb_receipt`).
     pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
-        self.run(move |api| async move { api.receipt(thread_id, receipt).await.map(|()| None) });
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            match logs.add_card(&thread_id, WbEvent::Receipt(receipt.clone())).await {
+                Some(done) => done,
+                None => api.receipt(thread_id, receipt).await,
+            }
+            .map(|()| None)
+        });
     }
 
     /// A change to a message that waits: over the core protocol (`local_commands.rs`), else the older way.

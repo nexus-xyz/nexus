@@ -53,6 +53,7 @@ const INTERNAL = new Set([
   "addProject",
   "signInEngine",
   "deleteSession",
+  "addSessionCard",
   "readSessionOutput",
   "writeSessionFile",
   "runSessionGit",
@@ -81,6 +82,7 @@ const CHANGES_STATE = new Set([
   "stopSession",
   "updateSession",
   "deleteSession",
+  "addSessionCard",
   "runAppAction",
   "undoAppAction",
   "writeSessionFile",
@@ -113,6 +115,7 @@ const REQUIRED: Record<string, string[]> = {
   sendSessionMessage: ["session", "text"],
   changeQueuedMessage: ["session", "message", "change"],
   interruptSession: ["session"],
+  addSessionCard: ["session", "card"],
   answerSessionPrompt: ["session", "requestId", "decision"],
   configureSession: ["session"],
   updateSession: ["session"],
@@ -515,7 +518,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionCards"],
       limits: this.limits,
       now: this.now(),
     };
@@ -745,6 +748,14 @@ export class FakeServer implements Target {
       case "interruptSession":
         after.push(() => this.interrupt(sessionId));
         return {};
+      case "addSessionCard": {
+        const card = args.card as JsonObject;
+        if (card.kind !== "voiceCall" && card.kind !== "receipt") {
+          throw new Refusal("invalid_request", "Only a voice call or a receipt can be added.", "card");
+        }
+        after.push(() => this.happen({ session: sessionId, event: card }));
+        return {};
+      }
       case "answerSessionPrompt": {
         const requestId = String(args.requestId);
         const prompt = session.prompts.get(requestId);

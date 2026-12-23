@@ -72,7 +72,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession` and `deleteSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `addSessionCard` and `deleteSession` |
 | A session's workspace changes | `writeSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
@@ -116,6 +116,7 @@ The server answers:
 - A server lists `workspace` and `terminals` when it offers those operations.
 - `fullWorkspace`, `sharedCommands` and `commandHistory` name later additions to the two. A server without one ignores
   its arguments, so an app sends them only to a server that lists it.
+- A server lists `sessionCards` when it offers `addSessionCard`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -507,6 +508,12 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   So do `answers` that leave a question out, give it no words, or name a question the prompt does not have.
   The prompt then stays open. To answer none, deny it.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
+
+### An app's own cards
+
+An app can add what it did itself in a session: a voice call that ended, or a purchase that the person approved.
+`addSessionCard`, under the `sessionCards` feature, takes the event as `card`. Its `kind` is `voiceCall` or `receipt`.
+The server refuses every other kind with `invalid_request`. The agent does not get the card.
 
 ## Remote control
 

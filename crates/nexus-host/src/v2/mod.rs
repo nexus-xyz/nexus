@@ -151,7 +151,12 @@ fn now() -> Time {
 fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
     let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
-    let mut features = vec![Feature::Sessions, Feature::Workspace, Feature::FullWorkspace];
+    let mut features = vec![
+        Feature::Sessions,
+        Feature::Workspace,
+        Feature::FullWorkspace,
+        Feature::SessionCards,
+    ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
         features.push(Feature::Terminals);

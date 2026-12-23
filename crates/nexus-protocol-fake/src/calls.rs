@@ -2,9 +2,9 @@
 //! `invalid_request` with its name, as a real server answers.
 
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs, ListSessionsArgs,
-    SendSessionMessageArgs, SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
-    WatchSessionsArgs,
+    AddSessionCardArgs, AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs,
+    ListSessionsArgs, SendSessionMessageArgs, SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs,
+    WatchSessionArgs, WatchSessionsArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
@@ -41,6 +41,7 @@ const OFFERED: &[&str] = &[
     "configureSession",
     "updateSession",
     "deleteSession",
+    "addSessionCard",
     "listSessionTools",
     "uploadAttachment",
     "resolveSessionStart",
@@ -273,6 +274,21 @@ impl FakeServer {
             }
             "changeQueuedMessage" => self.change_queued(args, after),
             "interruptSession" => self.stop_turn(args, after),
+            "addSessionCard" => {
+                let args: AddSessionCardArgs = parse(args)?;
+                self.session(&args.session)?;
+                let event = serde_json::to_value(args.card).unwrap_or_default();
+                if !matches!(event["kind"].as_str(), Some("voiceCall" | "receipt")) {
+                    let refusal = ErrorObject::new("invalid_request", "Only a voice call or a receipt can be added.");
+                    return Err(refusal.with_param("card"));
+                }
+                after.push(Effect::Store {
+                    session: args.session,
+                    event,
+                    turn: None,
+                });
+                Ok(json!({}))
+            }
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;
                 let session = self.session(&args.session)?;

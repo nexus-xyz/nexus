@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use nexus_protocol::args::{
-    AddProjectArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, ProjectAnswer,
-    RewindSessionArgs, RowAnswer, SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs,
+    AddProjectArgs, AddSessionCardArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty,
+    ProjectAnswer, RewindSessionArgs, RowAnswer, SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs,
     UploadAttachmentAnswer, UploadAttachmentArgs,
 };
 use nexus_protocol::envelope::Call;
@@ -38,6 +38,7 @@ const OFFERED: &[&str] = &[
     ops::StopSession::INFO.name,
     ops::UpdateSession::INFO.name,
     ops::DeleteSession::INFO.name,
+    ops::AddSessionCard::INFO.name,
     ops::WriteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
@@ -461,6 +462,12 @@ impl Client {
                 api.delete_session(&session).await.map_err(refused)?;
                 self.close_terminals(session).await;
                 ok::<ops::DeleteSession>(&done)
+            }
+            name if name == ops::AddSessionCard::INFO.name => {
+                let AddSessionCardArgs { session, card, .. } = args::<ops::AddSessionCard>(call.args)?;
+                self.held(&session).await?;
+                api.add_session_card(session, card).await.map_err(refused)?;
+                ok::<ops::AddSessionCard>(&done)
             }
             name if name == ops::UploadAttachment::INFO.name => {
                 let args: UploadAttachmentArgs = args::<ops::UploadAttachment>(call.args)?;

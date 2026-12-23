@@ -593,6 +593,7 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "31-question-answers",
     "32-account",
     "33-chat-settings",
+    "38-session-card",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",
