@@ -6,6 +6,7 @@
 //! - `<base>/<org>`: the workspace, with a new chat open.
 //! - `<base>/<org>/sessions/<id>`: chat `<id>`.
 //! - `<base>/<org>/board`: Channels, as they were last open.
+//! - `<base>/<org>/settings/preferences`: Settings.
 //!
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
@@ -19,6 +20,9 @@ pub const PREVIEW_ORG: &str = "preview";
 
 /// The page of Channels, at nexus.inc's own address for them.
 const BOARD: &str = "board";
+/// Settings' address, and the one page they have here. Any other page of nexus.inc's Settings opens this one.
+const SETTINGS: &str = "settings";
+const PREFERENCES: &str = "preferences";
 
 /// Where the app is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -29,6 +33,8 @@ pub struct Route {
     pub chat: Option<String>,
     /// Channels are open, over whatever chat.
     pub board: bool,
+    /// Settings are open, over whatever chat or channel.
+    pub settings: bool,
 }
 
 impl Route {
@@ -51,12 +57,13 @@ impl Route {
             [org, sessions, id, ..] if sessions == "sessions" => Route {
                 org: Some(org.clone()),
                 chat: Some(id.clone()),
-                board: false,
+                ..Route::default()
             },
             [org, rest @ ..] => Route {
                 org: Some(org.clone()),
                 chat: None,
                 board: rest.first().is_some_and(|page| page == BOARD),
+                settings: rest.first().is_some_and(|page| page == SETTINGS),
             },
         }
     }
@@ -66,6 +73,7 @@ impl Route {
         let base = base.trim_end_matches('/');
         match (&self.org, &self.chat) {
             (None, _) => format!("{base}/"),
+            (Some(org), _) if self.settings => format!("{base}/{}/{SETTINGS}/{PREFERENCES}", encode(org)),
             (Some(org), _) if self.board => format!("{base}/{}/{BOARD}", encode(org)),
             (Some(org), None) => format!("{base}/{}", encode(org)),
             (Some(org), Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),

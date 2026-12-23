@@ -38,6 +38,7 @@ pub mod route;
 mod samples;
 pub mod saved;
 mod session_rows;
+mod settings;
 mod shell;
 mod start;
 mod transcript;

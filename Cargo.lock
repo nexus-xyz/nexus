@@ -7256,6 +7256,7 @@ dependencies = [
  "nexus-desktop-command-tray",
  "nexus-desktop-new-session",
  "nexus-desktop-protocol",
+ "nexus-desktop-settings",
  "nexus-desktop-sidebar",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",

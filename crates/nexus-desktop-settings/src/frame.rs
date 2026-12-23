@@ -126,7 +126,7 @@ pub fn nav_sub_row(
 pub fn nav_row(
     id: SharedString,
     icon: Lucide,
-    label: &'static str,
+    label: impl Into<SharedString>,
     picked: bool,
     cursor: bool,
     palette: Palette,
@@ -149,7 +149,7 @@ pub fn nav_row(
         .when(picked, |row| row.bg(palette.selected))
         .when(!picked, |row| row.hover(|style| style.bg(palette.hover)))
         .child(icon16(icon, if picked { palette.strong } else { palette.icon }))
-        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label.into()))
 }
 
 /// The head's way out: "Back to app". The window adds what a click does.

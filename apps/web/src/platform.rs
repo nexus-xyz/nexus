@@ -3,6 +3,7 @@
 
 use nexus_desktop_ui::platform::{Capabilities, Platform};
 use nexus_desktop_ui::saved::Saved;
+use nexus_session_types::reply_reveal::ReplyStreaming;
 
 use crate::saved::{Shelf, Stored};
 
@@ -49,4 +50,13 @@ impl Platform for Browser {
 /// Install [`Browser`] as the interface's platform, before the ui reads a choice.
 pub fn install() {
     nexus_desktop_ui::platform::install(&Browser);
+}
+
+/// "Show replies", as kept in this browser.
+pub fn replies() -> ReplyStreaming {
+    STORE.replies()
+}
+
+pub fn save_replies(mode: ReplyStreaming) -> Result<(), String> {
+    STORE.save_replies(mode)
 }

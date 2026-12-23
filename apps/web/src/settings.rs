@@ -1,0 +1,227 @@
+//! Settings in the browser, drawn with Desktop's pieces (`nexus-desktop-settings`): their list in the sidebar's place and
+//! the open page beside it, over the chat or channel the person came from. The list has one page so far, Preferences.
+//! What a person picks is kept in this browser ([`crate::saved`]).
+
+use std::collections::HashMap;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::v_flex;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
+use nexus_desktop_settings::{frame, kit, motion, show_replies};
+use nexus_desktop_sidebar::panel;
+use nexus_desktop_ui::buttons::focusable;
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::zoom;
+use nexus_session_types::reply_reveal::ReplyStreaming;
+use web_time::Instant;
+
+use crate::app::NexusWeb;
+#[cfg(target_family = "wasm")]
+use crate::platform::{replies as kept_replies, save_replies};
+
+const REPLIES: &str = "show-replies";
+const MOTION: &str = "reduce-motion";
+
+/// "Show replies" as picked, for every chat that is open.
+struct Replies(ReplyStreaming);
+
+impl Global for Replies {}
+
+/// How a reply appears while the agent writes it.
+pub(crate) fn replies(cx: &App) -> ReplyStreaming {
+    cx.try_global::<Replies>().map(|picked| picked.0).unwrap_or_default()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn kept_replies() -> ReplyStreaming {
+    ReplyStreaming::default()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn save_replies(_: ReplyStreaming) -> Result<(), String> {
+    Ok(())
+}
+
+/// What the window holds for Settings.
+pub struct SettingsOpen {
+    pub(crate) open: bool,
+    /// Channels were on screen before, so the way back leads to them.
+    over_channels: bool,
+    /// Settings just opened: they take the keys in the next frame.
+    wants_keys: bool,
+    keys: FocusHandle,
+    /// What happened to each setting's last change.
+    status: HashMap<&'static str, RowStatus>,
+}
+
+impl SettingsOpen {
+    pub(crate) fn new(cx: &mut Context<NexusWeb>) -> SettingsOpen {
+        cx.set_global(Replies(kept_replies()));
+        SettingsOpen {
+            open: false,
+            over_channels: false,
+            wants_keys: false,
+            keys: cx.focus_handle(),
+            status: HashMap::new(),
+        }
+    }
+}
+
+impl NexusWeb {
+    /// Settings or Channels have the main column, not the chat.
+    pub(crate) fn covered(&self) -> bool {
+        self.settings.open || self.channels.active()
+    }
+
+    /// Opens Settings, and gives them the address.
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.want_settings(cx);
+        self.set_address(true);
+    }
+
+    /// Opens Settings, with no change to the address.
+    pub(crate) fn want_settings(&mut self, cx: &mut Context<Self>) {
+        self.shell.close_menus();
+        // A narrow window has room for the page or the list, as with a chat.
+        self.list_open = false;
+        if !self.settings.open {
+            let over_channels = self.leave_channels();
+            self.settings.open = true;
+            self.settings.over_channels = over_channels;
+            self.settings.wants_keys = true;
+        }
+        cx.notify();
+    }
+
+    /// Settings are no longer on screen. False: they were not.
+    pub(crate) fn leave_settings(&mut self) -> bool {
+        self.settings.status.clear();
+        std::mem::take(&mut self.settings.open)
+    }
+
+    /// "Back to app": the chat or the channel under Settings.
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.leave_settings() {
+            return;
+        }
+        if self.settings.over_channels {
+            self.want_channels(cx);
+        } else {
+            self.wants_caret = true;
+        }
+        self.list_open = false;
+        self.set_address(true);
+        cx.notify();
+    }
+
+    /// Gives Settings the keys once they show, so Escape and Tab reach them.
+    pub(crate) fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.open && std::mem::take(&mut self.settings.wants_keys) {
+            window.focus(&self.settings.keys, cx);
+        }
+    }
+
+    /// The open page.
+    pub(crate) fn render_settings(&self, narrow: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let status = |anchor| self.settings.status.get(anchor);
+        let pick = cx.listener(|this, mode: &ReplyStreaming, _, cx| {
+            let kept = save_replies(*mode);
+            if kept.is_ok() {
+                cx.set_global(Replies(*mode));
+            }
+            this.changed(REPLIES, kept, cx);
+        });
+        let replies = show_replies::render(
+            replies(cx),
+            None,
+            status(REPLIES).and_then(|status| status.tag(palette)),
+            status(REPLIES).and_then(RowStatus::failure),
+            palette,
+            move |mode, window, cx| pick(&mode, window, cx),
+        );
+        let motion = motion::render(
+            nexus_desktop_ui::saved::saved().reduce_motion(),
+            status(MOTION),
+            palette,
+            cx.listener(|this, on: &bool, _, cx| {
+                let kept = zoom::set_reduce_motion(*on, cx);
+                this.changed(MOTION, kept, cx);
+            }),
+        );
+        frame::page(narrow)
+            .track_focus(&self.settings.keys)
+            .key_context("Settings")
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !this.shell.has_menu() {
+                    cx.stop_propagation();
+                    this.close_settings(cx);
+                }
+            }))
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(kit::SETTINGS_COLUMN))
+                    .mx_auto()
+                    .child(frame::page_title(tr("Preferences"), palette))
+                    .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
+                    .child(motion)
+                    .child(replies),
+            )
+            .into_any_element()
+    }
+
+    /// Says what happened to a change beside its control. "Saved" goes after a moment.
+    fn changed(&mut self, anchor: &'static str, kept: Result<(), String>, cx: &mut Context<Self>) {
+        let status = match kept {
+            Ok(()) => RowStatus::Saved(Instant::now()),
+            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+        };
+        if matches!(status, RowStatus::Saved(_)) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SAVED_FOR).await;
+                this.update(cx, |this, cx| {
+                    let over = |status: &RowStatus| matches!(status, RowStatus::Saved(at) if at.elapsed() >= SAVED_FOR);
+                    if this.settings.status.get(anchor).is_some_and(over) {
+                        this.settings.status.remove(anchor);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.settings.status.insert(anchor, status);
+        cx.notify();
+    }
+
+    /// Settings' list, in the sidebar's place.
+    pub(crate) fn render_settings_list(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let name = crate::shell::names(self.session()).person;
+        let lead = frame::disc(panel::initials(&name), palette).into_any_element();
+        let page = frame::nav_row(
+            "settings-nav-preferences".into(),
+            Lucide::SlidersHorizontal,
+            tr("Preferences"),
+            true,
+            false,
+            palette,
+        );
+        let page = focusable(page, palette).on_click(cx.listener(|this, _, _, cx| {
+            this.list_open = false;
+            cx.notify();
+        }));
+        let rows = div()
+            .id("settings-nav")
+            .child(frame::part_label(lead, tr("You"), SharedString::default(), palette))
+            .child(page);
+        let back = frame::back(palette).on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
+        let ground = nexus_desktop_ui::frost::Look::now(&palette).panel;
+        frame::nav(back, None, rows, ground, palette)
+            .debug_selector(|| "settings-list".into())
+            .w(px(width))
+            .into_any_element()
+    }
+}

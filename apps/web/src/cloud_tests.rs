@@ -25,6 +25,9 @@ mod image;
 #[path = "channels_tests.rs"]
 mod channels;
 
+#[path = "settings_tests.rs"]
+mod settings_page;
+
 #[path = "code_tests.rs"]
 mod code;
 
