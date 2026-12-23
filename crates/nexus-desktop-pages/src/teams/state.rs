@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RowAction {
+    Member(String),
+    PendingEntry(String),
+}
+
 pub(super) struct TeamsPage {
     pub(super) ctx: Ctx,
     pub(super) me: Load<Me>,
@@ -27,6 +33,9 @@ pub(super) struct TeamsPage {
     pub(super) edit: EditForm,
     pub(super) edit_outcome: Option<Outcome>,
     pub(super) confirm: Option<Confirm>,
+    pub(super) row_menu: Option<RowAction>,
+    pub(super) row_menu_focus: FocusHandle,
+    pub(super) return_focus: Option<FocusHandle>,
     /// A change is on its way: buttons wait for it.
     pub(super) working: bool,
     /// The open team's spend: None while unread or when the person may not read it (a 403).
@@ -82,6 +91,8 @@ impl TeamsPage {
                 }
             }),
         );
+        let row_menu_focus = cx.focus_handle();
+        subscriptions.push(cx.on_focus_out(&row_menu_focus, window, |this, _, _, cx| this.close_row_menu(cx)));
         let mut page = TeamsPage {
             ctx,
             me: Load::Loading,
@@ -104,6 +115,9 @@ impl TeamsPage {
             edit,
             edit_outcome: None,
             confirm: None,
+            row_menu: None,
+            row_menu_focus,
+            return_focus: None,
             working: false,
             spend: None,
             policy: None,
@@ -115,6 +129,39 @@ impl TeamsPage {
 
     pub(super) fn manage(&self) -> bool {
         matches!(&self.me, Load::Ready(me) if me.manage)
+    }
+
+    pub(super) fn toggle_row_menu(
+        &mut self,
+        action: &RowAction,
+        trigger: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.row_menu.as_ref() == Some(action) {
+            self.dismiss_row_menu(window, cx);
+        } else {
+            self.confirm = None;
+            self.row_menu = Some(action.clone());
+            self.return_focus = Some(trigger.clone());
+            self.row_menu_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dismiss_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(trigger) = self.return_focus.take() {
+            trigger.focus(window, cx);
+        }
+        self.close_row_menu(cx);
+    }
+
+    pub(super) fn close_row_menu(&mut self, cx: &mut Context<Self>) {
+        if self.row_menu.take().is_some() {
+            self.return_focus = None;
+            self.confirm = None;
+            cx.notify();
+        }
     }
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
@@ -189,6 +236,7 @@ impl TeamsPage {
         self.open = Some(slug.clone());
         self.team = Load::Loading;
         self.confirm = None;
+        self.close_row_menu(cx);
         self.team_outcome = None;
         self.add_outcome = None;
         self.edit_outcome = None;
@@ -267,6 +315,7 @@ impl TeamsPage {
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         self.confirm = None;
+        self.close_row_menu(cx);
         self.reload_lists(cx);
         cx.notify();
     }
@@ -380,6 +429,7 @@ impl TeamsPage {
             return;
         }
         self.working = true;
+        self.dismiss_row_menu(window, cx);
         self.confirm = None;
         self.team_outcome = None;
         let request = self.ctx.gateway.request(verb, path, body);
