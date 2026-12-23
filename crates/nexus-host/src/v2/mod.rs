@@ -29,6 +29,8 @@ mod played_folder;
 mod row_facts_tests;
 #[cfg(test)]
 mod security_tests;
+#[cfg(test)]
+mod session_facts_tests;
 mod terminals;
 #[cfg(test)]
 mod terminals_tests;

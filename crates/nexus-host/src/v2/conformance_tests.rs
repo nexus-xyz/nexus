@@ -134,6 +134,10 @@ fn summary(row: &Value) -> Map<String, Value> {
         let stop = json!({"resetsAt": resets_at, "scheduled": limited["scheduled"]});
         summary.insert("limited".to_owned(), stop);
     }
+    if let Some(from) = row.get("handoffFrom") {
+        let from = json!({"threadId": from["session"], "title": from["title"], "agent": from["agent"]});
+        summary.insert("handoffFrom".to_owned(), from);
+    }
     // A scenario's agent that no host knows stands for one with no fast mode.
     let known = row["agent"].as_str().and_then(SessionAgent::parse);
     let agent = known.unwrap_or(SessionAgent::Nexus);
