@@ -53,7 +53,7 @@ impl Workbench {
         let WbEvent::Tool { input, .. } = event else {
             return Ok(());
         };
-        let Some(command) = input.get("command").and_then(Value::as_str) else {
+        let Some(command) = crate::tool_rows::command_text(input) else {
             return Ok(());
         };
         let injected = live.state().grant.as_ref().is_some_and(|g| g.toolsets.terminal);

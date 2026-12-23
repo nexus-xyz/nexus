@@ -26,6 +26,15 @@ pub fn display_name(name: &str) -> &str {
     name.strip_prefix(ACP_TITLE_PREFIX).unwrap_or(name)
 }
 
+/// The fields used by agents to carry shell command text.
+pub const COMMAND_KEYS: [&str; 4] = ["command", "cmd", "Command", "CommandLine"];
+
+pub(crate) fn command_text(input: &serde_json::Value) -> Option<&str> {
+    COMMAND_KEYS
+        .iter()
+        .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str))
+}
+
 /// An opened call's output, cut (`previewOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {

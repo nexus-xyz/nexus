@@ -49,3 +49,34 @@ fn grok_preserves_structured_execute_input() {
 fn opencode_preserves_structured_execute_input() {
     structured_execute_approval(crate::harness::opencode::ACP_PROFILE);
 }
+
+#[test]
+fn shell_approvals_keep_the_command_arguments_and_folder() {
+    let input = json!({"CommandLine":"printf", "args":["%s","fixture"],"cwd":"/fixture/other"});
+    assert_shell_approval(&input, &input);
+}
+
+#[test]
+fn shell_approvals_use_the_title_when_the_input_is_empty() {
+    assert_shell_approval(&json!({}), &json!({"command":"printf fixture"}));
+}
+
+fn assert_shell_approval(raw: &Value, expected: &Value) {
+    let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    let out = driver.read(
+        &json!({
+            "jsonrpc":"2.0","method":"session/request_permission","id":"fixture",
+            "params":{"sessionId":SESSION,"options":[],"toolCall":{
+                "toolCallId":"fixture","kind":"execute","title":"printf fixture","rawInput":raw
+            }}
+        })
+        .to_string(),
+    );
+    assert!(out.iter().any(
+        |event| matches!(event, Out::Event(WbEvent::Tool {name,input,..}) if name == "Bash" && input == expected)
+    ));
+    assert!(out.iter().any(
+        |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..}) if tool == "Bash" && input == expected)
+    ));
+}

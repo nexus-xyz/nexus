@@ -307,7 +307,7 @@ impl Workspace {
                                 .as_ref()
                                 .map(|reason| request_reason(request_id, reason.clone(), palette)),
                         )
-                        .child(exact_request(request_id, payload(tool, input), palette))
+                        .child(exact_request(request_id, payload(agent, tool, input), palette))
                         .child(request_folder(request_id, cwd, palette).pl(px(6.)).mt(px(0.)))
                         .children(
                             view.dock

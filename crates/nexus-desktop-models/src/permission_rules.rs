@@ -2,8 +2,9 @@
 //! session" keeps, which blocks are tool requests, a request's exact payload and folder, and the tray's title. The
 //! app's `workspace/permission_queue.rs` draws the card and keeps the queue.
 
-use nexus_workbench::event::{PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
+use nexus_workbench::event::{PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL, SessionAgent};
 pub use nexus_workbench::open_prompts::session_suggestion;
+use nexus_workbench::tool_rows::COMMAND_KEYS;
 use serde_json::Value;
 
 use crate::code_blocks::Block;
@@ -48,11 +49,9 @@ pub fn tool_request(block: &Block) -> Option<&str> {
 }
 
 /// Exact command text, including compound and multiline commands. Generic tools retain their full input.
-pub fn payload(tool: &str, input: &Value) -> String {
-    for key in ["command", "cmd"] {
-        if let Some(command) = input.get(key).and_then(Value::as_str) {
-            return command.to_string();
-        }
+pub fn payload(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String {
+    if let Some(command) = compact_command(agent, tool, input) {
+        return command.to_string();
     }
     if tool == "exec_command"
         && let Some(command) = input.as_str()
@@ -60,6 +59,29 @@ pub fn payload(tool: &str, input: &Value) -> String {
         return command.to_string();
     }
     serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string())
+}
+
+fn compact_command<'a>(agent: Option<SessionAgent>, tool: &str, input: &'a Value) -> Option<&'a str> {
+    let claude_shell = agent == Some(SessionAgent::Claude) && tool == "Bash";
+    let codex_shell = agent == Some(SessionAgent::Codex) && matches!(tool, "Bash" | "exec_command");
+    let antigravity_shell = agent == Some(SessionAgent::Antigravity) && tool == "Bash";
+    let mut fields = input.as_object()?.iter().filter(|(key, _)| {
+        !(matches!(
+            key.as_str(),
+            "cwd" | "workdir" | "working_directory" | "description" | "timeout"
+        ) || (claude_shell && key.as_str() == "run_in_background")
+            || (antigravity_shell && key.as_str() == "toolSummary")
+            || (codex_shell
+                && matches!(
+                    key.as_str(),
+                    "timeout_ms" | "yield_time_ms" | "max_output_tokens" | "justification"
+                )))
+    });
+    let (key, value) = fields.next()?;
+    if fields.next().is_some() || !COMMAND_KEYS.contains(&key.as_str()) {
+        return None;
+    }
+    value.as_str()
 }
 
 pub fn directory(input: &Value) -> Option<&str> {
@@ -262,12 +284,61 @@ mod tests {
     #[test]
     fn compound_commands_keep_their_full_payload_and_directory() {
         let input = json!({"command":"echo first && echo second\nprintf third","workdir":"/work/other"});
-        assert_eq!(payload("Bash", &input), "echo first && echo second\nprintf third");
+        assert_eq!(payload(None, "Bash", &input), "echo first && echo second\nprintf third");
         assert_eq!(directory(&input), Some("/work/other"));
         assert_eq!(
-            payload("Edit", &json!({"new_string":"entire text"})),
+            payload(None, "Edit", &json!({"new_string":"entire text"})),
             "{\n  \"new_string\": \"entire text\"\n}"
         );
+    }
+
+    #[test]
+    fn claude_shell_cards_keep_the_command_and_show_sandbox_settings() {
+        let mut input = json!({
+            "command":"printf fixture","description":"Print a fixture","timeout":5000,"run_in_background":true
+        });
+        assert_eq!(payload(Some(SessionAgent::Claude), "Bash", &input), "printf fixture");
+        input["dangerouslyDisableSandbox"] = json!(false);
+        let full = payload(Some(SessionAgent::Claude), "Bash", &input);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), input);
+    }
+
+    #[test]
+    fn codex_shell_cards_keep_the_command_and_use_the_supplied_folder() {
+        let mut input = json!({"cmd":"printf fixture","workdir":"/another/project","yield_time_ms":1000});
+        assert_eq!(
+            payload(Some(SessionAgent::Codex), "exec_command", &input),
+            "printf fixture"
+        );
+        assert_eq!(directory(&input), Some("/another/project"));
+        input["sandbox_permissions"] = json!("use_default");
+        let full = payload(Some(SessionAgent::Codex), "exec_command", &input);
+        assert_eq!(serde_json::from_str::<Value>(&full).expect("shell request JSON"), input);
+    }
+
+    #[test]
+    fn command_cards_show_every_field_when_the_input_has_execution_options() {
+        for (tool, input) in [
+            (
+                "Bash",
+                json!({"command":"printf","args":["%s","fixture"],"cwd":"/fixture"}),
+            ),
+            ("exec_command", json!({"cmd":"printf","args":["%s","fixture"]})),
+            (
+                "mcp__fixture__query",
+                json!({"command":"SELECT 1","database":"fixture"}),
+            ),
+            (
+                "Bash",
+                json!({"CommandLine":"printf fixture","command":"printf alternative"}),
+            ),
+        ] {
+            let text = payload(None, tool, &input);
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).expect("complete request JSON"),
+                input
+            );
+        }
     }
 
     #[test]

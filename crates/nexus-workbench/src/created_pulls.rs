@@ -144,7 +144,7 @@ impl Commands {
     pub(crate) fn event(&mut self, event: &WbEvent) -> Found {
         match event {
             WbEvent::Tool { id, name, input, .. } if name == SHELL_TOOL => {
-                let Some(command) = input.get("command").and_then(Value::as_str) else {
+                let Some(command) = crate::tool_rows::command_text(input) else {
                     return Found::default();
                 };
                 if let Some(started) = self.reading_file(command) {

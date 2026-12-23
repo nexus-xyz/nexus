@@ -1502,12 +1502,11 @@ impl Driver {
             return (name.clone(), input.clone());
         }
         if call.kind == "execute" {
-            let command = ["command", "Command", "CommandLine"]
-                .iter()
-                .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
-                .or_else(|| call.raw_input.is_null().then_some(call.title.as_str()));
-            if let Some(command) = command {
-                return ("Bash".into(), json!({ "command": command }));
+            if crate::tool_rows::command_text(&call.raw_input).is_some() {
+                return ("Bash".into(), call.raw_input.clone());
+            }
+            if call.raw_input.is_null() || call.raw_input.as_object().is_some_and(serde_json::Map::is_empty) {
+                return ("Bash".into(), json!({ "command": call.title }));
             }
             let title = [call.title.as_str(), call.name.as_str()]
                 .into_iter()

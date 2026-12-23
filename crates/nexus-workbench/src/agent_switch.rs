@@ -307,8 +307,12 @@ fn lines(events: &[StoredEvent], since: i64, current: SessionAgent) -> Vec<Strin
                 name: tool,
                 input,
                 parent: None,
-            } => match (tool.as_str(), input.get("command"), input.get("file_path")) {
-                ("Bash", Some(Value::String(command)), _) => ran(name, command, results.get(id.as_str())),
+            } => match (
+                tool.as_str(),
+                crate::tool_rows::command_text(input),
+                input.get("file_path"),
+            ) {
+                ("Bash", Some(command), _) => ran(name, command, results.get(id.as_str())),
                 ("Edit" | "Write" | "MultiEdit", _, Some(Value::String(path))) => format!("{name} changed {path}"),
                 _ => continue,
             },

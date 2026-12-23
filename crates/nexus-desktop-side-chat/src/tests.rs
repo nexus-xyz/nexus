@@ -481,7 +481,11 @@ fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("side-allow").is_some());
     assert!(cx.debug_bounds("side-deny").is_some());
     assert_eq!(
-        crate::models::permission_rules::payload("Bash", &serde_json::json!({"command":"cargo test\n--workspace"})),
+        crate::models::permission_rules::payload(
+            None,
+            "Bash",
+            &serde_json::json!({"command":"cargo test\n--workspace"})
+        ),
         "cargo test\n--workspace"
     );
     chat.read_with(cx, |chat, cx| {

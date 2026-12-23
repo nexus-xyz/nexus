@@ -23,7 +23,7 @@ pub fn touched_paths(input: &Value) -> Vec<String> {
         .filter_map(|field| input.get(*field).and_then(Value::as_str))
         .filter_map(clean)
         .collect();
-    if let Some(command) = input.get("command").and_then(Value::as_str) {
+    if let Some(command) = crate::tool_rows::command_text(input) {
         paths.extend(command_paths(command));
     }
     paths
