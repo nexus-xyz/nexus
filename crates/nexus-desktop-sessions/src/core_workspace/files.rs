@@ -119,16 +119,14 @@ impl CoreWorkspace {
 
     pub(super) async fn search(&self, args: &Value) -> Got<Value> {
         let query = text(args, "query")?;
+        project_files::check_query(query).map_err(Miss::Said)?;
         let mut result = SearchResult {
             matches: Vec::new(),
             truncated: false,
         };
-        if query.is_empty() {
-            return json(result);
-        }
         let mut search = SearchSessionFilesArgs {
             session: self.session.clone(),
-            query: query.chars().take(project_files::MAX_QUERY).collect(),
+            query: query.to_owned(),
             by: SearchBy::Text,
             path: String::new(),
             cursor: None,
@@ -141,7 +139,7 @@ impl CoreWorkspace {
             let shown = page.matches.into_iter().filter(|hit| !hit.ignored);
             result.matches.extend(shown.filter_map(found));
             search.cursor = page.next;
-            result.truncated = search.cursor.is_some() || result.matches.len() > project_files::MAX_MATCHES;
+            result.truncated = search.cursor.is_some() || result.matches.len() >= project_files::MAX_MATCHES;
             if search.cursor.is_none() || result.matches.len() >= project_files::MAX_MATCHES || Instant::now() > until {
                 break;
             }

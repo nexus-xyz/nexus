@@ -221,8 +221,19 @@ async fn core(workbench: &Workbench, features: Value) -> Option<CoreWorkspace> {
     CoreWorkspace::new(client, "cs_1".into())
 }
 
-fn git(folder: &Path, args: &[&str]) {
-    nexus_workbench::git::git(folder, args).expect("git");
+fn git(folder: &Path, args: &[&str]) -> String {
+    let ran = nexus_workbench::process::command("git")
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .output();
+    let ran = ran.expect("git");
+    assert!(
+        ran.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    String::from_utf8_lossy(&ran.stdout).trim().to_owned()
 }
 
 fn write(folder: &Path, path: &str, content: impl AsRef<[u8]>) {
@@ -287,13 +298,7 @@ async fn the_file_list_and_the_search_are_the_workbenchs() {
     (there.sort(), files.sort());
     assert_eq!((there, &ours["truncated"]), (files, &json!(truncated)));
 
-    for (query, case) in [
-        ("needle", false),
-        ("needle", true),
-        ("line_", true),
-        ("nowhere", false),
-        ("", false),
-    ] {
+    for (query, case) in [("needle", false), ("needle", true), ("line_", true), ("nowhere", false)] {
         let ours = rig
             .get(
                 "wb_file_search",
@@ -302,6 +307,11 @@ async fn the_file_list_and_the_search_are_the_workbenchs() {
             .await;
         let theirs = nexus_workbench::project_files::search(&rig.folder, query, case).expect("a search");
         assert_eq!(ours, value(theirs), "{query}");
+    }
+    for query in [" ", "two\nlines"] {
+        let args = json!({"threadId": "t1", "query": query, "caseSensitive": false});
+        let theirs = nexus_workbench::project_files::search(&rig.folder, query, false).expect_err("refused");
+        assert_eq!(rig.ask("wb_file_search", args).await, Err(theirs));
     }
 }
 
@@ -454,7 +464,7 @@ async fn a_save_never_writes_over_what_the_person_did_not_see() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_changes_are_the_same_as_in_gits_own_patch() {
     let rig = rig().await;
-    let head = nexus_workbench::git::git(&rig.folder, &["rev-parse", "HEAD"]).expect("a commit");
+    let head = git(&rig.folder, &["rev-parse", "HEAD"]);
     let commit = json!({"kind": "commit", "id": head});
     for source in [json!({"kind": "uncommitted"}), json!({"kind": "branch"}), commit] {
         let ours = rig.get("wb_diff", json!({"threadId": "t1", "source": source})).await;
