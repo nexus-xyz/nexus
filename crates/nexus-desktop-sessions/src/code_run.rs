@@ -404,6 +404,7 @@ where
 mod active_secrets;
 pub mod app_hooks;
 mod local_commands;
+mod local_rows;
 mod mcp_setup;
 mod projects;
 pub mod secret_request;
@@ -1804,17 +1805,16 @@ impl CodeRunner {
     /// own answers to a plan do. The plan stays approved when the switch fails; the error says so.
     pub fn implement_plan(&self, thread_id: String, request_id: String, mode: PermissionMode, mode_name: &'static str) {
         let sessions = self.local_sessions();
-        self.run(move |api| async move {
+        self.run(move |_| async move {
             sessions
                 .approve(thread_id.clone(), request_id, Decision::Allow, None, None, None)
                 .await?;
-            api.thread_update(UpdateArgs {
+            let to_mode = UpdateArgs {
                 thread_id,
                 permission_mode: Some(mode.as_str().to_string()),
                 ..UpdateArgs::default()
-            })
-            .await
-            .map_err(|_| plan_mode_error(mode_name))?;
+            };
+            sessions.change(to_mode).await.map_err(|_| plan_mode_error(mode_name))?;
             Ok(None)
         });
     }
@@ -1938,12 +1938,13 @@ impl CodeRunner {
     /// list". Fill in only the fields that change.
     pub fn update_session(&self, args: UpdateArgs) {
         let sessions = self.local_sessions();
-        self.run(move |_| async move { sessions.update(args).await.map(|_| None) });
+        self.run(move |_| async move { sessions.change(args).await.map(|()| None) });
     }
 
-    pub(crate) fn update_custom_session(&self, args: UpdateArgs) -> Answer<Value> {
+    /// [`CodeRunner::update_session`] with its answer, which says only whether it was done.
+    pub(crate) fn change_session(&self, args: UpdateArgs) -> Answer<Value> {
         let sessions = self.local_sessions();
-        self.ask(move |_| async move { sessions.update(args).await.map(|_| Value::Null) })
+        self.ask(move |_| async move { sessions.change(args).await.map(|()| Value::Null) })
     }
 
     pub(crate) fn delete_custom_session(&self, id: String) -> Answer<Value> {

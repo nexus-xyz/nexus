@@ -77,7 +77,7 @@ struct State {
     read: VecDeque<String>,
     /// Tells one watch of a session from the next.
     watches: u64,
-    /// The sessions with a message on its way, once for each message.
+    /// The sessions with a call on its way that can take a while, such as a message, once for each call.
     sending: Vec<String>,
 }
 
@@ -213,7 +213,7 @@ impl SessionLogs {
         }
     }
 
-    /// A message to session `id` goes out ([`SessionLogs::sent`] ends it).
+    /// A message or another call that can take a while goes to session `id` ([`SessionLogs::sent`] ends it).
     pub(super) fn sends(&self, id: &str) {
         self.state().sending.push(id.to_owned());
     }
