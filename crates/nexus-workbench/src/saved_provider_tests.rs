@@ -461,6 +461,7 @@ fn prove_saved_server_model_updates(wb: &Workbench, source: &str) {
     live.state().pending.insert(
         "r1".into(),
         Asked {
+            deny_only: false,
             tool: "Bash".into(),
             input: serde_json::json!({"command": "make"}),
             owner: None,

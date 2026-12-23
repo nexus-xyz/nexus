@@ -161,9 +161,10 @@ conversation and makes its calls. Its row is the first in the sidebar (`src/assi
 - An answer comes word by word. It goes on while the person is in a chat, and Stop ends it on the server too.
 - A question that did not go out can be asked again. While nothing answers, it is asked again by itself.
 - A change that waits for the person can be approved, declined or edited in the thread.
+- The model's picker, `/` for skills and `@` for context are Desktop's (`thread_composer`).
 - Starters, quick replies, the first open, and the cards for connecting an account and for coding sessions work.
 
-Left out so far: the model's chip, `@` and `/` in the composer, reactions, the brief, watches, text cards and voice.
+Left out so far: reactions, the brief, watches, text cards and voice.
 What the Assistant remembers, the vault and the rest of its settings are on nexus.inc's own pages.
 
 ## Code sessions

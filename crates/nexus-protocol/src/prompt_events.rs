@@ -140,8 +140,14 @@ impl OpenPrompt {
         };
         let mut prompt = Self::of_approval(request_id, tool, input, description.as_deref(), suggestions);
         if let Some(feature) = feature {
-            prompt.kind = PromptKind::Ui;
             prompt.feature = Some(feature.as_str().into());
+            if feature != nexus_session_types::event::REVIEW_FULL_APPROVAL_FEATURE {
+                prompt.kind = PromptKind::Ui;
+            }
+        }
+        if prompt.kind == PromptKind::Ui
+            || !nexus_session_types::tool_rows::can_allow_request(tool, input, feature.as_deref())
+        {
             prompt.options.retain(|option| option.decision == Decision::Deny);
         }
         Some(prompt)

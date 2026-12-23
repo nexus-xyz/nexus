@@ -51,6 +51,9 @@ pub fn request(base: &str, org: &str, call: &Call) -> Option<Request> {
             let card = path.strip_prefix(WRITES_PREFIX)?;
             Some((Method::PATCH, at("/writes", &[("card", card)]), Some(body.clone())))
         }
+        Call::Model => Some((Method::GET, at("/model", &[]), None)),
+        Call::SaveModel { body } => Some((Method::PUT, at("/model", &[]), Some(body.clone()))),
+        Call::Context => Some((Method::GET, at("/context", &[]), None)),
         _ => None,
     }
 }
@@ -104,6 +107,13 @@ mod tests {
             body,
             json!({ "org": "acme & co", "conversation": "c-1", "action": "compact" })
         );
+        let (method, address, body) = sent(&Call::save_model("fast").expect("a model"));
+        assert_eq!(
+            (method, address.as_str()),
+            (Method::PUT, "/app/api/agent/model?org=acme+%26+co")
+        );
+        assert_eq!(body, json!({ "model": "fast" }));
+        assert_eq!(sent(&Call::Context).1, "/app/api/agent/context?org=acme+%26+co");
         assert_eq!(sent(&Call::Intro).1, "/app/api/agent/intro?org=acme+%26+co");
         assert_eq!(sent(&Call::IntroSeen).2, json!({ "org": "acme & co" }));
     }

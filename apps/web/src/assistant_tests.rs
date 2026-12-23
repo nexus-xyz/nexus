@@ -232,6 +232,22 @@ fn an_address_reads_its_conversation_and_a_write_waits_for_the_person(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_skill_from_the_menu_goes_with_the_question(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(None, cx);
+    let service = serve(&app, cx);
+    click("assistant", cx);
+    cx.simulate_input("/we");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(service.calls(ASK), 0, "Enter picks the row, and does not send");
+    ask("What do they cost?", &service, cx);
+    let asked = service.asked();
+    assert_eq!(asked[0]["message"], "What do they cost?");
+    assert_eq!(asked[0]["skill"], "web");
+    assert_eq!(said(&app, cx), ["/web What do they cost?"]);
+}
+
+#[gpui_kit::test]
 fn settings_over_the_assistant_lead_back_to_its_conversation(cx: &mut TestAppContext) {
     let (app, _server, _, cx) = signed_in(None, cx);
     let service = serve(&app, cx);

@@ -620,15 +620,6 @@ impl NexusWeb {
         &self.links
     }
 
-    /// The address of the account with this `segment`: a new chat there.
-    pub(crate) fn account_path(&self, segment: &str) -> String {
-        let route = Route {
-            org: Some(segment.to_string()),
-            ..Route::default()
-        };
-        route.path(&self.base)
-    }
-
     /// The address of chat `id`.
     fn chat_path(&self, id: &str) -> Option<String> {
         self.path(Some(id.to_string()))

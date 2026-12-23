@@ -30,6 +30,7 @@ pub(super) use nexus_desktop_composer::user_message::{shown_text, user_prompt};
 pub(super) use nexus_desktop_sessions::now_line::{
     Now, now_doing, now_line, setup_running, start_words, thought_summary, turn_seed,
 };
+use nexus_desktop_transcript::prompts::words::special_tool;
 use nexus_desktop_transcript::turn_footer::{self, TurnFooter};
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -2341,16 +2342,15 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return;
         };
-        let Some(Block::Approval {
-            request_id,
-            tool,
-            input,
-            ..
-        }) = view.dock.permissions.waiting(&view.blocks)
+        let Some(Block::Approval { request_id, input, .. }) = view
+            .dock
+            .permissions
+            .waiting(&view.blocks)
+            .filter(|block| special_tool(block) == Some(PLAN_TOOL))
         else {
             return;
         };
-        if tool != PLAN_TOOL || plan_of(input).trim().is_empty() {
+        if plan_of(input).trim().is_empty() {
             return;
         }
         let Some(session) = self.code_session() else {
@@ -2707,7 +2707,7 @@ impl Workspace {
     }
 
     /// Under the session: its cloud machine's line while it comes up, then the dock.
-    fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_code_dock(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // While Codex's code waits, its card stands in for the start line (`cloud_codex.rs`).
         let start = super::cloud_codex::render(view, self.plan_probe.local_reading(), palette, cx)
             .or_else(|| self.render_start_line(view, palette, cx));
@@ -2732,7 +2732,12 @@ impl Workspace {
                 .into_any_element()
         });
         let priority = self.open_secret_request().is_some()
-            || matches!(view.dock.permissions.waiting(&view.blocks), Some(Block::Approval { tool, .. }) if tool == QUESTION_TOOL || tool == PLAN_TOOL);
+            || view
+                .dock
+                .permissions
+                .waiting(&view.blocks)
+                .and_then(special_tool)
+                .is_some();
         let activity = self.side.command_activity(cx);
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
@@ -2844,10 +2849,10 @@ impl Workspace {
             return self.render_secret_card(view, &request, palette, cx);
         }
         match view.dock.permissions.waiting(&view.blocks) {
-            Some(Block::Approval { tool, input, .. }) if tool == QUESTION_TOOL => {
+            Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(QUESTION_TOOL) => {
                 self.render_question(view, input, palette, cx)
             }
-            Some(Block::Approval { tool, input, .. }) if tool == PLAN_TOOL => {
+            Some(block @ Block::Approval { input, .. }) if special_tool(block) == Some(PLAN_TOOL) => {
                 self.render_plan(view, input, palette, cx)
             }
             approval => {

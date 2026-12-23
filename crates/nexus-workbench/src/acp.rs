@@ -89,6 +89,8 @@ pub struct Profile {
     pub tool_presentation: Option<ToolPresentation>,
     /// Identifies the agent's MCP calls and unwraps their arguments.
     pub mcp_tool_name: Option<McpToolName>,
+    /// Presents a permission request using the raw input and the identity reported by tool updates.
+    pub permission_presentation: Option<PermissionPresentation>,
     /// Reads tool results the agent wraps in a vendor-specific envelope.
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Reports a tool failure that requires stopping the turn.
@@ -223,6 +225,31 @@ pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
 pub struct McpTool<'a> {
     pub name: String,
     pub input: Option<Cow<'a, Value>>,
+}
+
+/// A profile can recover a mounted tool's identity and present its full permission input.
+#[derive(Clone, Copy)]
+pub struct PermissionPresentation {
+    pub identify: Option<fn(&Value, &SessionMcp) -> Option<String>>,
+    /// Return the complete input for review before allowing the request.
+    pub present: fn(ApprovalCall<'_>) -> ApprovalPresentation,
+}
+
+/// The raw arguments and identity available when the agent requests permission.
+pub struct ApprovalCall<'a> {
+    pub frame: &'a Value,
+    pub identified_tool: Option<&'a str>,
+    pub retained_tool: Option<&'a str>,
+    pub kind: &'a str,
+    pub input: &'a Value,
+    pub working_directory: Option<&'a Path>,
+}
+
+/// The input and choices the agent can present for review.
+pub struct ApprovalPresentation {
+    pub name: String,
+    pub input: Value,
+    pub deny_only: bool,
 }
 
 /// Whether a name segment can be used in a qualified MCP tool name.
@@ -428,6 +455,7 @@ pub struct Driver {
     own_turn: bool,
     tool_failure: Option<String>,
     agent_temp_dir: PathBuf,
+    approval_directory: Option<PathBuf>,
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
@@ -512,6 +540,7 @@ impl Driver {
             own_turn: false,
             tool_failure: None,
             agent_temp_dir: crate::process::child_temp_dir(&HashMap::new(), Path::new(start.cwd)),
+            approval_directory: None,
             open_calls: HashSet::new(),
             next_rpc: 0,
             #[cfg(feature = "grok")]
@@ -1687,10 +1716,6 @@ impl Driver {
         let id = id.to_string();
         out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let mcp_tool = self
-            .profile
-            .mcp_tool_name
-            .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
         let complete_preview = self.profile.lists_every_change && !generic;
         if complete_preview
@@ -1711,6 +1736,16 @@ impl Driver {
                 call.content.clear();
             }
         }
+        let retains_identity = self.profile.permission_presentation.is_some();
+        let mcp_tool = if retains_identity && (asked || call.mcp_name.is_some()) {
+            None
+        } else if let Some(identify) = self.profile.permission_presentation.and_then(|view| view.identify) {
+            identify(update, &self.mcp).map(|name| McpTool { name, input: None })
+        } else {
+            self.profile
+                .mcp_tool_name
+                .and_then(|normalize| normalize(update, &self.mcp.names()))
+        };
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1925,7 +1960,19 @@ impl Driver {
 
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
-        let call = &params["toolCall"];
+        let frame = &params["toolCall"];
+        if self.profile.permission_presentation.is_some()
+            && let Some((request_id, _)) = self.asking.iter().find(|(_, asking)| {
+                asking.rpc == rpc
+                    && (!self.profile.lists_every_change || asking.call.as_deref() != field(frame, "toolCallId"))
+            })
+        {
+            let request_id = request_id.clone();
+            if let Some(call) = self.asking.remove(&request_id).and_then(|asking| asking.call) {
+                self.open_calls.remove(&call);
+            }
+            return vec![Out::Cancelled { request_id }, Self::cancelled_approval(&rpc)];
+        }
         let generic = self.profile.is_generic();
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         let tool_use_id = if generic {
@@ -1934,7 +1981,7 @@ impl Driver {
                 Err(out) => return out,
             }
         } else {
-            let id = field(call, "toolCallId");
+            let id = field(frame, "toolCallId");
             if self.tool_failure.is_some() {
                 if let Some(id) = id {
                     self.open_calls.remove(id);
@@ -1943,6 +1990,10 @@ impl Driver {
             }
             id
         };
+        let previous_title = self.profile.permission_presentation.and_then(|_| {
+            let title = &self.calls.get(tool_use_id?)?.title;
+            (!title.trim().is_empty()).then(|| title.clone())
+        });
         let repeated_rpc = self.profile.lists_every_change
             && self
                 .asking
@@ -1950,18 +2001,19 @@ impl Driver {
                 .any(|ask| ask.rpc == rpc && ask.call.as_deref() == tool_use_id);
         self.own_output();
         let mut out = self.taken(true);
-        out.extend(self.tool(call, true));
+        out.extend(self.tool(frame, true));
         if repeated_rpc {
             return out;
         }
         let tool_use_id = tool_use_id.map(String::from);
-        let preview = match tool_use_id.as_deref().and_then(|id| self.calls.get(id)) {
+        let retained = tool_use_id.as_ref().and_then(|id| self.calls.get(id));
+        let preview = match retained {
             Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
             Some(call) => Self::approval_preview(call, &self.profile),
             None if self.profile.lists_every_change => None,
             None => Some((self.profile.name.to_string(), Value::Null)),
         };
-        let Some((tool, input)) = preview else {
+        let Some((preview_tool, preview_input)) = preview else {
             if let Some(id) = &tool_use_id {
                 self.open_calls.remove(id);
             }
@@ -1971,9 +2023,66 @@ impl Driver {
             )));
             return out;
         };
+        let mut description = frame.get("title").and_then(Value::as_str).map(String::from);
+        let (tool, input, feature) = if let Some(view) = self.profile.permission_presentation {
+            use crate::event::{DENY_ONLY_APPROVAL_FEATURE, REVIEW_FULL_APPROVAL_FEATURE};
+
+            let identified_tool = view.identify.and_then(|identify| identify(frame, &self.mcp));
+            let raw_input = frame.get("rawInput").unwrap_or(&Value::Null);
+            let ApprovalPresentation { name, input, deny_only } = (view.present)(ApprovalCall {
+                frame,
+                identified_tool: identified_tool.as_deref(),
+                retained_tool: retained.and_then(|call| call.mcp_name.as_deref()),
+                kind: retained.map_or("", |call| call.kind.as_str()),
+                input: raw_input,
+                working_directory: self.approval_directory.as_deref(),
+            });
+            let (input, deny_only) = if raw_input.is_null() && !deny_only {
+                (json!("The agent did not send what will run."), true)
+            } else {
+                (input, deny_only)
+            };
+            let unmasked = input.clone();
+            let mut event = WbEvent::Tool {
+                id: tool_use_id.clone().unwrap_or_default(),
+                name,
+                input,
+                parent: None,
+            };
+            crate::orchestra::redact_arguments(&mut event);
+            let WbEvent::Tool { id, name, input, .. } = event else {
+                unreachable!("the redactor preserves the event type");
+            };
+            description = previous_title.or(description);
+            if input != unmasked || deny_only {
+                for item in &mut out {
+                    if let Out::Event(WbEvent::Tool {
+                        id: tool_id,
+                        input: args,
+                        ..
+                    }) = item
+                        && *tool_id == id
+                    {
+                        args.clone_from(&input);
+                    }
+                }
+            }
+            let feature = if deny_only {
+                DENY_ONLY_APPROVAL_FEATURE
+            } else {
+                REVIEW_FULL_APPROVAL_FEATURE
+            };
+            (name, input, Some(feature.to_owned()))
+        } else {
+            (preview_tool, preview_input, None)
+        };
         let suggestions = options
             .iter()
-            .filter(|option| !generic && field(option, "kind") == Some(permission::ALLOW_ALWAYS))
+            .filter(|option| {
+                !generic
+                    && feature.as_deref() != Some(crate::event::DENY_ONLY_APPROVAL_FEATURE)
+                    && field(option, "kind") == Some(permission::ALLOW_ALWAYS)
+            })
             .map(|option| PermissionSuggestion {
                 kind: permission::ALLOW_ALWAYS.into(),
                 label: option
@@ -1998,10 +2107,10 @@ impl Driver {
             tool_use_id,
             tool,
             input,
-            description: call.get("title").and_then(Value::as_str).map(String::from),
+            description,
             suggestions,
             parent: None,
-            feature: None,
+            feature,
         }));
         out
     }
@@ -2262,6 +2371,12 @@ impl Protocol for Driver {
 
     fn agent_temp_dir(&mut self, path: PathBuf) {
         self.agent_temp_dir = path;
+    }
+
+    fn agent_working_directory(&mut self, path: &Path) {
+        if self.profile.permission_presentation.is_some() {
+            self.approval_directory = Some(path.to_path_buf());
+        }
     }
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
