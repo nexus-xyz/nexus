@@ -44,6 +44,7 @@ mod empty;
 mod entries;
 mod files_detach;
 mod fix_terminal;
+mod focus_reading;
 mod ide_project;
 pub(super) mod ide_selection;
 mod ide_terminal;
@@ -344,6 +345,8 @@ pub(super) struct SidePane {
     pub layout: nexus_desktop_core::pane_layout::Visibility,
     /// The Workbench takes the whole content area: no session, no composer. Not remembered.
     pub maximized: bool,
+    /// Focus reading on a PDF in Files, with the layout it found (`focus_reading.rs`). Not remembered.
+    focus_reading: Option<focus_reading::FocusReading>,
     pub(super) ide_beta: bool,
     ide: Option<BeforeIde>,
     /// The bottom panel holds the folder's terminals (`NEXUS_DESKTOP_BOTTOM_PANEL=on`). Off, they are the Workbench's
@@ -512,6 +515,7 @@ impl SidePane {
             session_tool: Tool::Changes,
             layout: Default::default(),
             maximized: false,
+            focus_reading: None,
             ide_beta: crate::services::config::ide_beta_enabled(),
             ide: None,
             bottom_beta: crate::services::config::bottom_panel_enabled(),
@@ -2667,6 +2671,122 @@ impl Workspace {
         self.toggle_maximize_side(window, cx);
     }
 
+    /// ⌥⌘F (Ctrl+Alt+F), the PDF's View menu or its Exit button: focus reading on, or off.
+    pub(super) fn on_toggle_focus_reading(
+        &mut self,
+        _: &crate::side::file_view::ToggleFocusReading,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.side.focus_reading.is_some() {
+            self.leave_focus_reading(cx);
+        } else {
+            self.enter_focus_reading(window, cx);
+        }
+    }
+
+    /// Whether focus reading is offered: a PDF shown in the Workbench's own Files, not the IDE's editor.
+    fn focus_reading_offered(&self, cx: &App) -> bool {
+        self.side.open
+            && self.side.tool == Tool::Files
+            && !self.side.side_chat_visible
+            && !self.workbench_hidden()
+            && !self.ide_active()
+            && self
+                .side
+                .files
+                .as_ref()
+                .is_some_and(|files| files.read(cx).shows_pdf(cx))
+    }
+
+    pub(super) fn focus_reading(&self) -> bool {
+        self.side.focus_reading.is_some()
+    }
+
+    /// Whether Escape belongs to the PDF shown in the Workbench's Files: its find bar, a menu, a link preview or its
+    /// contents' filter has something to close or clear.
+    pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
+        self.side.open
+            && self.side.tool == Tool::Files
+            && self
+                .side
+                .files
+                .as_ref()
+                .is_some_and(|files| files.read(cx).pdf_takes_escape(window, cx))
+    }
+
+    fn focus_layout(&self) -> focus_reading::Layout {
+        focus_reading::Layout {
+            sidebar_open: self.sidebar.open,
+            maximized: self.side.maximized,
+        }
+    }
+
+    /// Lay the window out as `layout`. The sidebar slides as ⌘B slides it, the Workbench as Expand grows it, and
+    /// neither is saved: focus reading never changes what the next launch opens.
+    fn set_focus_layout(&mut self, layout: focus_reading::Layout) {
+        if self.sidebar.open != layout.sidebar_open {
+            self.sidebar.open = layout.sidebar_open;
+            self.sidebar.toggles += 1;
+        }
+        self.side.maximized = layout.maximized;
+    }
+
+    fn enter_focus_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side.focus_reading.is_some() || !self.focus_reading_offered(cx) {
+            return;
+        }
+        let mut layout = self.focus_layout();
+        self.side.focus_reading = Some(focus_reading::FocusReading::enter(&mut layout));
+        self.set_focus_layout(layout);
+        self.side.plus_menu = false;
+        if let Some(files) = &self.side.files {
+            files.update(cx, |files, cx| {
+                files.set_pdf_focus(crate::side::file_view::PdfFocus::On, cx);
+                // The page takes the keys, so Escape leaves at once.
+                files.focus_pdf(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Focus reading off: the sidebar and the Workbench as it found them, and the tabs and header back.
+    pub(super) fn leave_focus_reading(&mut self, cx: &mut Context<Self>) {
+        let Some(focus) = self.side.focus_reading.take() else {
+            return;
+        };
+        let mut layout = self.focus_layout();
+        focus.leave(&mut layout);
+        self.set_focus_layout(layout);
+        self.offer_focus_reading(cx);
+        cx.notify();
+    }
+
+    /// On every frame: focus reading ends with the PDF (another file, the tree, another tool, the Workbench hidden) or
+    /// once the sidebar or the Workbench's size changes under it, and the Files tool learns whether to offer it.
+    pub(super) fn keep_focus_reading(&mut self, cx: &mut Context<Self>) {
+        if self.side.focus_reading.is_some()
+            && !(self.focus_reading_offered(cx) && focus_reading::FocusReading::holds(self.focus_layout()))
+        {
+            self.leave_focus_reading(cx);
+        }
+        self.offer_focus_reading(cx);
+    }
+
+    fn offer_focus_reading(&self, cx: &mut Context<Self>) {
+        use crate::side::file_view::PdfFocus;
+        let focus = if !self.focus_reading_offered(cx) {
+            PdfFocus::Unavailable
+        } else if self.side.focus_reading.is_some() {
+            PdfFocus::On
+        } else {
+            PdfFocus::Off
+        };
+        if let Some(files) = &self.side.files {
+            files.update(cx, |files, cx| files.set_pdf_focus(focus, cx));
+        }
+    }
+
     /// Ctrl+Alt+1 to 6: the Workbench's tool, on a screen that has a Workbench.
     fn pick_tool_key(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         if self.workbench_hidden() {
@@ -3118,7 +3238,10 @@ impl Workspace {
             body
         };
         let head = connection_header.unwrap_or_else(|| header.into_any_element());
-        let (pane_head, title_head) = if in_title {
+        // Focus reading leaves the PDF alone: no tabs, no head.
+        let (pane_head, title_head) = if self.focus_reading() {
+            (None, None)
+        } else if in_title {
             (None, Some(head))
         } else {
             (Some(head), None)
@@ -3679,6 +3802,8 @@ mod install_terminal_tests;
 #[cfg(test)]
 mod screen_tests;
 
+#[cfg(test)]
+mod focus_reading_tests;
 #[cfg(test)]
 mod head_rule_tests;
 #[cfg(test)]
