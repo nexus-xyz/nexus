@@ -1080,21 +1080,24 @@ mod tests {
         pane.ask_chunk(head(200, "text/event-stream"), now);
         pane.ask_chunk(sse("error", r#"{"status":504,"error":"timeout"}"#), now);
         pane.ask_chunk(Chunk::End, now);
-        assert_eq!(pane.problem.unwrap().title, "The answer took too long");
+        assert_eq!(pane.problem.expect("a problem").title, "The answer took too long");
 
         let (mut pane, _) = Pane::new(None);
         pane.ask("hi", now);
         pane.ask_chunk(head(200, "text/event-stream"), now);
         pane.ask_chunk(sse("text", r#"{"delta":"Do"}"#), now);
         pane.ask_chunk(Chunk::End, now);
-        assert_eq!(pane.problem.unwrap().title, "The answer stopped before it finished");
+        assert_eq!(
+            pane.problem.expect("a problem").title,
+            "The answer stopped before it finished"
+        );
 
         let (mut pane, _) = Pane::new(None);
         pane.ask("hi", now);
         pane.ask_chunk(head(200, "text/event-stream"), now);
         pane.ask_chunk(Chunk::Broken, now);
         assert_eq!(
-            pane.problem.as_ref().unwrap().title,
+            pane.problem.as_ref().expect("a problem").title,
             rules::problem(502, None, None).title
         );
         assert!(!pane.busy());
@@ -1155,13 +1158,13 @@ mod tests {
         let (mut pane, _) = Pane::new(None);
         pane.ask("hi", now);
         assert_eq!(pane.sent, Some(Sent::Delivered));
-        assert_eq!(pane.sent.unwrap().line(), None);
+        assert_eq!(pane.sent.expect("a sent message").line(), None);
         // The head alone is not Nexus answering.
         pane.ask_chunk(head(200, "text/event-stream"), now);
         assert_eq!(pane.sent, Some(Sent::Delivered));
         pane.ask_chunk(sse("started", r#"{"conversation":"c1"}"#), now);
         assert_eq!(pane.sent, Some(Sent::Started));
-        assert_eq!(pane.sent.unwrap().line(), None);
+        assert_eq!(pane.sent.expect("a sent message").line(), None);
         // A failure after Nexus started leaves it sent.
         pane.ask_chunk(Chunk::Broken, now);
         assert_eq!(pane.sent, Some(Sent::Started));
@@ -1177,7 +1180,7 @@ mod tests {
         );
         pane.ask_chunk(Chunk::End, now);
         assert_eq!(pane.sent, Some(Sent::NotSent));
-        assert_eq!(pane.sent.unwrap().line(), Some("Not sent · Retry"));
+        assert_eq!(pane.sent.expect("a sent message").line(), Some("Not sent · Retry"));
         assert!(!pane.offline);
 
         // Nothing answered: not sent, and the thread says the app is offline.
@@ -1386,7 +1389,7 @@ mod tests {
         pane.read_chunk(Chunk::Data(br#"{"error":"agents_api_unreachable"}"#.to_vec()));
         pane.read_chunk(Chunk::End);
         assert_eq!(
-            pane.problem.unwrap().title,
+            pane.problem.expect("a problem").title,
             rules::problem(502, Some("agents_api_unreachable"), None).title
         );
     }
@@ -1410,7 +1413,7 @@ mod tests {
         ));
         assert_eq!(pane.times.len(), 4);
         let minute = |ix: usize| pane.times[ix].map(|at| at.timestamp() / 60 % 60);
-        assert_eq!(minute(2).map(|m| m - minute(1).unwrap()), Some(1));
+        assert_eq!(minute(2).map(|m| m - minute(1).expect("a time")), Some(1));
 
         let (mut pane, _) = Pane::new(Some("c1"));
         pane.read_chunk(head(200, "application/json"));
