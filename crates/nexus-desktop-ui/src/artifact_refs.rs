@@ -137,9 +137,9 @@ impl ArtifactRef {
                 let version = self
                     .version
                     .map_or_else(|| "latest".into(), |version| version.to_string());
-                nexus_client::library::page_source(id, version)
+                nexus_client_core::library::page_source(id, version)
             }
-            Target::Share(id) | Target::Chat(id) => nexus_client::library::artifact_markdown(id),
+            Target::Share(id) | Target::Chat(id) => nexus_client_core::library::artifact_markdown(id),
         }
     }
 

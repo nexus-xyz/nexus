@@ -22,6 +22,10 @@ anyhow = "=1.0.104"
 # Without `web-threads` (on by default), as in `apps/web`: `wasm_thread` needs nightly Rust.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-values = { path = "../nexus-desktop-values" }
+# The addresses of a page's and an artifact's source (`artifact_refs.rs`).
+nexus-client-core.workspace = true
+# A chat's images and data files travel in the message (`attachments.rs`).
+base64 = "=0.22.1"
 # The session states a status mark draws (`status_marks.rs`) and a custom agent's artwork (`profile_mark.rs`):
 # plain data, no I/O.
 nexus-session-types = { workspace = true }
@@ -32,6 +36,8 @@ log = { version = "=0.4.35", features = ["std"] }
 regex = "=1.13.1"
 # The interface's translations (`i18n.rs`, `apps/desktop/locales/app.yml`): the version gpui-kit's components use.
 rust-i18n = "=4.2.4"
+# A draft's artifacts, as it is saved (`artifact_refs.rs`).
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 sys-locale = "=0.3.2"
 unicode-normalization = "=0.1.26"

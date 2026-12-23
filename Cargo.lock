@@ -6873,6 +6873,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "gpui",
  "gpui-kit",
@@ -6880,6 +6881,7 @@ dependencies = [
  "gtk",
  "image",
  "log",
+ "nexus-client-core",
  "nexus-desktop-core",
  "nexus-desktop-values",
  "nexus-remote",
@@ -6893,6 +6895,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "rust-i18n",
+ "serde",
  "serde_json",
  "sha2",
  "smallvec",
@@ -6923,9 +6926,11 @@ dependencies = [
 name = "nexus-desktop-values"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "url",
+ "web-time",
 ]
 
 [[package]]
