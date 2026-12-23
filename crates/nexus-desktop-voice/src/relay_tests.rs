@@ -230,3 +230,20 @@ fn a_side_chats_turn_names_the_side_chat_as_its_place() {
         "Done. The details are in the side chat."
     );
 }
+
+/// The card the turn waits on is in every read, for voice to answer ("Answer cards by voice"), until it is answered.
+#[test]
+fn the_waiting_card_is_in_each_read_until_it_is_answered() {
+    let mut follow = Follow::new(Relay::new(1, 10));
+    let mut blocks = vec![user(11, "clean up"), approval("r1", "rm -rf build", None)];
+    let card = crate::cards::Card {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        summary: "rm -rf build".into(),
+        input: serde_json::Value::Null,
+    };
+    assert_eq!(follow.read(&blocks, None).expect("read").card, Some(card.clone()));
+    assert_eq!(follow.read(&blocks, None).expect("read").card, Some(card), "again");
+    blocks[1] = approval("r1", "rm -rf build", Some(Decision::Deny));
+    assert_eq!(follow.read(&blocks, None).expect("read").card, None);
+}

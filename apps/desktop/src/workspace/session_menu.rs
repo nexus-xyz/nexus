@@ -145,7 +145,10 @@ impl Workspace {
             return None;
         }
         let machine = self.cloud_machine_of_session(id)?;
-        super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
+        let title = super::sidebar_machines::cloud_title(machine);
+        let row = machine.info.session_id.as_deref();
+        let row = row.and_then(|session| self.machine_source.session_row(session));
+        super::session_menu_offer::cloud_stand_in(id, machine, &title, row.as_ref())
     }
 
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
@@ -666,7 +669,10 @@ impl Workspace {
         let groups = [Aside::Snoozed, Aside::Settled].map(|group| (group, self.aside_members(group, now)));
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
-            .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
+            .map(|(group, sessions)| {
+                let sessions = sessions.iter().map(|session| &**session).collect();
+                self.render_aside_slot(sb, group, sessions, palette, window, cx)
+            })
             .collect();
         // During a drag that rests over "Snoozed", its presets open under it (`session_snooze_drops.rs`).
         drawn.insert(1, self.render_snooze_drops(sb, palette, cx));
@@ -1594,39 +1600,12 @@ impl Workspace {
                 }
             }
             MenuPage::RestartOrchestration => {
-                body = body
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .child("Restart the agent to add the subsession tools?"),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .pb(px(6.))
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child("Your next message resumes the conversation in the new process."),
-                    )
-                    .child(
-                        item("restart-later", None, "Later".into()).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            cx.notify();
-                        })),
-                    )
-                    .child(item("restart-agent", None, "Restart agent".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            if let Some(runs) = this.runs(&id) {
-                                runs.stop(id.clone());
-                            }
-                            cx.notify();
-                        })
-                    }));
+                body = body.children(super::session_menu_restart::rows(
+                    session,
+                    |key, label| item(key, None, label),
+                    palette,
+                    cx,
+                ));
             }
             MenuPage::MoveWorktree => {
                 let project = self

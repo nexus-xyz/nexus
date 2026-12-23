@@ -5,5 +5,9 @@
   "nexus_env_names": 4,
   "sync_calls": 75,
   "direct_view_assignments": 1,
-  "top_level_modules": 10
+  "top_level_modules": 10,
+  "engine_live_state_fields": 75,
+  "engine_inner_fields": 57,
+  "engine_impl_files": 150,
+  "engine_lib_lines": 11338
 }

@@ -302,8 +302,12 @@ impl ConnectorsPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let connector = &card.connector;
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some();
-        let mut holder = v_flex().gap(px(8.));
+        let busy = self.busy.is_some()
+            || !self.refresh_errors.is_empty()
+            || self.access_review.is_some()
+            || self.chat_editor.review.is_some();
+        let mut holder = v_flex().gap(px(12.));
+        let mut rows = ui::card_frame(palette);
         for (ix, item) in accounts.iter().enumerate() {
             let mut sub: Vec<String> = Vec::new();
             sub.extend(item.identity.clone());
@@ -320,8 +324,7 @@ impl ConnectorsPage {
             };
             let asking = can_change
                 && self.confirm.as_ref() == Some(&(item.connector.clone(), item.account.clone(), item.scope.clone()));
-            // An asked Disconnect turns the row into its question: what happens, then Cancel and the red action, so
-            // the button keeps its width and the consequence sits beside it.
+            // Keep status and actions inside the account row, even at the narrowest drawer width.
             let lines = if asking {
                 v_flex()
                     .min_w_0()
@@ -340,38 +343,72 @@ impl ConnectorsPage {
                             .child("Calls stop using it at once."),
                     )
             } else {
-                ui::two_lines(item.name.clone(), sub.join(" · "), palette)
+                v_flex()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(palette.strong)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(item.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(if state.tone == Tone::Warn {
+                                tone_color(state.tone, palette)
+                            } else {
+                                palette.muted
+                            })
+                            .child(state.label),
+                    )
+                    .when(!sub.is_empty(), |lines| {
+                        lines.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .child(sub.join(" · ")),
+                        )
+                    })
             };
             let mut row = h_flex()
-                .min_h(px(48.))
-                .gap(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
-                .bg(palette.raised)
-                .when(asking, |row| row.border_1().border_color(palette.destructive))
-                .child(lines.flex_1())
+                .min_h(px(65.))
+                .gap(px(7.))
+                .px(px(10.))
+                .py(px(9.))
+                .when(ix != 0, |row| row.border_t_1().border_color(palette.border))
+                .flex_wrap()
+                .when(asking, |row| row.bg(palette.destructive.opacity(0.06)))
                 .when(!asking, |row| {
-                    row.child(ui::status(
-                        state.label.clone(),
-                        tone_color(state.tone, palette),
-                        palette,
-                    ))
-                });
+                    row.child(
+                        h_flex()
+                            .flex_none()
+                            .size(px(32.))
+                            .rounded_full()
+                            .justify_center()
+                            .bg(palette.hover)
+                            .child(ui::icon(Lucide::User, palette.icon)),
+                    )
+                })
+                .child(lines.flex_1().flex_basis(px(if asking { 180. } else { 118. })));
+            let mut actions = h_flex().flex_none().gap(px(5.));
             if can_change {
                 if !asking && can_connect && item.needs_reconnect && connector.oauth {
                     let target = connector.name.clone();
-                    row = row.child(if busy {
+                    let reconnect = if busy {
                         ui::disabled_button(("reconnect", ix), "Reconnect", palette)
                     } else {
                         let account = item.account.clone();
-                        ui::primary_button(("reconnect", ix), "Reconnect", palette).on_click(cx.listener(
+                        ui::button(("reconnect", ix), "Reconnect", palette).on_click(cx.listener(
                             move |this, _, _, cx| this.begin_oauth(target.clone(), scope, Some(account.clone()), cx),
                         ))
-                    });
+                    };
+                    actions = actions.child(reconnect.h(px(40.)).px(px(8.)).border_1().border_color(palette.border));
                 }
                 if asking {
-                    row = row.child(
+                    actions = actions.child(
                         ui::ghost_button(SharedString::from(format!("keep-{scope}-{ix}")), "Cancel", palette).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.confirm = None;
@@ -382,17 +419,33 @@ impl ConnectorsPage {
                 }
                 let id = SharedString::from(format!("disconnect-{scope}-{ix}"));
                 let target = item.clone();
-                row = row.child(if busy {
-                    ui::disabled_button(id, "Disconnect", palette)
-                } else if asking {
-                    ui::danger_button(id, "Disconnect", palette)
-                        .on_click(cx.listener(move |this, _, _, cx| this.disconnect(&target, cx)))
+                let disconnect = if asking {
+                    if busy {
+                        ui::disabled_button(id, "Disconnect", palette)
+                    } else {
+                        ui::danger_button(id, "Disconnect", palette)
+                    }
+                } else if busy {
+                    h_flex()
+                        .id(id)
+                        .flex_none()
+                        .size(px(32.))
+                        .justify_center()
+                        .child(ui::icon(Lucide::X, palette.faint))
                 } else {
-                    ui::ghost_button(id, "Disconnect", palette)
-                        .on_click(cx.listener(move |this, _, _, cx| this.disconnect(&target, cx)))
-                });
+                    crate::row::icon_button(id, Lucide::X, "Disconnect account", palette)
+                        .size(px(32.))
+                        .aria_label(format!("Disconnect {}", item.name))
+                };
+                actions = actions.child(disconnect.when(!busy, |button| {
+                    button.on_click(cx.listener(move |this, _, _, cx| this.disconnect(&target, cx)))
+                }));
+                row = row.child(actions);
             }
-            holder = holder.child(row);
+            rows = rows.child(row);
+        }
+        if !accounts.is_empty() {
+            holder = holder.child(rows);
         }
         if can_connect {
             holder = holder.child(self.render_connect(card, scope, accounts, palette, cx));
@@ -419,10 +472,7 @@ impl ConnectorsPage {
         let mut form = v_flex().gap(px(8.)).pt(px(4.));
         if another {
             form = form.child(ui::note(
-                format!(
-                    "With a second {} account, agents ask which one to use each time.",
-                    card.name
-                ),
+                "If you have multiple accounts, agents ask which one to use.",
                 palette,
             ));
         }
@@ -435,7 +485,10 @@ impl ConnectorsPage {
                 palette,
             ));
         }
-        let busy = self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some();
+        let busy = self.busy.is_some()
+            || !self.refresh_errors.is_empty()
+            || self.access_review.is_some()
+            || self.chat_editor.review.is_some();
         let id = SharedString::from(format!("connect-{scope}"));
         let in_flight = self.busy.as_deref() == Some(format!("{}|{scope}|connect", connector.name).as_str());
         let text = if in_flight { "Connecting…".to_string() } else { label };
@@ -621,8 +674,14 @@ fn service_tile(card: &Card, palette: Palette) -> Div {
 /// A block of an open row: its title, an optional note, then its body.
 pub(super) fn block(title: &str, note: Option<&str>, body: impl IntoElement, palette: Palette) -> Div {
     v_flex()
-        .gap(px(6.))
-        .child(ui::label(title.to_string(), palette))
+        .gap(px(12.))
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.strong)
+                .child(title.to_string()),
+        )
         .children(note.map(|text| ui::note(text.to_string(), palette)))
         .child(body)
 }

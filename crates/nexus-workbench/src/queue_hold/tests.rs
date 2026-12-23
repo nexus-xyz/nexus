@@ -125,6 +125,41 @@ fn fixture_with(store: Store, host: Arc<Quiet>) -> (Workbench, Arc<Live>) {
     (workbench, live)
 }
 
+#[cfg(feature = "vibe")]
+#[test]
+fn refusing_vibes_default_keeps_the_paired_thinking_level() {
+    use crate::event::{Effort, SessionAgent};
+    let (workbench, _) = fixture();
+    let (mut live, _input) = test_live(Quiet::default());
+    Arc::get_mut(&mut live).expect("fixture owns the live session").agent = SessionAgent::Vibe;
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live);
+    workbench
+        .change("t", |record| {
+            record.summary.agent = SessionAgent::Vibe;
+            record.summary.model = Some("chosen".into());
+            record.summary.effort = Some(Effort::High);
+        })
+        .expect("model choice");
+
+    let result = workbench.update(
+        "t",
+        crate::ThreadPatch {
+            model: Some(None),
+            effort: Some(Some(Effort::Low)),
+            ..Default::default()
+        },
+    );
+    assert!(result.is_err());
+    let summary = workbench.record("t").expect("session").summary;
+    assert_eq!(summary.model.as_deref(), Some("chosen"));
+    assert_eq!(summary.effort, Some(Effort::High));
+}
+
 fn user_input(text: &str) -> Say {
     Say::User {
         text: text.into(),
@@ -710,4 +745,39 @@ async fn quitting_after_the_carrier_was_sent_keeps_the_inbox_message_delivered()
     assert_eq!(message.delivered_seq, Some(seq));
 }
 
+/// The agent refused a message for its turn and runs it as the next one, and a notice may still open a turn. Send now on
+/// a queued message then puts it behind that reserved turn. In front of it, the reserved turn would come up after the
+/// message's own, with nothing left for the agent to do: a turn that never ends.
+#[tokio::test]
+async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
+    use crate::steered_notices::{NoticeKind, TurnCause};
+    let (workbench, live) = fixture();
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+    }
+    for cause in [TurnCause::Ordinary, TurnCause::DriverInput(None)] {
+        workbench
+            .begin_turn("t", &live, false, None, true, cause)
+            .expect("open or reserve a turn");
+    }
+    let reserved = live.state().turns.back().map(|turn| turn.id.clone());
+    let mut seqs = vec![];
+    for text in ["first", "second"] {
+        workbench.queue("t", text).await.expect("queue a message");
+        seqs.extend(live.state().turns.back().and_then(|turn| turn.seq));
+    }
+    live.state()
+        .steered_notices
+        .push("notice".into(), NoticeKind::Other, None, None, Instant::now());
+    workbench.queue_steer("t", seqs[1]).expect("send the second now");
+
+    let state = live.state();
+    assert_eq!(state.turns.get(1).map(|turn| turn.id.clone()), reserved);
+    let waiting: Vec<_> = state.turns.iter().filter_map(|turn| turn.seq).collect();
+    assert_eq!(waiting, [seqs[1], seqs[0]]);
+}
+
 mod shutdown;
+mod turn_rules;

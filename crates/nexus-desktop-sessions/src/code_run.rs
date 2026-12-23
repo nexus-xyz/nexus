@@ -80,13 +80,14 @@ use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
+use nexus_protocol::args::QueueChange;
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{LocalLaunch, admit_local_launch};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::start_resolver::rules;
 
-mod draft_admission;
+pub(crate) mod draft_admission;
 use draft_admission::{LocalDraftSource, ServiceDraftGeneration};
 mod draft_recovery;
 use draft_recovery::LocalRunner;
@@ -401,16 +402,28 @@ where
 }
 
 mod active_secrets;
+mod agent_work;
 pub mod app_hooks;
+pub(crate) mod engine_start;
+mod local_commands;
+mod local_log;
+mod local_projects;
+mod local_rows;
+pub(crate) mod local_shells;
 mod mcp_setup;
+mod named_calls;
 mod projects;
+mod related_sessions;
 pub mod secret_request;
 mod service_handoff;
 mod session_drafts;
 pub mod session_logs;
+mod session_requests;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
 pub use service_handoff::State as ServiceHandoff;
+
+pub mod local_workspace;
 
 /// Outside access over `api`: the Nexus app's socket and grants, listening when its switch is on.
 fn outside_access(
@@ -487,6 +500,8 @@ type TerminalFixture =
     Arc<dyn Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value> + Send + Sync>;
 
 pub struct CodeRunner {
+    /// The output of the sessions' shared commands that the windows read (`local_shells.rs`).
+    shells: Arc<local_shells::LocalShells>,
     #[cfg(any(test, feature = "test-support"))]
     terminal_fixture: Mutex<Option<TerminalFixture>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -896,7 +911,7 @@ impl CodeRunner {
         apply_accounts(&workbench, &settings);
         // The pull request watch runs with the store, as the sessions do.
         if loops.pull_watch {
-            crate::pr_watch::start(workbench.clone(), &runtime);
+            crate::pr_watch::start(workbench.clone(), host.session_logs.clone(), &runtime);
         }
         // The built-in server's socket and outside access, served only by the store's owner. Each tells the windows
         // to draw again when a card or a prompt opens or closes.
@@ -969,6 +984,7 @@ impl CodeRunner {
             })
             .abort_handle();
         let runner = CodeRunner {
+            shells: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
@@ -1129,6 +1145,7 @@ impl CodeRunner {
                     data: data.clone(),
                     scope: scope_now,
                 },
+                host.session_logs.clone(),
                 &runtime,
             );
         }
@@ -1145,6 +1162,7 @@ impl CodeRunner {
             ))
             .abort_handle();
         let runner = CodeRunner {
+            shells: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
             #[cfg(any(test, feature = "test-support"))]
@@ -1662,7 +1680,14 @@ impl CodeRunner {
         repo: Option<String>,
         message: String,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
-        self.ask(move |api| async move { api.commit(&thread_id, repo.as_deref(), &message, false).await })
+        let workspace = self.workspace(&thread_id);
+        self.ask(move |api| async move {
+            let args = json!({ "repo": repo, "message": message, "push": false });
+            if let Some(done) = workspace.change("wb_commit", args).await {
+                return done;
+            }
+            api.commit(&thread_id, repo.as_deref(), &message, false).await
+        })
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).
@@ -1671,6 +1696,38 @@ impl CodeRunner {
         command: impl FnOnce(Engine) -> F + Send + 'static,
     ) -> futures::channel::oneshot::Receiver<Result<T, String>> {
         self.ask(command)
+    }
+
+    /// The older call `name`: over the core protocol when it has the words (`local_commands.rs`).
+    pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
+        if let Some(answer) = self.named_call(name, &args) {
+            return answer;
+        }
+        let (logs, data) = (self.session_logs(), self.host.data.clone());
+        self.ask(move |api| async move {
+            if let Some(done) = logs.related_call(name, &args, &data).await {
+                return done;
+            }
+            if let Some(done) = logs.request_call(name, &args).await {
+                return done.map(|()| Value::Null);
+            }
+            if let Some(done) = logs.work_call(name, &args).await {
+                return done;
+            }
+            if let Some(answer) = logs.delete_call(name, &args).await {
+                return answer;
+            }
+            if let Some(answer) = logs.project_call(name, &args).await {
+                return answer;
+            }
+            if let Some(read) = logs.read_call(name, &args).await {
+                return Ok(read);
+            }
+            match logs.call(name, &args).await {
+                Some(done) => done.map(|()| Value::Null),
+                None => api.call(name, args).await,
+            }
+        })
     }
 
     /// Whether this build runs the sessions' commands itself. Over the background service, Commands work in this window
@@ -1726,9 +1783,13 @@ impl CodeRunner {
             }
             return handler(thread, op, args, valid);
         }
+        let (shells, logs) = (self.shells.clone(), self.session_logs());
         self.ask(move |api| async move {
             if !valid() {
                 return Err("The Commands owner is no longer current.".into());
+            }
+            if let Some(done) = shells.call(logs.client(), &thread, &op, &args).await {
+                return done;
             }
             // Over the background service too: it runs the commands, and this window shows them.
             api.terminal_guarded(&thread, &op, args, valid.as_ref()).await
@@ -1817,23 +1878,30 @@ impl CodeRunner {
     /// Implement a plan: approve it, then switch the session to `mode` (named `mode_name` in the error), as Claude Code's
     /// own answers to a plan do. The plan stays approved when the switch fails; the error says so.
     pub fn implement_plan(&self, thread_id: String, request_id: String, mode: PermissionMode, mode_name: &'static str) {
-        self.run(move |api| async move {
-            api.approve(thread_id.clone(), request_id, Decision::Allow, None, None, None)
+        let sessions = self.local_sessions();
+        self.run(move |_| async move {
+            sessions
+                .approve(thread_id.clone(), request_id, Decision::Allow, None, None, None)
                 .await?;
-            api.thread_update(UpdateArgs {
+            let to_mode = UpdateArgs {
                 thread_id,
                 permission_mode: Some(mode.as_str().to_string()),
                 ..UpdateArgs::default()
-            })
-            .await
-            .map_err(|_| plan_mode_error(mode_name))?;
+            };
+            sessions.change(to_mode).await.map_err(|_| plan_mode_error(mode_name))?;
             Ok(None)
         });
     }
 
     /// Rewind the conversation to before the person's message `seq` (`wb_rewind_message`); files stay as they are.
     pub fn rewind(&self, thread_id: String, seq: i64) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        self.ask(move |api| async move { api.rewind_message(&thread_id, seq).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.rewind(&thread_id, seq).await {
+                Some(done) => done,
+                None => api.rewind_message(&thread_id, seq).await,
+            }
+        })
     }
 
     /// How many files [`CodeRunner::revert_to_turn`] would change (`wb_revert_preview`), for the person to confirm.
@@ -1842,7 +1910,13 @@ impl CodeRunner {
         thread_id: String,
         turn: i64,
     ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
-        self.ask(move |api| async move { api.revert_preview(&thread_id, turn).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.restore_files(&thread_id, turn, true).await {
+                Some(done) => done,
+                None => api.revert_preview(&thread_id, turn).await,
+            }
+        })
     }
 
     /// Put the session's files back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`).
@@ -1851,31 +1925,71 @@ impl CodeRunner {
         thread_id: String,
         turn: i64,
     ) -> futures::channel::oneshot::Receiver<Result<u32, String>> {
-        self.ask(move |api| async move { api.revert_to_turn(&thread_id, turn).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.restore_files(&thread_id, turn, false).await {
+                Some(done) => done,
+                None => api.revert_to_turn(&thread_id, turn).await,
+            }
+        })
     }
 
     /// Record a voice call's end-of-call card in the session's log (`wb_voice_call`).
     pub fn voice_call(&self, thread_id: String, call: nexus_workbench::event::VoiceCall) {
-        self.run(move |api| async move { api.voice_call(thread_id, call).await.map(|()| None) });
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            match logs.add_card(&thread_id, WbEvent::VoiceCall(call.clone())).await {
+                Some(done) => done,
+                None => api.voice_call(thread_id, call).await,
+            }
+            .map(|()| None)
+        });
     }
 
     /// Record a purchase's receipt in the session's log (`wb_receipt`).
     pub fn receipt(&self, thread_id: String, receipt: nexus_workbench::event::Receipt) {
-        self.run(move |api| async move { api.receipt(thread_id, receipt).await.map(|()| None) });
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            match logs.add_card(&thread_id, WbEvent::Receipt(receipt.clone())).await {
+                Some(done) => done,
+                None => api.receipt(thread_id, receipt).await,
+            }
+            .map(|()| None)
+        });
+    }
+
+    /// A change to a message that waits: over the core protocol (`local_commands.rs`), else the older way.
+    fn change_queue<C, F, O>(&self, change: C, older: impl FnOnce(Engine) -> O + Send + 'static)
+    where
+        C: FnOnce(Arc<SessionLogs>) -> F + Send + 'static,
+        F: Future<Output = local_commands::Did> + Send,
+        O: Future<Output = Result<(), String>> + Send,
+    {
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            let done = match change(logs).await {
+                Some(done) => done,
+                None => older(api).await,
+            };
+            done.map(|()| None)
+        });
     }
 
     /// Take back a message queued behind the running turn (`seq`: its event) before the agent reads it.
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
-        self.run(move |api| async move { api.queue_cancel(thread_id, seq).await.map(|()| None) });
+        let id = thread_id.clone();
+        let done =
+            move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, QueueChange::Cancel, None).await };
+        self.change_queue(done, move |api| async move { api.queue_cancel(thread_id, seq).await });
     }
 
     /// Rewrite a queued message before the agent reads it.
     pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
         let authority = self.host.mcp_setup.authority();
-        self.run(move |api| async move {
-            nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text))
-                .await
-                .map(|()| None)
+        let (id, edit, typed) = (thread_id.clone(), text.clone(), authority.clone());
+        let done = move |logs: Arc<SessionLogs>| async move { logs.edit_queued(&id, seq, edit, &[], &[], typed).await };
+        self.change_queue(done, move |api| async move {
+            nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text)).await
         });
     }
 
@@ -1888,7 +2002,13 @@ impl CodeRunner {
         files: Vec<nexus_workbench::attachments::FileInput>,
     ) -> Answer<()> {
         let authority = self.host.mcp_setup.authority();
+        let logs = self.session_logs();
         self.ask(move |api| async move {
+            let typed = authority.clone();
+            let edited = logs.edit_queued(&thread_id, seq, text.clone(), &images, &files, typed);
+            if let Some(done) = edited.await {
+                return done;
+            }
             nexus_workbench::app_actions::mcp::with_desktop_input(
                 authority,
                 api.queue_edit_attached(thread_id, seq, text, images, files),
@@ -1899,29 +2019,40 @@ impl CodeRunner {
 
     /// Move a queued message just before the queued message `before`, or last when `before` is None.
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
-        self.run(move |api| async move { api.queue_move(thread_id, seq, before).await.map(|()| None) });
+        let id = thread_id.clone();
+        let done = move |logs: Arc<SessionLogs>| async move { logs.move_queued(&id, seq, before).await };
+        self.change_queue(
+            done,
+            move |api| async move { api.queue_move(thread_id, seq, before).await },
+        );
     }
 
     /// Hold the queue while the person rewrites a queued message (`on`), or let it go.
     pub fn queue_hold(&self, thread_id: String, seq: i64, on: bool) {
-        self.run(move |api| async move { api.queue_hold(thread_id, seq, on).await.map(|()| None) });
+        let (id, hold) = (thread_id.clone(), QueueChange::Hold { held: on });
+        let done = move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, hold, None).await };
+        self.change_queue(done, move |api| async move { api.queue_hold(thread_id, seq, on).await });
     }
 
     /// Send a queued message into the running turn now ("Send now"): the agent reads it at its next step.
     pub fn queue_steer(&self, thread_id: String, seq: i64) {
-        self.run(move |api| async move { api.queue_steer(thread_id, seq).await.map(|()| None) });
+        let id = thread_id.clone();
+        let done =
+            move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, QueueChange::SendNow, None).await };
+        self.change_queue(done, move |api| async move { api.queue_steer(thread_id, seq).await });
     }
 
     /// Change what the session's menu changes (`wb_thread_update`): its title, pin, archive, snooze or "Keep in
     /// list". Fill in only the fields that change.
     pub fn update_session(&self, args: UpdateArgs) {
         let sessions = self.local_sessions();
-        self.run(move |_| async move { sessions.update(args).await.map(|_| None) });
+        self.run(move |_| async move { sessions.change(args).await.map(|()| None) });
     }
 
-    pub(crate) fn update_custom_session(&self, args: UpdateArgs) -> Answer<Value> {
+    /// [`CodeRunner::update_session`] with its answer, which says only whether it was done.
+    pub(crate) fn change_session(&self, args: UpdateArgs) -> Answer<Value> {
         let sessions = self.local_sessions();
-        self.ask(move |_| async move { sessions.update(args).await.map(|_| Value::Null) })
+        self.ask(move |_| async move { sessions.change(args).await.map(|()| Value::Null) })
     }
 
     pub(crate) fn delete_custom_session(&self, id: String) -> Answer<Value> {
@@ -1931,7 +2062,14 @@ impl CodeRunner {
 
     /// Take the session's worktree off the disk, unless that would lose work (`wb_worktree_remove`).
     pub fn remove_worktree(&self, thread_id: String) {
-        self.run(move |api| async move { api.worktree_remove(&thread_id).await.map(|_| None) });
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            match logs.remove_worktree(&thread_id).await {
+                Some(done) => done,
+                None => api.worktree_remove(&thread_id).await.map(drop),
+            }
+            .map(|()| None)
+        });
     }
 
     /// A new session that goes on from turn `turn` (the latest when None), in a worktree of its own: its id.
@@ -1941,7 +2079,11 @@ impl CodeRunner {
         turn: Option<i64>,
         subscription: Option<nexus_workbench::ForkSubscription>,
     ) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        let logs = self.session_logs();
         self.ask(move |api| async move {
+            if let Some(forked) = logs.fork(&thread_id, turn, subscription.as_ref()).await {
+                return forked;
+            }
             api.thread_fork_with_subscription(&thread_id, turn, subscription)
                 .await
                 .map(|thread| thread.id)
@@ -1966,14 +2108,14 @@ impl CodeRunner {
     pub fn add_project(&self, path: PathBuf, origin: Option<gpui_kit::EntityId>) {
         let scope = self.host.scope();
         let generation = self.host.source_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let logs = self.session_logs();
         let authority = self.source_guard();
         self.run(move |api| async move {
-            let result = api
-                .project_add_guarded(path.to_string_lossy().into_owned(), true, Some(&*authority))
-                .await;
+            let path = path.to_string_lossy().into_owned();
+            let result = local_projects::add(&logs, &api, path, &*authority).await;
             let event = match result {
-                Ok(project) => CodeEvent::ProjectAdded {
-                    id: project.id,
+                Ok(id) => CodeEvent::ProjectAdded {
+                    id,
                     scope,
                     generation,
                     origin,
@@ -1995,12 +2137,9 @@ impl CodeRunner {
     /// Add the folder at `path` (`~` is the home folder) as a project, and answer with its id or why it was refused:
     /// Add a project shows the refusal under its field.
     pub fn add_project_at(&self, path: String) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        let logs = self.session_logs();
         let authority = self.source_guard();
-        self.ask(move |api| async move {
-            api.project_add_guarded(path, true, Some(&*authority))
-                .await
-                .map(|project| project.id)
-        })
+        self.ask(move |api| async move { local_projects::add(&logs, &api, path, &*authority).await })
     }
 
     /// The empty workspace (`~/nexus`) as a project, made when missing: where a session with no project runs on this
@@ -2014,7 +2153,13 @@ impl CodeRunner {
         &self,
         path: String,
     ) -> futures::channel::oneshot::Receiver<Result<nexus_workbench::dirs::Dirs, String>> {
-        self.ask(move |api| async move { api.dirs(path).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.folders(&path).await {
+                Some(listed) => listed,
+                None => api.dirs(path).await,
+            }
+        })
     }
 
     /// Clone `source` (a URL, or GitHub's `owner/repo`) into `parent` and open it as a project. Where it stands is
@@ -2033,7 +2178,14 @@ impl CodeRunner {
 
     /// Pin or unpin a project, and archive it or bring it back; None leaves that one as it is.
     pub fn update_project(&self, project_id: String, pinned: Option<bool>, archived: Option<bool>) {
+        let logs = self.session_logs();
         self.run(move |api| async move {
+            let args = local_projects::update(project_id.clone(), |args| {
+                (args.pinned, args.archived) = (pinned, archived);
+            });
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|_| None);
+            }
             api.project_update(project_id, pinned, archived).await?;
             Ok(None)
         });
@@ -2041,7 +2193,12 @@ impl CodeRunner {
 
     /// Rename a project in the list; its folder keeps its name.
     pub fn rename_project(&self, project_id: String, name: String) {
+        let logs = self.session_logs();
         self.run(move |api| async move {
+            let args = local_projects::update(project_id.clone(), |args| args.name = Some(name.clone()));
+            if let Some(done) = logs.update_project(args).await {
+                return done.map(|_| None);
+            }
             api.project_rename(project_id, name).await?;
             Ok(None)
         });
@@ -2095,6 +2252,8 @@ impl CodeRunner {
         let host = self.host.clone();
         let marker = host.token().as_deref().map(nexus_desktop_core::secrets::marker);
         let sessions = self.local_sessions();
+        // A custom agent is this app's own: the engine does not start it.
+        let engine = profile.is_none().then(|| self.engine_to_start(&authority)).flatten();
         self.run(move |api| async move {
             let made = async move {
                 let current: crate::services::browser_calls::Guard = Arc::new(move || {
@@ -2111,6 +2270,17 @@ impl CodeRunner {
                         !new.attachments.files.is_empty(),
                     )?;
                 }
+                if new.provider.is_some() && !new.attachments.files.is_empty() {
+                    return Err("This build cannot save shared files for a local provider session.".into());
+                }
+                let mut request = None;
+                if let Some(engine) = engine {
+                    match engine.start(&new, engine_start::For::Here(&source)).await? {
+                        engine_start::Start::Session(id) => return Ok(id),
+                        engine_start::Start::Older(id) => request = Some(id),
+                        engine_start::Start::OlderThere => {}
+                    }
+                }
                 if !custom && new.provider.is_none() && new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = api
                         .call("wb_worktree_bases", json!({ "projectId": new.project_id }))
@@ -2118,11 +2288,9 @@ impl CodeRunner {
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
                     new.base = rules::usual_base(&bases).cloned();
                 }
-                if new.provider.is_some() && !new.attachments.files.is_empty() {
-                    return Err("This build cannot save shared files for a local provider session.".into());
-                }
                 // Larger files go up first, in pieces, for the session this request makes; a retry sends them again.
-                let request = uuid::Uuid::new_v4().to_string();
+                let asked = request.is_some();
+                let request = request.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 let files = if !custom && new.provider.is_none() {
                     upload(&api, &nexus_workbench::creation_thread_id(&request)?, &new.attachments).await?
                 } else {
@@ -2131,7 +2299,7 @@ impl CodeRunner {
                 let create = sessions.start(
                     identity,
                     CreateArgs {
-                        request_id: (!files.is_empty()).then_some(request),
+                        request_id: (asked || !files.is_empty()).then_some(request),
                         project_id: new.project_id,
                         agent: new.agent.as_str().to_string(),
                         model: new.model,
@@ -2164,6 +2332,20 @@ impl CodeRunner {
                 Err(error) => CodeEvent::StartFailed { draft, error },
             }))
         });
+    }
+
+    /// The engine that takes a new session, with the person's `input`. None: it is not up now.
+    fn engine_to_start(&self, input: &Option<String>) -> Option<engine_start::Engine> {
+        match self.api.own() {
+            Some(api) => Some(engine_start::Engine::Own(api.clone(), input.clone())),
+            None => {
+                let service = self.core();
+                if service.is_none() {
+                    log::info!("the background service is not connected, so the session starts the older way");
+                }
+                service.map(engine_start::Engine::Service)
+            }
+        }
     }
 
     /// Work that the UI's restart would interrupt. The background service and remote hosts survive it.
@@ -2726,6 +2908,10 @@ impl Host for GpuiHost {
 
     fn saved_server_models(&self, provider: &nexus_workbench::provider::InstanceId) -> Result<Vec<String>, String> {
         nexus_desktop_core::provider_settings::saved_server_models(provider)
+    }
+
+    fn saved_providers(&self) -> Result<nexus_workbench::provider::ProviderSettings, String> {
+        nexus_desktop_core::provider_settings::read_saved_providers()
     }
 
     fn while_saved_provider_allowed(&self, action: &mut dyn FnMut()) -> Result<(), String> {

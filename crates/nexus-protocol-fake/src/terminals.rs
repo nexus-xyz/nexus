@@ -26,6 +26,8 @@ pub struct Terminal {
     ended_at: Option<String>,
     /// Closed after it ended. `restore` brings it back.
     pub off_the_list: bool,
+    /// What the agent typed in it.
+    pub agent_inputs: Vec<String>,
     kept: Vec<u8>,
     /// The bytes before `kept` that are gone.
     dropped: u64,
@@ -52,6 +54,7 @@ impl Terminal {
             started_at: (state == "running").then(|| at.to_owned()),
             ended_at: None,
             off_the_list: false,
+            agent_inputs: Vec::new(),
             kept: Vec::new(),
             dropped: 0,
         }
@@ -124,6 +127,9 @@ impl Terminal {
             if let Some(text) = text {
                 view[name] = text.as_str().into();
             }
+        }
+        if !self.agent_inputs.is_empty() {
+            view["agentInputs"] = self.agent_inputs.len().into();
         }
         for (name, set) in [("background", self.background), ("shared", self.shared)] {
             if set {

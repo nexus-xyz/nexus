@@ -1,9 +1,12 @@
 //! A question that goes over the core protocol, when the open chat's server speaks it. The answer goes on when this
 //! window closes, and any app can stop it.
 //!
-//! A question with files or an @-mention goes over the REST API, as every question does on a Gateway without the
-//! protocol. So does one with a team or web search, when the server does not take those with a message. So does one the
-//! server would not take: the REST API's refusal says why, and what to do about it.
+//! Its images and files go first ([`files`]).
+//!
+//! A question with an @-mention of a bot or with a Library artifact goes over the REST API, as every question does on a
+//! Gateway without the protocol. So does one with a team or web search, when the server does not take those with a
+//! message. So does one the server would not take, a file of it included: the REST API's refusal says why, and what to
+//! do about it.
 use super::*;
 use crate::gateway::chat_turn::Doing;
 use futures::FutureExt as _;
@@ -16,6 +19,8 @@ use nexus_protocol::hello::Feature;
 use nexus_protocol::ops::{ChangeQueuedMessage, ConfigureSession, InterruptSession, SendSessionMessage};
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client, Status};
+
+mod files;
 
 /// The turn in the server's log that feeds a run's answer.
 #[derive(Clone)]
@@ -58,7 +63,7 @@ impl State {
         let settings = client
             .hello()
             .is_some_and(|hello| hello.features.contains(&Feature::ChatSettings));
-        let plain = payload.is_empty()
+        let plain = files::go(payload)
             && !text.trim().is_empty()
             && (settings || (team.is_none() && !choices.web_search && !choices.patch_web_search))
             && !(choices.bots && crate::gateway::mentions_bot(text));
@@ -75,8 +80,9 @@ impl State {
             mode: None,
             fast: None,
             idempotency_key: Client::new_key(),
+            ..ConfigureSessionArgs::default()
         };
-        let message = SendSessionMessageArgs {
+        let mut message = SendSessionMessageArgs {
             session: session.clone(),
             text: text.to_owned(),
             attachments: Vec::new(),
@@ -86,7 +92,11 @@ impl State {
             idempotency_key: Client::new_key(),
         };
         let to = client.clone();
+        let payload = payload.clone();
         let answer = async move {
+            message.attachments = files::send(&to, &message.session, &payload)
+                .await
+                .ok_or(Untaken::Refused)?;
             // Nothing is asked before the model is right.
             change::<ConfigureSession>(&to, model)
                 .await
@@ -158,19 +168,17 @@ impl State {
                 });
             }
             Err(Untaken::Refused) => {
-                let asked = run.entries.iter().rev().nth(1);
-                let text = asked.map(|entry| entry.text.to_string()).unwrap_or_default();
-                self.launch_over_rest(&mut run, text, Draft::default());
+                let (text, payload) = asked(&run);
+                self.launch_over_rest(&mut run, text, payload);
             }
             Err(Untaken::Held) => {
-                let asked = run.entries.iter().rev().nth(1);
-                let text = asked.map(|entry| entry.text.to_string()).unwrap_or_default();
+                let (text, payload) = asked(&run);
                 // One that came from the tray goes back there by itself.
                 let typed = run.sent.is_none();
                 self.settle(&mut run, Outcome::Stopped);
                 if typed {
                     self.queues.update(&run.queue_key, |queue| {
-                        let seq = queue.enqueue(text, Draft::default());
+                        let seq = queue.enqueue(text, payload);
                         queue.promote(seq);
                         queue.hold();
                     });
@@ -187,6 +195,14 @@ impl State {
         self.runs.insert(key, run);
         Some(())
     }
+}
+
+/// The words and the files of the question that `run`'s last answer is for.
+fn asked(run: &Run) -> (String, Draft) {
+    let asked = run.entries.iter().rev().nth(1);
+    asked
+        .map(|entry| (entry.text.to_string(), entry.attachments.clone()))
+        .unwrap_or_default()
 }
 
 /// Takes a message out of the server's queue. The call goes out now, before the answer is asked for.

@@ -534,6 +534,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Restarts the agent between turns. It is not the person's Stop, which also halts the session's subsessions.
+    pub(super) fn restart_for_subsessions(&mut self, id: &str, cx: &mut Context<Self>) {
+        // A turn may have started since the page was drawn: the page then says to wait.
+        if self
+            .session_by_id(id)
+            .is_some_and(super::session_menu_restart::turn_runs)
+        {
+            return cx.notify();
+        }
+        self.overlay.close_session_menu();
+        match self.runs(id) {
+            // It runs whether or not its answer is read; the transcript says that the agent restarted.
+            Some(runs) => drop(runs.call("wb_stop", serde_json::json!({ "threadId": id, "restart": true }))),
+            None => self.refuse_read_only(cx),
+        }
+        cx.notify();
+    }
+
     fn toggle_session_orchestration(&mut self, id: String, next: bool, restart: bool, cx: &mut Context<Self>) {
         let Some(runs) = self.runs(&id) else { return };
         let answer = runs.call(

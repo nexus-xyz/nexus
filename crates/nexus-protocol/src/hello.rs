@@ -90,6 +90,16 @@ open_enum! {
         ChatSettings = "chatSettings",
         FullWorkspace = "fullWorkspace",
         SharedCommands = "sharedCommands",
+        CommandHistory = "commandHistory",
+        SessionLifecycle = "sessionLifecycle",
+        RelatedSessions = "relatedSessions",
+        SessionCards = "sessionCards",
+        WorkspaceExtras = "workspaceExtras",
+        SessionRequests = "sessionRequests",
+        AgentWork = "agentWork",
+        SessionDetails = "sessionDetails",
+        ProjectSettings = "projectSettings",
+        Folders = "folders",
     }
 }
 

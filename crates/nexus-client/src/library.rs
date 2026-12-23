@@ -8,6 +8,8 @@ use std::fmt::Display;
 
 use crate::url::{enc, form};
 
+pub use nexus_client_core::search::{SearchHit, search};
+
 /// `GET`: the artifacts. `POST`: share one.
 pub const ARTIFACTS: &str = "/v1/artifacts";
 /// `GET`: the first 50 artifacts shared with this person.
@@ -16,14 +18,6 @@ pub const SHARED_WITH_ME: &str = "/v1/artifacts?scope=shared_with_me&limit=50";
 pub const SHARED_BY_ME: &str = "/v1/artifacts?scope=shared_by_me&status=all&limit=50";
 /// `GET`: the first 100 pages.
 pub const PAGES_LIST: &str = "/v1/pages?limit=100";
-
-/// `GET`: what matches `query` among chats, artifacts, people, teams and models (the palette's six best).
-pub fn search(query: &str) -> String {
-    format!(
-        "/v1/search?q={}&types=chats,artifacts,people,teams,models&limit=6",
-        enc(query)
-    )
-}
 
 /// `GET`: one artifact. `DELETE`: stop sharing it.
 pub fn artifact(id: &str) -> String {

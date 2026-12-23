@@ -6,6 +6,7 @@ use crate::harness::{
 use nexus_agents::Antigravity;
 
 mod antigravity_app;
+mod change_preview;
 mod context_usage;
 mod extra_folders;
 mod generic;

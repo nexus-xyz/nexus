@@ -10,7 +10,7 @@ use nexus_protocol::envelope::{Call, Push, ServerFrame, SubId};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::rows::SessionRow;
-use nexus_protocol::session::{SessionDelta, SessionEvents, SessionsChanged, SubscriptionEnded};
+use nexus_protocol::session::{SessionDelta, SessionEvents, SessionQueue, SessionsChanged, SubscriptionEnded};
 use nexus_workbench::session_feed::{Feed, Moved};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -219,6 +219,10 @@ async fn session(
                 pushes.send("sessionEvents", &SessionEvents { session, events }).await?;
             }
             Feed::Live(live) => pushes.send("sessionLive", &live).await?,
+            Feed::Queue(queue) => {
+                let session = session.clone();
+                pushes.send("sessionQueue", &SessionQueue { session, queue }).await?;
+            }
             Feed::Deltas(deltas) => {
                 for delta in deltas {
                     let session = session.clone();
@@ -334,6 +338,13 @@ async fn sessions(
                 () = &mut wait => break,
             }
         }
+        // A side chat that is gone names its session no more, so what was shown says it.
+        let beside = shown.values().filter(|row| {
+            let sides = row.details.iter().flat_map(|details| &details.side_chats);
+            sides.into_iter().any(|side| dirty.ids.contains(&side.id))
+        });
+        let beside: Vec<String> = beside.map(|row| row.id.clone()).collect();
+        dirty.ids.extend(beside);
         let ids = (!dirty.every).then_some(dirty.ids);
         let now = match rows_now(client, &filter, ids.clone()).await {
             Ok(now) => now,

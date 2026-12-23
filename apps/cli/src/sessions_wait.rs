@@ -25,7 +25,8 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn report(self, io: &dyn Io, style: &Style, id: &str, timeout: Duration) -> i32 {
+    /// `answers`: the command line can answer the session (`nexus sessions answer`), so the line says how.
+    fn report(self, io: &dyn Io, style: &Style, id: &str, timeout: Duration, answers: bool) -> i32 {
         let id = safe_text(&id.replace(['\r', '\n'], " "));
         let (code, reason) = match self {
             Self::Finished => (0, "finished".to_string()),
@@ -39,6 +40,10 @@ impl Outcome {
                 }
                 return 2;
             }
+            Self::Approval if answers => (
+                3,
+                format!("needs approval: nexus sessions show {id}, then nexus sessions answer {id} <yes|no>"),
+            ),
             Self::Approval => (3, "needs approval in the app".to_string()),
             Self::TimedOut => (124, format!("did not finish in {} seconds", timeout.as_secs())),
         };
@@ -147,7 +152,7 @@ pub(crate) fn command(ctx: &Context, style: &Style, word: String, args: &Args) -
         Ok(desktop) => desktop.with_wait_limit(start, timeout),
         Err(error) => {
             let outcome = Outcome::Unreadable(to_cli_error(&error, ""));
-            return Ok(outcome.report(ctx.io.as_ref(), style, &word, timeout));
+            return Ok(outcome.report(ctx.io.as_ref(), style, &word, timeout, false));
         }
     };
     let mut session = None;
@@ -173,7 +178,13 @@ pub(crate) fn command(ctx: &Context, style: &Style, word: String, args: &Args) -
         std::thread::sleep,
         || start.elapsed(),
     );
-    Ok(outcome.report(ctx.io.as_ref(), style, session.as_deref().unwrap_or(&word), timeout))
+    Ok(outcome.report(
+        ctx.io.as_ref(),
+        style,
+        session.as_deref().unwrap_or(&word),
+        timeout,
+        false,
+    ))
 }
 
 /// `nexus sessions wait` for a cloud session: the same outcomes. Between two reads it follows the session's events, so
@@ -192,7 +203,7 @@ pub(crate) fn cloud_command(ctx: &Context, style: &Style, id: &str, args: &Args,
         |pause| cloud.borrow_mut().pause(id, pause),
         || start.elapsed(),
     );
-    Ok(outcome.report(ctx.io.as_ref(), style, id, timeout))
+    Ok(outcome.report(ctx.io.as_ref(), style, id, timeout, true))
 }
 
 /// A cloud session can end for good (`stopped`), as when its machine goes away. Its last turn then says how the work

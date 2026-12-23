@@ -19,6 +19,10 @@ use crate::mcp_servers::{McpServer, Values, session_servers};
 pub(crate) mod launch;
 #[path = "vibe_mcp.rs"]
 mod mcp;
+#[path = "vibe_plan.rs"]
+mod plan;
+#[path = "vibe_trust.rs"]
+mod trust;
 
 static APP_HTTP: AppHttp = AppHttp {
     prepare: Some(|_, spawn| {
@@ -88,6 +92,7 @@ pub(crate) fn profile() -> Profile {
         levels: Some(ThinkingLevels {
             option: "thinking",
             listed_only: true,
+            observed: Some(nexus_local_agents::agents::vibe_effort),
             value: |effort| {
                 Some(if effort == Effort::Disabled {
                     "off"
@@ -102,6 +107,7 @@ pub(crate) fn profile() -> Profile {
         mcp_tool_output: None,
         tool_session_failure: None,
         wait_for_tool_kind: false,
+        lists_every_change: true,
         mcp_result_wrapper: None,
         own_turn_quiet: Duration::ZERO,
     }
@@ -113,7 +119,12 @@ impl Harness for Vibe {
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        Box::new(Driver::new(start, profile()).with_local_model_selection())
+        Box::new(
+            Driver::new(start, profile())
+                .with_local_model_selection()
+                .with_project_admission(trust::check)
+                .with_first_prompt_check(plan::CHECK),
+        )
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {
@@ -137,7 +148,7 @@ impl Harness for Vibe {
             uses_desktop_launch_setup: false,
             offers_workspace_choice: false,
             uses_simple_approvals: false,
-            effort_selection: false,
+            effort_selection: true,
             persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
@@ -178,7 +189,7 @@ impl Harness for Vibe {
     }
 
     fn reads_model_catalog(&self) -> bool {
-        false
+        true
     }
 
     fn uses_gateway_model_policy(&self) -> bool {

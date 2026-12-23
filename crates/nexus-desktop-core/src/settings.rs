@@ -16,7 +16,7 @@ use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
-pub const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";
+pub use nexus_client_core::DEFAULT_GATEWAY;
 /// The global shortcut that opens the panel: ⌥Space (Alt+Space on Windows and Linux). Kept over the Swift app's ⌥⌘N:
 /// one key chord people already use for the desktop app and for other assistants' panels, and easy to reach with one
 /// hand; changeable in the panel's settings, and turned off by `GlobalShortcutEnabled`.
@@ -118,6 +118,10 @@ pub struct Settings {
     /// ([`Settings::settles_merged`]): the person settles it by hand. `archive_merged` applies only while this is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle_merged: Option<bool>,
+    /// Whether a voice call in a Code session reads its cards back and takes spoken answers (Settings › Desktop app,
+    /// "Answer cards by voice"). Default false ([`Settings::answers_cards_by_voice`]): not approved for everyone yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_cards_by_voice: Option<bool>,
     /// Whether scripts, the `nexus` CLI and other agents may ask for access to Code sessions (src/outside/). Default
     /// false: no socket listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,6 +470,11 @@ impl Settings {
     /// "Settle merged sessions" (Settings › Desktop app): off unless the person turned it on.
     pub fn settles_merged(&self) -> bool {
         self.settle_merged.unwrap_or(false)
+    }
+
+    /// "Answer cards by voice": off unless the person turned it on.
+    pub fn answers_cards_by_voice(&self) -> bool {
+        self.answer_cards_by_voice.unwrap_or(false)
     }
 
     /// Antigravity's Sandbox switch: off unless the person turned it on.

@@ -19,6 +19,7 @@ enum AppDelivery {
     },
     Codex,
     AcpHttp,
+    SessionHttp,
     NotOffered,
 }
 
@@ -34,6 +35,7 @@ impl From<AppTools> for AppDelivery {
             },
             AppTools::CodexOverride => Self::Codex,
             AppTools::AcpHttp(_) => Self::AcpHttp,
+            AppTools::SessionHttp => Self::SessionHttp,
             AppTools::NotOffered => Self::NotOffered,
         }
     }
@@ -51,12 +53,19 @@ fn lists_each_agents_mcp_delivery() {
         args: Vec::new(),
         url: None,
         secrets: Vec::new(),
-        tool_timeout_sec: None,
+        tool_timeout_sec: Some(90),
         plugin: None,
     };
     let (builtin_server, values) = builtin(&[], "nexus", "https://api.example.test", "fixture-token")
         .expect("the sample includes the built-in server");
-    let servers = [sample, builtin_server];
+    let remote = McpServer {
+        name: "remote".into(),
+        command: None,
+        url: Some("https://mcp.example.test".into()),
+        tool_timeout_sec: Some(120),
+        ..sample.clone()
+    };
+    let servers = [sample, builtin_server, remote];
     let mut antigravity_env = values[BUILTIN].clone();
     antigravity_env.insert("NEXUS_MCP_CLIENT".into(), "antigravity".into());
 
@@ -91,20 +100,35 @@ fn lists_each_agents_mcp_delivery() {
         #[cfg(feature = "vibe")]
         (Vibe, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "muse")]
-        (Muse, NotOffered, false, AppDelivery::NotOffered),
+        (Muse, Session(values[BUILTIN].clone()), false, AppDelivery::SessionHttp),
     ];
 
     let actual = SessionAgent::ALL.map(|agent| {
         let harness = harness(agent);
         let delivery = match harness.mcp_servers(&servers, &values) {
             McpDelivery::Args { .. } => Args,
-            McpDelivery::Session(mut servers) => Session(
-                servers
-                    .launchable
-                    .remove(BUILTIN)
-                    .expect("the session delivers the built-in server")
-                    .env,
-            ),
+            McpDelivery::Session(mut servers) => {
+                use crate::mcp_servers::{SessionMcp, session_entries};
+                if !matches!(harness.app_tools(), AppTools::SessionHttp) {
+                    let entries = session_entries("nexus", "loopback", "fixture", &servers);
+                    assert_eq!(entries.names(), [BUILTIN, "sample"], "{agent:?}");
+                    assert!(
+                        entries
+                            .servers
+                            .iter()
+                            .all(|entry| entry.get("toolTimeoutSec").is_none()),
+                        "{agent:?}"
+                    );
+                    assert!(SessionMcp::unstarted(&servers).servers.is_empty(), "{agent:?}");
+                }
+                Session(
+                    servers
+                        .launchable
+                        .remove(BUILTIN)
+                        .expect("the session delivers the built-in server")
+                        .env,
+                )
+            }
             McpDelivery::NotOffered => NotOffered,
         };
         (

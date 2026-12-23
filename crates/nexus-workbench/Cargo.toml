@@ -44,7 +44,8 @@ opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok", "nexus-session-types/grok"]
 copilot = ["nexus-agents/copilot", "nexus-session-types/copilot"]
-vibe = ["nexus-agents/vibe", "nexus-client/mcp", "nexus-session-types/vibe"]
+vibe = ["nexus-local-agents/vibe", "nexus-client/mcp", "nexus-session-types/vibe"]
+# Muse Code sessions. Desktop and the CLI enable this feature by default.
 muse = ["nexus-agents/muse", "nexus-session-types/muse"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
@@ -89,7 +90,7 @@ tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process"
 futures = "=0.3.34"
 # The browser's purchase rule (src/browser_routing/purchase.rs): prices as pages write them. The app's version.
 regex = "=1.13.1"
-rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled", "functions", "hooks"] }
+rusqlite = { version = ">=0.40.2, <0.42", features = ["backup", "bundled", "functions", "hooks"] }
 unicase = "=2.10.0"
 uuid = { version = "=1.28.0", features = ["v4", "v5", "v7"] }
 # The loopback MCP server the agents call for linked sessions (src/orchestra/): HTTP/1 only, the versions the app's

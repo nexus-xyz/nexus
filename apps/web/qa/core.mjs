@@ -19,8 +19,9 @@ const REFUSED = {
   offline: ["server_error", "host_offline"],
 };
 
-/** A chat of the cases, `{ id, title, updatedAt, messages }`, as a stored session. `events` replaces the messages. */
-function session({ id, title = "", updatedAt = new Date().toISOString(), messages = [], events, row }, at) {
+/** A chat of the cases, `{ id, title, updatedAt, messages }`, as a stored session. `events` replaces the messages, and
+ * `workspace` is its folder. */
+function session({ id, title = "", updatedAt = new Date().toISOString(), messages = [], events, row, workspace }, at) {
   const stored = [];
   let turn = 0;
   for (const [i, { role, content }] of messages.entries()) {
@@ -33,7 +34,7 @@ function session({ id, title = "", updatedAt = new Date().toISOString(), message
     }
   }
   const place = { where: { kind: "cloud", machine: "cm_1" }, org: "acme", project: null, agent: "nexus", model: null, parent: null };
-  return { row: { id, kind: "chat", title, state: "running", ...place, archived: false, createdAt: updatedAt, updatedAt, ...row }, events: events ?? stored };
+  return { row: { id, kind: "chat", title, state: "running", ...place, archived: false, createdAt: updatedAt, updatedAt, ...row }, events: events ?? stored, workspace };
 }
 
 const ended = (turnId, status = "completed", error = null) => ({ kind: "turnEnd", turnId, status, costUsd: null, durationMs: 0, error });
@@ -58,7 +59,7 @@ export class Core {
     this.seeded = true;
     // A session on someone's computer. The web never shows one.
     const local = { id: "cs_local", title: "On my laptop", row: { where: { kind: "local", machine: "laptop" } } };
-    this.fake.setup({ sessions: [...this.gateway.chats, local].map(session), projects: this.gateway.projects });
+    this.fake.setup({ sessions: [...this.gateway.chats, local].map(session), projects: this.gateway.projects, start: this.gateway.start });
     // The fake's clock starts on a fixed day. It goes on with the real one from here.
     this.engine = this.fake.open();
     const { hello } = this.ask({ hello: { protocol: 2, token: "engine" } });
@@ -135,13 +136,35 @@ export class Core {
         return tab.socket.close(1008);
       }
     }
+    if (frame.call && this.gateway.withdrawn.has(tab.token)) {
+      return tab.socket.send(JSON.stringify({ id: frame.id, error: { type: "authentication_error", code: "invalid_token", message: "The token does not sign a person in. Get a new one." } }));
+    }
     if (frame.call) this.calls.push({ call: frame.call, args: frame.args ?? {}, at: Date.now() });
     if (fault?.status) {
       const [type, code] = REFUSED[fault.status];
       const nexus = fault.retryAfterMs ? { nexus: { retryAfterMs: fault.retryAfterMs } } : {};
       return tab.socket.send(JSON.stringify({ id: frame.id, error: { type, code, message: `made to fail with ${fault.status}`, ...nexus } }));
     }
+    if (frame.call === "rewindSession" || frame.call === "stopSession") {
+      tab.socket.send(JSON.stringify({ id: frame.id, ok: {} }));
+      return this.steer(frame);
+    }
+    // The protocol's fake has no models to tell.
+    const { models, agents = models.length ? [{ agent: "nexus", name: "Nexus", models }] : [] } = this.gateway;
+    if (frame.call === "listModels" && agents.length) {
+      return tab.socket.send(JSON.stringify({ id: frame.id, ok: { agents } }));
+    }
     this.fake.as(tab.app, () => this.fake.send(frame));
+    this.flush();
+  }
+
+  /** What a machine does for the two calls the fake server does not offer. */
+  steer({ call, args }) {
+    if (call === "rewindSession") this.fake.emit({ session: args.session, event: { kind: "rewind", before: args.to, cursor: null } });
+    else {
+      this.fake.sessions.get(args.session).row.state = "stopped";
+      this.fake.sendChanges();
+    }
     this.flush();
   }
 
@@ -149,7 +172,7 @@ export class Core {
   flush() {
     for (const tab of this.tabs) {
       if (this.gateway.expired.has(tab.token)) { tab.socket.close(4001); continue; }
-      if (this.gateway.withdrawn.has(tab.token)) { tab.socket.close(1008); continue; }
+      if (this.gateway.withdrawn.has(tab.token)) continue;
       for (;;) {
         const next = this.fake.as(tab.app, () => this.fake.receive());
         if (next.frame) tab.socket.send(JSON.stringify(next.frame));

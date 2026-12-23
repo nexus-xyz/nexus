@@ -17,14 +17,16 @@ mod payer;
 pub mod rules;
 mod workspace;
 
-pub use create::{NotStarted, Started};
+pub use create::{NotStarted, Started, request_id};
 pub use facts::{AgentFacts, ProjectFacts, SavedProvider, StartFacts};
+pub use model::DEFAULT;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::rows::{Place, PlaceKind};
 use nexus_protocol::start::{
     Choice, PlaceChoice, ResolveSessionStartAnswer, SessionStart, StartChoices, StartIntent, StartPlace, StartSource,
     StartText,
 };
+pub use payer::route_id;
 use rules::{first_agent, saved_agent, saved_mode};
 
 use crate::event::{PermissionMode, SessionAgent};
@@ -37,7 +39,7 @@ pub fn resolve(intent: &StartIntent, facts: &StartFacts) -> Result<ResolveSessio
     // A cloud start from this computer makes its machine; one on a cloud machine is already there.
     let elsewhere = place.value.kind == PlaceKind::Cloud && !facts.on_cloud_machine;
 
-    let offered = agents(facts, elsewhere);
+    let offered = agents(intent, facts, elsewhere);
     let (agent, agent_from) = agent(intent, facts, elsewhere, &offered)?;
     let defaults = &facts.project.defaults;
     let any_agent = facts.picks["autoAny"] == true
@@ -160,19 +162,23 @@ fn place(intent: &StartIntent, facts: &StartFacts, places: &[PlaceChoice]) -> Re
 }
 
 /// The agents a caller may pick. A cloud machine installs its own.
-fn agents(facts: &StartFacts, elsewhere: bool) -> Vec<SessionAgent> {
+fn agents(intent: &StartIntent, facts: &StartFacts, elsewhere: bool) -> Vec<SessionAgent> {
     SessionAgent::ALL
         .into_iter()
-        .filter(|agent| runs(facts, *agent, elsewhere) && (elsewhere || facts.installed(*agent)))
+        .filter(|agent| runs(intent, facts, *agent, elsewhere) && (elsewhere || facts.installed(*agent)))
         .collect()
 }
 
-/// Whether `agent` can run a session there, installed or not.
-fn runs(facts: &StartFacts, agent: SessionAgent, elsewhere: bool) -> bool {
+/// Whether `agent` can run a session there, installed or not. Without a Nexus account, an agent with no plan of its own
+/// runs only on a saved provider that the caller names.
+fn runs(intent: &StartIntent, facts: &StartFacts, agent: SessionAgent, elsewhere: bool) -> bool {
     let remote = elsewhere || facts.on_cloud_machine;
+    let pays = |provider: &SavedProvider| {
+        intent.provider.as_deref() == Some(provider.id.as_str()) && provider.agents.contains(&agent)
+    };
     agent.supported_on_current_platform()
         && !(remote && harness(agent).session_features().local_only)
-        && (!facts.signed_out || harness(agent).offers_local_plan())
+        && (!facts.signed_out || harness(agent).offers_local_plan() || facts.providers.iter().any(pays))
 }
 
 fn agent(
@@ -190,7 +196,7 @@ fn agent(
     let first = || first_agent(|agent| facts.agent(agent).map(|known| known.installed));
     match saved_agent(&facts.picks, &facts.project.defaults) {
         // It stays when it is not installed, so the start says what to install.
-        Some((agent, from)) if runs(facts, agent, elsewhere) => Ok((agent, from)),
+        Some((agent, from)) if runs(intent, facts, agent, elsewhere) => Ok((agent, from)),
         Some(_) => Ok((first(), StartSource::Policy)),
         None => Ok((first(), StartSource::Default)),
     }

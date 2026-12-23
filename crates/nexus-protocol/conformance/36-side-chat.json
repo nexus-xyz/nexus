@@ -1,0 +1,21 @@
+{
+  "name": "side-chat",
+  "about": "A side chat starts from a session and sends nothing. Closing an unused one deletes it. Only a side chat closes this way.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "startFromSession", "args": {"session": "cs_a", "start": {"kind": "sideChat"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "ok": {"row": {"id": "$save:side", "kind": "code", "agent": "claude", "parent": null, "archived": false}}}},
+    {"send": {"id": 2, "call": "finishSession", "args": {"session": "cs_a", "how": "close", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "error": {"code": "invalid_request"}}},
+    {"send": {"id": 3, "call": "finishSession", "args": {"session": "$var:side", "how": "later", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 3, "error": {"code": "invalid_request", "param": "how"}}},
+    {"send": {"id": 4, "call": "finishSession", "args": {"session": "$var:side", "how": "close", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "ok": {"deleted": true}}},
+    {"send": {"id": 5, "call": "getSession", "args": {"session": "$var:side"}}},
+    {"expect": {"id": 5, "error": {"code": "session_not_found"}}}
+  ]
+}

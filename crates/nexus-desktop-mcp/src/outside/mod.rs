@@ -19,7 +19,7 @@
 
 pub mod caller;
 pub mod grants;
-pub mod pull_owner;
+pub use nexus_workbench::pull_owner;
 #[cfg(unix)]
 pub mod socket;
 pub mod tools;

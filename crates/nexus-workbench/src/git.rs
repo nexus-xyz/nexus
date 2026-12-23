@@ -4,6 +4,7 @@ use crate::checkpoint_scope;
 use crate::gitlab;
 use crate::process;
 use crate::source_host::{Host, HostOfRepo};
+pub use nexus_session_types::source_host::PullRequestInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -561,24 +562,6 @@ pub fn has_branch(repo: &Path, name: &str) -> bool {
         &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")],
     )
     .is_ok()
-}
-
-/// An open pull request of the repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PullRequestInfo {
-    pub number: u64,
-    pub title: String,
-    pub url: String,
-    /// The author's GitHub (or GitLab) login.
-    pub author: String,
-    /// Its branch.
-    pub head: String,
-    /// The branch it targets.
-    pub base: String,
-    /// Where it lives; absent: GitHub.
-    #[serde(default, skip_serializing_if = "Host::is_github")]
-    pub host: Host,
 }
 
 /// How long a GitHub (or GitLab) CLI call may take before it is given up on (and killed with what it started).
@@ -1430,7 +1413,7 @@ pub fn subjects(dir: &Path, range: &str, limit: usize) -> Vec<String> {
 }
 
 /// Where GitHub looks for a repository's pull request template, in its order.
-const PR_TEMPLATES: &[&str] = &[
+pub const PR_TEMPLATES: &[&str] = &[
     ".github/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "pull_request_template.md",

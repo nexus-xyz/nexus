@@ -31,10 +31,13 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
         antigravity_launch: None,
         scope: scope.into(),
         protocol: Mutex::new(protocol),
+        protocol_wake: tokio::sync::Notify::new(),
         status: Mutex::new(()),
         turn_order: Mutex::new(()),
         tx,
         exited,
+        launch_stop: tokio::sync::Notify::new(),
+        kills_when_closed_early: false,
         state: Mutex::new(LiveState {
             sandbox: None,
             pid: None,
