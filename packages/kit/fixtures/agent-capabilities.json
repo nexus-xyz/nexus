@@ -185,6 +185,43 @@
         "sessionLog": true,
         "promptArgument": true
       }
+    },
+    {
+      "access": {
+        "agent": "muse",
+        "name": "Muse Code",
+        "install": "curl -fsSL https://dev.meta.ai/install.sh | bash",
+        "route": "subscription",
+        "from": "default",
+        "routes": [
+          {
+            "route": "gateway",
+            "access": null,
+            "available": false,
+            "reason": "Muse Code runs only on your Muse Code plan through Nexus for now"
+          },
+          {
+            "route": "subscription",
+            "access": "subscription",
+            "available": true,
+            "plan": "Muse Code",
+            "vendor": "Meta",
+            "login": "muse login",
+            "loginStatus": "muse usage --json"
+          }
+        ]
+      },
+      "executable": "muse",
+      "cliLauncher": false,
+      "configuredProvider": null,
+      "logout": "muse logout",
+      "resume": "resume",
+      "capabilities": {
+        "gateway": null,
+        "usageReporting": null,
+        "sessionLog": false,
+        "promptArgument": false
+      }
     }
   ]
 }

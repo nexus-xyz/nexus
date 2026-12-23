@@ -11,7 +11,7 @@
 //! A shell builds each call as a [`Request`], whose constructors check the body, so a call the agent API could not
 //! have asked for is never made. An older agent API answers 404 ([`privacy_off`]).
 
-use nexus_client::Method;
+use nexus_client_core::Method;
 use serde_json::{Value, json};
 
 use crate::agent::Problem;

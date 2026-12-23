@@ -280,6 +280,31 @@ fn a_plan_is_not_refused_when_gateway_did_not_say() {
     assert_eq!(provider.value.as_deref(), Some("subscription:claude:own"));
 }
 
+#[cfg(feature = "muse")]
+#[test]
+fn muse_offers_its_subscription_on_this_computer() {
+    let plan = "subscription:muse:own";
+    for signed_out in [false, true] {
+        let facts = facts(&json!({
+            "agents": [{ "agent": "muse", "installed": true, "models": [] }],
+            "plansAllowed": true,
+            "signedOut": signed_out,
+        }));
+        let local = answer(json!({ "agent": "muse" }), &facts);
+        assert_eq!(local.start.provider.value.as_deref(), Some(plan));
+        let [provider] = local.choices.provider.as_slice() else {
+            panic!("Muse must offer only its subscription");
+        };
+        assert_eq!(provider.value, plan);
+
+        for (place, param) in [("cloud", "agent"), ("server", "where")] {
+            let asked = intent(&json!({ "agent": "muse", "where": { "kind": place } }));
+            let refused = resolve(&asked, &facts).expect_err("Muse runs on this computer");
+            assert_eq!(refused.param.as_deref(), Some(param));
+        }
+    }
+}
+
 #[test]
 fn a_review_may_name_its_pull_request_by_number() {
     let review = answer(json!({ "review": "7" }), &facts(&Value::Null)).start.review;

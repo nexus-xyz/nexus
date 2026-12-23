@@ -35,10 +35,10 @@ pub struct VoiceSummary {
 }
 
 /// A Code session keeps the card in its log as a typed event (`wb_voice_call`), and draws it again from there.
-impl From<VoiceSummary> for nexus_session_types::event::VoiceCall {
+impl From<VoiceSummary> for crate::event::VoiceCall {
     fn from(summary: VoiceSummary) -> Self {
-        use nexus_session_types::event::{VoiceLine, VoiceSide};
-        nexus_session_types::event::VoiceCall {
+        use crate::event::{VoiceLine, VoiceSide};
+        crate::event::VoiceCall {
             started_at: summary.started_at,
             length: summary.length,
             line: summary.line,
@@ -60,9 +60,9 @@ impl From<VoiceSummary> for nexus_session_types::event::VoiceCall {
     }
 }
 
-impl From<nexus_session_types::event::VoiceCall> for VoiceSummary {
-    fn from(call: nexus_session_types::event::VoiceCall) -> Self {
-        use nexus_session_types::event::VoiceSide;
+impl From<crate::event::VoiceCall> for VoiceSummary {
+    fn from(call: crate::event::VoiceCall) -> Self {
+        use crate::event::VoiceSide;
         VoiceSummary {
             length: call.length,
             done: call.done,

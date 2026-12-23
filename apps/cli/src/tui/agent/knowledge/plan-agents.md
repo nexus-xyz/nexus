@@ -89,3 +89,4 @@ OpenCode sessions on cloud machines have no Nexus tools.
 
 OpenCode has no Auto mode. Pass `permission_mode default`, `acceptEdits` or `plan`, or `bypassPermissions` for Full access.
 {{copilot_plan}}
+{{muse_plan}}
