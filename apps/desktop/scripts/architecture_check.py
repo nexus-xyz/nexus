@@ -101,6 +101,8 @@ LAYERS = {
 
 def strip_comment(line: str) -> str:
     """Cut a `//` comment off a line, leaving `//` inside a string literal alone."""
+    if "//" not in line:
+        return line
     in_str = False
     i = 0
     while i < len(line):
