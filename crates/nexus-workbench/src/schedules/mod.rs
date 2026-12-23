@@ -17,6 +17,7 @@ pub mod agents;
 pub mod approval;
 pub mod elsewhere;
 pub mod local_bots;
+pub mod newer;
 pub mod to_bots;
 pub mod trigger;
 pub mod when;
@@ -41,6 +42,9 @@ pub const DEFAULT_RUNS_PER_DAY: u32 = 12;
 pub const LATE_MS: i64 = 5 * 60_000;
 /// Why a schedule that moved to a local bot is not deleted here: its bot runs it now.
 pub const MOVED: &str = "It runs as a local bot now. Turn it off or delete it on the bot's page: deleting it here would leave the bot running.";
+/// Why a schedule a newer Nexus wrote is not run or changed here ([`newer`]).
+pub const NEWER: &str =
+    "A newer Nexus made this schedule. Update Nexus to run or change it. You can turn it off or delete it here.";
 /// The runs a schedule remembers, newest first.
 const KEPT_RUNS: usize = 20;
 
@@ -191,6 +195,13 @@ pub struct Schedule {
     /// When the person last turned it on, and where. None: never, or before Nexus kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turned_on: Option<TurnedOn>,
+    /// A newer Nexus wrote it in a shape this build cannot read ([`newer`]). It is listed, turned off and deleted, but
+    /// never run, edited or saved whole. The store never holds this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newer: bool,
+    /// Top-level fields a newer Nexus added. A save here writes them back as they were read.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The person turned a schedule on: when, and where they clicked.
@@ -307,6 +318,8 @@ impl Schedule {
                 }),
                 _ => None,
             },
+            newer: false,
+            extra: previous.map(|previous| previous.extra.clone()).unwrap_or_default(),
         };
         schedule.next_run_at = schedule.next(now, tz);
         Ok(schedule)
@@ -360,9 +373,9 @@ impl Schedule {
     }
 
     /// An agent added it and it is still off: it runs only once the person turns it on. A schedule that moved to a
-    /// local bot is off here because its bot runs it.
+    /// local bot is off here because its bot runs it. One a newer Nexus wrote is not turned on here at all.
     pub fn waits_for_person(&self) -> bool {
-        self.created_by.is_some() && !self.enabled && self.moved.is_none()
+        self.created_by.is_some() && !self.enabled && self.moved.is_none() && !self.newer
     }
 
     /// Remembers a run, newest first.
@@ -454,10 +467,10 @@ fn new_id() -> String {
 }
 
 impl Workbench {
-    /// The signed-in organization's schedules on this computer, oldest first.
+    /// The signed-in organization's schedules on this computer, oldest first: also the ones a newer Nexus wrote.
     pub fn schedules(&self) -> Result<Vec<ScheduleView>> {
         let scope = self.config().scope;
-        let schedules = self.store().schedules(&scope)?;
+        let schedules = self.store().listed_schedules(&scope)?;
         Ok(schedules
             .into_iter()
             .map(|schedule| self.schedule_view(schedule))
@@ -494,13 +507,21 @@ impl Workbench {
         ScheduleView { schedule, webhook_url }
     }
 
-    /// The schedule `id` in the signed-in organization.
+    /// The schedule `id` in the signed-in organization, also one a newer Nexus wrote.
     fn schedule_in_scope(&self, id: &str) -> Result<Schedule> {
         self.store()
-            .schedule(id)?
+            .listed_schedule(id)?
             .filter(|(scope, _)| self.in_scope(scope))
             .map(|(_, schedule)| schedule)
             .ok_or_else(|| "That schedule no longer exists.".to_string())
+    }
+
+    /// Refuses a run or a change to a schedule a newer Nexus wrote ([`NEWER`]).
+    fn refuse_newer(store: &crate::store::Store, id: &str) -> Result<()> {
+        match store.listed_schedule(id)? {
+            Some((_, schedule)) if schedule.newer => Err(NEWER.into()),
+            _ => Ok(()),
+        }
     }
 
     /// Adds a schedule (`id` None) or changes one, and answers with what was saved. `created_by`: the session whose
@@ -526,15 +547,18 @@ impl Workbench {
             return Err("That project is no longer open.".into());
         }
         let previous = match id {
-            Some(id) => Some(
-                store
-                    .schedule(id)?
-                    .filter(|(at, _)| *at == scope)
-                    .map(|(_, schedule)| schedule)
-                    .ok_or_else(|| "That schedule no longer exists.".to_string())?,
-            ),
+            Some(id) => {
+                Self::refuse_newer(&store, id)?;
+                Some(
+                    store
+                        .schedule(id)?
+                        .filter(|(at, _)| *at == scope)
+                        .map(|(_, schedule)| schedule)
+                        .ok_or_else(|| "That schedule no longer exists.".to_string())?,
+                )
+            }
             None => {
-                if store.schedules(&scope)?.len() >= MAX_SCHEDULES {
+                if store.listed_schedules(&scope)?.len() >= MAX_SCHEDULES {
                     return Err(format!("Nexus keeps at most {MAX_SCHEDULES} schedules."));
                 }
                 None
@@ -568,19 +592,18 @@ impl Workbench {
     }
 
     /// Turns schedule `id` off, from what the store holds now (`wb_schedule_pause`, `schedule.pause`, Settings' Turn
-    /// off). Only `enabled` and the next run change: no full save, and no check of the project, so it works on a
-    /// closed or removed project too. It never turns a schedule on, and changes nothing when it is off already.
-    /// Answers the schedule as it was before.
+    /// off). Only `enabled` and the next run change, patched in the stored JSON ([`crate::store::Store::pause_schedule`]):
+    /// no full save, and no check of the project, so it works on a closed or removed project and on a schedule a newer
+    /// Nexus wrote. It never turns a schedule on, and changes nothing when it is off already. Answers the schedule as it
+    /// was before.
     pub fn pause_schedule(&self, id: &str) -> Result<Schedule> {
         let store = self.store();
-        let (scope, before) = store
-            .schedule(id)?
+        let (_, before) = store
+            .listed_schedule(id)?
             .filter(|(scope, _)| self.in_scope(scope))
             .ok_or_else(|| "That schedule no longer exists.".to_string())?;
         if before.enabled {
-            let mut paused = before.clone();
-            paused.pause();
-            store.save_schedule(&scope, &paused)?;
+            store.pause_schedule(id)?;
         }
         Ok(before)
     }
@@ -590,10 +613,10 @@ impl Workbench {
     pub fn restore_schedule(&self, mut schedule: Schedule) -> Result<ScheduleView> {
         let scope = self.config().scope;
         let store = self.store();
-        if store.schedule(&schedule.id)?.is_some() {
+        if store.listed_schedule(&schedule.id)?.is_some() {
             return Err("That schedule is back already.".into());
         }
-        if store.schedules(&scope)?.len() >= MAX_SCHEDULES {
+        if store.listed_schedules(&scope)?.len() >= MAX_SCHEDULES {
             return Err(format!("Nexus keeps at most {MAX_SCHEDULES} schedules."));
         }
         schedule.pause();
@@ -613,6 +636,7 @@ impl Workbench {
         };
         let token = on.then(crate::orchestra::grant::new_token);
         let store = self.store();
+        Self::refuse_newer(&store, id)?;
         let (scope, mut schedule) = store
             .schedule(id)?
             .filter(|(scope, _)| self.in_scope(scope))
@@ -628,6 +652,7 @@ impl Workbench {
 
     /// Run now, from Settings: a run outside its times, even while it is off, counted against the day's cap.
     pub async fn run_schedule_now(&self, id: &str) -> Result<ThreadSummary> {
+        Self::refuse_newer(&self.store(), id)?;
         let schedule = self.claim_run(id, false).map_err(trigger::Refusal::message)?;
         self.start_run(schedule, Trigger::Now, uuid::Uuid::new_v4().to_string(), None)
             .await

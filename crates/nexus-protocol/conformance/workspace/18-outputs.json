@@ -1,0 +1,27 @@
+{
+  "name": "workspace-outputs",
+  "about": "A read says what a file is by its name. readSessionOutput also reads a file outside the session's folder, which readSessionFile refuses.",
+  "covers": ["workspace", "paths"],
+  "needs": ["workspace"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {"shot.png": {"base64": "iVBORwD/", "git": "untracked"}, "a.unknown": {"text": "a\n"}}, "outside": {"../report.md": "# Done\n"}}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "readSessionFile", "args": {"session": "cs_a", "path": "shot.png"}}},
+    {"expect": {"id": 1, "ok": {"encoding": "base64", "content": "iVBORwD/", "size": 6, "mediaType": "image/png"}}},
+    {"send": {"id": 2, "call": "readSessionFile", "args": {"session": "cs_a", "path": "a.unknown"}}},
+    {"expect": {"id": 2, "ok": {"encoding": "utf8", "mediaType": "$absent"}}},
+    {"send": {"id": 3, "call": "readSessionFile", "args": {"session": "cs_a", "path": "../report.md"}}},
+    {"expect": {"id": 3, "error": {"type": "invalid_request_error", "code": "path_outside_session", "param": "path"}}},
+    {"send": {"id": 4, "call": "readSessionOutput", "args": {"session": "cs_a", "path": "../report.md", "length": 4}}},
+    {"expect": {"id": 4, "ok": {"content": "# Do", "encoding": "utf8", "size": 7, "nextOffset": 4, "mediaType": "text/markdown"}}},
+    {"send": {"id": 5, "call": "readSessionOutput", "args": {"session": "cs_a", "path": "../report.md", "offset": 4}}},
+    {"expect": {"id": 5, "ok": {"content": "ne\n", "nextOffset": null}}},
+    {"send": {"id": 6, "call": "readSessionOutput", "args": {"session": "cs_a", "path": "shot.png"}}},
+    {"expect": {"id": 6, "ok": {"mediaType": "image/png"}}},
+    {"send": {"id": 7, "call": "readSessionOutput", "args": {"session": "cs_a", "path": "../nothing.md"}}},
+    {"expect": {"id": 7, "error": {"type": "not_found", "code": "file_not_found", "param": "path"}}},
+    {"expectQuiet": null}
+  ]
+}
