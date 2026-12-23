@@ -97,8 +97,10 @@ export class App {
     page.on("pageerror", (error) => this.console.push(`pageerror: ${String(error).slice(0, 300)}`));
   }
 
-  static async open(ctx, gateway, address = "/acme", { ready = true } = {}) {
+  /** `moving`: a mark on this page never stands still, such as the one of a session that waits for an answer. */
+  static async open(ctx, gateway, address = "/acme", { ready = true, moving = false } = {}) {
     const app = new App(await ctx.newPage(), gateway);
+    app.moving = moving;
     await app.page.goto(gateway.origin + address);
     if (ready) await app.ready();
     return app;
@@ -115,8 +117,8 @@ export class App {
     await this.page.waitForFunction(() => window.__qa?.first !== undefined, null, { timeout: 60_000 });
   }
 
-  /** No draw for `ms`. A caret that blinks (one draw each half second) is quiet too. */
-  async quiet(ms = 250, timeout = 15_000) {
+  /** No draw for `ms`. A caret that blinks (one draw each half second) is quiet too. A `moving` page is never quiet: it gets the time its changes take. */
+  async quiet(ms = 250, timeout = this.moving ? 1_500 : 15_000) {
     await this.page.waitForFunction((ms) => { const { drawAt } = window.__qa; const now = performance.now(); return now - (drawAt.at(-1) ?? 0) > ms || (now > 1200 && drawAt.filter((at) => now - at < 1200).length <= 3); }, ms, { timeout, polling: 50 }).catch(() => {});
   }
 
