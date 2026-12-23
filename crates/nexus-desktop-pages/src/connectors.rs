@@ -64,6 +64,7 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
             ctx,
             side,
             gallery: gallery::Gallery::default(),
+            columns: 1,
             abilities: HashMap::new(),
             abilities_open: None,
             me: Load::Loading,
@@ -137,6 +138,7 @@ mod shelves;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tiles;
 mod view;
 
 #[cfg(test)]
