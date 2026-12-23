@@ -368,6 +368,9 @@ impl AsyncTarget for Host {
                         terminal.state.as_deref() == Some("awaitingUser"),
                     );
                     workbench.play_command(&facts.id, id, command, waits, output);
+                    for text in &terminal.agent_inputs {
+                        workbench.agent_types(id, text);
+                    }
                 } else {
                     self.shells().play(&facts.id, id, output);
                 }

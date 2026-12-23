@@ -155,7 +155,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         features.push(Feature::Terminals);
     }
     if shares {
-        features.push(Feature::SharedCommands);
+        features.extend([Feature::SharedCommands, Feature::CommandHistory]);
     }
     ServerHello {
         protocol: PROTOCOL_VERSION,

@@ -100,3 +100,65 @@ async fn a_command_the_agents_own_tools_ran_is_only_a_record() {
     assert_eq!((shown.state, shown.reason), (TerminalState::Running, None));
     assert_eq!(shown.bypass.as_deref(), Some("Its own shell."));
 }
+
+#[tokio::test]
+async fn only_what_the_agent_typed_is_in_its_record() {
+    let wb = workbench("auto");
+    let shell = wb.open_command(SESSION, (80, 24), None).await.expect("a shell");
+    let id = shell.id.as_str();
+    wb.write_command(SESSION, id, b"PASS=the-persons-secret\n")
+        .expect("typed");
+    wb.change_command(SESSION, id, TerminalChange::Return)
+        .await
+        .expect("returned");
+    for at in 0..66 {
+        let lease = &agent_reads(&wb, id).await["terminal"]["lease"];
+        let typed = json!({"id": id, "lease": lease, "data": format!(": {at}\n")});
+        wb.terminal(SESSION, "input", typed, false)
+            .await
+            .expect("the agent types");
+    }
+    wb.change_command(SESSION, id, TerminalChange::Hide)
+        .await
+        .expect("hidden");
+    wb.write_command(SESSION, id, b"echo hidden\n").expect("typed");
+
+    let typed = wb.agent_inputs(SESSION, id).expect("the record");
+    let last: Vec<String> = (2..66).map(|at| format!(": {at}\n")).collect();
+    let texts: Vec<String> = typed.inputs.into_iter().map(|input| input.text).collect();
+    assert_eq!((texts, typed.truncated), (last, true));
+    assert_eq!(wb.session_command(SESSION, id).expect("it").agent_inputs, 66);
+    assert_eq!(wb.agent_inputs("another", id), Err(Refusal::Gone));
+}
+
+#[cfg(feature = "core-test-support")]
+#[test]
+fn every_command_that_ended_is_on_one_page() {
+    let wb = workbench("default");
+    wb.play_commands();
+    // Long commands: a page ends before a frame is full, also below the count.
+    let long = "x".repeat(20 * 1024);
+    for at in 0..60 {
+        let id = format!("c{at}");
+        wb.play_command(SESSION, &id, Some(&long), false, "");
+        if at != 0 {
+            wb.command_exits(&id, 0);
+        }
+    }
+    let (mut ids, mut cursor, mut pages) = (Vec::new(), None, 0);
+    loop {
+        let page = wb.session_commands(SESSION, cursor.as_deref(), None).expect("a page");
+        assert!(wire_bytes(&page.0) <= PAGE_BYTES + 32 * 1024);
+        ids.extend(page.0.into_iter().map(|one| one.id));
+        pages += 1;
+        cursor = page.1;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let mut every: Vec<String> = (0..60).map(|at| format!("c{at}")).collect();
+    ids.sort();
+    every.sort();
+    assert_eq!((ids, pages), (every, 3), "each once");
+    assert_eq!(wb.session_commands(SESSION, Some("gone"), None), Err(Refusal::Gone));
+}
