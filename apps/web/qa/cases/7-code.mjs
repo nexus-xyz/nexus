@@ -1,12 +1,12 @@
 // Cloud Code sessions: reading one, answering its agent, and what goes to Gateway.
-import { ENDED, FAILED, FIRST, PERMISSION, PLAN, PROJECTS, QUESTION, SECOND, SECOND_PERMISSION, codeSession } from "../code-session.mjs";
+import { ENDED, FAILED, FIRST, FOLDER, PERMISSION, PLAN, PROJECTS, QUESTION, SECOND, SECOND_PERMISSION, codeSession } from "../code-session.mjs";
 
 const AT = "/acme/sessions/cs_code";
 const running = [...FIRST, ...SECOND];
 
 /** Opens the session with these events, in light or dark. */
-async function open(t, events, { row, scheme = "light" } = {}) {
-  t.gateway.chats.push(codeSession(events, row));
+async function open(t, events, { row, scheme = "light", workspace } = {}) {
+  t.gateway.chats.push({ ...codeSession(events, row), workspace });
   t.gateway.projects = PROJECTS;
   const app = await t.open(AT, { context: { colorScheme: scheme } });
   await app.until((text) => text.title === "Keep people signed in" && text.messages.length > 0);
@@ -52,6 +52,73 @@ const asks = both(async (t, scheme) => {
   await app.page.keyboard.type("Thanks"); await app.wait(150);
   t.check((await app.draft()) === "Thanks", "the composer is back, with the keys");
 });
+/** The side pane's Changes: opened from the head, it follows the agent, and closed it follows nothing. */
+const changes = both(async (t, scheme) => {
+  const app = await open(t, [...running, ENDED], { scheme, workspace: FOLDER });
+  const { width } = app.page.viewportSize();
+  t.check(calls(t, "watchSessionChanges").length === 0, "closed, the pane asks for nothing");
+  const toggle = [width - 8 - 14, 8 + 22];
+  await app.click(...toggle); await app.wait(600); await app.quiet(); await t.shot("open");
+  const read = calls(t, "getSessionDiff").map(({ path }) => path).sort();
+  t.check(JSON.stringify(read) === JSON.stringify(["src/session.test.ts", "src/session.ts"]), `the two changed files are read, got ${JSON.stringify(read)}`);
+  t.gateway.core.fake.emit({ session: "cs_code", file: { path: "src/clock.ts", text: "export const clock = fake();\n" } });
+  await app.wait(1_500); await app.quiet(); await t.shot("follows");
+  t.check(calls(t, "getSessionDiff").some(({ path }) => path === "src/clock.ts"), "a file the agent writes next is read too");
+  await app.click(...toggle); await app.wait(300); await app.quiet(); await t.shot("closed");
+});
+
+/** Where the pane and the conversation do not fit side by side, the pane takes its place and still closes. */
+async function narrow(t) {
+  t.gateway.chats.push({ ...codeSession([...running, ENDED]), workspace: FOLDER });
+  t.gateway.projects = PROJECTS;
+  for (const width of [800, 640, 390]) {
+    const app = await t.open(AT, { context: { viewport: { width, height: 800 } } });
+    await app.until((text) => text.messages.length > 0); await app.quiet();
+    // The button that opens the pane and the one that closes it are at the same place.
+    const press = async () => { await app.click(width - 8 - 14, 8 + 22); await app.wait(600); await app.quiet(); };
+    const opened = () => calls(t, "watchSessionChanges").length;
+    const before = opened();
+    await press(); await t.shot(`${width}-open`);
+    await press(); await t.shot(`${width}-closed`);
+    t.check(opened() === before + 1, `at ${width} the first press opens the pane, got ${opened() - before}`);
+    await press();
+    t.check(opened() === before + 2, `at ${width} the second closed it, so the third opens it again, got ${opened() - before}`);
+  }
+}
+
+/** Opens the side pane and presses along its tabs, from the left, until the one that makes `call` shows. */
+async function openTab(t, app, call) {
+  const { width } = app.page.viewportSize();
+  await app.click(width - 8 - 14, 8 + 22); await app.wait(600); await app.quiet();
+  for (let x = width - 440 + 20; x < width - 60 && calls(t, call).length === 0; x += 24) {
+    await app.click(x, 8 + 22); await app.wait(250);
+  }
+  t.check(calls(t, call).length === 1, `the tab opens once, got ${calls(t, call).length}`);
+  await app.wait(600); await app.quiet();
+}
+
+const files = both(async (t, scheme) => {
+  const app = await open(t, [...running, ENDED], { scheme, workspace: FOLDER });
+  await openTab(t, app, "listSessionFiles");
+  await t.shot("tree");
+});
+
+/** The Terminal tab: a shell opens and takes the keys, and a paste arrives whole and marked. */
+const shell = both(async (t, scheme) => {
+  const app = await open(t, [...running, ENDED], { scheme, workspace: FOLDER });
+  await openTab(t, app, "listTerminals");
+  const [opened] = calls(t, "openTerminal");
+  t.check(opened?.cols > 20 && opened.rows > 10, `a shell opens at the pane's size, got ${JSON.stringify(opened)}`);
+  const print = (text) => t.gateway.core.fake.emit({ session: "cs_code", print: { terminal: calls(t, "watchTerminal")[0].terminal, text } });
+  const written = () => calls(t, "writeTerminal").map(({ data }) => Buffer.from(data, "base64").toString()).join("");
+  await app.page.keyboard.type("ls"); await app.page.keyboard.press("Tab"); await app.wait(400);
+  t.check(written() === "ls\t", `the shell gets the keys and Tab, got ${JSON.stringify(written())}`);
+  print("\x1b[2J\x1b[H\x1b[1;32m~/website\x1b[0m $ npm test\r\n\x1b[31m1 failed\x1b[0m, \x1b[32m12 passed\x1b[0m\r\n\x1b[7m done \x1b[0m 漢字 ┌──┐\r\n\x1b[?2004h$ ");
+  await app.wait(400); await app.quiet(); await t.shot("prints");
+  await app.paste("one\ntwo"); await app.wait(600);
+  t.check(written().endsWith("\x1b[200~one\rtwo\x1b[201~"), `a paste is marked, got ${JSON.stringify(written())}`);
+  t.check((await app.draft()) === "", "nothing went to the composer");
+});
 
 export default {
   async "paste an image"(t) {
@@ -63,6 +130,13 @@ export default {
     t.check(attached === "" && (await app.draft()) === "Look at this", "the words copied with it stay");
   },
 
+  "files in light": files.light,
+  "files in dark": files.dark,
+  "a shell in light": shell.light,
+  "a shell in dark": shell.dark,
+  "changes in light": changes.light,
+  "changes in dark": changes.dark,
+  "the side pane in a narrow window": { seconds: 120, run: narrow },
   "a session in light": reads.light,
   "a session in dark": reads.dark,
   "a permission in light": permits.light,

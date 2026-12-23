@@ -22,7 +22,7 @@ use crate::browser;
 use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
 use crate::cloud::{Cloud, Listed, Unsent};
-use crate::code::{Asked, CodeSession};
+use crate::code::{Asked, CodeSession, Tab};
 use crate::composer::Drafts;
 use crate::conversation::{Conversation, State, Waiting};
 use crate::fonts;
@@ -507,7 +507,15 @@ impl NexusWeb {
                 #[cfg(target_family = "wasm")]
                 self.load_account(cx);
             }
-            Err(Failure::SignedOut) => self.leave(Phase::SignedOut, cx),
+            Err(Failure::SignedOut) => {
+                let ended = self.session.is_some();
+                self.leave(Phase::SignedOut, cx);
+                // nexus.inc's sign-in page comes back to this chat. A page that opens signed out offers it with a button,
+                // so the two never send the person around.
+                if ended {
+                    self.sign_in(cx);
+                }
+            }
             Err(Failure::NoAccess) => {
                 self.org = route.org.clone();
                 self.leave(Phase::NoAccess, cx);
@@ -623,7 +631,19 @@ impl NexusWeb {
                 self.code.insert(code).clone()
             }
         };
-        code.update(cx, |code, _| code.listed_as(row.as_ref(), listed.into_iter()));
+        let offered = self.chat.read(cx).client(cx).and_then(|(client, _)| client.hello());
+        // What the server has offered once stays through a reconnect.
+        if let Some(hello) = offered {
+            self.shell.side_tabs = Tab::ALL
+                .into_iter()
+                .filter(|tab| hello.features.contains(&tab.needs()))
+                .collect();
+        }
+        let side = self.shell.side.then(|| self.shell.offered_tab()).flatten();
+        code.update(cx, |code, cx| {
+            code.listed_as(row.as_ref(), listed.into_iter());
+            code.show_side(side, cx);
+        });
     }
 
     /// The open chat as its conversation is now.
@@ -678,7 +698,7 @@ impl NexusWeb {
     }
 
     /// The chat, the list or the connection changed: draws what differs.
-    fn sync(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if !matches!(self.phase, Phase::Ready | Phase::Starting) {
             return;

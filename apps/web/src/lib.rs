@@ -61,6 +61,7 @@ pub fn run(cx: &mut gpui_kit::App) {
     #[cfg(target_family = "wasm")]
     fonts::watch(cx);
     composer::bind_keys(cx);
+    code::bind_keys(cx);
     app::open(cx);
 }
 

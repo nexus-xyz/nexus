@@ -1332,10 +1332,17 @@ impl SettingsWidth {
 }
 
 impl SettingsSection {
-    /// Members, Teams, Audit log and Repositories draw tables whose fixed columns need more than a form's width.
+    /// Tables and connector galleries use the wider Settings column.
     pub(super) fn width(self) -> SettingsWidth {
         match self {
-            S::Page(PageId::Members | PageId::Teams | PageId::Audit | PageId::Repositories) => SettingsWidth::Table,
+            S::Page(
+                PageId::Members
+                | PageId::Teams
+                | PageId::Audit
+                | PageId::Repositories
+                | PageId::Connectors
+                | PageId::ConnectorRules,
+            ) => SettingsWidth::Table,
             _ => SettingsWidth::Form,
         }
     }
@@ -1403,7 +1410,7 @@ impl SettingsSection {
             S::Page(PageId::DesktopApp) => "App",
             S::Page(PageId::LocalSessions) => "History",
             S::Page(PageId::Subscriptions) => "Connected plans",
-            S::Page(PageId::Connectors) => "Your accounts",
+            S::Page(PageId::Connectors) => "Connectors",
             S::Page(PageId::ConnectorRules) => "Integrations",
             S::Page(PageId::Agents) => crate::setup::agent::SETTINGS_PAGE,
             other => other.label(),
@@ -2384,8 +2391,15 @@ mod tests {
     }
 
     #[test]
-    fn only_table_sections_are_wider_than_a_form() {
-        let tables = [PageId::Members, PageId::Teams, PageId::Audit, PageId::Repositories];
+    fn tables_and_connector_galleries_are_wider_than_a_form() {
+        let tables = [
+            PageId::Members,
+            PageId::Teams,
+            PageId::Audit,
+            PageId::Repositories,
+            PageId::Connectors,
+            PageId::ConnectorRules,
+        ];
         let all = Visibility::all();
         for dest in Dest::ALL {
             for section in dest.nav_sections(&all) {
@@ -2404,7 +2418,8 @@ mod tests {
     #[test]
     fn model_access_and_this_computer_keep_one_width() {
         let all = Visibility::all();
-        for row in [Dest::Policy, Dest::Computer, Dest::Preferences, Dest::Integrations] {
+        assert_eq!(S::Page(PageId::Mcp).width(), SettingsWidth::Form);
+        for row in [Dest::Policy, Dest::Computer, Dest::Preferences] {
             let widths: Vec<_> = row
                 .nav_sections(&all)
                 .into_iter()

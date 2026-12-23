@@ -109,7 +109,8 @@ impl ConnectorsPage {
     }
 
     pub(super) fn render_filters(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let mut tabs = h_flex().flex_wrap().gap(px(2.));
+        let compact = self.columns == 1;
+        let mut tabs = h_flex().flex_wrap().gap(px(2.)).when(compact, |row| row.w_full());
         for (ix, (tab, label)) in [
             (Tab::All, "All"),
             (Tab::Connected, "Connected"),
@@ -123,9 +124,9 @@ impl ConnectorsPage {
             tabs = tabs.child(
                 ui::focusable(h_flex().id(("connector-tab", ix)), palette)
                     .h(px(36.))
-                    .px(px(9.))
+                    .px(px(if compact { 5. } else { 9. }))
                     .rounded(px(crate::tokens::ROW_RADIUS))
-                    .text_size(px(13.))
+                    .text_size(px(if compact { 12. } else { 13. }))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .text_color(palette.muted)
@@ -147,14 +148,23 @@ impl ConnectorsPage {
         tabs.child(
             Button::new("connector-categories")
                 .ghost()
-                .dropdown_caret(true)
                 .h(px(36.))
-                .max_w(px(164.))
-                .ml(px(6.))
                 .rounded(px(crate::tokens::radius::CARD))
                 .border_1()
                 .border_color(palette.border)
-                .label(selected.clone().unwrap_or_else(|| "Categories".into()))
+                .map(|button| {
+                    let label = selected.clone().unwrap_or_else(|| "Categories".into());
+                    if compact {
+                        button
+                            .ml_auto()
+                            .w(px(36.))
+                            .icon(Lucide::ListFilter)
+                            .tooltip(label)
+                            .when(selected.is_some(), |button| button.bg(palette.selected))
+                    } else {
+                        button.ml(px(6.)).max_w(px(164.)).dropdown_caret(true).label(label)
+                    }
+                })
                 .dropdown_menu(move |mut menu, _, _| {
                     for choice in std::iter::once(None).chain(categories.iter().map(Some)) {
                         let page = page.clone();
