@@ -16,7 +16,7 @@
     {"expect": {"id": 4, "ok": {}}},
     {"send": {"id": 5, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "token": "nx_second", "org": "other"}}},
     {"expect": {"id": 5, "ok": {}}},
-    "reconnect",
+    {"reconnect": null},
     {"send": {"hello": {"protocol": 2, "token": "$var:appToken", "client": {"name": "third-party", "version": "1"}}}},
     {"expect": {"hello": {"protocol": 2}}},
     {"send": {"id": 6, "call": "signInEngine", "args": {"gateway": "https://gateway.invalid", "token": "nx_third", "org": "acme"}}},
