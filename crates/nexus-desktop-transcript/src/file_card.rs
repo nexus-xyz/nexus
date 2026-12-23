@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Animation, AnyElement, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, px, relative};
+use gpui_kit::{Animation, AnimationExt as _, AnyElement, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, px, relative};
 
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{format, motion};

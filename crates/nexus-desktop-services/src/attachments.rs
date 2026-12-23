@@ -20,6 +20,7 @@ pub use nexus_desktop_ui::message_image::{
 };
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
