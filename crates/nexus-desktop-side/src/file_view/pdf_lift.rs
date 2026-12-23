@@ -2,10 +2,10 @@
 //! under the pointer (or the one selected) and L again puts it back; a card dragged off its page and dropped beside the
 //! pages lifts there; its right-click menu has Lift off and Put back. A lifted note keeps its home on the page untouched
 //! (page and points, `Note::lifted` holds only its place on the desk), so putting it back lands it on the same point at
-//! any zoom and in any layout, and its spot stays outlined (dashed, two-toned, tinted in its hue) until it is back. On the desk it lies
-//! beside the pages with a Put back pill under it, or, when the pages leave too little room, in the "Desk · N" pile at
-//! the view's bottom right, which opens into a column over the pages (`pdf_desk_place.rs` holds the geometry). The
-//! lifted state is saved with the notes.
+//! any zoom and in any layout, and its spot stays outlined (dashed, two-toned, tinted in its hue) until it is back. On
+//! the desk it lies beside the pages with a Put back pill under it, or, when the pages leave too little room, in the
+//! "Desk · N" pile at the view's bottom right, which opens into a column over the pages (`pdf_desk_place.rs` holds the
+//! geometry). The lifted state is saved with the notes.
 //!
 //! Esc: a drag off the page is cancelled first (the card stays home, `pdf_cards.rs`); the open pile closes with the
 //! page's popovers. Screen readers hear a lifted note as lifted, and from which page; Put back is a button.
@@ -340,7 +340,8 @@ pub(super) fn with_lift_keys<E: InteractiveElement>(element: E, cx: &mut Context
     }))
 }
 
-/// A lifted card's home on the page `place` paints: its box at `at`, `size` big (points), outlined dashed in two tones over a tint of its hue.
+/// A lifted card's home on the page `place` paints: its box at `at`, `size` big (points), outlined dashed in two tones
+/// over a tint of its hue.
 pub(super) fn home(note: &Note, place: PagePlace, at: [f32; 2], size: [f32; 2]) -> AnyElement {
     let [left, top] = place.at(at);
     let (wide, high) = (size[0] * place.scale, size[1] * place.scale);

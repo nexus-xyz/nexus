@@ -17,7 +17,6 @@
 //! Pages: `PagePlace::page` is the page's index from 0, as the canvas and the engine count; notes name file pages from
 //! 1 (`pdf_notes::PagePoint::page`). Match them with `PagePlace::file_page`.
 
-use super::super::pdf_engine::Key;
 use super::super::pdf_notes::{self, Notes};
 use super::pdf_memory::Held;
 use super::*;

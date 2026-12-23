@@ -1,8 +1,8 @@
 //! The outlines a note draws on a page or on the desk: the ring of a selected or typed-in card, the dashed outline left
 //! at a lifted note's home, the edge a peeked card keeps: each the only signal of its state. (The flags and margin
-//! markers keep their pastel fill, as the approved mock draws it; their label or icon carries them.) A note's hue is a pastel,
-//! so it cannot be the line itself: on Light and Sepia paper it is under 3:1, and the app's foreground colour is no
-//! better, as it follows the app's theme and not the page's (a dark page in a light app got a dark ring).
+//! markers keep their pastel fill, as the design draws them; their label or icon carries them.) A note's hue is a
+//! pastel, so it cannot be the line itself: on Light and Sepia paper it is under 3:1, and the app's foreground colour is
+//! no better, as it follows the app's theme and not the page's (a dark page in a light app got a dark ring).
 //!
 //! Every outline is two-toned instead: the note ink (`CARD_INK`) with a white halo outside it. Whatever is behind, one
 //! of the two tones is 3:1 or more against it (WCAG non-text contrast), and the ink is 3:1 or more against every hue,
@@ -127,7 +127,7 @@ mod tests {
         let dark_paper: Hsla = rgb(Theme::Dark.paper()).into();
         assert!(contrast(Palette::solid_for(false).foreground, dark_paper) < MIN_CONTRAST);
         // And the hue edges (home outline, peek edge) were pastel on white. The flags and the passage flag and marker
-        // keep their pastel fill, under 3:1 on white by design (PROVISIONAL, as the approved mock draws them): the
+        // keep their pastel fill, under 3:1 on white by design (PROVISIONAL, as the design draws them): the
         // flag's page label carries it.
         let white: Hsla = rgb(Theme::Light.paper()).into();
         assert!(

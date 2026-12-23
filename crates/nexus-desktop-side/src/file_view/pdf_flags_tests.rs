@@ -887,6 +887,24 @@ fn a_flag_in_one_page_stands_at_the_notes_height_on_the_page_when_it_shows_whole
 }
 
 #[gpui_kit::test]
+fn ten_notes_spread_down_one_far_page_show_one_label_in_one_page_too(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let (view, _dir) = open(&host, crate::pdf::tests::pdf(40), cx);
+    wait_for_notes(&view, cx);
+    for n in 0..10 {
+        stick(&view, 30, 40. + n as f32 * 72., Hue::ALL[n % 5], "Spread", cx);
+    }
+    one_page(&view, 10, cx);
+    let placed = flags_now(&view, cx);
+    assert!(placed.len() > 1, "spread down the page, they are not one flag");
+    assert_eq!(placed.iter().map(|flag| flag.notes.len()).sum::<usize>(), 10);
+    assert_eq!(labels(&placed, Side::Ahead), 1, "the page's label shows once");
+    assert!(placed[0].labelled, "on the highest flag");
+}
+
+#[gpui_kit::test]
 fn a_click_on_a_flag_in_one_page_jumps_to_its_notes_page_and_back_returns(cx: &mut TestAppContext) {
     let _settings = crate::paths::IsolatedAppSettings::new();
     init(cx);
