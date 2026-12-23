@@ -15,6 +15,8 @@ enum PathTaken {
     SaveFailed,
     MissingPipes,
     Exited,
+    #[cfg(any(feature = "vibe", feature = "copilot"))]
+    SharedPayer(SessionAgent),
     #[cfg(feature = "muse")]
     Muse(bool),
 }
@@ -120,6 +122,8 @@ async fn exercise(path: PathTaken) {
         PathTaken::NativeFallback | PathTaken::NativeUnrelated => (SessionAgent::Codex, PermissionMode::Default, None),
         #[cfg(feature = "muse")]
         PathTaken::Muse(trusted) => (SessionAgent::Muse, PermissionMode::Plan, Some(trusted)),
+        #[cfg(any(feature = "vibe", feature = "copilot"))]
+        PathTaken::SharedPayer(agent) => (agent, PermissionMode::Default, None),
         _ => (SessionAgent::Claude, PermissionMode::Default, None),
     };
     let codex = matches!(path, PathTaken::NativeFallback | PathTaken::NativeUnrelated);
@@ -218,6 +222,13 @@ if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
         workbench.inner.close_launch_stderr.store(true, Ordering::SeqCst);
     }
     let project = workbench.add_project(&project_dir).expect("project");
+    #[cfg(feature = "vibe")]
+    if agent == SessionAgent::Vibe {
+        std::os::unix::fs::symlink(root.join("fake-agent"), root.join("vibe-acp")).expect("Vibe ACP fixture");
+        workbench
+            .set_claude_trust(&project.id, true)
+            .expect("fixture project trust");
+    }
     if let Some(trusted) = muse {
         workbench
             .set_claude_trust(&project.id, trusted)
@@ -297,6 +308,13 @@ if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
                     .iter()
                     .any(|event| matches!(event.event, WbEvent::Session { .. }))
             ),
+            #[cfg(any(feature = "vibe", feature = "copilot"))]
+            PathTaken::SharedPayer(_) => assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event.event, WbEvent::Session { .. })),
+                "{errors:?}"
+            ),
             #[cfg(feature = "muse")]
             PathTaken::Muse(true) => assert_eq!(
                 std::fs::read_to_string(root.join("agent-started")).expect("Muse started"),
@@ -350,4 +368,16 @@ async fn codex_skipped_server_does_not_fall_back_to_a_native_profile() {
 async fn muse_uses_project_trust_and_the_terminal_grant_before_spawn() {
     exercise(PathTaken::Muse(true)).await;
     exercise(PathTaken::Muse(false)).await;
+}
+
+#[cfg(feature = "vibe")]
+#[tokio::test]
+async fn vibe_reaches_spawn_through_the_shared_payer_path() {
+    exercise(PathTaken::SharedPayer(SessionAgent::Vibe)).await;
+}
+
+#[cfg(feature = "copilot")]
+#[tokio::test]
+async fn copilot_reaches_spawn_through_the_shared_payer_path() {
+    exercise(PathTaken::SharedPayer(SessionAgent::Copilot)).await;
 }

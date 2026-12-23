@@ -26,8 +26,9 @@ export default {
     await open(t, app, () => app.click(...SWITCHER));
     // Personal, Acme, Beta Labs: the rows under the title.
     await app.click(110, 232);
-    await app.page.waitForURL(/\/beta-labs/, { timeout: 15_000 });
+    await app.page.waitForURL((url) => url.pathname === "/beta-labs", { timeout: 15_000 });
     await app.ready(); await app.quiet();
+    t.check(t.gateway.files.includes("/app/beta-labs"), "nexus.inc says where the other account lives");
     t.check(t.gateway.org === "beta-labs", `it signs in to the other account, got ${t.gateway.org}`);
     await t.shot("the other account");
     await app.back(); await app.page.waitForURL(/\/acme/, { timeout: 15_000 });

@@ -170,3 +170,14 @@ fn answers_must_fit_the_questions() {
     let none = unfit_answers(&json!({"command": "npm test"}), &Default::default());
     assert_eq!(none.as_deref(), Some("The prompt asks no question."));
 }
+
+#[test]
+fn a_full_review_prompt_keeps_its_marker_and_approval_kind() {
+    let feature = nexus_session_types::event::REVIEW_FULL_APPROVAL_FEATURE;
+    let event = json!({"kind":"approval","requestId":"r","tool":"Bash",
+        "input":{"command":"make","cwd":"/work"},"suggestions":[],"feature":feature});
+    let prompt = OpenPrompt::from_event(&serde_json::from_value(event).expect("a stored event")).expect("a prompt");
+    assert_eq!(prompt.kind, PromptKind::Approval);
+    assert_eq!(prompt.feature, Some(feature.into()));
+    assert_eq!(decisions(&prompt), [Decision::Allow, Decision::Deny]);
+}

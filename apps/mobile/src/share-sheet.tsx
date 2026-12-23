@@ -412,7 +412,7 @@ export function ShareSheet({ actions, onClose, onError, solid }: { actions: Shar
         return (
           <>
             <SheetTitle>{actions.audience ? `${actions.title} · ${actions.audience}` : actions.title}</SheetTitle>
-            {actions.continueChat ? <SheetRow label="Continue in a new chat" onPress={() => run(actions.continueChat!)} /> : null}
+            {actions.continueChat ? <SheetRow label="Continue in a new session" onPress={() => run(actions.continueChat!)} /> : null}
             {shareable ? <SheetRow label="Share with…" onPress={choose} /> : null}
             {actions.link ? <SheetRow label="Copy link" onPress={() => copy(actions.link!).catch((e: Error) => onError(e.message))} /> : null}
             {shareable ? (
