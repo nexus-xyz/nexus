@@ -76,7 +76,8 @@ fn spec_order(protocol: &Value) -> Vec<Value> {
 fn with_tables(spec: &str, ops: &[Value]) -> String {
     let of = |feature: &str| -> Vec<&Value> { ops.iter().filter(|op| op["feature"] == feature).collect() };
     let (workspace, full, terminals) = (of("workspace"), of("fullWorkspace"), of("terminals"));
-    let own_part = ["workspace", "fullWorkspace", "terminals"];
+    let extras = of("workspaceExtras");
+    let own_part = ["workspace", "fullWorkspace", "workspaceExtras", "terminals"];
     let rest: Vec<&Value> = ops
         .iter()
         .filter(|op| own_part.iter().all(|feature| op["feature"] != *feature))
@@ -84,6 +85,7 @@ fn with_tables(spec: &str, ops: &[Value]) -> String {
     let spec = marked(spec, "operations", &table(&rest, true));
     let spec = marked(&spec, "workspace", &table(&workspace, false));
     let spec = marked(&spec, "fullWorkspace", &table(&full, false));
+    let spec = marked(&spec, "workspaceExtras", &table(&extras, false));
     marked(&spec, "terminals", &terminal_names(&terminals))
 }
 

@@ -89,6 +89,46 @@ fn queued_messages_change_by_their_turn() {
     });
 }
 
+/// The rules are the workbench's. The host says each refusal with its argument.
+#[test]
+fn a_session_from_another_one_starts_and_ends() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let mut start =
+            async |start: Value| command(&mut host, "startFromSession", json!({"session": "a", "start": start})).await;
+        for (args, param) in [
+            (json!({"kind": "child", "text": " "}), json!("text")),
+            (json!({"kind": "fork", "account": "me"}), json!("account")),
+            (json!({"kind": "fork", "agent": "nobody"}), json!("agent")),
+        ] {
+            let refused = start(args).await;
+            assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+            assert_eq!(refused["error"]["param"], param, "{refused}");
+        }
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let side = start(json!({"kind": "sideChat"})).await;
+            assert_eq!(side["ok"]["row"]["mode"], "plan", "{side}");
+            ids.push(side["ok"]["row"]["id"].clone());
+        }
+        assert_ne!(ids[0], ids[1]);
+
+        let mut finish = async |session: &Value, how: &str| {
+            command(&mut host, "finishSession", json!({"session": session, "how": how})).await
+        };
+        for how in ["sendBack", "merge", "keep", "discard", "close"] {
+            let refused = finish(&json!("a"), how).await;
+            assert_eq!(refused["error"]["code"], "invalid_request", "{how}: {refused}");
+        }
+        assert_eq!(finish(&json!("a"), "later").await["error"]["param"], "how");
+        let early = finish(&ids[0], "sendBack").await;
+        assert_eq!(early["error"]["code"], "invalid_request", "no answer yet: {early}");
+        assert_eq!(finish(&ids[0], "close").await["ok"], json!({"deleted": true}));
+        assert_eq!(finish(&ids[0], "close").await["error"]["code"], "session_not_found");
+        assert_eq!(finish(&ids[1], "close").await["ok"], json!({"deleted": true}));
+    });
+}
+
 /// The next `sessionQueue`, past the events that come before it: each message's turn, text and hold.
 async fn queue(host: &mut Host) -> Value {
     loop {

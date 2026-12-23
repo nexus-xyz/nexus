@@ -57,6 +57,10 @@ export class Gateway {
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
     /** The organization's Board, once a case calls `serveBoard`. */
     this.board = undefined;
+    /** What `listModels` tells, as `{ id, name }`. Empty: a server without that call. */
+    this.models = [];
+    /** The same for each agent of Code sessions, as `listModels` answers it. It takes the place of `models`. */
+    this.agents = undefined;
     /** The person's projects, `{ id, name, org }`, for Code sessions to be in. */
     this.projects = [];
     /** What a new Code session may start with, as the fake server's `setup` takes it. */
@@ -134,13 +138,15 @@ export class Gateway {
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
-    // The server searches the web with an engine of its own, and the organization allows it.
-    if (route === "/v1/orgs/settings") return json(200, { "webSearch.engine": "borrowed" });
     if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" } });
     if (route === "/v1/presence") return json(200, { members: PEOPLE, showOnline: true });
+    // The server searches the web with an engine of its own, and the organization allows it.
+    if (route === "/v1/orgs/settings") return json(200, { "webSearch.engine": "borrowed" });
+    if (route === "/v1/skills") return json(200, { skills: [{ name: "review", description: "Reads a change and says what could go wrong." }, { name: "tone", description: "Writes the way you do." }] });
+    if (route === "/v1/skill-library") return json(200, { skills: [{ name: "release-notes", description: "Turns merged changes into release notes.", scope: "org" }] });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };
-      this.core.add(chat);
+      this.core.add({ ...chat, row: { model: body?.model ?? null } });
       return json(200, chat);
     }
     return json(404, { error: { message: "no such route", code: "not_found" } });

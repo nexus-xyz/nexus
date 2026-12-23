@@ -26,6 +26,7 @@ pub mod health;
 pub mod images;
 pub mod lines;
 mod mac_keys;
+pub mod model_menu;
 pub mod notice;
 pub mod outbox;
 mod paste;
@@ -40,6 +41,7 @@ pub mod saved;
 mod session_rows;
 mod settings;
 mod shell;
+mod skills;
 mod start;
 mod transcript;
 

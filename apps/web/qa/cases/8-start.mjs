@@ -10,14 +10,14 @@ const NOT_IN_CODE = "Code sessions can't take images or files in the browser yet
 const calls = (t, name) => t.gateway.core.calls.filter(({ call }) => call === name).map(({ args }) => args);
 
 /** The starts Gateway got, once there are `n`: a message shows before its call goes out. */
-async function starts(t, app, n = 1) {
+export async function starts(t, app, n = 1) {
   for (let i = 0; i < 100 && calls(t, "createSession").length < n; i += 1) await app.wait(100);
   return calls(t, "createSession");
 }
 
-async function open(t, options) {
+export async function open(t, options) {
   t.gateway.projects = PROJECTS;
-  t.gateway.start = START;
+  t.gateway.start ??= START;
   const app = await t.open("/acme", options);
   await app.until((text) => text.title === "New chat"); await app.quiet();
   return app;
@@ -35,7 +35,7 @@ async function chip(app) {
 }
 
 /** Opens the project menu and presses its row `at`: 0 is "No project", then the projects. */
-async function pick(t, app, at, name) {
+export async function pick(t, app, at, name) {
   const [x, y] = await chip(app);
   await app.click(x, y); await app.wait(400); await app.quiet();
   if (name) await t.shot(name);
@@ -76,6 +76,22 @@ export default {
     await app.until((text) => text.messages.length >= 2, 15_000);
     t.check(calls(t, "createSession").length === 0, "no project, no Code session");
     t.check(calls(t, "sendSessionMessage").length === 1, "the chat gets the message");
+  },
+
+  async "a reload keeps the project, and a message that did not go out"(t) {
+    const app = await open(t);
+    await pick(t, app, 1);
+    t.gateway.core.fail("createSession", "offline", { times: 99 });
+    await app.page.keyboard.type("Fix the sign-in page"); await app.page.keyboard.press("Enter");
+    await app.until((text) => text.messages.length === 1);
+    await app.page.reload(); await app.ready();
+    t.check((await app.draft()) === "Fix the sign-in page", `the message is back in the composer, got "${await app.draft()}"`);
+    await t.shot("back");
+    t.gateway.core.faults.length = 0;
+    // At once: the page may not know the projects yet.
+    await app.page.reload(); await app.drawn(); await app.focusComposer(); await app.page.keyboard.press("Enter");
+    const started = await starts(t, app);
+    t.check(started.length === 1 && started[0].project === "pr_1", `it starts in the project, got ${JSON.stringify(started)}`);
   },
 
   async "start a Code session from a project's plus"(t) {

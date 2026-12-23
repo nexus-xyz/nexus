@@ -40,7 +40,7 @@ fn with_next(mut answer: Value, next: Option<String>) -> Value {
     answer
 }
 
-fn decode(data: &str, param: &str) -> Result<Vec<u8>, ErrorObject> {
+pub(crate) fn decode(data: &str, param: &str) -> Result<Vec<u8>, ErrorObject> {
     let bad = |_| ErrorObject::new("invalid_request", format!("{param} is not base64.")).with_param(param);
     STANDARD.decode(data).map_err(bad)
 }

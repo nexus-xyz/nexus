@@ -19,20 +19,31 @@ use crate::app::{NexusWeb, Phase};
 use crate::gateway::{Failure, Session};
 use crate::route::Route;
 
+#[path = "skill_tests.rs"]
+mod skill;
+
 #[path = "image_tests.rs"]
 mod image;
 
 #[path = "channels_tests.rs"]
 mod channels;
+#[path = "model_tests.rs"]
+mod model;
 
-#[path = "settings_tests.rs"]
-mod settings_page;
+#[path = "preferences_tests.rs"]
+mod preferences;
 
 #[path = "code_tests.rs"]
 mod code;
 
 #[path = "start_tests.rs"]
 mod start;
+
+#[path = "steer_tests.rs"]
+mod steer;
+
+#[path = "settings_tests.rs"]
+mod settings;
 
 /// The fake server at the other end of the app's connection.
 struct Server {
@@ -43,6 +54,10 @@ struct Server {
     heard: Vec<Value>,
     /// The server refuses each of these calls, with the error's code.
     refuses: Option<(&'static str, &'static str)>,
+    /// What the server answers to `listModels`. None: it is an older one, with no such call.
+    models: Option<Value>,
+    /// What the server answers to `resolveSessionStart`, from what it was asked. None: what the fake server says.
+    starts: Option<fn(&Value) -> Value>,
 }
 
 impl Server {
@@ -65,6 +80,19 @@ impl Server {
                     Some((call, code)) if frame["call"] == call => {
                         let error = json!({"type": "api_error", "code": code, "message": "Refused."});
                         side.send(Incoming::Text(json!({"id": frame["id"], "error": error}).to_string()));
+                    }
+                    // The fake server does not offer these: it only says yes.
+                    _ if frame["call"] == "rewindSession" || frame["call"] == "stopSession" => {
+                        side.send(Incoming::Text(json!({"id": frame["id"], "ok": {}}).to_string()));
+                    }
+                    _ if frame["call"] == "listModels" && self.models.is_some() => {
+                        side.send(Incoming::Text(
+                            json!({"id": frame["id"], "ok": self.models}).to_string(),
+                        ));
+                    }
+                    _ if frame["call"] == "resolveSessionStart" && self.starts.is_some() => {
+                        let answer = self.starts.map(|start| start(&frame["args"]));
+                        side.send(Incoming::Text(json!({"id": frame["id"], "ok": answer}).to_string()));
                     }
                     _ => self.fake.send(frame),
                 }
@@ -177,6 +205,8 @@ fn signed_in_with<'a>(
         side: None,
         heard: Vec::new(),
         refuses: None,
+        models: None,
+        starts: None,
     };
     let made = Rc::new(Cell::new(0));
     let count = Rc::clone(&made);
@@ -188,7 +218,7 @@ fn signed_in_with<'a>(
     app.update(cx, |app, cx| {
         let cloud = app.cloud.clone();
         cloud.update(cx, |cloud, cx| {
-            let make = move || {
+            let make = move |_| {
                 count.set(count.get() + 1);
                 futures::future::ready(Ok("cs_2".to_owned())).boxed_local()
             };
@@ -359,11 +389,7 @@ fn a_message_that_did_not_go_out_comes_back_when_the_sign_in_ends(cx: &mut TestA
     cx.run_until_parked();
     app.read_with(cx, |app, cx| {
         assert_eq!(*app.phase(), Phase::SignedOut);
-        let kept = app
-            .drafts
-            .save(&app.composer.read(cx).value())
-            .expect("the text is kept");
-        assert_eq!(kept, r#"{"cs_1":"Do not lose this"}"#);
+        assert_eq!(app.to_keep(cx).texts["cs_1"], "Do not lose this", "once");
     });
 }
 

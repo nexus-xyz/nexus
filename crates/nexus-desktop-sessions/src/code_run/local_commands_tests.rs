@@ -260,8 +260,8 @@ async fn the_older_calls_go_over_the_protocol() {
         assert!(kinds.contains(&kind), "{kind}: {kept:?}");
     }
 
-    // The older way has these: no word, files, an id of its own.
-    let file = json!([{"name": "a.txt"}]);
+    // The older way has these: a file that went up in pieces, an id of its own.
+    let file = json!([{"name": "a.txt", "upload": "u1"}]);
     for (name, args) in [
         ("wb_send_files", json!({"text": "Look", "images": [], "files": file})),
         ("wb_send", json!({"text": "Look", "images": [], "messageId": "m1"})),
@@ -270,6 +270,25 @@ async fn the_older_calls_go_over_the_protocol() {
     }
     assert_eq!(call("wb_interrupt", json!({})).await, done);
     assert_eq!(call("wb_stop", json!({"restart": true})).await, done);
+}
+
+/// As an edited message, a side chat and a comment send them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_send_takes_its_images_and_files() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-10";
+    let app = open(id).await;
+    let args = json!({
+        "threadId": id, "text": "Look", "queued": true,
+        "images": [{"name": "shot.png", "mediaType": "image/png", "data": STANDARD.encode(b"\x89PNG\r\n\x1a\n")}],
+        "files": [{"name": "notes.txt", "data": STANDARD.encode("Notes")}],
+    });
+    assert_eq!(app.logs().call("wb_send_files", &args).await, Some(Ok(())));
+    let events = stored(&app, id);
+    assert_eq!(kinds(&events), ["user"], "{events:?}");
+    assert_eq!(events[0]["images"][0]["name"], "shot.png", "{events:?}");
+    let text = events[0]["text"].as_str().expect("text");
+    assert!(text.starts_with("Look") && text.contains("notes.txt"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -304,6 +323,33 @@ async fn a_form_keeps_an_answer_for_each_question() {
         (&json!("approvalResolved"), &json!("Red, Blue. Small.")),
         "{resolved:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_apps_own_cards_go_over_the_protocol() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-9";
+    let app = open(id).await;
+    let logs = app.logs();
+    let receipt = event(json!({
+        "kind": "receipt", "merchant": "shop.example.com", "amount": "$12.00",
+        "url": "https://shop.example.com/thanks", "at": 1000,
+    }));
+    assert_eq!(logs.add_card(id, receipt.clone()).await, Some(Ok(())));
+    let call = event(json!({
+        "kind": "voiceCall", "startedAt": 1000, "length": "4 min", "line": "4 min", "acted": false, "done": [],
+        "turns": [{"who": "you", "text": "Run the tests.", "at": 1000}],
+    }));
+    assert_eq!(logs.add_card(id, call.clone()).await, Some(Ok(())));
+    let cards = [receipt, call].map(|card| serde_json::to_value(card).expect("JSON"));
+    assert_eq!(stored(&app, id), cards);
+    // Nobody spoke, or it is no card: the engine refuses it.
+    let silent = json!({
+        "kind": "voiceCall", "startedAt": 1, "length": "1 s", "line": "1 s", "acted": false, "done": [], "turns": [],
+    });
+    assert_eq!(logs.add_card(id, event(silent)).await, None);
+    let words = event(json!({"kind": "user", "text": "Hi"}));
+    assert_eq!(logs.add_card(id, words).await, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

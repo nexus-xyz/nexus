@@ -266,18 +266,23 @@ mod browser {
         Ok(nexus_client_core::account::read(&Fetch::signed_in(token)).await?)
     }
 
-    /// Whether the organization of `token` lets its chats search the web.
-    pub async fn web_search(token: &str) -> std::result::Result<bool, Failure> {
-        let settings = nexus_client_core::org::settings(&Fetch::signed_in(token)).await?;
-        Ok(nexus_client_core::org::web_search_offered(&settings))
-    }
-
     /// The people of the person's organization, as Desktop's sidebar reads them.
     pub async fn people(token: &str) -> std::result::Result<Vec<nexus_desktop_values::presence::Member>, Failure> {
         let answer = call(&Fetch::signed_in(token), Method::GET, "/v1/presence", None).await?;
         serde_json::from_value::<nexus_desktop_values::presence::Snapshot>(answer)
             .map(|answer| answer.members)
             .map_err(|error| Failure::Other(format!("unreadable answer ({error})")))
+    }
+
+    /// Whether the organization of `token` lets its chats search the web.
+    pub async fn web_search(token: &str) -> std::result::Result<bool, Failure> {
+        let settings = nexus_client_core::org::settings(&Fetch::signed_in(token)).await?;
+        Ok(nexus_client_core::org::web_search_offered(&settings))
+    }
+
+    /// The skills that a chat of the person signed in with `token` can use.
+    pub async fn skills(token: &str) -> std::result::Result<Vec<nexus_client_core::skills::Skill>, Failure> {
+        Ok(nexus_client_core::skills::read(&Fetch::signed_in(token)).await?)
     }
 
     /// Whether this page's Gateway has no core protocol. A browser does not say why a WebSocket did not open, so this asks
@@ -339,11 +344,11 @@ mod browser {
         /// Makes a chat, with a new token when the last one ended.
         pub fn make_chat(&self) -> MakeChat {
             let sign_in = self.clone();
-            Rc::new(move || {
+            Rc::new(move |model| {
                 let sign_in = sign_in.clone();
                 Box::pin(async move {
-                    match new_chat(&sign_in.token(false).await?).await {
-                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?).await,
+                    match new_chat(&sign_in.token(false).await?, model.as_deref()).await {
+                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?, model.as_deref()).await,
                         made => made,
                     }
                 })
@@ -366,8 +371,8 @@ mod browser {
         }
     }
 
-    async fn new_chat(token: &str) -> std::result::Result<String, Failure> {
-        Ok(chat::start(&Fetch::signed_in(token)).await?.id)
+    async fn new_chat(token: &str, model: Option<&str>) -> std::result::Result<String, Failure> {
+        Ok(chat::start(&Fetch::signed_in(token), model).await?.id)
     }
 
     /// The query parameter `name` of this page's address.
