@@ -1,5 +1,6 @@
 //! Settings in the browser, drawn with Desktop's pieces (`nexus-desktop-settings`): their list in the sidebar's place and
-//! the open page beside it, over the chat or channel the person came from. The list has one page so far, Preferences.
+//! the open page beside it, over the chat or channel the person came from. This app draws one page so far, Preferences;
+//! the list leads to nexus.inc's for the others (`settings_pages.rs`).
 //! What a person picks is kept in this browser ([`crate::saved`]).
 
 use std::collections::HashMap;
@@ -9,9 +10,10 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
+use nexus_desktop_settings::map::Part;
 use nexus_desktop_settings::{frame, kit, motion, show_replies};
 use nexus_desktop_sidebar::panel;
-use nexus_desktop_ui::buttons::focusable;
+use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::zoom;
@@ -21,6 +23,7 @@ use web_time::Instant;
 use crate::app::NexusWeb;
 #[cfg(target_family = "wasm")]
 use crate::platform::{replies as kept_replies, save_replies};
+use crate::settings_pages::{self, Place};
 
 const REPLIES: &str = "show-replies";
 const MOTION: &str = "reduce-motion";
@@ -212,26 +215,60 @@ impl NexusWeb {
         cx.notify();
     }
 
-    /// Settings' list, in the sidebar's place.
+    /// Opens a page of Settings: here, or nexus.inc's with a full page load.
+    fn open_page(&mut self, place: Place, cx: &mut Context<Self>) {
+        match place {
+            Place::Here => {
+                self.list_open = false;
+                cx.notify();
+            }
+            #[cfg(target_family = "wasm")]
+            Place::Nexus(path) => {
+                if let Some(org) = self.org.as_deref() {
+                    crate::gateway::go(&self.links.workspace(org, path));
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Place::Nexus(_) => {}
+        }
+    }
+
+    /// Settings' list, in the sidebar's place. A page that nexus.inc draws has the arrow of a link that leaves.
     pub(crate) fn render_settings_list(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let name = crate::shell::names(self.session()).person;
-        let lead = frame::disc(panel::initials(&name), palette).into_any_element();
-        let page = frame::nav_row(
-            "settings-nav-preferences".into(),
-            Lucide::SlidersHorizontal,
-            tr("Preferences"),
-            true,
-            false,
-            palette,
-        );
-        let page = focusable(page, palette).on_click(cx.listener(|this, _, _, cx| {
-            this.list_open = false;
-            cx.notify();
-        }));
-        let rows = div()
-            .id("settings-nav")
-            .child(frame::part_label(lead, tr("You"), SharedString::default(), palette))
-            .child(page);
+        let names = crate::shell::names(self.session());
+        let account = self.session().and_then(|session| session.account.as_ref());
+        let mut rows = div().id("settings-nav");
+        for (ix, (part, pages)) in settings_pages::rows(account).into_iter().enumerate() {
+            let label = match part {
+                Part::You => {
+                    let lead = frame::disc(panel::initials(&names.person), palette);
+                    frame::part_label(lead.into_any_element(), tr("You"), SharedString::default(), palette)
+                }
+                Part::Org => {
+                    let lead = frame::disc(panel::initials(&names.organization), palette);
+                    let role = account.and_then(|account| account.role.as_deref()).unwrap_or_default();
+                    let role = if names.personal { "" } else { frame::role_label(role) };
+                    frame::part_label(lead.into_any_element(), names.organization.clone(), tr(role), palette)
+                }
+            };
+            rows = rows.child(label.when(ix > 0, |label| label.mt(px(16.))));
+            for (dest, place) in pages {
+                let id = format!("settings-nav-{}", dest.slug());
+                let here = place == Place::Here;
+                let row = frame::nav_row(
+                    id.into(),
+                    frame::dest_icon(dest),
+                    tr(dest.title()),
+                    here,
+                    false,
+                    palette,
+                )
+                .when(!here, |row| row.child(glyph(Lucide::ArrowUpRight, palette.faint)));
+                rows = rows.child(
+                    focusable(row, palette).on_click(cx.listener(move |this, _, _, cx| this.open_page(place, cx))),
+                );
+            }
+        }
         let back = frame::back(palette).on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
         let ground = nexus_desktop_ui::frost::Look::now(&palette).panel;
         frame::nav(back, None, rows, ground, palette)
