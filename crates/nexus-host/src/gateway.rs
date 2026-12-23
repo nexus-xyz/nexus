@@ -257,6 +257,7 @@ pub struct HeadlessHost {
     /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
     local_sync: crate::local_sync::LocalSync,
     own_account: crate::own_account::OwnAccount,
+    pull_watch: OnceLock<Arc<crate::pull_watch::PullRequests>>,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -391,6 +392,7 @@ impl HeadlessHost {
             credentials: RwLock::new(None),
             local_sync: Default::default(),
             own_account: Default::default(),
+            pull_watch: OnceLock::new(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -531,6 +533,15 @@ impl HeadlessHost {
     /// Who signed the desktop app's service in: an app, or the service itself ([`crate::own_account`]).
     pub(crate) fn own_account(&self) -> &crate::own_account::OwnAccount {
         &self.own_account
+    }
+
+    /// Watches this computer's pull requests while no app is connected ([`crate::pull_watch`]).
+    pub(crate) fn set_pull_watch(&self, watch: Arc<crate::pull_watch::PullRequests>) {
+        let _ = self.pull_watch.set(watch);
+    }
+
+    pub(crate) fn pull_watch(&self) -> Option<&Arc<crate::pull_watch::PullRequests>> {
+        self.pull_watch.get()
     }
 
     /// Ends the sign-in, back to the local workspace: agents started from now on have none.
@@ -1182,10 +1193,8 @@ impl Host for HeadlessHost {
                     nexus_agent_memory::tools::SHARING_ENV.into(),
                     request.memory_sharing.as_str().into(),
                 );
-                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref())
-                    && let Some(variable) = accounts::account_variable(request.agent)
-                {
-                    env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref()) {
+                    accounts::set_account_dir_env(&mut env, request.agent, dir);
                 }
                 // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
                 if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
@@ -1367,6 +1376,9 @@ impl Host for HeadlessHost {
 
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
+        if let Some(watch) = self.pull_watch.get() {
+            watch.heard(&emit);
+        }
     }
 
     fn wants_raw_deltas(&self) -> bool {

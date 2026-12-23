@@ -732,9 +732,7 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
         // sign-out. An agent without one keeps no login to sign out here.
         if let (Some(program), Some(args)) = (find(agent), nexus_desktop_agents::ui(agent).sign_out_args()) {
             let mut env = plan_env(agent);
-            if let Some(variable) = accounts::account_variable(agent) {
-                env.insert(variable.into(), dir.to_string_lossy().into_owned());
-            }
+            accounts::set_account_dir_env(&mut env, agent, dir);
             let logout = Spawn {
                 program,
                 args: args.iter().map(|arg| arg.to_string()).collect(),

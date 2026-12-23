@@ -85,6 +85,7 @@ pub(in crate::workspace) fn with_runner(
             action: "session.delete".into(),
             question: "Delete “Old work”?".into(),
             detail: "It goes for good.".into(),
+            schedule: None,
         }];
         workspace.projects = vec![CodeProject {
             id: "project".into(),
@@ -278,6 +279,52 @@ fn the_next_card_accepts_a_new_shortcut_after_display(cx: &mut TestAppContext) {
         replace_request(&workspace, cx);
         draw(cx);
         cx.simulate_keystrokes("ctrl-enter");
+    });
+    assert_eq!(
+        answers,
+        vec![json!({"threadId":"lead","requestId":"r_2","approve":true})]
+    );
+}
+
+/// A schedule turns on only with a click on Turn on: the card shows it whole, and Ctrl/⌘↵ answers nothing.
+#[gpui_kit::test]
+fn only_a_click_turns_a_schedule_on(cx: &mut TestAppContext) {
+    use nexus_workbench::event::{PermissionMode, SessionAgent, Via};
+    use nexus_workbench::schedules::When;
+    use nexus_workbench::schedules::approval::{ACTION, ScheduleCard};
+
+    let answers = with_card(cx, |workspace, cx| {
+        workspace.update(cx, |workspace, _| {
+            let request = &mut workspace.projects[0].sessions[0].action_requests[0];
+            request.id = "r_2".into();
+            request.action = ACTION.into();
+            let card = ScheduleCard {
+                schedule_id: "s_1".into(),
+                title: "Weekly report".into(),
+                prompt: "Write the weekly report".into(),
+                agent: SessionAgent::Claude,
+                via: Via::Nexus,
+                model: None,
+                permission_mode: PermissionMode::AcceptEdits,
+                worktree: true,
+                when: When::Manual,
+                next_run_at: None,
+                next_run: None,
+                max_runs_per_day: 12,
+                catch_up: true,
+                webhook: false,
+            };
+            request.schedule = Some(Box::new(card.to_value().expect("the card as JSON")));
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("schedule-settings").is_some(),
+            "the card links to Settings"
+        );
+        cx.simulate_keystrokes("ctrl-enter");
+        draw(cx);
+        let point = cx.debug_bounds("action-approve").unwrap().center();
+        cx.simulate_click(point, Modifiers::none());
     });
     assert_eq!(
         answers,

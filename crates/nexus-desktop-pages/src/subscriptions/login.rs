@@ -118,10 +118,8 @@ pub fn args(agent: SessionAgent, email: Option<&str>, mode: Mode) -> Result<Vec<
 /// What to start: the account's folder goes in the agent's variable; the agent's own login keeps its default.
 pub fn command(options: &Options, mode: Mode) -> Result<Spawn, String> {
     let mut env = options.env.clone();
-    if let Some(dir) = &options.dir
-        && let Some(variable) = accounts::account_variable(options.agent)
-    {
-        env.insert(variable.into(), dir.to_string_lossy().into_owned());
+    if let Some(dir) = &options.dir {
+        accounts::set_account_dir_env(&mut env, options.agent, dir);
     }
     let mut args = options.program_args.clone();
     args.extend(self::args(options.agent, options.email.as_deref(), mode)?);
