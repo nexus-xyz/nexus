@@ -5,20 +5,28 @@
 // expects. The client's own frame goes to the fake server only when the scenario sends the same one. So a scenario also
 // checks each frame the client writes, and each `after` it resumes from.
 import { isDeepStrictEqual } from "node:util";
-import { CallError, Client, type SessionPush, type Watch, type WatchItem } from "../client";
+import { CallError, Client, type Watch, type WatchItem } from "../client";
 import type { Json, JsonObject, Received, Setup, Target } from "../conformance";
 import { FakeServer } from "../fake-server";
+import type { UiRequest, WatchSessionChangesArgs } from "../types";
 import { FakeClock, type Side, type Wire } from "./wires";
 
+/** What each subscription gives, with a push as its name and its payload. */
+type Item = WatchItem<{ event: string; payload: unknown }>;
+
+/** The lists: the client gives their pushes without the name. */
+const LISTS = { watchAccount: "accountChanged", watchSessionChanges: "sessionChanges", watchSessions: "sessionsChanged" };
+
 interface Subscription {
-  session: string;
-  /** The id of the scenario's `watchSession` call. */
+  /** The `watch…` call and its arguments, without the place it starts from. */
+  follows: [string, JsonObject];
+  /** The id of the scenario's `watch…` call. */
   id: Json;
   /** The number the scenario knows it by. A new one each time it starts. */
   sub: number;
   started: boolean;
   /** The client watches again by itself, and the scenario did not ask for that yet: what it gives waits here. */
-  ahead?: WatchItem<SessionPush>[];
+  ahead?: Item[];
   watch?: Watch;
 }
 
@@ -58,7 +66,7 @@ export class ClientTarget implements Target {
     const client = this.#client;
     if (!client) throw new Error("a hello comes first");
     let same = (sent: JsonObject) => isDeepStrictEqual(sent.args, args);
-    if (call === "watchSession") this.#watch(client, id, args);
+    if (call.startsWith("watch")) this.#watch(client, id, call, args);
     else if (call === "unwatch") {
       const subscription = [...this.#subscriptions].find(({ sub }) => sub === args.sub);
       subscription?.watch?.end();
@@ -116,9 +124,12 @@ export class ClientTarget implements Target {
   }
 
   async #hello(hello: JsonObject): Promise<void> {
-    // The clock stands still: a scenario moves only the server's.
     const tokens = typeof hello.token === "string" ? hello.token : "";
-    const client = new Client({ client: { name: "conformance", version: "1" }, tokens }, this.#wire.transport, new FakeClock());
+    const give = (request: UiRequest) => this.#frame({ event: "uiRequest", payload: request as unknown as Json });
+    const screenWork = Object.fromEntries((hello.features as string[] | undefined ?? []).map((feature) => [feature, give]));
+    const config = { client: { name: "conformance", version: "1" }, tokens, screenWork };
+    // The clock stands still: a scenario moves only the server's.
+    const client = new Client(config, this.#wire.transport, new FakeClock());
     this.#client = client;
     client.statusChanges((status) => {
       if (status.kind === "up") this.#frame({ hello: client.hello() as unknown as Json });
@@ -144,9 +155,10 @@ export class ClientTarget implements Target {
     await this.#wire.settle();
   }
 
-  #watch(client: Client, id: Json, args: JsonObject): void {
-    const session = String(args.session);
-    const again = [...this.#subscriptions].find((subscription) => subscription.ahead && subscription.session === session);
+  #watch(client: Client, id: Json, call: string, args: JsonObject): void {
+    const { after = 0, ...rest } = args;
+    const follows: Subscription["follows"] = [call, rest];
+    const again = [...this.#subscriptions].find((one) => one.ahead && isDeepStrictEqual(one.follows, follows));
     if (again) {
       const items = again.ahead ?? [];
       again.ahead = undefined;
@@ -155,13 +167,35 @@ export class ClientTarget implements Target {
       for (const item of items) this.#item(again, item);
       return;
     }
-    const subscription: Subscription = { session, id, sub: 0, started: false };
+    const subscription: Subscription = { follows, id, sub: 0, started: false };
     this.#subscriptions.add(subscription);
-    subscription.watch = client.watchSession(session, Number(args.after ?? 0), (item) => this.#item(subscription, item));
+    const take = (item: Item) => this.#item(subscription, item);
+    /** A list's item, with the name of its push. */
+    const named = (event: string) => (item: WatchItem<unknown>) =>
+      take(item.kind === "push" ? { kind: "push", push: { event, payload: item.push } } : item);
+    switch (call) {
+      case "watchSession":
+        subscription.watch = client.watchSession(String(args.session), Number(after), take);
+        return;
+      case "watchTerminal":
+        subscription.watch = client.watchTerminal(String(args.session), String(args.terminal), Number(after), take);
+        return;
+      case "watchSessionChanges":
+        subscription.watch = client.watchSessionChanges(args as WatchSessionChangesArgs, named(LISTS[call]));
+        return;
+      case "watchSessions":
+        subscription.watch = client.watchSessions(args, named(LISTS[call]));
+        return;
+      case "watchAccount":
+        subscription.watch = client.watchAccount(named(LISTS[call]));
+        return;
+      default:
+        throw new Error(`the client has no ${call}`);
+    }
   }
 
   /** Writes what a subscription gave as the frame it came from. */
-  #item(subscription: Subscription, item: WatchItem<SessionPush>): void {
+  #item(subscription: Subscription, item: Item): void {
     if (subscription.ahead) {
       subscription.ahead.push(item);
       return;
