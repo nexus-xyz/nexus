@@ -50,7 +50,8 @@ pub fn edit_calls(thread: &str, seq: i64, text: &str, attachments: usize) -> Opt
         },
         EditCall::Send {
             thread: thread.to_string(),
-            text: text.to_string(),
+            // Enter sends, and leaves its line break in the field.
+            text: text.trim_end().to_string(),
         },
     ])
 }
