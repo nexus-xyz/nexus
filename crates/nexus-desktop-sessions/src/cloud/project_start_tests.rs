@@ -385,7 +385,10 @@ fn a_session_gateway_ended_forgets_its_machines_codex_code() {
     let before = run.attempt();
 
     forget_ended_codex(&machines, &run, before);
-    assert!(machines.codex_login("cm_1").is_some(), "the same session keeps its code");
+    assert!(
+        machines.codex_login("cm_1").is_some(),
+        "the same session keeps its code"
+    );
     let _ = ended_why(&start, &run, &timed_out(DEADLINE));
     forget_ended_codex(&machines, &run, before);
     assert_eq!(machines.codex_login("cm_1"), None, "the ended session's code goes");
