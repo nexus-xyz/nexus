@@ -558,10 +558,16 @@ fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
     let id = shown["id"].as_str().unwrap_or_default();
     for asked in shown["asks"].as_array().into_iter().flatten() {
         out("");
-        out(&format!(
-            "Asks: {}",
-            safe_text(asked["summary"].as_str().unwrap_or_default())
-        ));
+        let summary = asked["summary"].as_str().unwrap_or_default();
+        out(&format!("Asks: {}", safe_text(summary)));
+        // A summary can be the agent's own words, so what would run is there in full.
+        if let Some(tool) = asked["tool"].as_str() {
+            let input = match asked["input"]["command"].as_str() {
+                Some(command) => command.to_owned(),
+                None => pretty(&asked["input"]),
+            };
+            out(&format!("{}: {}", safe_text(tool), safe_text(&input)));
+        }
         out(&style.dim(&format!("nexus sessions answer {id} <yes|no>")));
     }
 }

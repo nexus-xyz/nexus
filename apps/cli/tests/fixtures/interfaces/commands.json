@@ -4196,7 +4196,7 @@
     },
     {
       "name": "sessions",
-      "usage": "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp] [--json]",
+      "usage": "nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp] [--json]",
       "description": "List, start, read, name, message, wait for or stop local Code sessions from a script or another agent. Turn on Outside access in the app first. Each client asks once. start --cloud starts a headless cloud session through Gateway instead, signed in.",
       "examples": [
         "nexus sessions list",
@@ -4369,6 +4369,13 @@
               "description": "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text"
             }
           ],
+          "examples": []
+        },
+        {
+          "name": "sessions answer",
+          "usage": "nexus sessions answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]",
+          "description": "Answer what a session asks before a tool runs: a cloud session, or one here when no desktop app is installed. show prints the question; --request names one when several wait. In the app, answer it there",
+          "flags": [],
           "examples": []
         },
         {

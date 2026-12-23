@@ -200,8 +200,13 @@ fn a_session_runs_with_no_desktop_app() {
         let shown = home.answer(&["sessions", "show", &id, "--json"]);
         assert_eq!(shown["asks"][0]["kind"], "approval", "{shown}");
         let summary = shown["asks"][0]["summary"].as_str().expect("what it asks");
-        assert!(summary.contains("echo hi"), "{summary}");
-        assert!(text(&home.nexus(&["sessions", "show", &id])).contains(&format!("Asks: {summary}")));
+        // The summary is the agent's own words. The person sees the command itself.
+        assert_eq!(summary, "Print hi");
+        let printed = text(&home.nexus(&["sessions", "show", &id]));
+        assert!(
+            printed.contains("Asks: Print hi\nBash: echo hi\nnexus sessions answer"),
+            "{printed}"
+        );
         let other = home.nexus(&["sessions", "answer", &id, word, "--request", "other"]);
         assert!(text(&other).contains("does not ask that now"), "{other:?}");
         assert_eq!(

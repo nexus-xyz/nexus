@@ -252,7 +252,7 @@ fn wait_ends_when_the_turn_does() {
             json!({"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {},
                 "title": null, "description": null, "suggestions": [], "parent": null}),
             3,
-            "nexus sessions answer",
+            "needs approval: nexus sessions show",
         ),
     ] {
         let mut events = turn(1, 0);

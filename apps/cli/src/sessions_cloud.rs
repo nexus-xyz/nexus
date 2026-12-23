@@ -156,6 +156,25 @@ pub(super) fn on_one(
 
 pub(super) const ANSWER_USAGE: &str = "nexus sessions answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]";
 
+/// Adds each prompt's `tool` and `input` from its event: a prompt's summary can be the agent's own words, and the person
+/// must see what they allow.
+fn with_inputs<'a>(mut asks: Vec<Value>, events: impl Iterator<Item = &'a WbEvent>) -> Value {
+    for event in events {
+        if let WbEvent::Approval {
+            request_id,
+            tool,
+            input,
+            ..
+        } = event
+            && let Some(asked) = asks.iter_mut().find(|asked| asked["requestId"] == request_id.as_str())
+        {
+            asked["tool"] = json!(tool);
+            asked["input"] = input.clone();
+        }
+    }
+    Value::Array(asks)
+}
+
 /// What a session asks the person, as `show` and `answer` print it.
 fn asked(prompt: &OpenPrompt) -> Value {
     json!({"requestId": prompt.request_id, "kind": prompt.kind.as_str(), "summary": prompt.summary})
@@ -543,7 +562,8 @@ impl Cloud {
         shown["status"] = json!(status);
         shown["error"] = json!(facts.error);
         if !facts.asks.is_empty() {
-            shown["asks"] = json!(facts.asks);
+            let events = self.tail.iter().flat_map(|tail| &tail.events);
+            shown["asks"] = with_inputs(facts.asks, events);
         }
         shown["turns"] = turns[skip..]
             .iter()
