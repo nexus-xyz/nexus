@@ -18,7 +18,7 @@ Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
   For a change in `src/workspace/sidebar.rs`: `cargo nextest run --locked -p nexus-desktop-gpui -E 'test(/^workspace::sidebar::/)'`.
 - `cargo run --locked --profile fast -p nexus-desktop-gpui` for the edit loop.
 
-Do not run the full test suite locally. CI runs it on every pull request.
+Do not run the full test suite locally. CI runs it on every pull request that is ready for review.
 Look at a failure outside your modules only when CI reports it.
 A test filter shortens the run, not the compile: the whole crate still builds.
 So batch your edits before you test.
