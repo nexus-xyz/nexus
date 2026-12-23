@@ -146,9 +146,13 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
         KeyBinding::new(shortcut!("-"), side::file_view::PdfZoomOut, Some("PdfPage")),
         KeyBinding::new(shortcut!("0"), side::file_view::PdfActualSize, Some("PdfPage")),
         // The next and previous note in page order (plain brackets: ⌘[ and ⌘] stay Back and Forward), never while
-        // typing a note's words: `PdfNoteEditor` is the key context of the note card's text editor.
-        KeyBinding::new("]", side::file_view::NextNote, Some("PdfPage && !PdfNoteEditor")),
-        KeyBinding::new("[", side::file_view::PreviousNote, Some("PdfPage && !PdfNoteEditor")),
+        // typing a note's words (`NOTE_KEYS_CONTEXT`, as every plain key on the page).
+        KeyBinding::new("]", side::file_view::NextNote, Some(side::file_view::NOTE_KEYS_CONTEXT)),
+        KeyBinding::new(
+            "[",
+            side::file_view::PreviousNote,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
         KeyBinding::new(GO_BACK, side::file_view::PdfBack, Some("PdfPage")),
         KeyBinding::new(GO_FORWARD, side::file_view::PdfForward, Some("PdfPage")),
         // Its contents open and close from the page and from the contents' own filter.
