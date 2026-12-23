@@ -6,9 +6,9 @@ use crate::event::{NoticeKind, WbEvent};
 pub const IMAGE_TOKENS: u64 = 1_600;
 
 /// Compaction notice emitted by Claude Code (`claude.rs`).
-pub(crate) const CLAUDE_COMPACTION_NOTICE: &str = "Claude Code compacted the conversation to fit its context window.";
+pub const CLAUDE_COMPACTION_NOTICE: &str = "Claude Code compacted the conversation to fit its context window.";
 /// Compaction notice emitted by Codex (`codex.rs`).
-pub(crate) const CODEX_COMPACTION_NOTICE: &str = "Codex compacted the conversation to fit its context window.";
+pub const CODEX_COMPACTION_NOTICE: &str = "Codex compacted the conversation to fit its context window.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Estimate {
