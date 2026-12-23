@@ -11,7 +11,7 @@ fn paste(app: &Entity<NexusWeb>, bytes: Vec<u8>, cx: &mut VisualTestContext) {
         media_type: "image/png".into(),
         bytes: futures::future::ready(Ok(bytes)).boxed_local(),
     };
-    cx.update(|window, cx| app.update(cx, |app, cx| app.attach(vec![offered], window, cx)));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.attach(vec![offered], false, window, cx)));
 }
 
 fn dot() -> Vec<u8> {

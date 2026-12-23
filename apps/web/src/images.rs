@@ -140,6 +140,16 @@ pub fn on_clipboard(item: &ClipboardItem) -> Vec<Offered> {
         .collect()
 }
 
+/// The image as it is sent, drawn by the browser when it is too large. A GIF stays: it may move.
+#[cfg(target_family = "wasm")]
+async fn small(media_type: String, bytes: Vec<u8>) -> (String, Vec<u8>) {
+    if media_type == "image/gif" || !message_image::is_image_type(Some(&media_type)) {
+        return (media_type, bytes);
+    }
+    let smaller = crate::browser::smaller(&media_type, &bytes, message_image::SEND_SIDE).await;
+    smaller.unwrap_or((media_type, bytes))
+}
+
 impl NexusWeb {
     /// Hears a paste with a file in it. The composer's field takes only the text of one.
     #[cfg(target_family = "wasm")]
@@ -148,13 +158,13 @@ impl NexusWeb {
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
         let cx = cx.to_async();
-        crate::browser::on_file_paste(move |files| {
+        crate::browser::on_file_paste(move |files, words| {
             let view = view.clone();
             handle
                 .update(&mut cx.clone(), |_, window, cx| {
                     view.update(cx, |this, cx| {
                         if this.composer.focus_handle(cx).is_focused(window) {
-                            this.attach(files, window, cx);
+                            this.attach(files, words, window, cx);
                         }
                     })
                 })
@@ -162,11 +172,13 @@ impl NexusWeb {
         });
     }
 
-    /// Reads what the person pasted and adds it to the open chat's message, or says why not.
-    pub(crate) fn attach(&mut self, offered: Vec<Offered>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads what the person pasted and adds it to the open chat's message, or says why not. `words`: the field gets
+    /// text from the same paste.
+    pub(crate) fn attach(&mut self, offered: Vec<Offered>, words: bool, window: &mut Window, cx: &mut Context<Self>) {
         if offered.is_empty() {
             return;
         }
+        self.words_follow = words;
         cx.notify();
         self.paste_note = match (self.open().code, self.is_preview()) {
             (true, _) => Some(NOT_IN_CODE.into()),
@@ -188,6 +200,8 @@ impl NexusWeb {
             {
                 let image = match bytes.await {
                     Ok(bytes) => {
+                        #[cfg(target_family = "wasm")]
+                        let (media_type, bytes) = small(media_type, bytes).await;
                         let work = async move { message_image::prepare(&name, Some(&media_type), &bytes) };
                         cx.background_executor().spawn(work).await
                     }

@@ -143,6 +143,8 @@ pub struct NexusWeb {
     /// How many pastes with images are being read, and whether the message goes out after them.
     pub(crate) attaching: usize,
     pub(crate) send_when_ready: bool,
+    /// The field is about to get the text that was copied with an image.
+    pub(crate) words_follow: bool,
     /// The composer's placeholder as last set.
     pub(crate) placeholder: &'static str,
     /// Whether the composer's text has wrapped, so its button has a row of its own.
@@ -182,7 +184,10 @@ impl NexusWeb {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                 InputEvent::Change => {
-                    this.paste_note = None;
+                    // The text of a paste does not take away what the app says of its image.
+                    if !std::mem::take(&mut this.words_follow) {
+                        this.paste_note = None;
+                    }
                     this.keep_drafts(cx);
                     cx.notify();
                 }
@@ -232,6 +237,7 @@ impl NexusWeb {
             composer,
             attaching: 0,
             send_when_ready: false,
+            words_follow: false,
             placeholder: ASK,
             composer_stacked: Rc::default(),
             drafts: Drafts::default(),

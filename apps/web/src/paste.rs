@@ -79,10 +79,11 @@ impl NexusWeb {
         match read {
             Ok(item) => {
                 let Some(item) = item else { return };
-                if let Some(text) = item.text().filter(|text| !text.is_empty()) {
+                let text = item.text().filter(|text| !text.is_empty());
+                self.attach(crate::images::on_clipboard(&item), text.is_some(), window, cx);
+                if let Some(text) = text {
                     self.composer.update(cx, |field, cx| field.replace(text, window, cx));
                 }
-                self.attach(crate::images::on_clipboard(&item), window, cx);
             }
             Err(error) => {
                 log::warn!("paste: {error}");
