@@ -320,9 +320,25 @@ fn what_cannot_be_done_changes_nothing() {
         assert_eq!(code, 1);
         assert!(err.contains("Nothing was done"), "{err}");
     }
+    assert!(gateway.seen().is_empty(), "{:?}", gateway.seen());
+    let gateway = Gateway::new(turn(1, 0), false);
     let (code, _, err) = gateway.run(&["sessions", "stop", ID], 0, &[]);
     assert_eq!(code, 1);
     assert!(err.contains("Nothing was stopped"), "{err}");
+    let seen = gateway.seen();
+    assert!(seen.iter().all(|line| line.starts_with("GET")), "{seen:?}");
+}
+
+#[test]
+fn stop_ends_the_running_turn() {
+    let mut events = turn(1, 0);
+    events.pop();
+    let gateway = Gateway::new(events, true);
+    let (code, out, err) = gateway.run(&["sessions", "stop", ID], 0, &[]);
+    assert_eq!((code, out.as_str()), (0, format!("Stopped {ID}.").as_str()), "{err}");
+    let (_, out, _) = gateway.run(&["sessions", "show", ID, "--json"], 0, &[]);
+    let value: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(value["turns"][0]["status"], "interrupted", "{value}");
     assert!(gateway.seen().is_empty(), "{:?}", gateway.seen());
 }
 
