@@ -129,6 +129,13 @@ pub struct NexusWeb {
     links: Links,
     /// The org slug in the address. None until nexus.inc names it.
     org: Option<String>,
+    /// Reads the person's accounts for the switcher (`accounts.rs`). None: nobody signed in here.
+    pub(crate) read_orgs: Option<crate::gateway::ReadOrgs>,
+    /// The switcher's list on its way. A new read drops the one before.
+    pub(crate) reading_orgs: Option<Task<()>>,
+    /// Where the switcher went: a native build has no page to load.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) went_to: Option<String>,
     /// The tab's title as last set.
     shown_title: String,
     /// In a narrow window, whether the chat list fills it (else the open chat does). It starts true on a home
@@ -248,6 +255,10 @@ impl NexusWeb {
             base,
             links,
             org: None,
+            read_orgs: None,
+            reading_orgs: None,
+            #[cfg(not(target_family = "wasm"))]
+            went_to: None,
             shown_title: String::new(),
             list_open,
             history: History::new(place()),
@@ -468,7 +479,10 @@ impl NexusWeb {
                 ("Choose an account", self.links.choose_account()),
                 ("Sign out", self.links.sign_out()),
             ],
-            Phase::Ready => vec![("Sign out", self.links.sign_out())],
+            Phase::Ready => vec![
+                ("Switch account", self.links.choose_account()),
+                ("Sign out", self.links.sign_out()),
+            ],
         };
         let link = |(title, href): (&str, String)| crate::a11y::Link {
             href,
@@ -476,6 +490,19 @@ impl NexusWeb {
             current: false,
         };
         pages.into_iter().map(link).collect()
+    }
+
+    pub(crate) fn links(&self) -> &Links {
+        &self.links
+    }
+
+    /// The address of the account with this `segment`: a new chat there.
+    pub(crate) fn account_path(&self, segment: &str) -> String {
+        let route = Route {
+            org: Some(segment.to_string()),
+            ..Route::default()
+        };
+        route.path(&self.base)
     }
 
     /// The address of chat `id`.
@@ -539,6 +566,7 @@ impl NexusWeb {
         let client = nexus_desktop_protocol::connect(config, &socket, cx);
         self.cloud
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
+        self.read_orgs = Some(sign_in.read_orgs());
         self.look_for_protocol(client, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {

@@ -51,6 +51,8 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   `Links`). A page with no boot data under a base path (an older page) signs out at `<base>/sign-out`.
 - **Single-threaded.** Multithreaded WebAssembly needs nightly Rust and cross-origin isolation headers on the page.
   Single-threaded builds on the repo's pinned Rust and needs neither.
+- **One account per address.** The switcher at the top of the sidebar reads the person's accounts (`GET /v1/orgs`). A
+  pick goes to the other account's address, and the page loads for it (`src/accounts.rs`).
 - **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
   crate depends on gpui-kit without it.
 
