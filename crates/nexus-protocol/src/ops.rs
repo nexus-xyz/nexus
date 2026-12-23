@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::args::*;
+use crate::related::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -126,6 +127,7 @@ macro_rules! operations {
 }
 
 const SESSIONS: Option<&str> = Some("sessions");
+const RELATED_SESSIONS: Option<&str> = Some("relatedSessions");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
@@ -243,6 +245,14 @@ operations! {
     /// Deletes a session and its events.
     DeleteSession = "deleteSession" (SessionCommandArgs => Empty) {
         scope: None, level: Internal, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+    }
+    /// Starts a fork, a side chat or a subsession of a session.
+    StartFromSession = "startFromSession" (StartFromSessionArgs => RowAnswer) {
+        scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
+    }
+    /// Sends back, merges, keeps, discards or closes a session that comes from another one.
+    FinishSession = "finishSession" (FinishSessionArgs => FinishSessionAnswer) {
+        scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
     }
     /// The action catalog this server offers.
     ListAppActions = "listAppActions" (Empty => ListAppActionsAnswer) {

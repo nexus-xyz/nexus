@@ -25,6 +25,7 @@ mod computer;
 mod engine;
 mod lists;
 mod queue;
+mod related;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -190,6 +191,7 @@ impl FakeServer {
                 Feature::ChatSettings,
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
+                Feature::RelatedSessions,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

@@ -12,17 +12,22 @@ use nexus_protocol::args::{
     SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
 use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
+use nexus_protocol::related::{
+    FinishSessionAnswer, RelatedStart, SessionFinish, SessionMerge, SessionMergeKind, StartFromSessionArgs,
+};
 use nexus_protocol::turns::{Decision as Asked, PromptKind};
-use nexus_protocol::wire::Time;
+use nexus_protocol::wire::{Seq, Time};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api::{Api, UpdateArgs};
 use crate::attachments::{self, About, FileInput};
 use crate::event::{Decision, Image, SessionAgent, WbEvent};
+use crate::linked::merge::MergeOutcome;
 use crate::turn_results::message_turn_id;
 use crate::{
-    IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts, session_name,
+    ForkSubscription, IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts,
+    session_name,
 };
 
 /// Why a command was not done.
@@ -86,6 +91,22 @@ pub(crate) fn answers(input: &Value, given: Option<&BTreeMap<String, Vec<String>
         Some((key.to_owned(), value))
     };
     questions.filter_map(answer).collect()
+}
+
+/// A merge in the protocol's words.
+fn merge(outcome: MergeOutcome) -> SessionMerge {
+    let (kind, branch, into, commit, paths) = match outcome {
+        MergeOutcome::Merged { branch, into, commit } => (SessionMergeKind::Merged, branch, into, Some(commit), vec![]),
+        MergeOutcome::UpToDate { branch, into } => (SessionMergeKind::UpToDate, branch, into, None, vec![]),
+        MergeOutcome::Conflict { branch, into, paths } => (SessionMergeKind::Conflict, branch, into, None, paths),
+    };
+    SessionMerge {
+        kind,
+        branch,
+        into,
+        commit,
+        paths,
+    }
 }
 
 /// The queued message to place `message` before, so that it is number `position` (from 1). None: it goes last.
@@ -376,6 +397,71 @@ impl Api {
         };
         self.thread_update(changes).await?;
         Ok(())
+    }
+
+    /// `startFromSession`: the new session's id.
+    pub async fn start_from_session(&self, args: StartFromSessionArgs) -> Done<String> {
+        let session = args.session;
+        let started = match args.start {
+            RelatedStart::Fork { at, agent, account } => {
+                let subscription = match agent {
+                    Some(agent) => Some(ForkSubscription {
+                        agent: SessionAgent::parse(&agent)
+                            .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
+                        account: account.filter(|account| !account.is_empty()),
+                    }),
+                    None if account.is_some() => {
+                        return Err(Refusal::Argument("account", "Name the account's agent too.".into()));
+                    }
+                    None => None,
+                };
+                let turn = at.map(|Seq(at)| i64::try_from(at).unwrap_or(i64::MAX));
+                self.thread_fork_with_subscription(&session, turn, subscription).await?
+            }
+            RelatedStart::SideChat => self.side_chat(&session).await?,
+            RelatedStart::Child { text } if text.trim().is_empty() => {
+                return Err(Refusal::Argument("text", "A subsession needs a task.".into()));
+            }
+            RelatedStart::Child { text } => self.subsession_start(&session, &text).await?,
+        };
+        Ok(started.id)
+    }
+
+    /// `finishSession`.
+    pub async fn finish_session(&self, session: &str, how: SessionFinish) -> Done<FinishSessionAnswer> {
+        let nothing = FinishSessionAnswer::default();
+        Ok(match how {
+            SessionFinish::SendBack => {
+                self.send_back(session).await?;
+                nothing
+            }
+            SessionFinish::Merge => FinishSessionAnswer {
+                merge: Some(merge(self.wb.merge_subsession(session).await?)),
+                ..nothing
+            },
+            SessionFinish::Keep => {
+                let kept = self.wb.keep_subsession(session).await?;
+                FinishSessionAnswer {
+                    merge: Some(merge(kept.merge)),
+                    discarded: kept.discarded,
+                    ..nothing
+                }
+            }
+            SessionFinish::Discard => {
+                self.wb.discard_subsession(session)?;
+                FinishSessionAnswer {
+                    discarded: vec![session.to_owned()],
+                    ..nothing
+                }
+            }
+            SessionFinish::Close => FinishSessionAnswer {
+                deleted: self.side_chat_close(session).await?,
+                ..nothing
+            },
+            SessionFinish::Other(how) => {
+                return Err(Refusal::Argument("how", format!("This host does not know {how}.")));
+            }
+        })
     }
 
     /// `deleteSession`. Work that is only in the session's worktree keeps it.

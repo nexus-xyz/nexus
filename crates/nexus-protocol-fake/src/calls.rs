@@ -37,6 +37,8 @@ const OFFERED: &[&str] = &[
     "configureSession",
     "updateSession",
     "deleteSession",
+    "startFromSession",
+    "finishSession",
     "listSessionTools",
     "uploadAttachment",
     "resolveSessionStart",
@@ -400,6 +402,8 @@ impl FakeServer {
                 after.push(Effect::Delete { session: args.session });
                 Ok(json!({}))
             }
+            "startFromSession" => self.start_from(args, after),
+            "finishSession" => self.finish(args, after),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
             _ => self.change_workspace(name, args, after),
