@@ -1539,7 +1539,8 @@ impl Driver {
             return (name.clone(), input.clone());
         }
         if call.kind == "execute" {
-            let input = if call.raw_input.is_null() {
+            let input = if call.raw_input.is_null() || call.raw_input.as_object().is_some_and(serde_json::Map::is_empty)
+            {
                 json!({"command":call.title})
             } else {
                 crate::tool_rows::shell_input(&call.raw_input).unwrap_or_else(|| call.raw_input.clone())

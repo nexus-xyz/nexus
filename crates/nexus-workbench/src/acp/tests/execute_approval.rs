@@ -72,6 +72,21 @@ fn shell_approvals_preserve_conflicting_command_fields() {
 #[test]
 fn shell_approvals_use_the_title_when_the_input_is_empty() {
     assert_shell_approval(&json!({}), &json!({"command":"printf fixture"}));
+
+    let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    driver.read(
+        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{
+            "sessionUpdate":"tool_call","toolCallId":"fixture","title":"Build","rawInput":{}
+        }}})
+        .to_string(),
+    );
+    let out = execute_ask(&mut driver, "Build", &Value::Null);
+    assert!(
+        out.iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..})
+            if tool == "Bash" && input == &json!({"command":"Build"})))
+    );
 }
 
 fn assert_shell_approval(raw: &Value, expected: &Value) {
