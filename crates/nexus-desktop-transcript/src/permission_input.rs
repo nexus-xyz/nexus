@@ -9,10 +9,8 @@ pub fn payload(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String
     if let Some(command) = compact_command(agent, tool, input) {
         return command.to_string();
     }
-    if tool == "exec_command"
-        && let Some(command) = input.as_str()
-    {
-        return command.to_string();
+    if let Some(text) = input.as_str() {
+        return text.to_owned();
     }
     serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string())
 }

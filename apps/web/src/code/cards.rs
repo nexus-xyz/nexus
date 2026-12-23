@@ -2,6 +2,7 @@
 //! dock says how the machine is, holds the permissions the agent asks for over the composer, and gives the composer's
 //! place to a question or a plan.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -274,6 +275,7 @@ impl CodeSession {
             let Block::Approval {
                 request_id,
                 tool,
+                summary,
                 input,
                 description,
                 ..
@@ -292,7 +294,11 @@ impl CodeSession {
                 place: place_line(&RunsOn::Cloud),
             });
             let agent = Some(self.agent);
-            let summary = input_summary(agent, tool, input);
+            let summary = if matches!(tool.as_str(), "Bash" | "exec_command") {
+                Cow::Owned(input_summary(agent, tool, input))
+            } else {
+                Cow::Borrowed(summary.as_str())
+            };
             let cwd = match request_folder(input) {
                 RequestFolder::Reported(folder) => Some(folder.to_owned()),
                 RequestFolder::Absent => Some(tr(FOLDER).to_string()),

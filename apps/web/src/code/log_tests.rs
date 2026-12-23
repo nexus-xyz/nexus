@@ -82,12 +82,17 @@ fn a_prompt_for_another_kind_of_app_does_not_show() {
 #[test]
 fn a_prompt_with_no_event_shows_its_one_line() {
     let asks = Asks::of(&[], &[prompt("rq_1", PromptKind::Approval, &[Decision::Allow])]);
-    let [Block::Approval { summary, input, .. }] = &asks.blocks[..] else {
+    let [
+        Block::Approval {
+            tool, summary, input, ..
+        },
+    ] = &asks.blocks[..]
+    else {
         panic!("the prompt shows");
     };
     assert_eq!(summary, "Asks rq_1");
     assert_eq!(
-        nexus_desktop_transcript::prompts::words::payload(input),
+        nexus_desktop_transcript::prompts::words::payload(None, tool, input),
         "Asks rq_1",
         "in words, not as JSON"
     );
