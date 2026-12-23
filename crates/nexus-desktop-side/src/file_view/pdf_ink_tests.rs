@@ -313,10 +313,13 @@ fn a_page_shows_its_bitmap_with_only_the_strokes_it_lacks_as_paths() {
     .unwrap();
     let old: Arc<Strokes> = Arc::new(vec![line([0., 0.], [10., 10.], 3)]);
     let bitmap = Bitmap {
-        key: Key {
-            page: 0,
-            bucket: 4,
-            theme: Theme::Light,
+        key: InkKey {
+            key: Key {
+                page: 0,
+                bucket: 4,
+                theme: Theme::Light,
+            },
+            tile: (0, 0),
         },
         rect: [0., 0., 20., 20.],
         image,
@@ -331,18 +334,49 @@ fn a_page_shows_its_bitmap_with_only_the_strokes_it_lacks_as_paths() {
     let (shown, paths) = choose(Some(&bitmap), &more);
     assert!(shown.is_some());
     assert_eq!(paths, &more[1..]);
-    // A stroke rubbed out since, on a page of few strokes: paths only, until the bitmap is drawn again.
+    // A stroke rubbed out since: the bitmap is hidden and the strokes left are paths, until it is drawn again.
     let fewer: Strokes = Vec::new();
     let (shown, paths) = choose(Some(&bitmap), &fewer);
     assert!(shown.is_none() && paths.is_empty());
     let other: Strokes = vec![line([1., 1.], [2., 2.], 2)];
-    assert!(choose(Some(&bitmap), &other).0.is_none());
-    // A page of many: the bitmap it has meanwhile, no paths.
-    let many: Strokes = (0..PATHS_WHILE_REDRAWN as u64 + 1)
-        .map(|seed| scribble(seed, 4, [10., 10.], 5.))
-        .collect();
-    let (shown, paths) = choose(Some(&bitmap), &many);
-    assert!(shown.is_some() && paths.is_empty());
+    let (shown, paths) = choose(Some(&bitmap), &other);
+    assert!(shown.is_none());
+    assert_eq!(paths, &other[..]);
+    // However many strokes the chunk has, one rubbed out hides the bitmap that holds it.
+    let many: Strokes = (0..200u64).map(|seed| scribble(seed, 4, [10., 10.], 5.)).collect();
+    let rest: Strokes = many[1..].to_vec();
+    let big = Bitmap {
+        strokes: Arc::new(many.clone()),
+        image: bitmap.image.clone(),
+        ..bitmap
+    };
+    let (shown, paths) = choose(Some(&big), &rest);
+    assert!(shown.is_none());
+    assert_eq!(paths.len(), 199);
+}
+
+#[test]
+fn a_page_is_split_into_chunks_by_tile_and_a_chunk_keeps_its_strokes_while_they_are_the_same() {
+    let near = line([10., 10.], [40., 40.], 5);
+    let far = line([500., 700.], [520., 720.], 5);
+    let also_near = line([20., 80.], [90., 20.], 5);
+    let chunks = split(vec![near.clone(), far.clone(), also_near.clone()], PEN_WIDTH, &[]);
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(*chunks[0].strokes, vec![near.clone(), also_near.clone()]);
+    assert_eq!(*chunks[1].strokes, vec![far.clone()]);
+    // A stroke rubbed out of the far chunk leaves the near one the very same `Arc`.
+    let again = split(vec![near.clone(), also_near.clone()], PEN_WIDTH, &chunks);
+    assert_eq!(again.len(), 1);
+    assert!(Arc::ptr_eq(&again[0].strokes, &chunks[0].strokes));
+    // One drawn into the near chunk changes only that one.
+    let more = split(
+        vec![near, far, also_near, line([30., 30.], [60., 60.], 3)],
+        PEN_WIDTH,
+        &chunks,
+    );
+    assert!(!Arc::ptr_eq(&more[0].strokes, &chunks[0].strokes));
+    assert!(Arc::ptr_eq(&more[1].strokes, &chunks[1].strokes));
+    assert!(more[0].rect[0] < 10. && more[0].rect[2] > 60.);
 }
 
 #[test]
@@ -419,25 +453,51 @@ fn drawing_on_a_page_of_a_thousand_strokes_costs_well_under_a_frame_an_event() {
         ))
         .unwrap();
     let mut ink = PdfInk::default();
-    let (strokes, width) = ink.strokes_of(&notes, 1);
+    let (chunks, width) = ink.chunks_of(&notes, 1);
+    let strokes: Strokes = chunks.iter().flat_map(|chunk| chunk.strokes.iter().cloned()).collect();
     assert_eq!(strokes.len(), 1000);
-    // The page's bitmap, as the background draws it: a Letter page at Fit width in a 720 px pane, Retina.
+    // The page's bitmap in one piece, as it was drawn before chunks (what a change redrew): a Letter page at Fit
+    // width in a 720 px pane, Retina.
     let scale = 1.15 * 2.;
     let started = Instant::now();
     let rect = ink_rect(&strokes, width);
-    let image = draw_bitmap(&strokes, width, rect, scale, PAGE_INK).unwrap();
+    let whole = draw_bitmap(&strokes, width, rect, scale, PAGE_INK).unwrap();
     let drawn_ms = started.elapsed().as_secs_f64() * 1000.;
-    let bitmap = Bitmap {
-        key: Key {
-            page: 0,
-            bucket: 0,
-            theme: Theme::Light,
-        },
-        rect,
-        image,
-        strokes: strokes.clone(),
-        used: 0,
-    };
+    drop(whole);
+    // The same page as chunks, each as the background draws it: a change redraws one of them.
+    let mut chunk_ms = Vec::new();
+    let bitmaps: Vec<Bitmap> = chunks
+        .iter()
+        .map(|chunk| {
+            let started = Instant::now();
+            let image = draw_bitmap(&chunk.strokes, width, chunk.rect, scale, PAGE_INK).unwrap();
+            chunk_ms.push(started.elapsed().as_secs_f64() * 1000.);
+            Bitmap {
+                key: InkKey {
+                    key: Key {
+                        page: 0,
+                        bucket: 0,
+                        theme: Theme::Light,
+                    },
+                    tile: chunk.tile,
+                },
+                rect: chunk.rect,
+                image,
+                strokes: chunk.strokes.clone(),
+                used: 0,
+            }
+        })
+        .collect();
+    let (chunk_total, chunk_max) = (
+        chunk_ms.iter().sum::<f64>(),
+        chunk_ms.iter().cloned().fold(0., f64::max),
+    );
+    let chunk_mean = chunk_total / chunk_ms.len() as f64;
+    println!(
+        "ink rebuild on a page of 1000 strokes (debug): one bitmap for the page {drawn_ms:.0} ms; as {} chunks, one \
+         chunk {chunk_mean:.0} ms on average, {chunk_max:.0} ms at most, all of them {chunk_total:.0} ms",
+        chunks.len()
+    );
     // A stroke of 240 events at 120 Hz: each event smoothed and kept, then what a frame does for the page: its bitmap
     // and strokes looked up, and the stroke being drawn built as a path. The stroke is drawn `RUNS` times: a machine
     // busy with the other tests only ever adds to an event's time, so each event's least time over the runs is its
@@ -452,9 +512,11 @@ fn drawing_on_a_page_of_a_thousand_strokes_costs_well_under_a_frame_an_event() {
         for (n, point) in path.iter().enumerate().skip(1) {
             let started = Instant::now();
             live.add_at(*point, n as f64 / 120., MIN_STEP / scale);
-            let (strokes, _) = ink.strokes_of(&notes, 1);
-            let (shown, lacking) = choose(Some(&bitmap), &strokes);
-            assert!(shown.is_some() && lacking.is_empty());
+            let (chunks, _) = ink.chunks_of(&notes, 1);
+            for (chunk, bitmap) in chunks.iter().zip(&bitmaps) {
+                let (shown, lacking) = choose(Some(bitmap), &chunk.strokes);
+                assert!(shown.is_some() && lacking.is_empty());
+            }
             let built = stroke_path(&live.points, |[x, y]| gpui_kit::point(px(x * 1.15), px(y * 1.15)), 1.7);
             assert!(built.is_some());
             let ms = started.elapsed().as_secs_f64() * 1000.;
@@ -606,15 +668,18 @@ fn strokes_survive_a_theme_change_and_reopening_the_file(cx: &mut TestAppContext
     let drawn = view.update(cx, |view, _| strokes(view, 1));
     assert_eq!(drawn.len(), 2);
     let light = view.update(cx, |view, _| pdf_of(view).notes.ink.bitmap_keys());
-    assert_eq!(light.len(), 1);
-    assert_eq!(light[0].theme, Theme::Light);
+    assert_eq!(light.len(), 2, "one bitmap for each stroke's chunk");
+    assert!(light.iter().all(|key| key.theme == Theme::Light));
     // On Dark pages the bitmap is drawn again in Dark's ink; the strokes are the same.
     view.update(cx, |view, cx| view.set_page_theme(Theme::Dark, cx));
     frames(&view, cx);
     view.update(cx, |view, _| {
         let keys = pdf_of(view).notes.ink.bitmap_keys();
-        assert_eq!(keys.len(), 1, "the Light one let go: {keys:?}");
-        assert_eq!((keys[0].theme, keys[0].bucket), (Theme::Dark, light[0].bucket));
+        assert_eq!(keys.len(), 2, "the Light ones let go: {keys:?}");
+        assert!(
+            keys.iter()
+                .all(|key| (key.theme, key.bucket) == (Theme::Dark, light[0].bucket))
+        );
         assert_eq!(strokes(view, 1), drawn);
     });
     // Closed and opened again, the strokes come back exactly.
@@ -743,6 +808,214 @@ fn the_pen_draws_on_a_card_typed_in_in_the_cards_own_points_and_the_eraser_rubs_
         assert!(view.undo_ink(cx));
         assert_eq!(card_strokes(view).len(), 1, "and back");
     });
+}
+
+/// A thousand scribbles of 60 points (none above 20 points down the page), as the latency test draws them.
+fn thousand() -> Strokes {
+    (0..1000u64)
+        .map(|seed| {
+            let start = [40. + (seed % 9) as f32 * 60., 60. + (seed % 40) as f32 * 17.];
+            scribble(seed, 60, start, 40.)
+                .into_iter()
+                .map(|point| point.map(snap))
+                .collect()
+        })
+        .collect()
+}
+
+/// A short line near the top of the page, clear of every scribble.
+fn alone() -> Vec<[f32; 2]> {
+    line([300., 8.], [340., 12.], 6)
+}
+
+/// Put `strokes` on page 1 as one ink note, as a document opened with them has.
+fn ink_page_one(view: &Entity<FileView>, strokes: Strokes, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        let notes = pdf_of(view).notes.notes.as_mut().unwrap();
+        notes
+            .add(Note::new(
+                Kind::Ink {
+                    page: 1,
+                    ink: Ink {
+                        width: PEN_WIDTH,
+                        strokes,
+                    },
+                },
+                Hue::default(),
+                None,
+            ))
+            .unwrap();
+        view.notes_changed(cx);
+    });
+}
+
+/// Draw frames until no bitmap is being drawn and every chunk shown has its own.
+fn settle(view: &Entity<FileView>, cx: &mut VisualTestContext) {
+    for _ in 0..3000 {
+        frames(view, cx);
+        if !view.update(cx, |view, _| pdf_of(view).notes.ink.is_building()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the ink bitmaps were never drawn");
+}
+
+/// What page `page` (from 0) paints of its ink as of now: the strokes of each bitmap shown, and the paths.
+fn painted(view: &mut FileView, page: usize) -> (Vec<Arc<Strokes>>, Strokes) {
+    let notes = &mut pdf_of(view).notes;
+    let (chunks, _) = notes.ink.chunks_of(notes.notes.as_ref().unwrap(), page + 1);
+    let mut bitmaps = Vec::new();
+    let mut paths = Vec::new();
+    for (bitmap, lacking) in shown_chunks(&notes.ink, page, &chunks) {
+        bitmaps.extend(bitmap.map(|bitmap| bitmap.strokes.clone()));
+        paths.extend_from_slice(lacking);
+    }
+    (bitmaps, paths)
+}
+
+#[gpui_kit::test]
+fn an_erased_stroke_is_gone_the_next_frame_and_one_erase_redraws_one_chunk(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("book.pdf"), crate::pdf::tests::pdf(4)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "book.pdf", cx);
+    let mut all = thousand();
+    all.push(alone());
+    ink_page_one(&view, all, cx);
+    settle(&view, cx);
+    let before = view.update(cx, |view, _| pdf_of(view).notes.ink.chunk_images());
+    assert!(before.len() > 10, "the page is chunks: {}", before.len());
+    let (shown, paths) = view.update(cx, |view, _| painted(view, 0));
+    assert_eq!(shown.len(), before.len());
+    assert!(paths.is_empty(), "every chunk has its bitmap: {} paths", paths.len());
+    // The eraser rubs out the one stroke, and the very next frame, before any bitmap is drawn again, paints it nowhere:
+    // not in a bitmap, not as a path; the other chunks still show theirs.
+    drag(&view, MarkupTool::Eraser, 0, &[[320., 10.]], cx);
+    assert_eq!(view.update(cx, |view, _| strokes(view, 1)).len(), 1000);
+    view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    view.update(cx, |view, _| {
+        let (shown, paths) = painted(view, 0);
+        assert!(!paths.contains(&alone()), "a path of the erased stroke");
+        assert!(shown.iter().all(|strokes| !strokes.contains(&alone())), "its bitmap");
+        assert_eq!(shown.len(), before.len() - 1, "only its chunk's bitmap is hidden");
+        assert!(
+            (1..64).contains(&paths.len()),
+            "its chunk's strokes as paths: {}",
+            paths.len()
+        );
+    });
+    // Drawn again, one chunk's bitmap is new and the others are the very images they were.
+    settle(&view, cx);
+    let after = view.update(cx, |view, _| pdf_of(view).notes.ink.chunk_images());
+    assert_eq!(after.len(), before.len());
+    let redrawn: Vec<_> = after
+        .iter()
+        .filter(|(key, image)| !before.get(*key).is_some_and(|old| Arc::ptr_eq(old, image)))
+        .collect();
+    assert_eq!(redrawn.len(), 1, "one erase redraws one chunk");
+    view.update(cx, |view, _| {
+        let (shown, paths) = painted(view, 0);
+        assert_eq!(shown.len(), after.len());
+        assert!(paths.is_empty());
+    });
+    // Putting it back with ⌘Z redraws one chunk again, and the stroke shows at the next frame.
+    view.update(cx, |view, cx| assert!(view.undo_ink(cx)));
+    view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    view.update(cx, |view, _| {
+        let (shown, paths) = painted(view, 0);
+        // Put back at the end of its chunk: the chunk's bitmap still holds the strokes before it, so it stays, and
+        // only the stroke put back is a path.
+        assert_eq!(paths, [alone()], "the stroke back as a path until its chunk is drawn");
+        assert_eq!(shown.len(), after.len());
+    });
+    settle(&view, cx);
+    let again = view.update(cx, |view, _| pdf_of(view).notes.ink.chunk_images());
+    let redrawn = again
+        .iter()
+        .filter(|(key, image)| !after.get(*key).is_some_and(|old| Arc::ptr_eq(old, image)))
+        .count();
+    assert_eq!(redrawn, 1, "one stroke put back redraws one chunk");
+}
+
+#[gpui_kit::test]
+fn the_chunk_bitmaps_are_held_under_the_cap_and_let_go_off_screen(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("book.pdf"), crate::pdf::tests::pdf(30)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "book.pdf", cx);
+    ink_page_one(&view, thousand(), cx);
+    settle(&view, cx);
+    let ink_held = |view: &Entity<FileView>, cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| {
+            view.pdf_held()
+                .into_iter()
+                .filter(|held| held.holder == Holder::NoteInk)
+                .collect::<Vec<_>>()
+        })
+    };
+    let images = view.update(cx, |view, _| pdf_of(view).notes.ink.chunk_images());
+    let held = ink_held(&view, cx);
+    assert!(held.len() > 10);
+    assert_eq!(held.len(), images.len(), "every chunk's bitmap is counted by the cap");
+    assert!(held.iter().all(|held| held.rank == Rank::Visible));
+    let bytes: usize = images.values().map(|image| pdf_memory::bytes(image)).sum();
+    assert_eq!(held.iter().map(|held| held.bytes).sum::<usize>(), bytes);
+    // Under a cap of only what shows, the ink on screen included, everything held stays under it and the ink stays.
+    let cap: usize = view
+        .update(cx, |view, _| view.pdf_held())
+        .iter()
+        .filter(|held| held.rank == Rank::Visible)
+        .map(|held| held.bytes)
+        .sum();
+    cx.update(|_, cx| pdf_memory::set_cap(cap, cx));
+    // Where the reader counts (as each frame is prepared) everything held is under the cap; a page drawn ahead that
+    // arrives meanwhile is let go at the next frame.
+    view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    let all: usize = view.update(cx, |view, _| view.pdf_held().iter().map(|held| held.bytes).sum());
+    let by_holder: Vec<_> = view
+        .update(cx, |view, _| view.pdf_held())
+        .iter()
+        .map(|held| (held.holder, held.rank, held.bytes))
+        .collect();
+    assert!(all <= cap, "{all} held under a cap of {cap}: {by_holder:?}");
+    assert_eq!(ink_held(&view, cx).len(), images.len(), "the ink on screen kept");
+    cx.update(|_, cx| pdf_memory::set_cap(usize::MAX, cx));
+    // Scrolled far from the page, every chunk's bitmap is let go and freed.
+    let weak: Vec<_> = images.values().map(Arc::downgrade).collect();
+    drop(images);
+    let freed = super::super::pdf_canvas::FREED.with(std::cell::Cell::get);
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let top = canvas.layout.as_ref().unwrap().pages[20][1];
+        canvas.scroll_to((0., top));
+    });
+    frames(&view, cx);
+    assert!(ink_held(&view, cx).is_empty(), "nothing held off screen");
+    assert!(
+        weak.iter().all(|image| image.upgrade().is_none()),
+        "the bitmaps were let go"
+    );
+    assert!(super::super::pdf_canvas::FREED.with(std::cell::Cell::get) >= freed + weak.len());
+    // Back on the page they are drawn again; the document going frees them all.
+    view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().scroll_to((0., 0.)));
+    settle(&view, cx);
+    assert_eq!(ink_held(&view, cx).len(), weak.len());
+    let last: Vec<_> = view
+        .update(cx, |view, _| pdf_of(view).notes.ink.chunk_images())
+        .values()
+        .map(Arc::downgrade)
+        .collect();
+    view.update(cx, |view, cx| view.retire(cx));
+    cx.run_until_parked();
+    assert!(
+        last.iter().all(|image| image.upgrade().is_none()),
+        "the view going frees its ink"
+    );
 }
 
 #[gpui_kit::test]
