@@ -155,7 +155,7 @@ async fn a_servers_commands_go_over_the_protocol() {
     let typed = asks(&machines, "submissions", json!({"id": "c1"})).await;
     assert_eq!(typed, Ok(json!({"inputs": ["ls\n"], "truncated": false})));
     let older = app.workbench.terminal(SESSION, "list", json!({}), true).await;
-    assert_eq!(older.expect("the older list")[0]["driver"], "person");
+    assert_eq!(older.expect("the older list")[0]["owner"], "user");
     assert_eq!((host.asked(), host.open()), (1, 1), "one stream for all of it");
 
     // The person takes the server out of the app.
