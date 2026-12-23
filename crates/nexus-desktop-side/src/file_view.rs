@@ -43,6 +43,7 @@ mod merge;
 mod pdf_canvas;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_memory;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
@@ -1819,11 +1820,20 @@ impl FileView {
         else {
             return;
         };
-        // Continuous and Book draw on the canvas, through its render thread.
+        // Continuous and Book draw on the canvas, through its render thread. In any layout every page image held is
+        // counted, and kept under the reader's cap (`pdf_memory.rs`).
         if pdf.mode != ReadMode::OnePage {
             self.prepare_canvas(window, cx);
+            self.hold_pdf_images(window, cx);
             return;
         }
+        self.hold_pdf_images(window, cx);
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
         // The preview's width less its padding, as the Nexus app's box less 24, and less the contents beside it.
         let width = (self.width - pdf.contents.pushes(self.width) - 2. * INSET)
             .floor()
