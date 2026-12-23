@@ -1,11 +1,11 @@
-//! `nexus __claude_hook <socket>`: the command Claude Code runs for the run's hooks (`--settings`). It reads the hook's
-//! input on stdin, hands it to the run over the run's private socket as one line, and prints the run's answer line.
+//! `nexus __claude_hook <link>`: the command Claude Code runs for the run's hooks (`--settings`). It reads the hook's
+//! input on stdin, hands it to the run over the run's private link (`link.rs`) as one line, and prints the run's answer
+//! line.
 //!
-//! It fails open to Claude Code's own flow: with no socket (the run ended) or no answer, it prints nothing and exits 0,
+//! It fails open to Claude Code's own flow: with no link (the run ended) or no answer, it prints nothing and exits 0,
 //! so Claude Code asks in the terminal as usual. It never allows anything on its own.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
@@ -40,7 +40,7 @@ pub fn ask(socket: &Path, input: &str) -> Option<String> {
     if !input.is_object() {
         return None;
     }
-    let mut stream = UnixStream::connect(socket).ok()?;
+    let mut stream = super::link::connect(socket)?;
     let mut line = input.to_string();
     line.push('\n');
     stream.write_all(line.as_bytes()).ok()?;
@@ -86,14 +86,9 @@ pub fn interrupt(message: &str) -> Value {
 /// The hooks the run adds with `--settings`: its approvals, the session's start, and the start and end of each turn.
 /// Claude Code adds them to the person's own hooks.
 pub fn settings(exe: &Path, socket: &Path) -> Value {
-    let command = format!(
-        "{} __claude_hook {}",
-        shell_quote(&exe.to_string_lossy()),
-        shell_quote(&socket.to_string_lossy())
-    );
     // A permission waits for the person or the phone, as long as the terminal's own dialog does.
-    let waits = json!([{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 7 * 24 * 3600}]}]);
-    let quick = json!([{"hooks": [{"type": "command", "command": command, "timeout": 10}]}]);
+    let waits = json!([{"matcher": "*", "hooks": [command(exe, socket, 7 * 24 * 3600)]}]);
+    let quick = json!([{"hooks": [command(exe, socket, 10)]}]);
     json!({"hooks": {
         "PermissionRequest": waits,
         "SessionStart": quick,
@@ -103,7 +98,28 @@ pub fn settings(exe: &Path, socket: &Path) -> Value {
     }})
 }
 
+/// One hook: `nexus __claude_hook <link>`, which may take `timeout` seconds. On Unix, a command line for `sh`.
+#[cfg(unix)]
+fn command(exe: &Path, link: &Path, timeout: u64) -> Value {
+    let line = format!(
+        "{} __claude_hook {}",
+        shell_quote(&exe.to_string_lossy()),
+        shell_quote(&link.to_string_lossy())
+    );
+    json!({"type": "command", "command": line, "timeout": timeout})
+}
+
+/// One hook on Windows, as a program and its arguments (Claude Code's exec form): Claude Code starts it with no shell,
+/// so no path needs quoting. Windows runs a hook's command line in Git Bash or PowerShell, whichever it has, and each
+/// quotes differently.
+#[cfg(windows)]
+fn command(exe: &Path, link: &Path, timeout: u64) -> Value {
+    json!({"type": "command", "command": exe.to_string_lossy(), "args": ["__claude_hook", link.to_string_lossy()],
+        "timeout": timeout})
+}
+
 /// `text` as one word for `sh`.
+#[cfg(unix)]
 pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }

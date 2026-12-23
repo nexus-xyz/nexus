@@ -232,11 +232,6 @@ impl Protocol for Titled {
         self.inner.app_http_capability(probe);
     }
 
-    #[cfg(feature = "muse")]
-    fn project_trusted(&mut self, check: crate::muse::ProjectCheck) {
-        self.inner.project_trusted(check);
-    }
-
     fn app_http_discovery(&mut self, discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.inner.app_http_discovery(discovered);
     }
@@ -252,6 +247,10 @@ impl Protocol for Titled {
 
     fn agent_temp_dir(&mut self, path: std::path::PathBuf) {
         self.inner.agent_temp_dir(path);
+    }
+
+    fn agent_working_directory(&mut self, path: &std::path::Path) {
+        self.inner.agent_working_directory(path);
     }
 
     fn text_receipt(&mut self, seqs: &[i64]) {
