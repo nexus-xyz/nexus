@@ -29,7 +29,7 @@ pub(crate) fn limit(row: &SessionRow) -> Option<LimitStop> {
 }
 
 /// A wire time in milliseconds since 1970. One that does not read counts as the oldest.
-pub fn millis(time: &Time) -> i64 {
+pub(crate) fn millis(time: &Time) -> i64 {
     parsed(time).unwrap_or(0)
 }
 

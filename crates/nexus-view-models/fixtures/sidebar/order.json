@@ -257,21 +257,6 @@
           {"key": "gw:p", "rows": [{"id": "c"}, {"id": "b", "keepsName": true}, {"id": "a", "name": "Lead", "keepsName": true}]}
         ]
       }
-    },
-    {
-      "name": "a question or an answer moves a chat, and a new name does not",
-      "projects": [{"id": "p", "name": "Payments"}],
-      "sessions": [
-        {"id": "renamed", "kind": "chat", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:09:00Z", "actedAt": "2026-12-01T00:02:00Z", "attentionAt": "2026-12-01T00:03:00Z"},
-        {"id": "asked", "kind": "chat", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:06:00Z", "actedAt": "2026-12-01T00:06:00Z", "attentionAt": "2026-12-01T00:02:00Z"},
-        {"id": "answered", "kind": "chat", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:07:00Z", "actedAt": "2026-12-01T00:04:00Z", "attentionAt": "2026-12-01T00:07:00Z"},
-        {"id": "older-server", "kind": "chat", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:05:00Z"}
-      ],
-      "expect": {
-        "groups": [
-          {"key": "gw:p", "rows": [{"id": "answered", "kind": "chat"}, {"id": "asked", "kind": "chat"}, {"id": "older-server", "kind": "chat"}, {"id": "renamed", "kind": "chat"}]}
-        ]
-      }
     }
   ]
 }

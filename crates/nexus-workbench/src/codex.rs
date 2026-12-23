@@ -3150,39 +3150,6 @@ mod tests {
         assert!(c.approvals.is_empty());
     }
 
-    /// Codex reads each answer by the question's id, as a list. An answer under the question's text is lost on it.
-    #[test]
-    fn a_question_card_answers_each_question_by_its_id() {
-        let told = |given: Option<Value>| {
-            let mut c = codex(false);
-            running(&mut c);
-            let mut request = question_request(true);
-            let more = json!({"id": "colours", "header": "Colours", "question": "Which colours?", "options": []});
-            request["params"]["questions"]
-                .as_array_mut()
-                .expect("questions")
-                .push(more);
-            let out = lines(&mut c, &[request]);
-            let [Out::Event(WbEvent::Approval { request_id, input, .. })] = out.as_slice() else {
-                panic!("a question: {out:?}");
-            };
-            let given = given.map(|given| serde_json::from_value(given).expect("answers"));
-            let answers = crate::session_commands::answers(input, given.as_ref(), "Every turn");
-            let say = Say::Allow {
-                request_id: request_id.clone(),
-                input: input.clone(),
-                answers: Some(answers),
-                remember: None,
-            };
-            written(&c.say(say))[0]["result"]["answers"].clone()
-        };
-        let all = json!({"usage": {"answers": ["Every turn"]}, "colours": {"answers": ["Every turn"]}});
-        assert_eq!(told(None), all, "one text for all");
-        let given = json!({"usage": ["Every turn"], "colours": ["Red", "Blue"]});
-        let each = json!({"usage": {"answers": ["Every turn"]}, "colours": {"answers": ["Red", "Blue"]}});
-        assert_eq!(told(Some(given)), each);
-    }
-
     #[test]
     fn nonblocking_questions_allow_work_and_can_be_skipped_or_withdrawn() {
         let mut c = codex(false);

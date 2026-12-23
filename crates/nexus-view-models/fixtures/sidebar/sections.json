@@ -137,7 +137,7 @@
       "projects": [{"id": "p", "name": "Payments"}],
       "sessions": [
         {"id": "chat1", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:40:00Z", "kind": "chat", "project": null},
-        {"id": "chat2", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:50:00Z", "kind": "chat", "project": null, "actedAt": "2026-12-01T00:03:00Z", "attentionAt": "2026-12-01T00:50:00Z"},
+        {"id": "chat2", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:50:00Z", "kind": "chat", "project": null, "actedAt": "2026-12-01T00:03:00Z"},
         {"id": "a", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:04:00Z", "actedAt": "2026-12-01T00:04:00Z", "project": null}
       ],
       "expect": {

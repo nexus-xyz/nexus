@@ -249,45 +249,6 @@ fn questions_answer_or_cancel_with_a_visible_reason() {
     assert_eq!(wires(&out)[1]["method"], "userInput/cancel");
 }
 
-/// Muse Code reads each answer by the question's id, and drops them all when one is missing. So a partial answer must be
-/// refused before it gets here (`nexus_protocol::prompt_events::unfit_answers`).
-#[test]
-fn a_question_card_answers_each_question_by_its_id_or_none() {
-    let told = |given: Option<Value>| {
-        let mut d = live();
-        let lead = person_turn(&mut d);
-        let mut params = question(id(&lead), "single");
-        let more = json!({"id":"size","question":"Which size?","options":[{"label":"Red"},{"label":"Big"}],
-            "selection":{"mode":"single"}});
-        params["questions"].as_array_mut().expect("questions").push(more);
-        let out = request(&mut d, "userInput/request", params);
-        let input = out.iter().find_map(|out| match out {
-            Out::Event(WbEvent::Approval { input, .. }) => Some(input.clone()),
-            _ => None,
-        });
-        let input = input.expect("a card");
-        let given = given.map(|given| serde_json::from_value(given).expect("answers"));
-        let unfit = given
-            .as_ref()
-            .and_then(|given| nexus_protocol::prompt_events::unfit_answers(&input, given));
-        let answers = crate::session_commands::answers(&input, given.as_ref(), "Red");
-        let out = d.say(allow("question/q/0", None, Some(Value::Object(answers))));
-        (wires(&out)[0].clone(), unfit)
-    };
-    let (sent, unfit) = told(None);
-    let both = json!([{"questionId":"color","selectedLabel":"Red"},{"questionId":"size","selectedLabel":"Red"}]);
-    assert_eq!((&sent["params"]["answers"], unfit), (&both, None), "one text for all");
-    let (sent, unfit) = told(Some(json!({"color": ["Blue"], "size": ["Big"]})));
-    let each = json!([{"questionId":"color","selectedLabel":"Blue"},{"questionId":"size","selectedLabel":"Big"}]);
-    assert_eq!((&sent["params"]["answers"], unfit), (&each, None));
-    let (sent, unfit) = told(Some(json!({"color": ["Blue"]})));
-    assert_eq!(
-        sent["method"], "userInput/cancel",
-        "Muse Code would lose the first answer too"
-    );
-    assert_eq!(unfit.as_deref(), Some("The question \"size\" has no answer."));
-}
-
 #[tokio::test]
 async fn a_background_approval_crosses_lead_turns_without_opening_one() {
     use crate::{

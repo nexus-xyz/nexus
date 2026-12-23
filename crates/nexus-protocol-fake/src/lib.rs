@@ -39,7 +39,6 @@ use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
-use nexus_protocol::rows::{Org, Project};
 use nexus_protocol::wire::Time;
 use nexus_protocol::workspace::ChangedFile;
 use serde_json::{Map, Value, json};
@@ -86,8 +85,6 @@ enum Follows {
     /// The changed files, and the list it sent last.
     Changes(Vec<ChangedFile>),
     Terminal(String),
-    /// The person's organizations and projects, which stay as the setup has them.
-    Account,
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
@@ -129,8 +126,6 @@ pub struct FakeServer {
     attachment_counter: u64,
     attachments: BTreeSet<String>,
     start: SetupStart,
-    orgs: Vec<Org>,
-    projects: Vec<Project>,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -263,7 +258,7 @@ impl FakeServer {
                 Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes(_) => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
-                Follows::Account | Follows::Sessions { .. } => json!({}),
+                Follows::Sessions { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
@@ -341,8 +336,6 @@ impl Target for FakeServer {
         let at = self.now();
         self.limits = with_limits(&setup.limits);
         self.start = setup.start.clone().unwrap_or_default();
-        self.orgs.clone_from(&setup.orgs);
-        self.projects.clone_from(&setup.projects);
         self.connects_out = setup.connects_out;
         for start in &setup.sessions {
             let row = start.row.as_object().cloned().unwrap_or_else(Map::new);

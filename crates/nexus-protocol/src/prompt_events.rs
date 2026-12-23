@@ -5,37 +5,10 @@
 //! `allowAlways` is the server's to add ([`OpenPrompt::offer_always`]): the agent itself saves that rule, so it is there
 //! only where the server hands the agent its rule unchanged.
 
-use std::collections::BTreeMap;
-
 use nexus_session_types::event::{PermissionSuggestion, QUESTION_TOOL, WbEvent};
 use serde_json::Value;
 
 use crate::turns::{Decision, OpenPrompt, PromptKind, PromptOption};
-
-/// What an answer calls one of a prompt's questions: its `id`, or its text when it has none.
-pub fn question_name(question: &Value) -> Option<&str> {
-    let field = |name: &str| question.get(name).and_then(Value::as_str);
-    field("id").or_else(|| field("question"))
-}
-
-/// Why `answers` do not answer the questions in a prompt's `input`: one is left out, or a name is not one of theirs.
-/// An agent may drop every answer when one is missing, so the server says it and leaves the prompt open.
-pub fn unfit_answers(input: &Value, answers: &BTreeMap<String, Vec<String>>) -> Option<String> {
-    let questions = input.get("questions").and_then(Value::as_array);
-    let names: Vec<&str> = questions.into_iter().flatten().filter_map(question_name).collect();
-    let answered = |name: &str| {
-        let mut entries = answers.get(name).into_iter().flatten();
-        entries.any(|entry| !entry.trim().is_empty())
-    };
-    if let Some(name) = answers.keys().find(|name| !names.contains(&name.as_str())) {
-        return Some(format!("The prompt has no question \"{name}\"."));
-    }
-    if names.is_empty() {
-        return Some("The prompt asks no question.".into());
-    }
-    let left = names.into_iter().find(|name| !answered(name))?;
-    Some(format!("The question \"{left}\" has no answer."))
-}
 
 /// The longest summary, in characters.
 const SUMMARY_CHARS: usize = 200;

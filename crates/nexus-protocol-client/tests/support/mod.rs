@@ -21,14 +21,7 @@ use serde_json::{Map, Value, json};
 
 /// The scenarios this target does not play: a subscription to a list, or work that an app does for the agent. Take a
 /// name out when it does.
-const NOT_YET: [&str; 6] = [
-    "session-list",
-    "account",
-    "tools-list",
-    "ui-prompt",
-    "ui-ends",
-    "ui-who-answers",
-];
+const NOT_YET: [&str; 5] = ["session-list", "tools-list", "ui-prompt", "ui-ends", "ui-who-answers"];
 
 /// Every scenario but [`NOT_YET`]. That list holds exactly the scenarios that need what the client lacks.
 pub fn scenarios() -> Vec<Scenario> {

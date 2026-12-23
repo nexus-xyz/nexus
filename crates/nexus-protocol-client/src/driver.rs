@@ -130,7 +130,6 @@ impl Driver {
                 if !wait.is_zero() {
                     self.shared.set(Status::Waiting {
                         code: end.code,
-                        error: end.error,
                         retry_in: wait,
                     });
                 }

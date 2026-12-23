@@ -69,8 +69,6 @@ pub(crate) struct Reconnect {
     pub(crate) fresh_token: bool,
     /// The server already refused a fresh token.
     refused_fresh: bool,
-    /// The server took the last hello.
-    helloed: bool,
 }
 
 impl Reconnect {
@@ -79,7 +77,6 @@ impl Reconnect {
         self.waits = limits.into();
         self.refused_fresh = false;
         self.fresh_token = false;
-        self.helloed = true;
     }
 
     /// The connection was up for `up`, long enough to start the waits over.
@@ -101,7 +98,6 @@ impl Reconnect {
     /// What to do after `end`. `jitter`, from 0 to 1, picks the wait between nothing and the cap, so apps spread out
     /// after a server restart.
     pub(crate) fn after(&mut self, end: &End, jitter: f64) -> Next {
-        let helloed = std::mem::take(&mut self.helloed);
         if let Some(error) = &end.error {
             return match error.kind {
                 ErrorType::Authentication if !self.refused_fresh => {
@@ -116,16 +112,14 @@ impl Reconnect {
                 _ => Next::Stop,
             };
         }
-        // After its hello, a server closes with 1008 when the token no longer signs the person in.
-        let token_ended = end.code == Some(4001) || (end.code == Some(1008) && helloed);
         match end.code {
-            _ if token_ended => {
+            Some(1000 | 1008) => Next::Stop,
+            Some(4001) => {
                 self.fresh_token = true;
                 let first = self.tries == 0;
                 let wait = self.wait(jitter);
                 Next::After(if first { Duration::ZERO } else { wait })
             }
-            Some(1000 | 1008) => Next::Stop,
             _ => Next::After(self.wait(jitter)),
         }
     }
@@ -257,21 +251,6 @@ mod tests {
             secs(reconnect.after(&code(4001), LONGEST_WAIT)),
             2.0,
             "a server that keeps saying 4001 does not get a storm of connections"
-        );
-    }
-
-    #[test]
-    fn a_token_withdrawn_after_the_hello_gets_a_new_one() {
-        let mut reconnect = Reconnect::default();
-        reconnect.accepted(&Limits::default());
-        assert_eq!(secs(reconnect.after(&code(1008), LONGEST_WAIT)), 0.0);
-        assert!(reconnect.fresh_token);
-        assert_eq!(reconnect.after(&code(1008), LONGEST_WAIT), Next::Stop, "no hello since");
-
-        reconnect.accepted(&Limits::default());
-        assert!(
-            secs(reconnect.after(&code(1008), LONGEST_WAIT)) > 0.0,
-            "a server that keeps closing does not get a storm of connections"
         );
     }
 

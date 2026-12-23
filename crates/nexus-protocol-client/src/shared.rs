@@ -16,8 +16,6 @@ pub enum Status {
     Waiting {
         /// The close code, when the server sent one.
         code: Option<u16>,
-        /// The error that refused the hello.
-        error: Option<Box<ErrorObject>>,
         retry_in: Duration,
     },
     /// The server refused the app, or closed the connection as done. Trying again unchanged will not help.
