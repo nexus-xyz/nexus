@@ -90,6 +90,7 @@ mod tests {
             old_lines: 2,
             new_start: 1,
             new_lines: 2,
+            heading: None,
             lines: vec![" one".into(), "-two".into(), "+three".into()],
         }
     }

@@ -565,6 +565,8 @@ async fn shell(client: &Client, session: &str, fresh: bool, cols: u16, rows: u16
         session: session.to_owned(),
         cols,
         rows,
+        command: None,
+        shared: false,
         idempotency_key: Client::new_key(),
     });
     Ok(opened.await?.terminal.id)

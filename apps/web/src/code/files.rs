@@ -144,6 +144,7 @@ impl Files {
         let mut pushes = self.client.watch_changes(WatchSessionChangesArgs {
             session: self.session.clone(),
             against: Against::Head,
+            repo: None,
         });
         self._watch = cx.spawn(async move |this, cx| {
             let mut first = true;
@@ -668,6 +669,7 @@ async fn entries(client: &Client, session: &str, path: &str) -> Result<Vec<FileE
             path: path.to_owned(),
             cursor,
             limit: None,
+            recursive: false,
         };
         let page = client.call::<ListSessionFiles>(&args).await?;
         all.extend(page.entries);
@@ -689,6 +691,7 @@ async fn matches(client: &Client, session: &str, query: &str) -> Result<Vec<File
             path: String::new(),
             cursor,
             limit: None,
+            case_sensitive: false,
         };
         let page = client.call::<SearchSessionFiles>(&args).await?;
         all.extend(page.matches);

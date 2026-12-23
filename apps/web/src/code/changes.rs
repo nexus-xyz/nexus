@@ -19,10 +19,10 @@ use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::pane_parts::{INSET, empty_state, error_note, icon_button};
 use nexus_desktop_ui::tokens;
 use nexus_desktop_ui::tooltip::Tip;
-use nexus_protocol::args::SessionArgs;
 use nexus_protocol::ops::{GetSessionDiff, GetSessionGit};
 use nexus_protocol::workspace::{
-    Against, ChangedFile, DiffTotal, GetSessionDiffAnswer, GetSessionDiffArgs, SessionChanges, WatchSessionChangesArgs,
+    Against, ChangedFile, DiffTotal, GetSessionDiffAnswer, GetSessionDiffArgs, GetSessionGitArgs, SessionChanges,
+    WatchSessionChangesArgs,
 };
 use nexus_protocol_client::{CallError, Client, WatchItem};
 use nexus_view_models::patch;
@@ -103,6 +103,7 @@ impl Changes {
         let mut pushes = self.client.watch_changes(WatchSessionChangesArgs {
             session: self.session.clone(),
             against: self.against.clone(),
+            repo: None,
         });
         self._watch = cx.spawn(async move |this, cx| {
             while let Some(item) = pushes.next().await {
@@ -117,8 +118,9 @@ impl Changes {
                 }
             }
         });
-        let git = self.client.call::<GetSessionGit>(&SessionArgs {
+        let git = self.client.call::<GetSessionGit>(&GetSessionGitArgs {
             session: self.session.clone(),
+            repo: None,
         });
         // It names the base branch, and tells a folder with no git from one with no changes. The list says what fails.
         self._git = cx.spawn(async move |this, cx| {
@@ -174,6 +176,7 @@ impl Changes {
                     session: session.clone(),
                     path: file.path.clone(),
                     against: against.clone(),
+                    repo: None,
                 };
                 let answer = client.call::<GetSessionDiff>(&args);
                 async move { (file, answer.await) }
@@ -237,6 +240,9 @@ impl Changes {
             (Against::Base, Some(base)) => format!("Against {base}").into(),
             (Against::Base, None) => "Against the base branch".into(),
             (Against::Head, _) => "Uncommitted changes".into(),
+            // The picker offers neither.
+            (Against::Session, _) => "The whole session".into(),
+            (Against::Commit { .. }, _) => "A commit".into(),
         }
     }
 
