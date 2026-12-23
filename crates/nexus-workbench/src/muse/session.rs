@@ -179,11 +179,7 @@ impl Setup {
     }
 
     pub(super) fn retry_due(&mut self) -> bool {
-        let due = self.retry.is_some_and(|retry| Instant::now() >= retry);
-        if due {
-            self.retry = None;
-        }
-        due
+        self.retry.take_if(|retry| Instant::now() >= *retry).is_some()
     }
 
     pub(super) fn open_failure(&self, error: &RpcError, resume: bool, trusted: bool) -> String {
