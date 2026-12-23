@@ -175,6 +175,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/images.rs` | Images in a chat's message: pasted, shown as cards over the text, and uploaded before the message goes. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |
 | `src/code/` | An open Code session: its log as Desktop's rows (`log.rs`, `rows.rs`), its cards and what they send (`cards.rs`, `asks.rs`). |
