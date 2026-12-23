@@ -89,6 +89,7 @@ mod draft_admission;
 use draft_admission::{LocalDraftSource, ServiceDraftGeneration};
 mod draft_recovery;
 use draft_recovery::LocalRunner;
+use session_logs::SessionLogs;
 
 /// How often idle agents are stopped, sessions waiting for a plan's reset are continued and due schedules start.
 const TICK: Duration = Duration::from_secs(60);
@@ -197,6 +198,8 @@ pub enum CodeEvent {
     },
     /// A session's answer streamed further (`stream.rs`): only the open view draws again.
     Streamed,
+    /// The engine told of new events in this session (`session_logs.rs`): only its open view reads again.
+    SessionLog(String),
     /// Session `thread_id`'s turn ended: a Keep updated share of it is shared again (`session_share.rs`).
     TurnEnded(String),
     /// An agent changed the app through an app action: a notice names its session, with Undo (`archive.rs`).
@@ -438,6 +441,8 @@ mod mcp_setup;
 mod projects;
 pub mod secret_request;
 mod service_handoff;
+mod session_drafts;
+pub mod session_logs;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
 pub use service_handoff::State as ServiceHandoff;
@@ -561,6 +566,7 @@ const RUNNER_SHUTDOWN_BUDGET: Duration = Duration::from_secs(15);
 impl Drop for CodeRunner {
     fn drop(&mut self) {
         self.clear_acp_proposal_account();
+        self.host.session_logs.close();
         if let Some(upkeep) = &self.upkeep {
             upkeep.abort();
         }
@@ -726,6 +732,7 @@ fn hand_sign_in(api: &Engine, host: &Arc<GpuiHost>, runtime: &tokio::runtime::Ha
         let current = || authority() && host.token().as_deref().map(nexus_desktop_core::secrets::marker) == marker;
         match remote.call_if_current("host_sign_in", sign_in, &current).await {
             Ok(_) if authority() => {
+                host.session_logs.engine_ready();
                 LocalRunner::Service { remote, generation }.seed(&host, &service_runtime, scope_generation)
             }
             Err(_) if current() => remote.reconnect(),
@@ -850,6 +857,7 @@ impl CodeRunner {
             app: OnceLock::new(),
             mcp_setup,
             sync: Arc::default(),
+            session_logs: Arc::default(),
             acp_proposals,
         });
         host.start_draft_admission(&runtime);
@@ -910,6 +918,9 @@ impl CodeRunner {
             }));
         }
         workbench.set_reply_streaming(settings.reply_streaming());
+        host.follow_sessions(settings.reply_streaming(), |logs, tell| {
+            logs.serve_here(Api::clone(&api), &runtime, tell);
+        });
         if let Some(prefix) = &settings.branch_prefix
             && let Err(error) = workbench.set_branch_prefix(prefix)
         {
@@ -1050,6 +1061,7 @@ impl CodeRunner {
             app: OnceLock::new(),
             mcp_setup: Default::default(),
             sync: Arc::default(),
+            session_logs: Arc::default(),
             acp_proposals: Err(desktop_service_blocker()),
         });
         host.start_draft_admission(&runtime);
@@ -1115,6 +1127,9 @@ impl CodeRunner {
             Some(sessions),
         );
         serve_server_tools(&secrets, &runtime, &loops, data.clone(), scope_now.clone());
+        host.follow_sessions((loops.settings)().reply_streaming(), |logs, tell| {
+            logs.serve_from(local.clone(), &runtime, tell);
+        });
         let service_status = Arc::new(Mutex::new(nexus_remote::machine::Status::Connecting { attempt: 1 }));
         let sink = Arc::new(ServiceSink {
             host: host.clone(),
@@ -1206,6 +1221,11 @@ impl CodeRunner {
                 .map(std::path::PathBuf::from)
                 .ok_or_else(|| "The background service did not say where the session's folder is.".into())
         })
+    }
+
+    /// The open sessions, read from the engine while it tells them and from the store else.
+    pub fn session_logs(&self) -> Arc<SessionLogs> {
+        self.host.session_logs.clone()
     }
 
     /// The connection to the background service, while it runs the sessions.
@@ -1364,6 +1384,7 @@ impl CodeRunner {
         apply_accounts(workbench, settings);
         nexus_workbench::attribution::set_agent_footer(settings.pr_footer_for(None));
         workbench.set_reply_streaming(settings.reply_streaming());
+        self.host.session_logs.show_replies(settings.reply_streaming());
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
             log::warn!("branch prefix: {error}");
         }
@@ -2427,6 +2448,8 @@ pub struct GpuiHost {
     acp_proposals: Result<Arc<acp_proposals::Adapter>, AcpUnavailable>,
     /// Session sync's backend for the current sign-in.
     sync: Arc<session_sync::Slot>,
+    /// The open sessions, over the core protocol.
+    session_logs: Arc<SessionLogs>,
 }
 
 /// The sign-in the background service runs agents on (`{ gateway, token, scope }`), with this computer's device key
@@ -3230,11 +3253,33 @@ impl Host for GpuiHost {
     }
 
     fn emit(&self, emit: Emit) {
+        self.session_logs.emitted(&emit);
         self.emit_from(emit, LocalDraftSource::InProcess);
+    }
+
+    fn moved(&self, moved: nexus_workbench::session_feed::Moved) {
+        self.session_logs.moved(moved);
     }
 }
 
 impl GpuiHost {
+    /// Follows the open sessions over the core protocol, at the engine that `reach` names. What they say goes where
+    /// this host's own events go.
+    fn follow_sessions(
+        self: &Arc<Self>,
+        replies: nexus_workbench::reply_stream::ReplyStreaming,
+        reach: impl FnOnce(&SessionLogs, Box<dyn Fn(CodeEvent) + Send + Sync>),
+    ) {
+        let host = Arc::downgrade(self);
+        let tell = move |event| {
+            if let Some(host) = host.upgrade() {
+                let _ = host.events().unbounded_send(event);
+            }
+        };
+        self.session_logs.show_replies(replies);
+        reach(&self.session_logs, Box::new(tell));
+    }
+
     fn stream_changed(&self) {
         if let Err(error) = self.events().unbounded_send(CodeEvent::Streamed) {
             log::debug!("could not report a draft change: {error}");
@@ -3243,6 +3288,9 @@ impl GpuiHost {
 
     fn emit_from(&self, emit: Emit, source: LocalDraftSource) {
         if let Emit::Delta(delta) = &emit {
+            if self.session_logs.has_text_of(delta) {
+                return;
+            }
             if self.admit_draft(source, delta) {
                 self.stream_changed();
             }
@@ -3304,6 +3352,7 @@ fn fixture_host(client: crate::backend::SessionClient) -> GpuiHost {
         app: OnceLock::new(),
         mcp_setup: Default::default(),
         sync: Arc::default(),
+        session_logs: Arc::default(),
         acp_proposals: Err(AcpUnavailable::NotReady),
     }
 }
@@ -3463,6 +3512,7 @@ impl ServiceSink {
         {
             reload_linked_limits(&self.runtime, remote.clone());
         }
+        self.host.session_logs.engine_ready();
         LocalRunner::Service { remote, generation }.seed(&self.host, &self.runtime, self.host.draft_scope_generation());
     }
 
