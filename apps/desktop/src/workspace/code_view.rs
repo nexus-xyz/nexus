@@ -2751,10 +2751,14 @@ impl Workspace {
             .id("code-primary-dock")
             .debug_selector(|| "code-primary-dock".into())
             .min_h(px(0.));
-        let dock = if view.dock.tray_layout.primary_scrolls(&self.code_pane, groups) {
+        let primary = if priority && self.open_secret_request().is_none() {
+            view.dock.tray_layout.card_limit(&self.code_pane, groups)
+        } else {
+            view.dock.tray_layout.primary_limit(&self.code_pane, groups)
+        };
+        let dock = if view.dock.tray_layout.scrolls_over(primary) {
             let room = 2. * super::composer::HALO_WIDTH;
-            let limit = view.dock.tray_layout.primary_limit(&self.code_pane, groups);
-            super::composer::halo_room(dock.max_h(px(limit + room)).overflow_y_scroll())
+            super::composer::halo_room(dock.max_h(px(primary + room)).overflow_y_scroll())
         } else {
             dock
         };

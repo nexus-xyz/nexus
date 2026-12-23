@@ -140,6 +140,9 @@ pub struct SessionResult {
     /// even when the message was cut. None: no such line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<String>,
+    /// The person started the session ([`super::SPAWNED_BY_PERSON`]), not the agent that reads this result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started_by_person: bool,
     /// The turn-end sequence, or the negated queue ID of an explicit report.
     pub seq: i64,
 }
@@ -160,7 +163,8 @@ impl SessionResult {
     ///
     /// The first five attributes and the message right after the opening tag are as they always were; what follows
     /// was added after them, each only when known: `branch`, `base`, the totals `files`, `added` and `removed` (with
-    /// `uncommitted="true"` when some of it was not committed), and `tests`. A report's `report="true"` stays last,
+    /// `uncommitted="true"` when some of it was not committed), `tests`, `availability`, and `started_by` when the person
+    /// started the session: [`RESULTS_HEADER`] says the agent did. A report's `report="true"` stays last,
     /// right before the message, as it always was. After the message, a [`FILES_TAG`] block lists the changed files,
     /// one per line (`M +30 -10 src/a.rs`), at most [`MAX_FILES_BLOCK`] bytes of them, then how many more. The message
     /// keeps its [`MAX_MESSAGE`] cap.
@@ -186,6 +190,9 @@ impl SessionResult {
         }
         if let Some(availability) = self.availability.attribute() {
             attribute("availability", availability);
+        }
+        if self.started_by_person {
+            attribute("started_by", "the person, from this session");
         }
         if self.report_id().is_some() {
             attributes.push_str(" report=\"true\"");
@@ -698,6 +705,10 @@ pub(super) fn join_held(earlier: Vec<String>, last: String) -> String {
     parts.join("\n\n")
 }
 
+fn started_by_person(summary: &ThreadSummary) -> bool {
+    summary.spawned_by.as_deref() == Some(super::SPAWNED_BY_PERSON)
+}
+
 /// A batch of results as one message's text.
 fn batch_text(results: &[SessionResult]) -> String {
     let mut lines = vec![RESULTS_HEADER.to_string()];
@@ -1205,6 +1216,7 @@ impl Workbench {
                             branch,
                             base,
                             changes,
+                            started_by_person: started_by_person(summary),
                             seq: -report.id,
                         },
                     },
@@ -1298,6 +1310,7 @@ impl Workbench {
                 base,
                 changes,
                 tests,
+                started_by_person: started_by_person(summary),
                 seq: end.seq,
             },
         })
@@ -2887,6 +2900,7 @@ mod tests {
             base: None,
             changes: None,
             tests: None,
+            started_by_person: false,
             seq: 42,
         }
     }

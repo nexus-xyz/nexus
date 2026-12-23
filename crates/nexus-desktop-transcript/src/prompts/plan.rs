@@ -13,6 +13,8 @@ use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::Palette;
 use nexus_session_types::event::PermissionMode;
 
+use super::fitted;
+
 /// The canon's answers to a plan (`canon_transcript.py`, Claude's plan approval), each with the mode it sets. The first
 /// is the primary one.
 pub const PLAN_ANSWERS: [(&str, PermissionMode); 3] = [
@@ -38,6 +40,8 @@ pub struct PlanCard<'a> {
     pub elsewhere: bool,
     /// Why the last answer failed.
     pub problem: AnyElement,
+    /// The tallest the card may be. The plan scrolls in it, and the answers stay in view.
+    pub room: f32,
 }
 
 /// What a click on the card does.
@@ -61,13 +65,14 @@ pub fn plan_card(card_: PlanCard<'_>, on: &OnPlan, palette: Palette) -> AnyEleme
         canon,
         elsewhere,
         problem,
+        room,
     } = card_;
     let click = |act: PlanAct| {
         let on = on.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| on(act, window, cx)
     };
     let empty = plan.trim().is_empty();
-    card(palette)
+    fitted(card(palette), room)
         .child(card_head(
             Lucide::Map,
             tr("{name} has a plan and wants to start on it").replace("{name}", name),
@@ -80,6 +85,7 @@ pub fn plan_card(card_: PlanCard<'_>, on: &OnPlan, palette: Palette) -> AnyEleme
             card.child(
                 div()
                     .id("plan-body")
+                    .flex_shrink(1.)
                     .max_h(px(340.))
                     .overflow_y_scroll()
                     .px(px(12.))
