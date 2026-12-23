@@ -71,6 +71,9 @@ pub enum Need {
     ConnectsOut,
     /// Gateway's side of a person's computer: a session whose `where` has `online`, and an `emit` with `computer`.
     Computer,
+    /// The server is the engine of a person's computer: an app signs it in, and adds its folders as projects.
+    /// `$var:folder` is a folder on it.
+    OwnComputer,
 }
 
 /// The fake server's state at the start.
@@ -594,6 +597,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "computer/03-waiting-message",
     "computer/04-switched-off",
     "computer/05-owner-only",
+    "engine/01-sign-in",
+    "engine/02-add-project",
     "start/01-resolve",
     "start/02-refused",
     "start/03-narrowed",

@@ -327,3 +327,13 @@ async fn an_event_the_protocol_left_out_comes_from_the_store() {
     assert_eq!(read.blocks, stored.blocks);
     assert_eq!(app.told(), Some(3), "the store filled the gap");
 }
+
+/// Else the first call after a launch, such as a new session, finds no connection and goes the older way.
+#[tokio::test]
+async fn the_connection_opens_when_the_service_is_ready() {
+    let app = App::new("ready");
+    let mut connections = app.is_served();
+    app.logs().engine_ready();
+    let opened = tokio::time::timeout(Duration::from_secs(5), connections.next()).await;
+    assert!(opened.expect("in time").is_some());
+}

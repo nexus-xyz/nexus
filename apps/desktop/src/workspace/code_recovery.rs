@@ -100,6 +100,7 @@ impl Workspace {
         // Gateway's rows may name the open cloud session's own id (`session_key.rs`), or an ending machine's rows.
         self.cloud_event(crate::session_model::Event::GatewayRows, cx);
         self.roll_up_pulls();
+        self.read_told_session();
         self.probe_controlled_from(cx);
         cx.notify();
     }
@@ -193,8 +194,9 @@ impl Workspace {
         // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
         // a signed-out window keeps the window for the read it can make. The list never waits for them.
         let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let version = self.machine_source.rows_version();
         let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now(), version))
             .map(|gateway| {
                 let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
                 let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
@@ -303,6 +305,7 @@ impl Workspace {
                 }
                 // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
                 // (`plan_probe.rs`).
+                this.read_told_session();
                 this.probe_controlled_from(cx);
                 this.probe_plans_in_view(cx);
                 // A turn that ended with Nexus commands queued runs the first (`slash.rs`).

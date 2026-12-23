@@ -17,6 +17,18 @@ export type AccountChanged = {
 
 export type ActionTier = "read" | "reversible" | "confirm" | (string & {});
 
+export type AddProjectArgs = {
+  /** The folder's full path on the engine's computer. `~` stands for the person's home folder. */
+  folder: string;
+  /**
+   * The person picked this folder themselves, so the engine trusts it unless they said no before. Absent: it asks,
+   * as for any folder. An app never sets it for a folder that an agent named. The engine takes it only from an app
+   * on its own computer.
+   */
+  picked?: boolean;
+  idempotencyKey: string;
+};
+
 /** What the files are compared against. */
 export type Against = {
   kind: "turn";
@@ -774,6 +786,10 @@ export type Project = {
   org?: string | null;
 };
 
+export type ProjectAnswer = {
+  project: Project;
+};
+
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
 
 /** One decision a prompt accepts. */
@@ -1247,6 +1263,16 @@ export type SessionsChanged = {
   removed?: string[];
 };
 
+/** Whose account the engine works for from now on. */
+export type SignInEngineArgs = {
+  /** Gateway's address, such as `https://gateway.example.com`. */
+  gateway: string;
+  /** The person's Gateway token. The engine keeps it in memory only. */
+  token: string;
+  /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
+  org: string;
+};
+
 /**
  * The values this caller may pick for each field, for the start beside it: `model` lists the models of its agent.
  * An empty list: leave the field out. `branch` and `review` take any text, so they have no list.
@@ -1669,6 +1695,8 @@ export interface Operations {
 
   listProjects: { args: ListProjectsArgs; answer: ListProjectsAnswer };
 
+  addProject: { args: AddProjectArgs; answer: ProjectAnswer };
+
   watchAccount: { args: Empty; answer: WatchAnswer };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
@@ -1718,6 +1746,8 @@ export interface Operations {
   undoAppAction: { args: UndoAppActionArgs; answer: Empty };
 
   answerUiRequest: { args: AnswerUiRequestArgs; answer: Empty };
+
+  signInEngine: { args: SignInEngineArgs; answer: Empty };
 
   listSessionFiles: { args: ListSessionFilesArgs; answer: ListSessionFilesAnswer };
 
@@ -1830,6 +1860,17 @@ export const OPERATIONS = [
     ],
     "feature": null,
     "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "addProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": true,
     "pushes": []
   },
   {
@@ -2139,6 +2180,17 @@ export const OPERATIONS = [
     "scope": null,
     "servers": [
       "gateway",
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "signInEngine",
+    "level": "internal",
+    "scope": null,
+    "servers": [
       "engine"
     ],
     "feature": null,

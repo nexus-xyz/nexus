@@ -205,7 +205,31 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return None;
         };
-        self.session_by_id(&view.id)
+        let told = || self.code_state.told.as_ref().filter(|told| told.id == view.id);
+        self.session_by_id(&view.id).or_else(told)
+    }
+
+    /// Keeps what the server tells of the open cloud session while its machine is not read, so its model, effort and
+    /// mode show and change while it sleeps, as for one that was read before it fell asleep. None from a server that
+    /// does not say how the agent works, and until the session's id on its machine is known.
+    pub(super) fn read_told_session(&mut self) {
+        let told = match &self.view {
+            View::Code(view) => self
+                .cloud_machine_of_session(&view.id)
+                .filter(|machine| {
+                    self.machine_thread(machine) == Some(view.id.as_str()) && self.tells_settings(machine)
+                })
+                .and_then(|_| self.cloud_stand_in(&view.id)),
+            _ => None,
+        };
+        self.code_state.told = told;
+    }
+
+    /// Whether the server says how the agent of `machine`'s session works, so it also takes a change of it.
+    pub(super) fn tells_settings(&self, machine: &crate::machines::CloudView) -> bool {
+        let session = machine.info.session_id.as_deref();
+        let row = session.and_then(|session| self.machine_source.session_row(session));
+        row.is_some_and(|row| row.mode.is_some())
     }
 
     /// Marks queued message `seq` as being sent now or taken back. False when a request for it is already on its way.

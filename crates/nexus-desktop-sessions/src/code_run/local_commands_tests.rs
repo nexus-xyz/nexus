@@ -90,12 +90,20 @@ async fn messages_wait_and_change_over_the_protocol() {
         "{events:?}"
     );
     let edited = &events[5];
-    assert_eq!(edited["images"][0]["name"], "shot.png", "{edited}");
     let text = edited["text"].as_str().expect("text");
     assert!(text.starts_with("Two more") && text.contains("notes.txt"), "{text}");
     // The engine refuses a message that does not wait: the older way says why.
     assert_eq!(logs.edit_queued(id, 5, "Late".into(), &[], &[], None).await, None);
     assert_eq!(logs.move_queued(id, 4, Some(5)).await, None);
+    // The log does not name an image that joined later, but the agent gets it.
+    app.session.told();
+    assert_eq!(logs.change_queue(id, 4, QueueChange::SendNow, None).await, Some(Ok(())));
+    until("the image", || {
+        let told = app.session.told();
+        told.iter()
+            .any(|line| line.contains("Two more") && line.contains(&image[0].data))
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -257,12 +265,6 @@ async fn the_older_calls_go_over_the_protocol() {
     }
     assert_eq!(call("wb_interrupt", json!({})).await, done);
     assert_eq!(call("wb_stop", json!({"restart": true})).await, done);
-    until("the agent's end", || {
-        stored(&app, id)
-            .iter()
-            .any(|event| event["noticeKind"]["type"] == "agentRestarted")
-    })
-    .await;
 }
 
 /// The next call of the app, past its watch.

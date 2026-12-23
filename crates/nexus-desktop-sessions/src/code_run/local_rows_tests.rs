@@ -189,6 +189,17 @@ async fn another_agent_and_a_delete_go_over_the_protocol() {
     side.send(Incoming::Text(json!({"id": call["id"], "error": error}).to_string()));
     assert_eq!(switched.await.expect("an end"), None, "the older way says why");
 
+    let logs = app.logs().clone();
+    let restart = json!({"threadId": id, "restart": true});
+    let restarted = tokio::spawn(async move { logs.call("wb_stop", &restart).await });
+    let call: Value = serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON");
+    assert_eq!(
+        (&call["call"], &call["args"]["restart"]),
+        (&json!("stopSession"), &json!(true))
+    );
+    side.send(Incoming::Text(json!({"id": call["id"], "ok": {}}).to_string()));
+    assert_eq!(restarted.await.expect("an end"), Some(Ok(())));
+
     let ask = "Discard uncommitted changes to delete this worktree.";
     let kept = json!({"left": "Its folder is still there."});
     for (code, offer, answer) in [
