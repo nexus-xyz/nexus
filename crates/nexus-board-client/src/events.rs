@@ -99,7 +99,7 @@ impl Feed {
         }
     }
 
-    async fn connect(&self) -> Result<Chunks> {
+    async fn connect(&mut self) -> Result<Chunks> {
         let mut request = self
             .board
             .request(Method::GET, self.url.clone())
