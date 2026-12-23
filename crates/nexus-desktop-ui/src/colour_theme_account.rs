@@ -83,6 +83,12 @@ impl Account {
         self.theme_of(&self.selected).flatten()
     }
 
+    /// The web page imported theme `id`'s layout opens, if any. Built-in themes have none.
+    pub fn page(&self, id: &str) -> Option<crate::theme_layout::ThemePage> {
+        let (id, raw) = self.imported.iter().find(|(imported, _)| imported == id)?;
+        crate::theme_layout::ThemePage::of(id, raw)
+    }
+
     /// The record `PUT /v1/theme` takes: imported entries are `{ id, theme }` only, as Gateway refuses any other key.
     pub fn body(&self) -> Value {
         let imported: Vec<Value> = self

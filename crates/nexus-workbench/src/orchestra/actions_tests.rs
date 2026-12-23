@@ -242,7 +242,9 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
         ["App action session.pin: pinned 2 sessions (other, plan)."]
     );
     assert!(bench.notices("other").is_empty());
-    let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
+    // `undoSessionAction` names the session that made the change. Another one's name undoes nothing.
+    assert!(bench.workbench.undo_session_action("other", &token).is_err());
+    let undone = bench.workbench.undo_session_action("lead", &token).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
@@ -312,8 +314,9 @@ async fn a_delete_waits_for_the_person_and_approve_deletes_it() {
     let notices = bench.host.notices.lock().expect("notices").clone();
     assert_eq!(notices.last().map(|n| n.text.as_str()), Some("“lead” deleted “other”."));
     assert!(notices.last().is_some_and(|n| n.undo.is_none()));
-    // Answered once only.
-    assert!(bench.answer("lead", &request, true).await.is_err());
+    // Answered once only, with the words that `answerSessionRequest` knows a closed request by.
+    let again = bench.answer("lead", &request, true).await;
+    assert_eq!(again, Err(crate::app_actions::NOT_WAITING.into()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -553,7 +556,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let (failed, answer) = bench
         .call(
@@ -569,7 +572,7 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("written");
     assert!(links().is_empty(), "{:?}", links());
     let token = answer["undo"].as_str().expect("an undo token").to_string();
@@ -605,6 +608,55 @@ async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_
     );
 }
 
+/// #2089: a folder's undo lasts as long as the undo that carries it. Many other link changes made before its undo is
+/// used, whose undo steps are made in another order than they are kept, don't take it away: it still puts the folder
+/// back, checked against the revision the unlink left it at.
+#[tokio::test]
+async fn a_folder_undo_still_runs_after_many_later_link_changes() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    *bench.host.next_answer.lock().expect("the next answer") =
+        Some(json!({"project_id": project, "was": "prj_1", "changed": true, "scope": SCOPE, "rev": 5}));
+    let unlink = json!({"project": project});
+    let (failed, answer) = bench
+        .call("lead", DO, json!({"id": "project.unlink_folder", "args": unlink}))
+        .await;
+    assert!(!failed, "{answer}");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    // More link changes than the undo keeps finish meanwhile; none of their undos is kept yet.
+    let Some(crate::app_actions::Action {
+        runs: crate::app_actions::Runs::Window(run),
+        ..
+    }) = crate::app_actions::action("project.unlink_folder")
+    else {
+        panic!("a window action");
+    };
+    let args = unlink.as_object().cloned().expect("an object");
+    for _ in 0..150 {
+        let targets = crate::app_actions::Owned::new(&bench.workbench);
+        crate::app_actions::window::run_window(&bench.workbench, &targets, "lead", *run, &args).expect("unlinked");
+    }
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::LinkFolder {
+            project_id: project,
+            gateway_project_id: "prj_1".into(),
+            restore: true,
+            if_rev: Some(5),
+        }
+    );
+}
+
 /// The window's answer carries the revision its groups file gave the folder's pick or drop. An unlink sent again after
 /// the store write failed changes nothing in the window, but its revision still drops the store's older pick. An
 /// answer older than the store's pick changes nothing there.
@@ -625,7 +677,7 @@ async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_o
     bench
         .workbench
         .store()
-        .set_project_links(SCOPE, std::slice::from_ref(&pick))
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
         .expect("linked");
     let answer = |value: Value| *bench.host.next_answer.lock().expect("the next answer") = Some(value);
     let unlink = json!({"id": "project.unlink_folder", "args": {"project": project}});

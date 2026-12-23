@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use nexus_desktop_services::model::SessionSummary;
-use nexus_desktop_sessions::code::{CodeProject, CodeSession};
+use nexus_client_core::chat::SessionSummary;
 use nexus_desktop_ui::i18n::tr;
+use nexus_session_types::code_sessions::{CodeProject, CodeSession};
 
 use crate::view::{Sidebar, SidebarEvent};
 
@@ -87,19 +87,7 @@ impl SidebarFilter {
     }
 }
 
-/// The words of a query, folded for comparing.
-fn words(query: &str) -> Vec<String> {
-    query.split_whitespace().map(str::to_lowercase).collect()
-}
-
-/// Whether every word of `query` is inside one of `fields`, in any case ("nexus fix" finds the fix sessions of the
-/// nexus project). Nothing typed matches all.
-pub fn matches(query: &str, fields: &[&str]) -> bool {
-    let fields: Vec<String> = fields.iter().map(|field| field.to_lowercase()).collect();
-    words(query)
-        .iter()
-        .all(|word| fields.iter().any(|field| field.contains(word.as_str())))
-}
+pub use nexus_view_models::find::matches;
 
 /// What the field's X (and Esc) does: with words typed it empties the field, with none it closes it.
 pub fn dismiss_clears(query: &str) -> bool {

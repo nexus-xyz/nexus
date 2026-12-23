@@ -6,7 +6,9 @@
 //! The first time an element is drawn it sits at its target (or at `from`, when given), so a row that loads with the
 //! page does not move. Frames are asked for only while the value moves.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::{
     AnyElement, App, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Window,
@@ -109,14 +111,6 @@ pub trait TweenExt: IntoElement + Sized + 'static {
 }
 
 impl<E: IntoElement + 'static> TweenExt for E {}
-
-impl<E: IntoElement + 'static> IntoElement for TweenElement<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl<E: IntoElement + 'static> Element for TweenElement<E> {
     type RequestLayoutState = AnyElement;

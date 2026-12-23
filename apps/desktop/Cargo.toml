@@ -19,15 +19,19 @@ name = "nexus-desktop-gpui-helper"
 path = "src/helper.rs"
 
 [features]
-# Offer Grok on the person's subscription.
-default = ["grok"]
+# Offer Grok and Muse Code on the person's subscription.
+default = ["grok", "muse"]
 grok = ["nexus-desktop-sessions/grok", "nexus-desktop-pages/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+copilot = ["nexus-desktop-sessions/copilot", "nexus-desktop-pages/copilot", "nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
+vibe = ["nexus-desktop-sessions/vibe", "nexus-desktop-pages/vibe", "nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
+muse = ["nexus-desktop-sessions/muse", "nexus-desktop-pages/muse", "nexus-workbench/muse", "nexus-desktop-agents/muse", "nexus-desktop-setup/muse", "nexus-desktop-models/muse"]
 
 [dependencies]
 nexus-task = { path = "../../crates/nexus-task" }
-nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions" }
+nexus-board-client = { path = "../../crates/nexus-board-client" }
+nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", default-features = false }
 # The native pages: Settings, Overview, Usage and the pull request page (`src/pages` before step 8).
-nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages" }
+nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", default-features = false }
 # The side pane tools: Changes, Files, Terminal and Browser (`src/side` before step 8).
 nexus-desktop-side = { path = "../../crates/nexus-desktop-side" }
 nexus-credentials.workspace = true
@@ -52,18 +56,28 @@ nexus-desktop-agents = { path = "../../crates/nexus-desktop-agents" }
 nexus-desktop-voice = { path = "../../crates/nexus-desktop-voice" }
 # The Mac chat bar (`src/chat_bar` before step 4 item 4).
 nexus-desktop-chat-bar = { path = "../../crates/nexus-desktop-chat-bar" }
+# How the search palette ranks, shared with the browser app.
+nexus-view-models = { path = "../../crates/nexus-view-models" }
 # The command tray (`src/command_tray` before step 4).
 nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
 nexus-desktop-composer = { path = "../../crates/nexus-desktop-composer" }
 # The side chat beside a Code session (`src/workspace/side_chat` before step 8).
 nexus-desktop-side-chat = { path = "../../crates/nexus-desktop-side-chat" }
+# Channels: a Board's channels, threads and direct messages (`src/workspace/channels` before step 8).
+nexus-desktop-channels = { path = "../../crates/nexus-desktop-channels" }
+# What Settings is drawn with, shared with the browser app.
+nexus-desktop-settings = { path = "../../crates/nexus-desktop-settings" }
 # The sidebar's rows (`src/workspace/sidebar.rs` before step 8).
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar" }
 nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session" }
+# The Inbox's page and state (`workspace/inbox_view.rs`).
+nexus-desktop-inbox = { path = "../../crates/nexus-desktop-inbox" }
 # The Resources page: what sessions hold on this computer, and the actions that free it.
 nexus-desktop-resources = { path = "../../crates/nexus-desktop-resources" }
 # The open Code session's scrollback and keys (`src/workspace/code_view.rs` before step 8).
 nexus-desktop-code-view = { path = "../../crates/nexus-desktop-code-view" }
+# The transcript's rows, shared with the browser app.
+nexus-desktop-transcript = { path = "../../crates/nexus-desktop-transcript" }
 # Rich Markdown: math and diagrams in a web view (`src/rich_text` before step 4).
 nexus-desktop-rich-text = { path = "../../crates/nexus-desktop-rich-text" }
 # The keep-awake worker (`src/keep_awake` before step 4).
@@ -73,6 +87,11 @@ nexus-desktop-setup = { path = "../../crates/nexus-desktop-setup" }
 # Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web" }
 nexus-desktop-gateway = { path = "../../crates/nexus-desktop-gateway" }
+# Chats over the core protocol (`docs/protocol`): the feed the open chat follows (`src/workspace/gateway_chat/followed.rs`).
+nexus-desktop-protocol = { path = "../../crates/nexus-desktop-protocol" }
+nexus-protocol = { path = "../../crates/nexus-protocol" }
+nexus-protocol-client = { path = "../../crates/nexus-protocol-client" }
+nexus-session-store = { path = "../../crates/nexus-session-store" }
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../../crates/nexus-desktop-mcp" }
 # The session browser's rules (`crates/nexus-desktop-side/src/browser/`, `src/web/handlers.rs`): the addresses it
@@ -90,13 +109,16 @@ nexus-desktop-updates = { path = "../../crates/nexus-desktop-updates", features 
 # The background service's relay (`src/service.rs`, `engine`), and servers (`src/machines.rs`): install,
 # reach and update the Nexus host over SSH, its sign-in, reconnect, catch-up and the version check.
 nexus-remote = { path = "../../crates/nexus-remote" }
+# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
+# `src/service.rs`).
+nexus-host = { path = "../../crates/nexus-host" }
 # Cloud machines (`src/cloud.rs`): their list, create, wake, sleep and delete through Gateway, the relay to each one's
 # host, its setup and the Claude and GitHub sign-ins (`nexus_cloud::desktop`).
 nexus-cloud = { path = "../../crates/nexus-cloud" }
 # GPUI through GPUI Kit (Longbridge's `gpui-kit`, the maintained component library): one dependency for GPUI itself
-# (the `gpui-pre-*` snapshots of Zed's crates, pinned by gpui-kit), its platform layer, the components (text input,
-# Markdown view) and their icons. Exact pin: any snapshot may change GPUI's API.
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# (Zed's standalone `gpui` 0.3.0 crates, pinned by gpui-kit), its platform layer, the components (text input,
+# Markdown view) and their icons. Exact pin: any release may change GPUI's API.
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 # The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # The web host process's protocol (`src/web/protocol.rs`), typed on both sides.
@@ -121,6 +143,9 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["c
 # like any other element, on every platform, Wayland included (`crates/nexus-desktop-web`). The app keeps the crate for
 # CEF's helper processes (`src/helper.rs`). Prototype: no Chromium sandbox yet.
 cef = { version = "=156.3.0", default-features = false }
+# Not used in code: a direct dependency on the crate that downloads CEF runs this crate's build script after it, and
+# hands it CEF's folder (`DEP_CEF_DLL_WRAPPER_CEF_DIR`, read in `build/cef.rs`). The version `cef` uses.
+cef-dll-sys = "=156.3.0"
 # The viewer's Download saves in the Downloads folder (`attachments::downloads_dir`). The version the lockfile already has.
 dirs = "=6.0.0"
 # A page's frame as a GPUI image: GPUI's own versions. The codecs prepare attached images as the Nexus app's composer
@@ -161,9 +186,11 @@ tempfile = "=3.27.0"
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` and
 # `/v1/sessions` in memory.
 [dev-dependencies]
-nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", features = ["test-support"] }
-nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", features = ["test-support"] }
+nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", default-features = false, features = ["test-support"] }
+nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", default-features = false, features = ["test-support"] }
 nexus-desktop-side = { path = "../../crates/nexus-desktop-side", features = ["test-support"] }
+# The contrast rule themes must pass, for the text colours the app sets itself.
+nexus-theme-rules = { path = "../../crates/nexus-theme-rules" }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", features = ["test-support"] }
 # Stand-in folders, settings and OS calls in the app's tests, as in the crate's own (`paths.rs`).
@@ -190,7 +217,7 @@ nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray",
 nexus-desktop-web = { path = "../../crates/nexus-desktop-web", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../../crates/nexus-desktop-gateway", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-cloud = { path = "../../crates/nexus-cloud", features = ["fake"] }
 # A second writer that holds the store's write lock, as a running session does (`services/local_store_tests.rs`).
 rusqlite = "0.41.1"
@@ -198,9 +225,6 @@ rusqlite = "0.41.1"
 # The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
-# `src/service.rs`). macOS and Linux only.
-nexus-host = { path = "../../crates/nexus-host" }
 
 # CEF's framework (`src/helper.rs`) and the app's `NSApplication` on macOS: the versions the cef crate uses.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -218,7 +242,7 @@ raw-window-handle = "0.6"
 
 # Exercise the macOS font prefetch without creating an application or window.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["font-kit"] }
+gpui-apple = { package = "gpui_platform_apple", version = "=0.3.0", features = ["font-kit"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The tray's menu is a GTK 3 menu on Linux, and GTK runs on a thread of its own (`src/tray.rs`): the version tray-icon's
@@ -226,7 +250,7 @@ gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["fon
 gtk = "=0.18.2"
 # The last light or dark the app saw, for windows that open before the desktop portal answers (`crates/nexus-desktop-ui/src/appearance.rs`,
 # the patched copy in `vendor/`).
-gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
+gpui-linux = { package = "gpui_platform_linux", version = "=0.3.0", default-features = false }
 # The panel stays on top on X11 (`src/panel.rs`, `x11`): GPUI's X11 windows have no such option.
 # The X11 crate GPUI's Linux layer already uses, and the window handle that names the panel's X11 window.
 x11rb = "0.13"

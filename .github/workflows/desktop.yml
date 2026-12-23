@@ -25,21 +25,26 @@ env:
     apps/desktop/** crates/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
   CARGO_TERM_COLOR: always
   # The app and the desktop crates split out of it, tested on each system. crates.yml tests them on Linux only.
+  # nexus-host is here too: the desktop app's background service runs it on each system.
   DESKTOP_CRATES: >-
-    -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
+    -p nexus-host -p nexus-desktop-gpui -p nexus-desktop-ui -p nexus-desktop-services -p nexus-desktop-models -p nexus-desktop-web
     -p nexus-desktop-agents -p nexus-desktop-voice -p nexus-desktop-chat-bar -p nexus-desktop-command-tray
     -p nexus-desktop-rich-text -p nexus-desktop-keep-awake -p nexus-desktop-setup -p nexus-desktop-gateway
     -p nexus-desktop-sessions -p nexus-desktop-pages -p nexus-desktop-side -p nexus-desktop-composer
     -p nexus-desktop-side-chat -p nexus-desktop-sidebar -p nexus-desktop-new-session -p nexus-desktop-code-view
+    -p nexus-desktop-protocol -p nexus-desktop-channels -p nexus-desktop-settings
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so
-  # those events have no `paths:` filter: this job decides, and a skipped job counts as passed. A push to main keeps
-  # its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run is then empty).
+  # Whether this change touches CI_PATHS (.github/scripts/ci_changed.py). The required checks must report on every pull
+  # request and merge group, so those events have no `paths:` filter: this job decides, and a skipped job counts as
+  # passed. A push to main keeps its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run
+  # is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
+  # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
+  # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       run: ${{ steps.paths.outputs.run }}
@@ -51,11 +56,8 @@ jobs:
           persist-credentials: false
       - id: paths
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
-        run: |
-          if [[ "$EVENT" == push ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          python3 .github/scripts/ci_changed.py "$BASE"
+        run: python3 .github/scripts/ci_changed.py "$BASE"
 
   desktop:
     # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
@@ -84,8 +86,8 @@ jobs:
       - name: Install Rust
         shell: bash
         run: |
-          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default 1.100
       # bubblewrap: the agent sandbox's Linux test runs commands under bwrap; it skips when the runner cannot make a user
       # namespace.
       - name: Linux packages GPUI needs
@@ -118,7 +120,7 @@ jobs:
         run: cargo nextest run --locked $DESKTOP_CRATES
       - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked -p gpui-pre-linux -E 'test(system_notifications::)'
+        run: cargo nextest run --locked -p gpui_platform_linux -E 'test(system_notifications::)'
       # The version check of a beta build (packaging/above_stable.py), which release.yml's `plan` job runs.
       - name: Version script tests
         if: runner.os == 'Linux'
@@ -140,7 +142,7 @@ jobs:
     name: desktop (all systems)
     needs: [changes, desktop]
     if: ${{ always() }}
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Every system passed or was skipped

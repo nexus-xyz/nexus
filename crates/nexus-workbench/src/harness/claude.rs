@@ -5,9 +5,9 @@ use nexus_local_agents::{ClaudeAuth, ClaudeLogin, LocalAgentT, Login, claude_log
 use serde_json::{Map, Value, json};
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_TASK_CONTROL_HINTS, LauncherDelivery,
-    LinkedPolicy, McpDelivery, McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen,
-    RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery,
+    McpStatus, ModeSettings, NativeCommands, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
@@ -89,9 +89,12 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     } = probe;
     let cwd = cwd.unwrap_or_else(std::env::temp_dir);
     if let Some(dir) = dir {
-        env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Claude, &dir);
     }
-    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd)).await;
+    let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
     let mut usage = PlanUsage::signed_out(SessionAgent::Claude, account);
     match result {
         Ok(Some(ClaudeLogin {
@@ -212,15 +215,12 @@ impl Harness for Claude {
             offers_workspace_choice: true,
             uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: true,
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {
@@ -233,12 +233,12 @@ impl Harness for Claude {
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
         match ceiling {
             Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
-            Some(Effort::Ultra) => effort,
+            Some(Effort::Ultra | Effort::Persistent) => effort,
             ceiling => effort_under(effort, ceiling),
         }
     }
 
-    /// Offered when the model's own list is unknown: every level from Low to Max. Ultra is Codex's only.
+    /// Offered when the model's own list is unknown: every level from Low to Max. Ultra and Persistent are specific to Codex.
     fn usual_efforts(&self) -> &'static [Effort] {
         &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max]
     }

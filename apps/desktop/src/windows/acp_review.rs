@@ -10,8 +10,11 @@ use super::{Shell, retention::Identity};
 use crate::backend::{Backend, ExecutionAuthority};
 use crate::code_run::{AcpProposalSurface, CodeRunner};
 use crate::gateway::Account;
-use crate::workspace::acp_review::{self as view, ReviewCard};
 use crate::workspace::gateway_access::{AccountGateway, account_for_read};
+use crate::workspace::{
+    Workspace,
+    acp_review::{self as view, ReviewCard},
+};
 
 mod card;
 mod lifecycle;
@@ -27,6 +30,16 @@ struct Presentation {
     entity: Entity<ReviewCard>,
 }
 
+struct Review {
+    id: Uuid,
+    content: CardContent,
+    account: AccountGateway,
+    identity: Identity,
+    presentation: Option<Presentation>,
+}
+
+impl Global for Review {}
+
 enum Message {
     Changed,
     Answer(Uuid, Decision),
@@ -40,8 +53,6 @@ struct ReviewHost {
     id: Uuid,
     surface: Rc<AcpProposalSurface>,
     answers: mpsc::UnboundedSender<Message>,
-    pending: Option<(Uuid, CardContent)>,
-    presentation: Option<Presentation>,
     _reader: Task<()>,
 }
 
@@ -123,8 +134,6 @@ pub(crate) fn account_read(
         id,
         surface,
         answers,
-        pending: None,
-        presentation: None,
         _reader: reader,
     });
     runner.set_acp_proposal_account(account, &gateway, Some((execution.clone(), sign_in)));
@@ -137,9 +146,7 @@ fn apply(event: Event<'_>, cx: &mut App) {
     let host = cx.remove_global::<ReviewHost>();
     host.surface.deactivate();
     host.runner.clear_acp_proposal_account();
-    if let Some(shown) = host.presentation {
-        refresh(shown.window, cx);
-    }
+    set_review(None, cx);
 }
 
 pub(super) fn withdraw(cx: &mut App) {
@@ -181,32 +188,68 @@ fn listen(
         let mut events = stream::select(changes.map(|()| Message::Changed), replies);
         let mut request_id = Uuid::new_v4();
         while let Some(event) = events.next().await {
+            let mut refusal = None;
             pending = match event {
                 Message::Changed => Pending::load(&*surface).await,
                 Message::Answer(id, decision) if id == request_id => {
                     let Some(review) = pending.take() else { continue };
-                    review.answer(&*surface, decision).await
+                    match review.answer(&*surface, decision).await {
+                        Ok(pending) => pending,
+                        Err(conflict) => {
+                            refusal = Some((id, conflict));
+                            None
+                        }
+                    }
                 }
                 Message::Answer(..) => continue,
             };
             request_id = Uuid::new_v4();
             cx.update(|cx| {
-                if cx
+                let Some(host) = cx
                     .try_global::<ReviewHost>()
-                    .is_some_and(|host| host.id == id && host.account.current())
+                    .filter(|host| host.id == id && host.account.current())
+                else {
+                    return;
+                };
+                let review = pending.as_ref().map(|pending| Review {
+                    id: request_id,
+                    content: CardContent::new(request_id, pending),
+                    account: host.account.clone(),
+                    identity: host.identity.clone(),
+                    presentation: None,
+                });
+                if let Some((request, conflict)) = refusal
+                    && let Some(active) = current_review(cx).filter(|active| active.id == request)
+                    && let Some((_, workspace)) = target_window(&active.identity, &active.content, cx)
                 {
-                    let host = cx.global_mut::<ReviewHost>();
-                    host.pending = pending
-                        .as_ref()
-                        .map(|pending| (request_id, CardContent::new(request_id, pending)));
-                    if let Some(shown) = host.presentation.take() {
-                        refresh(shown.window, cx);
-                    }
-                    route_changed(cx);
+                    workspace.update(cx, |workspace, cx| {
+                        view::show_save_conflict(workspace, conflict.to_string(), cx)
+                    });
                 }
+                set_review(review, cx);
             });
         }
     })
+}
+
+fn set_review(review: Option<Review>, cx: &mut App) {
+    let previous = cx.has_global::<Review>().then(|| cx.remove_global::<Review>());
+    if let Some(old) = previous {
+        if let Some(shown) = old.presentation {
+            refresh(shown.window, cx);
+        }
+        refresh_account(old.identity, cx);
+    } else if let Some(review) = &review {
+        refresh_account(review.identity.clone(), cx);
+    }
+    if let Some(review) = review {
+        cx.set_global(review);
+        route_changed(cx);
+    }
+}
+
+fn current_review(cx: &App) -> Option<&Review> {
+    cx.try_global::<Review>().filter(|review| review.account.current())
 }
 
 pub(super) fn window_focused(id: WindowId, cx: &mut App) {
@@ -217,51 +260,63 @@ pub(super) fn window_focused(id: WindowId, cx: &mut App) {
 }
 
 pub(crate) fn route_changed(cx: &mut App) {
-    if cx.try_global::<ReviewHost>().is_some_and(|host| host.pending.is_some()) {
+    if cx.has_global::<Review>() {
         cx.defer(route);
     }
 }
 
 fn route(cx: &mut App) {
-    let Some(host) = cx.try_global::<ReviewHost>() else {
+    let Some(review) = current_review(cx) else {
         return;
     };
-    let Some((id, content)) = host.pending.as_ref().filter(|_| host.account.current()) else {
-        return;
-    };
-    let target = target_window(&host.identity, content.origin.as_deref(), cx);
-    if host.presentation.as_ref().map(|shown| shown.window) == target.as_ref().map(|open| open.0) {
+    let target = target_window(&review.identity, &review.content, cx);
+    if review.presentation.as_ref().map(|shown| shown.window) == target.as_ref().map(|open| open.0) {
         return;
     }
-    let id = *id;
-    let content = content.clone();
-    if let Some(shown) = cx.global_mut::<ReviewHost>().presentation.take() {
+    let id = review.id;
+    let content = review.content.clone();
+    if let Some(shown) = cx.global_mut::<Review>().presentation.take() {
         refresh(shown.window, cx);
     }
     if let Some((window, workspace)) = target {
         let input = view::input(workspace.read(cx));
         let entity = cx.new(|cx| ReviewCard::new(id, content, input, cx));
-        cx.global_mut::<ReviewHost>().presentation = Some(Presentation { window, entity });
+        cx.global_mut::<Review>().presentation = Some(Presentation { window, entity });
         refresh(window, cx);
     }
 }
 
-fn target_window(
-    identity: &Identity,
-    origin: Option<&str>,
-    cx: &App,
-) -> Option<(WindowId, Entity<crate::workspace::Workspace>)> {
+fn target_window(identity: &Identity, content: &CardContent, cx: &App) -> Option<(WindowId, Entity<Workspace>)> {
     let shell = cx.global::<Shell>();
     let open = |id| shell.windows.iter().find(|open| open.window.window_id() == id);
-    let id = shell.order.target_matching(
-        |id| {
-            origin.is_some_and(|session| {
-                open(id).is_some_and(|open| view::session(open.workspace.read(cx)) == Some(session))
-            })
-        },
-        |id| open(id).is_some_and(|open| view::identity(open.workspace.read(cx), cx).as_ref() == Some(identity)),
-    )?;
+    let id = shell.order.latest_matching(|id| {
+        open(id).is_some_and(|open| {
+            let workspace = open.workspace.read(cx);
+            (content.retry_without_origin()
+                || content
+                    .origin
+                    .as_deref()
+                    .is_some_and(|origin| view::session(workspace) == Some(origin)))
+                && view::identity(workspace, cx).as_ref() == Some(identity)
+        })
+    })?;
     Some((id, open(id)?.workspace.clone()))
+}
+
+fn refresh_account(identity: Identity, cx: &mut App) {
+    let windows = cx
+        .global::<Shell>()
+        .windows
+        .iter()
+        .map(|open| open.workspace.clone())
+        .collect::<Vec<_>>();
+    cx.defer(move |cx| {
+        for workspace in windows {
+            if view::identity(workspace.read(cx), cx).as_ref() == Some(&identity) {
+                workspace.update(cx, |_, cx| cx.notify());
+            }
+        }
+    });
 }
 
 fn refresh(window: WindowId, cx: &mut App) {
@@ -277,39 +332,52 @@ fn refresh(window: WindowId, cx: &mut App) {
 }
 
 pub(crate) fn card(window: WindowId, cx: &App) -> Option<(Entity<ReviewCard>, &CardContent)> {
-    #[cfg(test)]
-    if let Some(TestCard(target, entity, content)) = cx.try_global() {
-        return (*target == window).then(|| (entity.clone(), content));
-    }
-    let host = cx.try_global::<ReviewHost>().filter(|host| host.account.current())?;
-    let shown = host.presentation.as_ref()?;
-    let (_, content) = host.pending.as_ref()?;
-    (shown.window == window).then(|| (shown.entity.clone(), content))
+    let review = current_review(cx)?;
+    let shown = review.presentation.as_ref()?;
+    (shown.window == window).then(|| (shown.entity.clone(), &review.content))
+}
+
+/// A pending review belongs to the account and session even when no window shows its card.
+pub(crate) fn needs_review(workspace: &Workspace, session: &str, cx: &App) -> bool {
+    cx.try_global::<Review>().is_some_and(|review| {
+        review.content.origin.as_deref() == Some(session)
+            && review.account.current()
+            && view::identity(workspace, cx).as_ref() == Some(&review.identity)
+    })
 }
 
 pub(crate) fn answer(id: Uuid, entity: EntityId, window: WindowId, decision: Decision, cx: &App) -> bool {
     let Some(host) = cx.try_global::<ReviewHost>().filter(|host| host.account.current()) else {
         return false;
     };
-    let Some((current, _)) = &host.pending else {
+    let Some(review) = current_review(cx) else {
         return false;
     };
-    let Some(shown) = &host.presentation else { return false };
-    (*current, shown.window, shown.entity.entity_id()) == (id, window, entity)
+    let Some(shown) = &review.presentation else {
+        return false;
+    };
+    (review.id, shown.window, shown.entity.entity_id()) == (id, window, entity)
         && host.answers.unbounded_send(Message::Answer(id, decision)).is_ok()
 }
 
 #[cfg(test)]
-struct TestCard(WindowId, Entity<ReviewCard>, CardContent);
-
-#[cfg(test)]
-impl Global for TestCard {}
-
-#[cfg(test)]
-pub(crate) fn show_test_card(workspace: &crate::workspace::Workspace, window: &gpui_kit::Window, cx: &mut App) {
+pub(crate) fn show_test_card(workspace: &Workspace, account: AccountGateway, cx: &mut App) {
     let id = Uuid::new_v4();
     let mut content = CardContent::test_ready(id);
     content.origin = view::session(workspace).map(str::to_owned);
-    let entity = cx.new(|cx| ReviewCard::new(id, content.clone(), view::input(workspace), cx));
-    cx.set_global(TestCard(window.window_handle().window_id(), entity, content));
+    set_review(
+        Some(Review {
+            id,
+            content,
+            identity: view::identity(workspace, cx).expect("the proposing account"),
+            account,
+            presentation: None,
+        }),
+        cx,
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn clear_test_card(cx: &mut App) {
+    set_review(None, cx);
 }

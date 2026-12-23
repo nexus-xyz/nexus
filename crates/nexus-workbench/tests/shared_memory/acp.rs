@@ -180,6 +180,12 @@ async fn check_startup(agent: SessionAgent, prefix: &str) {
         SessionAgent::Grok => true,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => false,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => panic!("agent has no test process"),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => panic!("agent has no test process"),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => panic!("agent has no test process"),
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
             panic!("expected an ACP agent")
         }
@@ -232,6 +238,7 @@ fn setup(name: &str) -> Setup {
         }
     });
     *s.host.session_mcp.lock().expect("fake server setup") = builtin();
+    *s.host.antigravity_program.lock().expect("fixture program") = Some(crate::support::fake_acp_install(&s.root));
     s.host
         .extra
         .lock()
@@ -296,6 +303,12 @@ fn startup(s: &Setup, agent: SessionAgent) -> String {
             }
             prompt
         }
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => panic!("agent has no test process"),
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => panic!("agent has no test process"),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => panic!("agent has no test process"),
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => {
             panic!("expected an ACP agent")
         }

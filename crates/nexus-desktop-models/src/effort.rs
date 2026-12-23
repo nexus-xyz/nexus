@@ -1,10 +1,11 @@
 //! Reasoning and speed choices shared by the new and open Code composers.
-use nexus_workbench::agent_models::Model;
-use nexus_workbench::event::{Effort, SessionAgent, Via};
-use nexus_workbench::harness::harness;
+use nexus_session_types::picker_values::Values;
+pub use nexus_workbench::agent_models::levels::{is_auto, raw_id};
+use nexus_workbench::agent_models::{Model, levels};
+use nexus_workbench::event::{Effort, ModelEfforts, SessionAgent, Via};
 
 /// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
-pub const EFFORTS: [(Effort, &str); 8] = [
+pub const EFFORTS: [(Effort, &str); 9] = [
     (Effort::Disabled, "None"),
     (Effort::Minimal, "Minimal"),
     (Effort::Low, "Low"),
@@ -13,36 +14,8 @@ pub const EFFORTS: [(Effort, &str); 8] = [
     (Effort::Xhigh, "XHigh"),
     (Effort::Max, "Max"),
     (Effort::Ultra, "Ultra"),
+    (Effort::Persistent, "Persistent"),
 ];
-
-/// A model id without its maker's prefix (`anthropic/claude-opus-5-5` as `claude-opus-5-5`).
-pub fn raw_id(id: &str) -> &str {
-    id.rsplit('/').next().unwrap_or(id)
-}
-
-/// The catalog's entry for `selected`, by its id or the id it resolves to. For None, the Default entry, else the first:
-/// Codex has no Default entry, and the composer names its first model.
-fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
-    match selected {
-        Some(id) => models
-            .iter()
-            .find(|model| model.id == id)
-            .or_else(|| models.iter().find(|model| model.resolved_id.as_deref() == Some(id)))
-            .or_else(|| models.iter().find(|model| raw_id(&model.id) == raw_id(id)))
-            .or_else(|| {
-                models.iter().find(|model| {
-                    model
-                        .resolved_id
-                        .as_deref()
-                        .is_some_and(|resolved| raw_id(resolved) == raw_id(id))
-                })
-            }),
-        None => models
-            .iter()
-            .find(|model| crate::code_picker::is_default_entry(model))
-            .or_else(|| models.first()),
-    }
-}
 
 /// Whether `selected` (None: what Default runs) has a fast speed in a session of `agent` paid `via`
 /// (`driver::fast_allowed`). Claude Code reports no speeds, so its fast models are a list (`claude::supports_fast`);
@@ -51,7 +24,7 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
     if !nexus_workbench::driver::fast_allowed(agent, via) {
         return false;
     }
-    let entry = entry(models, selected);
+    let entry = levels::entry(models, selected);
     match agent {
         SessionAgent::Claude => [selected, entry.and_then(|entry| entry.resolved_id.as_deref())]
             .into_iter()
@@ -61,23 +34,34 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
     }
 }
 
+/// The levels `agent` takes on `selected`, with their names.
 pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) -> Vec<(Effort, &'static str)> {
-    if selected.is_some_and(is_auto) || !harness(agent).session_features().effort_selection {
-        return Vec::new();
+    labels(&levels::levels(agent, models, selected))
+}
+
+/// The current model's live levels only apply to the model that reported them.
+pub fn session_options(
+    agent: SessionAgent,
+    models: &[Model],
+    shown: &Values,
+    reported: Option<&ModelEfforts>,
+) -> Vec<(Effort, &'static str)> {
+    let selected = shown.model.as_deref();
+    if let Some(reported) = reported
+        && !shown.waiting_model
+        && selected.is_none_or(|id| reported.model == id)
+    {
+        return labels(&reported.levels);
     }
-    let model = entry(models, selected);
+    options(agent, models, selected)
+}
+
+fn labels(levels: &[Effort]) -> Vec<(Effort, &'static str)> {
     EFFORTS
         .iter()
         .copied()
-        .filter(|(effort, _)| match model {
-            Some(model) => model.efforts.contains(effort),
-            None => harness(agent).usual_efforts().contains(effort),
-        })
+        .filter(|(effort, _)| levels.contains(effort))
         .collect()
-}
-
-pub fn is_auto(model: &str) -> bool {
-    matches!(model, crate::code_picker::AUTO | nexus_desktop_services::model::AUTO)
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +133,47 @@ mod tests {
             resolved_id: None,
             fast: false,
         }
+    }
+
+    #[cfg(feature = "vibe")]
+    #[test]
+    fn live_levels_follow_the_confirmed_model_and_an_empty_report_clears_them() {
+        use nexus_workbench::event::{Pending, PermissionMode};
+
+        let agent = SessionAgent::Vibe;
+        let models = [model("planned", &[Effort::High])];
+        let mut reported = ModelEfforts {
+            model: "running".into(),
+            levels: vec![Effort::Low],
+        };
+        let active = Values::with_pending(Some("running"), None, PermissionMode::Default, None);
+        assert_eq!(
+            session_options(agent, &models, &active, Some(&reported)),
+            [(Effort::Low, "Low")]
+        );
+
+        let pending = Pending {
+            model: Some(Some("planned".into())),
+            ..Pending::default()
+        };
+        let choosing = Values::with_pending(Some("running"), None, PermissionMode::Default, Some(&pending));
+        assert_eq!(
+            session_options(agent, &models, &choosing, Some(&reported)),
+            [(Effort::High, "High")]
+        );
+
+        let picked = Values::with_pending(Some("planned"), None, PermissionMode::Default, None);
+        assert_eq!(
+            session_options(agent, &models, &picked, Some(&reported)),
+            [(Effort::High, "High")]
+        );
+        reported.model = "planned".into();
+        reported.levels.clear();
+        assert!(session_options(agent, &models, &picked, Some(&reported)).is_empty());
+        assert_eq!(
+            session_options(agent, &models, &picked, None),
+            options(agent, &models, Some("planned"))
+        );
     }
 
     #[test]

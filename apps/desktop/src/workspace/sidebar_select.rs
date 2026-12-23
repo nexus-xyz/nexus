@@ -12,6 +12,7 @@
 //! An action, Done or Esc ends the mode. Only Code sessions can be picked: Gateway chats' rows never take part.
 
 use crate::workspace::menu_item_hover;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -128,6 +129,7 @@ fn archived_picks<'a>(picked: impl Iterator<Item = &'a str>, archived: impl Iter
 /// nor of the subsessions under a parent in `folded_parents` (`session_tree::drawn`).
 fn drawn_order(
     groups: &crate::project_groups::Groups,
+    known: &std::collections::HashMap<&str, &str>,
     listed: Vec<(&crate::code::CodeProject, Vec<&crate::code::CodeSession>)>,
     folded: &HashSet<String>,
     folded_sections: &HashSet<String>,
@@ -141,7 +143,7 @@ fn drawn_order(
             .collect::<Vec<_>>()
     };
     // The sections first, over the projects (`session_sections.rs`).
-    let (filed, listed) = super::session_sections::split(groups, listed);
+    let (filed, listed) = super::session_sections::split(groups, listed, known);
     let sectioned = filed
         .into_iter()
         .filter(|filed| !folded_sections.contains(&filed.section.id))
@@ -264,7 +266,7 @@ impl Workspace {
     }
 
     /// The Code sessions of an aside group, in the order its rows are drawn (`render_aside_groups`).
-    pub(super) fn aside_members(&self, group: crate::code::Aside, now: i64) -> Vec<&crate::code::CodeSession> {
+    pub(super) fn aside_members(&self, group: crate::code::Aside, now: i64) -> Vec<Cow<'_, crate::code::CodeSession>> {
         let open_id = match &self.view {
             View::Code(open) => Some(open.id.as_str()),
             _ => None,
@@ -273,6 +275,8 @@ impl Workspace {
             .iter()
             .flat_map(|project| &project.sessions)
             .filter(|session| session.shown_aside(now, Some(session.id.as_str()) == open_id) == Some(group))
+            .map(Cow::Borrowed)
+            .chain(self.unread_aside(group, now).map(Cow::Owned))
             .collect()
     }
 
@@ -327,7 +331,7 @@ impl Workspace {
                 listed.push((empty, loose));
             }
             let none = HashSet::new();
-            return drawn_order(&self.groups.groups, listed, &none, &none, &none);
+            return drawn_order(&self.groups.groups, &self.known_parents(), listed, &none, &none, &none);
         }
         let listed = self
             .projects
@@ -348,6 +352,7 @@ impl Workspace {
         // The groups under the projects follow them, each while it is open (`sidebar_history.rs`).
         let mut order = drawn_order(
             &self.groups.groups,
+            &self.known_parents(),
             listed,
             &sb.folded_projects,
             &sb.folded_sections,
@@ -963,12 +968,22 @@ mod tests {
         // Unfolded, the group draws its copies' sessions together, latest first.
         let none = Groups::default();
         let open = HashSet::new();
-        assert_eq!(drawn_order(&none, listed(), &open, &open, &open), ["b", "a", "c"]);
+        assert_eq!(
+            drawn_order(&none, &Default::default(), listed(), &open, &open, &open),
+            ["b", "a", "c"]
+        );
         // Folded by its lead (the local copy), neither copy's sessions are drawn, so a range can't pick them.
         let folded = HashSet::from(["local".to_string()]);
-        assert_eq!(drawn_order(&none, listed(), &folded, &open, &open), ["c"]);
+        assert_eq!(
+            drawn_order(&none, &Default::default(), listed(), &folded, &open, &open),
+            ["c"]
+        );
         let mut picked = Picked::default();
-        picked.range("c", &drawn_order(&none, listed(), &folded, &open, &open), Some("b"));
+        picked.range(
+            "c",
+            &drawn_order(&none, &Default::default(), listed(), &folded, &open, &open),
+            Some("b"),
+        );
         assert_eq!(sorted(&picked), ["c"]);
     }
 
@@ -985,7 +1000,7 @@ mod tests {
         // Store order: X's cloud copy, Y, X's local copy. The sidebar draws X (both copies), then Y.
         let listed = vec![(&cloud, vec![&a]), (&other, vec![&b]), (&local, vec![&c])];
         let none = HashSet::new();
-        let order = drawn_order(&Groups::default(), listed, &none, &none, &none);
+        let order = drawn_order(&Groups::default(), &Default::default(), listed, &none, &none, &none);
         assert_eq!(order, ["a", "c", "b"]);
         // From X's first row to its last: Y stays out.
         let mut picked = Picked::default();
@@ -1007,9 +1022,15 @@ mod tests {
         // A folded project does not hide a section's row; a folded section does.
         let folded = HashSet::from(["x".to_string()]);
         let none = HashSet::new();
-        assert_eq!(drawn_order(&groups, listed.clone(), &folded, &none, &none), ["c", "b"]);
+        assert_eq!(
+            drawn_order(&groups, &Default::default(), listed.clone(), &folded, &none, &none),
+            ["c", "b"]
+        );
         let sections = HashSet::from([week]);
-        assert_eq!(drawn_order(&groups, listed, &none, &sections, &none), ["a", "b"]);
+        assert_eq!(
+            drawn_order(&groups, &Default::default(), listed, &none, &sections, &none),
+            ["a", "b"]
+        );
     }
 
     #[test]
@@ -1024,12 +1045,12 @@ mod tests {
         let listed = || vec![(&x, vec![&lead, &child, &other])];
         let none = HashSet::new();
         assert_eq!(
-            drawn_order(&Groups::default(), listed(), &none, &none, &none),
+            drawn_order(&Groups::default(), &Default::default(), listed(), &none, &none, &none),
             ["lead", "child", "other"]
         );
         let folded = HashSet::from(["lead".to_string()]);
         assert_eq!(
-            drawn_order(&Groups::default(), listed(), &none, &none, &folded),
+            drawn_order(&Groups::default(), &Default::default(), listed(), &none, &none, &folded),
             ["lead", "other"]
         );
     }

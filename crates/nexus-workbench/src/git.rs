@@ -3,7 +3,8 @@
 use crate::checkpoint_scope;
 use crate::gitlab;
 use crate::process;
-use crate::source_host::Host;
+use crate::source_host::{Host, HostOfRepo};
+pub use nexus_session_types::source_host::PullRequestInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -208,7 +209,7 @@ pub(crate) fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Resul
 /// that holds a single space, and trimming it leaves the last hunk one line short of its header's counts.
 /// `core.fsmonitor` is turned off: a repository's own `.git/config` could otherwise name a program that `status` or
 /// `diff` runs. Each output is kept to [`GIT_LISTING_CAP`].
-fn git_untrimmed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn git_untrimmed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
     let mut command = process::command("git");
     command
         .arg("-C")
@@ -561,24 +562,6 @@ pub fn has_branch(repo: &Path, name: &str) -> bool {
         &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")],
     )
     .is_ok()
-}
-
-/// An open pull request of the repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PullRequestInfo {
-    pub number: u64,
-    pub title: String,
-    pub url: String,
-    /// The author's GitHub (or GitLab) login.
-    pub author: String,
-    /// Its branch.
-    pub head: String,
-    /// The branch it targets.
-    pub base: String,
-    /// Where it lives; absent: GitHub.
-    #[serde(default, skip_serializing_if = "Host::is_github")]
-    pub host: Host,
 }
 
 /// How long a GitHub (or GitLab) CLI call may take before it is given up on (and killed with what it started).
@@ -1168,7 +1151,7 @@ fn git_until(
 }
 
 /// git in `dir` with `env` and `input`, killed with what it started at `deadline`: a snapshot's step.
-fn run_until(
+pub(crate) fn run_until(
     dir: &Path,
     args: &[&str],
     env: &[(&str, &str)],
@@ -1308,7 +1291,7 @@ pub fn drop_refs(dir: &Path, prefix: &str) -> Result<(), String> {
 
 /// Makes git write a blank context line as a single space, whatever the person's `diff.suppressBlankEmpty` says: the
 /// Changes parser skips an empty line, which would count every line after it one short.
-const KEEP_BLANK_CONTEXT: &str = "diff.suppressBlankEmpty=false";
+pub(crate) const KEEP_BLANK_CONTEXT: &str = "diff.suppressBlankEmpty=false";
 
 /// The unified diff from `from` to `to` (commits or refs), renames found, as git wrote it; cut by [`cut_patch`] at
 /// `max` bytes (the bool says so).
@@ -1430,7 +1413,7 @@ pub fn subjects(dir: &Path, range: &str, limit: usize) -> Vec<String> {
 }
 
 /// Where GitHub looks for a repository's pull request template, in its order.
-const PR_TEMPLATES: &[&str] = &[
+pub const PR_TEMPLATES: &[&str] = &[
     ".github/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "pull_request_template.md",
@@ -1622,7 +1605,7 @@ pub fn local_branches(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The most branches [`worktree_bases`] lists.
-const MAX_BASES: usize = 300;
+pub(crate) const MAX_BASES: usize = 300;
 
 /// What a new worktree can start from, for the New session form's picker (as T3 Code's base branch picker): the
 /// default base first ([`default_base`], `origin/main`), then the checked-out branch, then the local branches and the

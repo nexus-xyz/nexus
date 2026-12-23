@@ -40,14 +40,22 @@ test = false
 
 [features]
 # Optional parts that GPUI and the Rust CLI opt in to.
-opencode = ["nexus-client/mcp"]
+opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
-grok = ["nexus-agents/grok"]
+grok = ["nexus-agents/grok", "nexus-session-types/grok"]
+copilot = ["nexus-agents/copilot", "nexus-session-types/copilot"]
+vibe = ["nexus-local-agents/vibe", "nexus-client/mcp", "nexus-session-types/vibe"]
+# Muse Code sessions. Desktop and the CLI enable this feature by default.
+muse = ["nexus-agents/muse", "nexus-session-types/muse"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
-local-acp-test-support = ["dep:tempfile", "tokio/test-util"]
+local-acp-test-support = ["tokio/test-util"]
+# Let the host play the core protocol's scenarios on a session with no agent process (src/core_test.rs).
+core-test-support = []
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
 nexus-task = { path = "../nexus-task" }
 nexus-importers = { path = "../nexus-importers" }
 nexus-credentials.workspace = true
@@ -65,6 +73,11 @@ nexus-local-agents = { path = "../nexus-local-agents" }
 nexus-agents = { path = "../nexus-agents" }
 # The provider layer's shared values: kinds, offers, credentials and settings (src/provider/).
 nexus-providers = { path = "../nexus-providers" }
+# The plain session data this crate reports: events, summaries, the session tree and names (src/event.rs re-exports
+# them at their old paths). It builds for the browser too.
+nexus-session-types = { path = "../nexus-session-types" }
+# The core protocol's own types for turns and prompts (src/turn_results.rs, src/open_prompts.rs).
+nexus-protocol = { path = "../nexus-protocol" }
 # What an agent run left behind, found by the mark in its environment (src/run_mark.rs).
 nexus-process-tree = { path = "../nexus-process-tree" }
 # A worktree's build output, and a command's process tree (src/resource_actions.rs).
@@ -77,7 +90,8 @@ tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "process"
 futures = "=0.3.34"
 # The browser's purchase rule (src/browser_routing/purchase.rs): prices as pages write them. The app's version.
 regex = "=1.13.1"
-rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled", "functions", "hooks"] }
+rusqlite = { version = ">=0.40.2, <0.42", features = ["backup", "bundled", "functions", "hooks"] }
+unicase = "=2.10.0"
 uuid = { version = "=1.28.0", features = ["v4", "v5", "v7"] }
 # The loopback MCP server the agents call for linked sessions (src/orchestra/): HTTP/1 only, the versions the app's
 # lockfile already has.
@@ -95,14 +109,13 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 # This computer's IANA time zone, for a schedule moved to a bot's `time` trigger (`schedules::to_bots`).
 iana-time-zone = "=0.1.65"
 
-# Used by ACP fixtures when Desktop runs the tests from another crate.
-tempfile = { version = "=3.27.0", optional = true }
+# Private folders for browser requests and ACP fixtures.
+tempfile = "=3.27.0"
 
 [build-dependencies]
 serde_json = "=1.0.157"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
 # RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
 aes-gcm = "=0.11.1"
 tokio = { version = "=1.53.3", features = ["test-util"] }

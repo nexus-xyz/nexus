@@ -5,12 +5,14 @@ use std::cell::RefCell;
 
 use gpui_kit::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use nexus_remote::machine::Status as Link;
+use nexus_workbench::event::SessionAgent;
 
 use crate::cloud::{CloudProgress, CloudState, CloudStep};
 use crate::code::cloud_children::tests::machine;
 use crate::machines::CloudView;
 use crate::workspace::composer::ComposerEvent;
 use crate::workspace::machine_source::MachineSource;
+use crate::workspace::new_code::model_picker_tests::codex_effort_catalog;
 use crate::workspace::{Auth, View, Workspace};
 
 thread_local! {
@@ -98,6 +100,7 @@ fn the_row_gives_way_to_a_wake_and_to_a_message_on_its_way(cx: &mut TestAppConte
         error: None,
         code: None,
         wake: false,
+        retry: None,
     });
     set_machine(&workspace, cx, waking);
     assert!(
@@ -107,7 +110,8 @@ fn the_row_gives_way_to_a_wake_and_to_a_message_on_its_way(cx: &mut TestAppConte
     set_machine(&workspace, cx, asleep("cm_1", "cs_1"));
     assert!(drawn(cx, "cloud-asleep-row").is_some());
     workspace.update(cx, |workspace, cx| {
-        workspace.sending_to_cloud("cs_1", cx);
+        let place = crate::workspace::cloud_outgoing::Place::Transcript;
+        workspace.sending("cs_1", "m_1".into(), "Wake up".into(), None, place, cx);
         cx.notify();
     });
     assert!(drawn(cx, "cloud-asleep-row").is_none(), "the message wakes it");
@@ -118,4 +122,41 @@ fn an_awake_machines_session_has_no_row(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     set_machine(&workspace, cx, machine("cm_1", "cs_1", CloudState::Ready));
     assert!(drawn(cx, "cloud-asleep-row").is_none());
+}
+
+/// Tells the workspace what the server says of session `cs_1`, whose machine sleeps and was not read.
+fn told(workspace: &mut Workspace, mode: Option<&str>) {
+    let row = serde_json::json!({
+        "id": "cs_1", "kind": "code", "title": "T", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0,
+        "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "codex",
+        "model": "wide", "effort": "high", "mode": mode, "parent": null, "archived": false,
+        "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z",
+    });
+    let row = serde_json::from_value(row).expect("a row");
+    workspace.machine_source.tell_row(row);
+    workspace.read_told_session();
+}
+
+#[gpui_kit::test]
+fn a_sleeping_session_shows_its_model_and_lists_what_it_can_change_to(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let mut machine = asleep("cm_1", "cs_1");
+        machine.info.thread_id = Some("t_1".into());
+        workspace.set_cloud_machines(vec![machine]);
+        let view = crate::workspace::code_view::new_code_view("t_1".into(), window, cx);
+        workspace.view = View::Code(view);
+        workspace.code_agents = vec![codex_effort_catalog()];
+
+        // A server that does not say how the agent works does not take a change of it either.
+        told(workspace, None);
+        assert!(workspace.code_session().is_none() && !workspace.picker_machine_away());
+
+        told(workspace, Some("default"));
+        let session = workspace.code_session().expect("the session, from its row");
+        assert_eq!(session.picker_values().model.as_deref(), Some("wide"));
+        // The machine cannot say what it has: the menu lists what a new cloud session's does, and waits for nothing.
+        assert!(!workspace.picker_harness_waiting() && workspace.picker_harness_error().is_none());
+        assert!(!workspace.agent_catalog(SessionAgent::Codex).is_empty());
+    });
 }

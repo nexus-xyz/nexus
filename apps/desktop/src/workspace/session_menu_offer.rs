@@ -3,11 +3,13 @@
 //! (`session_menu.rs`); this rule decides its rows.
 //!
 //! A cloud session is read once its machine answers. Until then (asleep after a restart, connecting, or started on
-//! another device) the app knows only what Gateway keeps: its id, its title and its repository. Its menu offers what
+//! another device) the app knows only what Gateway keeps: its row there and its repository. Its menu offers what
 //! works from that: Open, Copy session ID, Archive and Delete (they end its machine, `cloud_view.rs`), and Rename and
-//! Pin when the machine's own session id is known. Those two go to the machine as a call the person makes, which wakes
-//! a sleeping machine (`Machines::call`), as sending does.
+//! Pin when the machine's own session id is known. Gateway takes a pin itself. A new title, and a pin on an older
+//! Gateway, goes to the machine as a call the person makes, which wakes a sleeping machine (`Machines::call`), as
+//! sending does.
 
+use nexus_protocol::rows::SessionRow;
 use nexus_workbench::event::ThreadSummary;
 
 use crate::code::CodeSession;
@@ -47,6 +49,9 @@ pub(super) struct MenuOffer {
     pub engine_actions: bool,
     /// "Keep awake": it holds this computer awake, so it means nothing for a cloud session.
     pub keep_awake: bool,
+    /// "Keep this machine awake" and "Put the machine to sleep": a cloud session's own machine
+    /// (`cloud_awake_menu.rs`).
+    pub cloud_awake: bool,
     /// "Copy session ID": Gateway's id of a cloud session.
     pub copy_id: bool,
 }
@@ -61,6 +66,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: true,
             engine_actions: true,
             keep_awake: true,
+            cloud_awake: false,
             copy_id: false,
         },
         MenuPlace::Custom => MenuOffer {
@@ -70,6 +76,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: true,
             engine_actions: false,
             keep_awake: false,
+            cloud_awake: false,
             copy_id: false,
         },
         MenuPlace::Cloud { read: true, .. } => MenuOffer {
@@ -79,6 +86,7 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: true,
             engine_actions: true,
             keep_awake: false,
+            cloud_awake: true,
             copy_id: true,
         },
         MenuPlace::Cloud {
@@ -92,25 +100,40 @@ pub(super) fn offer(place: MenuPlace, in_title: bool) -> MenuOffer {
             read: false,
             engine_actions: false,
             keep_awake: false,
+            cloud_awake: true,
             copy_id: true,
         },
     }
 }
 
-/// A cloud session not read yet, as the menu draws it: the id it is known by (Gateway's `cs_…`), its title, and its
-/// machine. Every other field is a session at rest, which the menu's rule does not ask about (`offer`).
-pub(super) fn cloud_stand_in(id: &str, machine: &CloudView, title: &str) -> Option<CodeSession> {
-    let mut session = stand_in(id, title)?;
+/// A cloud session not read yet, as the menu draws it: the id it is known by (Gateway's `cs_…`), its title, its
+/// machine, and what the server's `row` says. Every other field is a session at rest, which the menu's rule does not ask
+/// about (`offer`).
+pub(super) fn cloud_stand_in(
+    id: &str,
+    machine: &CloudView,
+    title: &str,
+    row: Option<&SessionRow>,
+) -> Option<CodeSession> {
+    let mut summary = at_rest(id, title)?;
+    if let Some(row) = row {
+        crate::code::cloud_rows::fill(&mut summary, row);
+    }
+    let mut session = CodeSession::of(summary);
     session.machine = Some(machine.id.clone());
     Some(session)
 }
 
 /// A session known only by its id and its title, at rest: one being made has no machine yet.
 pub(super) fn stand_in(id: &str, title: &str) -> Option<CodeSession> {
+    at_rest(id, title).map(CodeSession::of)
+}
+
+fn at_rest(id: &str, title: &str) -> Option<ThreadSummary> {
     let mut summary = AT_REST.as_ref()?.clone();
     summary.id = id.to_string();
     summary.title = title.to_string();
-    Some(CodeSession::of(summary))
+    Some(summary)
 }
 
 /// A session at rest with only what a summary requires: the rest takes its defaults. Read once, not on each draw.

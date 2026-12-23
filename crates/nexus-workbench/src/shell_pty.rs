@@ -14,11 +14,16 @@
 //!   while the bytes are kept ([`Limits::buffer`]); `truncated` says when older ones were dropped.
 //! - `wb_shell_close { id }`: hangs the shell up and ends its process group.
 //!
+//! On version 2 of the core protocol the same shells are a session's terminals ([`session`]).
+//!
 //! A shell nobody read, typed into or resized for [`Limits::orphan`] is closed ([`Shells::reap`]) when nothing runs
 //! in it: a dev server outlives a laptop that sleeps. A host keeps at most [`Limits::shells`].
 
 mod output;
+#[cfg(feature = "core-test-support")]
+mod played;
 mod pty;
+pub mod session;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -125,6 +130,7 @@ pub struct Shells {
     /// The agents' `PATH`, asked at each open.
     path: Arc<dyn Fn() -> String + Send + Sync>,
     limits: Limits,
+    start: fn(Start<'_>) -> Result<Arc<Pty>>,
 }
 
 fn closed() -> String {
@@ -166,6 +172,7 @@ impl Shells {
             shell,
             path,
             limits,
+            start: Pty::start,
         }
     }
 
@@ -214,6 +221,10 @@ impl Shells {
 
     /// Opens a shell in `folder`; its id.
     pub fn open(&self, folder: PathBuf, args: &OpenArgs) -> Result<String> {
+        self.opened(folder, args).map(|(id, _)| id)
+    }
+
+    fn opened(&self, folder: PathBuf, args: &OpenArgs) -> Result<(String, Arc<Pty>)> {
         self.reap();
         if self.len() >= self.limits.shells {
             return Err(format!(
@@ -221,7 +232,7 @@ impl Shells {
                 self.limits.shells
             ));
         }
-        let pty = Pty::start(Start {
+        let pty = (self.start)(Start {
             folder: &folder,
             cols: args.cols,
             rows: args.rows,
@@ -229,10 +240,11 @@ impl Shells {
             shell: &self.shell,
             path: (self.path)(),
             buffer: self.limits.buffer,
+            session: args.thread_id.clone(),
         })?;
         let id = format!("sh_{}", uuid::Uuid::new_v4().simple());
-        self.open.lock().map_err(|_| closed())?.insert(id.clone(), pty);
-        Ok(id)
+        self.open.lock().map_err(|_| closed())?.insert(id.clone(), pty.clone());
+        Ok((id, pty))
     }
 
     /// Types `bytes` into shell `id`. It may wait while the shell reads nothing: call it off the async threads.
@@ -277,7 +289,7 @@ impl Shells {
     /// Closes shell `id`: hangs it up and ends its process group. Waits a moment: call it off the async threads.
     pub fn close(&self, id: &str) -> Result<()> {
         let pty = self.take(id).ok_or_else(closed)?;
-        pty.stop();
+        pty.close();
         Ok(())
     }
 

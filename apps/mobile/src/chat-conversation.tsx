@@ -1,5 +1,4 @@
 import { CHAT_FILE_LIMITS, CoreError, type ChatSessionMessage, type ChatSessionSharing } from "@nexus/kit";
-import { LAST_SESSION_PLACE, type SessionPlace } from "@/session-place";
 import * as Clipboard from "expo-clipboard";
 import { randomUUID } from "expo-crypto";
 import { haptic } from "@/haptics";
@@ -58,6 +57,7 @@ import { AUTO } from "@/meta";
 import { nameOf, useModelCatalog } from "@/models";
 import { splitCurrent } from "@/current-models";
 import { ProviderMark } from "@/provider-mark";
+import { chipModelName } from "@/model-label";
 import { DURATION, OPENING, timing } from "@/motion";
 import { swapIn, Thinking } from "@/thinking";
 import { explainRefusal, freeStartPays, payLineParts, payLineText, payNotice, storedDetails, usageLine, type FreeStartModels, type Plan } from "@/plan";
@@ -138,7 +138,6 @@ export default function Session() {
   const [quotes, setQuotes] = useState<DraftQuote[]>(() => keptQuotes.load() ?? []);
   const [openQuote, setOpenQuote] = useState<DraftQuote>();
   const place = useStored<number>("place", id ?? "new");
-  const lastSession = useStored<SessionPlace>("place", LAST_SESSION_PLACE);
   const [shown] = useState(() => (id ? cache.load() : undefined));
   const restored = useRef(false);
   const navigation = useNavigation();
@@ -312,7 +311,6 @@ export default function Session() {
         if (!current) return;
         setRefreshed({ core, id });
         setStale(null);
-        lastSession.save({ id: session.id, source: "chat" });
         setTitle(session.title);
         setModel(session.model);
         setTeam((t) => session.team ?? t);
@@ -323,8 +321,6 @@ export default function Session() {
       // Offline with the chat kept: it stays as it was, with a line saying so, rather than the error in its place.
       .catch((e: Error) => {
         if (!current) return;
-        const saved = lastSession.load();
-        if (e instanceof CoreError && (e.status === 404 || e.status === 403) && saved?.source === "chat" && saved.id === id) lastSession.remove();
         setStale(shownError(e));
         setMessages((m) => (m.length ? m : [{ id: "error", role: "assistant", content: shownError(e), status: "failed" }]));
       });
@@ -403,7 +399,6 @@ export default function Session() {
     try {
       const sessionId = id ?? (await core.createChatSession({ model: using, mode: "chat", team })).id;
       setId(sessionId);
-      if (!controller.signal.aborted) lastSession.save({ id: sessionId, source: "chat" });
       const done = await core.streamChatMessage(
         sessionId,
         { content, ...request, ...(sent.length ? { images: sent.map(toInput) } : {}), ...(files.length ? { files: files.map((f) => f.input) } : {}) },
@@ -470,7 +465,7 @@ export default function Session() {
 
   /** The chat's share menu, as Nexus UI's: share it with an audience or stop, who has access, its link, its Markdown, Nexus UI. */
   const shareActions = (sessionId: string): ShareActions => ({
-    title: title || "This chat",
+    title: title || "This session",
     audience: sharing ? audienceLabel(sharing.audience) : "Only you",
     // A public link's own address, as Nexus UI copies it; the members' page for every other audience.
     link: sharing && ui ? absoluteLink(sharing.publicUrl ?? sharing.url, ui) : undefined,
@@ -508,7 +503,7 @@ export default function Session() {
       haptic("success");
     } catch (e) {
       haptic("error");
-      Alert.alert("Couldn't restore the chat", shownError(e));
+      Alert.alert("Couldn't restore the session", shownError(e));
     }
   }
   // A sent question with Gateway's id; never the one still being sent.
@@ -910,7 +905,7 @@ export default function Session() {
     <>
       <ProviderMark model={model} size={14} />
       <Text style={[styles.chipText, { color: theme.muted }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-        {nameOf(models, model)}
+        {chipModelName(nameOf(models, model))}
       </Text>
       <Icon name="chevron" size={12} color={theme.muted} />
     </>
@@ -1085,7 +1080,7 @@ export default function Session() {
           ) : undefined}
           ListHeaderComponent={
             stale && !messages.some((m) => m.id === "error") ? (
-              <Text style={[styles.staleText, { color: theme.muted }]}>{`Couldn't refresh (${stale}). This is the chat as it was.`}</Text>
+              <Text style={[styles.staleText, { color: theme.muted }]}>{`Couldn't refresh (${stale}). This is the session as it was.`}</Text>
             ) : undefined
           }
           renderItem={({ item }) => {
@@ -1165,7 +1160,7 @@ export default function Session() {
                   {title}
                 </Text>
                 <Text style={[styles.subtitle, { color: theme.tertiary }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-                  {`Chat · ${nameOf(models, model)}`}
+                  {nameOf(models, model)}
                 </Text>
               </View>
             ) : (
@@ -1328,7 +1323,7 @@ export default function Session() {
             ...attachFrom(theme),
             { value: "files", label: "Files", leading: <Icon name="file" size={18} color={theme.foreground} /> },
             ...(canStartVoice ? [
-              { value: "voice" as const, label: "Voice chat", leading: <Icon name="mic" size={18} color={theme.foreground} /> },
+              { value: "voice" as const, label: "Voice", leading: <Icon name="mic" size={18} color={theme.foreground} /> },
             ] : []),
           ] }]}
           onPick={(from) => {
@@ -1427,7 +1422,7 @@ function ChatActions({ theme, onShare, onNew }: { theme: Theme; onShare: () => v
       <Pressable accessibilityRole="button" style={action} onPress={onShare} accessibilityLabel="Share" hitSlop={4}>
         <Icon name="share" size={18} color={theme.foreground} />
       </Pressable>
-      <Pressable accessibilityRole="button" style={action} onPress={onNew} accessibilityLabel="New chat" hitSlop={4}>
+      <Pressable accessibilityRole="button" style={action} onPress={onNew} accessibilityLabel="New session" hitSlop={4}>
         <Icon name="compose" size={18} color={theme.foreground} />
       </Pressable>
     </Glass>

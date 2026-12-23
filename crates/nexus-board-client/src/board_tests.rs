@@ -97,6 +97,30 @@ async fn reads_a_thread_by_an_encoded_id() {
 }
 
 #[tokio::test]
+async fn requests_session_work_only_with_the_acknowledged_board_post() {
+    let link = json!({"root":"34","id":"session","card":"83","status":"started"});
+    let (server, board) = board(vec![
+        Answer::json(200, json!({"enabled":true, "agent":"codex","repo":"owner/repo"})),
+        Answer::json(200, link.clone()),
+        Answer::json(200, json!({"session":link})),
+        Answer::json(200, json!({"session":null})),
+    ])
+    .await;
+    assert!(board.thread_target().await.expect("workspace capability").enabled);
+    let run = board.request_turn("75").await.expect("acknowledged turn");
+    assert_eq!(run.root, "34");
+    assert_eq!(board.thread_session("34").await.expect("linked thread"), Some(run));
+    assert_eq!(board.thread_session("99").await.expect("unlinked thread"), None);
+    let calls = server.requests();
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(calls[1].method, "POST");
+    assert_eq!(calls[1].target, "/api/board/thread-sessions");
+    assert_eq!(calls[1].json(), json!({"message":"75"}));
+    assert_eq!(calls[2].target, "/api/board/thread-sessions?root=34");
+    assert!(calls.iter().all(|r| r.header("authorization") == Some("Bearer t0k")));
+}
+
+#[tokio::test]
 async fn posts_and_replies() {
     let posted = || Answer::json(201, json!({ "message": message("813", "hi"), "mentions": [] }));
     let (server, board) = board(vec![posted(), posted()]).await;
@@ -235,4 +259,70 @@ fn a_bad_url_is_an_error_and_debug_hides_the_token() {
     assert!(matches!(Board::new("not a url", "t0k"), Err(Error::Transport(_))));
     let board = Board::new("https://example.com/api/board", "t0k").expect("board");
     assert!(!format!("{board:?}").contains("t0k"));
+}
+
+#[tokio::test]
+async fn downloads_respect_both_the_declared_size_and_the_hard_limit() {
+    let fixed = Answer::Full {
+        status: 200,
+        content_type: "application/octet-stream",
+        body: vec![1; 5],
+    };
+    let chunked = || Answer::Stream {
+        chunks: vec!["ab".into(), "cde".into()],
+        end: true,
+    };
+    let (server, board) = board(vec![fixed, chunked(), chunked()]).await;
+    assert!(
+        board
+            .download_limited("oversize", crate::MAX_ATTACHMENT_BYTES + 1)
+            .await
+            .is_err()
+    );
+    assert!(server.requests().is_empty());
+    for name in ["known", "chunked"] {
+        assert!(matches!(
+            board.download_limited(name, 4).await,
+            Err(Error::Transport(_))
+        ));
+    }
+    assert_eq!(
+        board.download_limited("ok", 5).await.expect("at the limit").bytes,
+        b"abcde"
+    );
+}
+
+/// A sign-in that hands out short tokens is asked for a new one when the board refuses the last, once per request.
+#[tokio::test]
+async fn a_refused_token_is_asked_for_again_once() {
+    let refused = || {
+        Answer::json(
+            401,
+            json!({ "error": { "code": "unauthorized", "message": "expired" } }),
+        )
+    };
+    let posted = json!({ "message": message("812", "hello") });
+    let server = Server::start(vec![refused(), Answer::json(200, posted), refused(), refused()]).await;
+    let asked = Shared::new(std::sync::Mutex::new(Vec::new()));
+    let ask: Shared<Ask> = {
+        let asked = asked.clone();
+        Shared::new(move |fresh| {
+            asked.lock().expect("asked").push(fresh);
+            Box::pin(async move { Ok(if fresh { "new" } else { "old" }.to_owned()) })
+        })
+    };
+    let board = Board::asking(&server.url, ask).expect("board");
+
+    let message = board.post(&NewMessage::post("dev", "hello")).await.expect("posted");
+    assert_eq!(message.id, "812");
+    let requests = server.requests();
+    let sent: Vec<_> = requests.iter().map(|request| request.header("authorization")).collect();
+    assert_eq!(sent, [Some("Bearer old"), Some("Bearer new")]);
+    assert_eq!(requests[0].body, requests[1].body, "the same post, whole");
+
+    // Refused again: the person is signed out, and nothing asks a third time.
+    let error = board.channels(None, None).await.expect_err("refused");
+    assert!(matches!(error, Error::Unauthorized(_)), "{error}");
+    assert_eq!(server.requests().len(), 4);
+    assert_eq!(*asked.lock().expect("asked"), [false, true, false, true]);
 }

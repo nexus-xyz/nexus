@@ -174,6 +174,10 @@ enum Choice {
     PrFooter,
     /// "Vim mode" (`side::files::vim`): the IDE editor's keys. Off by default, and listed only with the IDE beta.
     VimMode,
+    /// "Spoken progress notes" (`voice/notes.rs`, builds with voice). Off by default.
+    VoiceProgressNotes,
+    /// "Answer cards by voice" (`workspace/session_voice_cards.rs`, macOS). Off by default.
+    VoiceCards,
 }
 
 impl Choice {
@@ -195,6 +199,8 @@ impl Choice {
             Choice::ChatBar => settings.opens_chat_bar(),
             Choice::PrFooter => false,
             Choice::VimMode => settings.vim_on(),
+            Choice::VoiceProgressNotes => settings.speaks_progress_notes(),
+            Choice::VoiceCards => settings.answers_cards_by_voice(),
         }
     }
 
@@ -227,6 +233,8 @@ impl Choice {
             Choice::ChatBar => settings.chat_bar = Some(on),
             Choice::PrFooter => {}
             Choice::VimMode => settings.vim_mode = Some(on),
+            Choice::VoiceProgressNotes => settings.voice_progress_notes = Some(on),
+            Choice::VoiceCards => settings.answer_cards_by_voice = Some(on),
         }
     }
 }
@@ -1169,6 +1177,15 @@ impl Render for DesktopAppPage {
                     )
                     .into_any_element(),
                 ),
+                crate::voice::speaker::BUILT.then(|| {
+                    ui::setting_row(
+                        "Spoken progress notes",
+                        "In a voice call on a session, Nexus says when the agent finishes a step. At most one note every 20 seconds.",
+                        self.choice_switch("app-voice-progress-notes", Choice::VoiceProgressNotes, palette, cx),
+                        palette,
+                    )
+                    .into_any_element()
+                }),
                 Some(
                     fields
                         .card_field(
@@ -1219,6 +1236,16 @@ impl Render for DesktopAppPage {
                         )
                         .into_any_element(),
                 ),
+                crate::voice::speaker::BUILT.then(|| {
+                    ui::setting_row(
+                        "Answer cards by voice",
+                        "In a voice call, Nexus reads a session's approvals and questions aloud and takes your answer. \
+                         Risky approvals still need Touch ID.",
+                        self.choice_switch("app-voice-cards", Choice::VoiceCards, palette, cx),
+                        palette,
+                    )
+                    .into_any_element()
+                }),
                 Some(
                     fields
                         .field("commit-co-author", self.co_author.clone(), None, cx)
@@ -1435,6 +1462,22 @@ mod tests {
     }
 
     #[test]
+    fn spoken_progress_notes_are_off_until_turned_on_and_saved() {
+        let file = crate::desktop_settings::TempFile::new("voice-progress-notes");
+        let choice = Choice::VoiceProgressNotes;
+        assert!(!choice.of(&Settings::default()), "off by default");
+        let (saved, ()) = file
+            .update(|settings| {
+                choice.set(settings, !choice.of(settings));
+                Ok(())
+            })
+            .expect("saved");
+        assert!(choice.of(&saved));
+        let shared = nexus_desktop_core::settings::load(file.path());
+        assert!(shared.speaks_progress_notes());
+    }
+
+    #[test]
     fn archive_merged_is_off_until_turned_on_and_saves_for_both_apps() {
         let file = crate::desktop_settings::TempFile::new("archive-merged");
         let choice = Choice::ArchiveMerged;
@@ -1479,6 +1522,22 @@ mod tests {
         settings.settle_merged = Some(true);
         assert!(!Choice::ArchiveMerged.waits_on(&settings));
         assert!(!Choice::SettleMerged.waits_on(&Settings::default()));
+    }
+
+    #[test]
+    fn answer_cards_by_voice_is_off_until_turned_on() {
+        let file = crate::desktop_settings::TempFile::new("voice-cards");
+        let choice = Choice::VoiceCards;
+        assert!(!choice.of(&Settings::default()), "off by default");
+        let (saved, ()) = file
+            .update(|settings| {
+                choice.set(settings, !choice.of(settings));
+                Ok(())
+            })
+            .expect("saved");
+        assert!(choice.of(&saved));
+        let shared = nexus_desktop_core::settings::load(file.path());
+        assert_eq!(shared.answer_cards_by_voice, Some(true));
     }
 
     #[test]

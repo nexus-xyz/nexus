@@ -10,6 +10,7 @@ use nexus_workbench::{
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
+use super::session_logs::SessionLogs;
 use super::{AcpRunner, CodeRunner, local_session_projection as project, upload};
 use crate::{attachments::Draft, services::browser_calls::Guard};
 
@@ -22,6 +23,7 @@ pub struct LocalSession {
     pub identity: Option<SessionIdentity>,
     pub summary: ThreadSummary,
     pub profile_name: Option<String>,
+    pub profile_icon: Option<nexus_desktop_ui::profile_mark::ProfileImage>,
 }
 
 impl LocalSession {
@@ -30,6 +32,7 @@ impl LocalSession {
             identity: Some(SessionIdentity::new(summary.agent, None)?),
             summary,
             profile_name: None,
+            profile_icon: None,
         })
     }
 }
@@ -39,15 +42,21 @@ pub struct LocalSessions {
     engine: Engine,
     acp: Option<AcpRunner>,
     keep_running: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The engine over the core protocol, for what the person does. None: the older way only.
+    core: Option<Arc<SessionLogs>>,
 }
 
 impl CodeRunner {
     pub fn sidebar_sessions(&self) -> Option<LocalSessions> {
-        (self.host.acp_proposals.is_some() && self.commands_in_process()).then(|| self.local_sessions())
+        (self.host.acp_proposals.is_ok() && self.commands_in_process()).then(|| self.local_sessions())
     }
 
     pub fn local_sessions(&self) -> LocalSessions {
-        LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone())
+        let sessions = LocalSessions::new(self.api.clone(), self.acp_runner(), self.keep_running.clone());
+        LocalSessions {
+            core: Some(self.session_logs()),
+            ..sessions
+        }
     }
 }
 
@@ -62,6 +71,7 @@ impl LocalSessions {
             engine,
             acp,
             keep_running,
+            core: None,
         }
     }
 
@@ -110,6 +120,7 @@ impl LocalSessions {
                     identity,
                     summary,
                     profile_name: None,
+                    profile_icon: None,
                 }
             })
             .collect();
@@ -192,6 +203,11 @@ impl LocalSessions {
             self.custom_enabled().ok_or(LOCAL_ONLY)?;
             return Ok(project::events(&id, after, events));
         }
+        if let Some(core) = &self.core
+            && let Some(events) = core.log_after(&id, after).await
+        {
+            return Ok(events);
+        }
         self.engine.thread_events(id, after).await
     }
 
@@ -271,6 +287,11 @@ impl LocalSessions {
             }
             return acp.prompt(id.to_owned(), text.trim_end().to_owned()).await;
         }
+        if let Some(core) = &self.core
+            && let Some(sent) = core.send(id, text, attachments, queued, authority.clone()).await
+        {
+            return sent;
+        }
         let files = upload(&self.engine, id, attachments).await?;
         let images = crate::attachments::session_images(attachments);
         let send = self.engine.send_files_as(id, text, images, files, queued);
@@ -281,12 +302,22 @@ impl LocalSessions {
         if let Some(acp) = self.custom_for(&id)? {
             return acp.interrupt(id).await;
         }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.interrupt(&id, || true).await
+        {
+            return stopped;
+        }
         self.engine.interrupt(&id).await
     }
 
     pub async fn stop(&self, id: String) -> Result<(), String> {
         if let Some(acp) = self.custom_for(&id)? {
             return acp.stop(id).await;
+        }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.stop(&id, false).await
+        {
+            return stopped;
         }
         self.engine.stop(&id).await
     }
@@ -297,6 +328,11 @@ impl LocalSessions {
             return acp
                 .interrupt_guarded(id, Arc::new(move || !keep_running() && valid()))
                 .await;
+        }
+        if let Some(core) = &self.core
+            && let Some(stopped) = core.interrupt(&id, || valid()).await
+        {
+            return stopped;
         }
         self.engine.interrupt_guarded(&id, valid.as_ref()).await
     }
@@ -327,9 +363,28 @@ impl LocalSessions {
             }
             return acp.decide(id, request, decision == Decision::Allow).await;
         }
+        if let Some(core) = &self.core
+            && let Some(answered) = core
+                .answer(&id, &request, decision, message.clone(), suggestion, answers.as_ref())
+                .await
+        {
+            return answered;
+        }
         self.engine
             .approve(id, request, decision, message, suggestion, answers)
             .await
+    }
+
+    /// What the person changes about a session, as [`LocalSessions::update`] and over the core protocol where it has
+    /// the words.
+    pub(super) async fn change(&self, args: UpdateArgs) -> Result<(), String> {
+        if !is_custom_thread_id(&args.thread_id)
+            && let Some(core) = &self.core
+            && let Some(changed) = core.change_session(&args).await
+        {
+            return changed;
+        }
+        self.update(args).await.map(drop)
     }
 
     pub async fn update(&self, args: UpdateArgs) -> Result<LocalSession, String> {
@@ -390,12 +445,18 @@ fn check_mode(mode: &str) -> Result<(), String> {
     nexus_workbench::driver::check_mode(SessionAgent::Acp, mode, None)
 }
 
+const NO_IMAGES: &str = " does not support images. Remove the image and send the message again.";
+
+pub(super) fn attachment_error_for_display(error: String) -> String {
+    if error.strip_prefix(harness(SessionAgent::Acp).label()) == Some(NO_IMAGES) {
+        return format!("{}{NO_IMAGES}", crate::code::CUSTOM_AGENT_LABEL);
+    }
+    error
+}
+
 pub(super) fn check_attachments(images: bool, files: bool) -> Result<(), String> {
     if images {
-        return Err(format!(
-            "{} does not support images. Remove the image and send the message again.",
-            harness(SessionAgent::Acp).label()
-        ));
+        return Err(format!("{}{NO_IMAGES}", harness(SessionAgent::Acp).label()));
     }
     if files {
         return Err("This computer cannot save shared files for a local provider session.".into());

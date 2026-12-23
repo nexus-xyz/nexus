@@ -13,7 +13,9 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui_kit::{
     Animation, AnimationExt as _, Context, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Transformation,
@@ -74,7 +76,7 @@ impl SpinningMark {
 }
 
 /// The mark's layers, turned `angle` degrees and scaled, in `color` at `light`.
-fn layers(side: f32, color: Hsla, angle: f32, scale: f32, light: f32) -> gpui_kit::Div {
+pub(super) fn layers(side: f32, color: Hsla, angle: f32, scale: f32, light: f32) -> gpui_kit::Div {
     let count = crate::assets::mark_layers().len();
     div()
         .relative()

@@ -144,6 +144,7 @@ fn fail(message: &str) -> ! {
 }
 
 async fn serve(args: &[String]) -> Result<(), String> {
+    #[cfg(unix)]
     if nix::unistd::geteuid().is_root() {
         eprintln!(
             "nexus-host: running as root. Agents get the same power as the host's user: run it as your own user instead."
@@ -155,30 +156,46 @@ async fn serve(args: &[String]) -> Result<(), String> {
     };
     let (stop, stopped) = tokio::sync::watch::channel(false);
     nexus_task::spawn(async move {
-        use tokio::signal::unix::{SignalKind, signal};
-        let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::hangup()),
-        ) else {
-            return;
-        };
-        tokio::select! {
-            _ = term.recv() => {}
-            _ = int.recv() => {}
-            _ = hup.recv() => {}
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
+                signal(SignalKind::terminate()),
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::hangup()),
+            ) else {
+                return;
+            };
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+                _ = hup.recv() => {}
+            }
         }
+        // Windows has no SIGTERM: Ctrl+C (or Ctrl+Break) in the host's console stops it.
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
         let _ = stop.send(true);
     });
     let home = home();
     // The server's own logins and their limits: Auto and rotation on this server read them.
     nexus_host::local::set_plans(nexus_host::gateway::host_plans(Shell::Login));
-    nexus_host::serve(
-        Paths::from_env(&home),
+    let paths = Paths::from_env(&home);
+    let kept = paths.clone();
+    #[cfg(not(target_os = "linux"))]
+    let _ = &kept;
+    let served = nexus_host::serve_locked(
+        nexus_host::Mode::Server,
+        paths,
         home,
         listen,
         stopped,
         Shell::Login,
+        || {
+            // A host whose folder was replaced under it stops serving beside this one (#2180).
+            #[cfg(target_os = "linux")]
+            nexus_host::one_host::end_replaced_hosts(&kept.dir, &kept.lock());
+        },
         |listening| {
             // The first line is for the app's bootstrap script: where to point the tunnel.
             match listening {
@@ -187,7 +204,64 @@ async fn serve(args: &[String]) -> Result<(), String> {
             }
         },
     )
-    .await
+    .await;
+    match served {
+        // A unit that restarts on failure would start this host again every few seconds while the other one serves.
+        #[cfg(target_os = "linux")]
+        Err(error)
+            if error == nexus_host::files::ALREADY_RUNNING
+                && nexus_host::one_host::started_by_systemd()
+                && another_serves(&kept).await =>
+        {
+            eprintln!("nexus-host: {error} It serves, so this start ends without an error.");
+            Ok(())
+        }
+        served => served,
+    }
+}
+
+/// How long a host that systemd started waits for the host that holds the lock to answer.
+#[cfg(target_os = "linux")]
+const HOLDER_ANSWER: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether another host holds the lock and answers on its socket: the same process, on the same lock file, before and
+/// after it answers. A host that holds the lock but fails before it listens lets go of the lock, and this says no, so
+/// systemd tries again.
+#[cfg(target_os = "linux")]
+async fn another_serves(paths: &Paths) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < HOLDER_ANSWER {
+        let Some(holder) = nexus_host::one_host::holder(&paths.lock()) else {
+            return false;
+        };
+        if let Ok(true) = tokio::time::timeout(LIVE_STATUS_TIMEOUT, answers(paths, holder.0)).await {
+            return nexus_host::one_host::holder(&paths.lock()) == Some(holder);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    false
+}
+
+/// Whether the process `pid` answers `host_status` on the host's socket: the socket's peer is that process. A host on a
+/// port cannot be told apart from another process on that port, so it never counts.
+#[cfg(target_os = "linux")]
+async fn answers(paths: &Paths, pid: i32) -> bool {
+    if paths.port().exists() {
+        return false;
+    }
+    let Ok(stream) = nexus_host::client::open_socket(&paths.socket()).await else {
+        return false;
+    };
+    if stream.peer_cred().ok().and_then(|peer| peer.pid()) != Some(pid) {
+        return false;
+    }
+    let Ok(token) = std::fs::read_to_string(paths.token()) else {
+        return false;
+    };
+    let Ok(mut connection) = nexus_host::client::connect(stream, token.trim()).await else {
+        return false;
+    };
+    connection.call("host_status", Value::Null).await.0.is_ok()
 }
 
 async fn login(args: &[String]) -> Result<(), String> {
@@ -403,7 +477,7 @@ async fn proxy() -> Result<(), String> {
             .map_err(|e| format!("Could not reach the Nexus host: {e}"))?;
         tokio::io::copy_bidirectional(&mut stdio, &mut stream).await
     } else {
-        let mut stream = tokio::net::UnixStream::connect(paths.socket())
+        let mut stream = nexus_host::client::open_socket(&paths.socket())
             .await
             .map_err(|e| format!("Could not reach the Nexus host: {e}"))?;
         tokio::io::copy_bidirectional(&mut stdio, &mut stream).await
@@ -415,6 +489,7 @@ async fn proxy() -> Result<(), String> {
 
 /// Sends the running host SIGTERM (it stops its agents as quitting the app does) and waits up to a minute for it to
 /// let go of its lock.
+#[cfg(unix)]
 async fn stop() -> Result<(), String> {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
@@ -447,8 +522,21 @@ async fn stop() -> Result<(), String> {
     Err(format!("The Nexus host ({pid}) did not stop within a minute."))
 }
 
+/// Windows has no SIGTERM to stop a host with yet: it stops with Ctrl+C in its console.
+#[cfg(not(unix))]
+async fn stop() -> Result<(), String> {
+    Err("`nexus-host stop` needs Linux or macOS. Stop the host with Ctrl+C in its console.".into())
+}
+
+/// The boot service is a systemd unit or a launchd agent: Linux and macOS only.
+#[cfg(not(unix))]
+async fn service(_args: &[String]) -> Result<(), String> {
+    Err("`nexus-host service` needs Linux (systemd) or macOS (launchd).".into())
+}
+
 /// `service install | uninstall | status [--json]` (src/service.rs). `install` stops a host the service does not run,
 /// so only one host holds the root; the service then starts it again.
+#[cfg(unix)]
 async fn service(args: &[String]) -> Result<(), String> {
     use nexus_host::service::{Service, describe};
     let home = home();
@@ -510,7 +598,7 @@ async fn live_status(paths: &Paths) -> Result<Value, String> {
         let mut connection = nexus_host::client::connect(stream, token).await?;
         connection.call("host_status", Value::Null).await.0
     } else {
-        let stream = tokio::net::UnixStream::connect(paths.socket())
+        let stream = nexus_host::client::open_socket(&paths.socket())
             .await
             .map_err(|e| e.to_string())?;
         let mut connection = nexus_host::client::connect(stream, token).await?;

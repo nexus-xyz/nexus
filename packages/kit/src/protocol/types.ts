@@ -1,0 +1,3433 @@
+// Generated from crates/nexus-protocol/protocol.json by src/protocol/generate.ts. Do not edit.
+// Regenerate: NEXUS_WRITE_PROTOCOL=1 npx vitest run packages/kit/src/protocol
+/* eslint-disable */
+
+/** The protocol version these types describe. */
+export const PROTOCOL_VERSION = 2 as const;
+
+/** `accountChanged`: organizations and projects, in the same way as `sessionsChanged`. */
+export type AccountChanged = {
+  reset?: boolean;
+  more?: boolean;
+  orgs?: Org[];
+  projects?: Project[];
+  removedOrgs?: string[];
+  removedProjects?: string[];
+};
+
+export type ActionTier = "read" | "reversible" | "confirm" | (string & {});
+
+export type AddProjectArgs = {
+  /** The folder's full path on the engine's computer. `~` stands for the person's home folder. */
+  folder: string;
+  /**
+   * The person picked this folder themselves, so the engine trusts it unless they said no before. Absent: it asks,
+   * as for any folder. An app never sets it for a folder that an agent named. The engine takes it only from an app
+   * on its own computer.
+   */
+  picked?: boolean;
+  idempotencyKey: string;
+};
+
+export type AddSessionCardArgs = {
+  session: string;
+  /** The event to add: a `voiceCall`, or the `receipt` of a purchase. */
+  card: EventBody;
+  idempotencyKey: string;
+};
+
+/** What the files are compared against. */
+export type Against = {
+  kind: "turn";
+  turn: string;
+} | {
+  kind: "base";
+} | {
+  kind: "head";
+} | {
+  kind: "session";
+} | {
+  kind: "commit";
+  id: string;
+};
+
+/** One time that the agent typed. It says what the agent sent, not that a command ran. */
+export type AgentInput = {
+  text: string;
+};
+
+/** An agent the person can pick, and its models. */
+export type AgentModels = {
+  /** The agent's id, such as `claude`. */
+  agent: string;
+  name: string;
+  models: Model[];
+};
+
+export type AnswerSessionPromptArgs = {
+  session: string;
+  requestId: string;
+  decision: Decision;
+  /** Words for the agent, such as why the person said no. */
+  message?: string | null;
+  /**
+   * What the person answered, when the agent asked questions. Each key is the question's `id`, or its text when it
+   * has none. Each value lists the choices, or the person's own words. Every question needs an answer.
+   */
+  answers?: {
+    [key: string]: string[];
+  } | null;
+  idempotencyKey: string;
+};
+
+export type AnswerSessionRequestArgs = {
+  session: string;
+  /** The request's `id`. Answered or closed since: `prompt_not_open`. */
+  request: string;
+  answer: SessionRequestAnswer;
+  idempotencyKey: string;
+};
+
+export type AnswerUiRequestArgs = {
+  /** The `uiRequest`'s `id`. Closed since: `prompt_not_open`. */
+  request: string;
+  answer?: unknown;
+};
+
+/** One action of the shared catalog. */
+export type AppAction = {
+  id: string;
+  title: string;
+  /** A JSON Schema of its arguments. */
+  args: unknown;
+  tier: ActionTier;
+  /** Display hints, such as a shortcut or a group. */
+  hints?: {
+    [key: string]: unknown;
+  };
+};
+
+/** Who the connection acts for, and when its token ends. */
+export type Auth = {
+  person: string;
+  org?: string | null;
+  /** Call `refreshAuth` before then. At expiry, Gateway closes with code 4001. */
+  expiresAt?: Time | null;
+};
+
+/** What a session's agent left running past its turn. */
+export type Background = {
+  /** The agent waits on some of it, so the session goes on by itself. False: only commands such as a dev server run. */
+  waits: boolean;
+  /** How many things the agent waits on, `sessions` included. 0 while `waits`: the agent did not say what. */
+  waiting: number;
+  /** How many commands only run. */
+  running: number;
+  /** The first 20: what the agent waits on, then the rest, each oldest first. */
+  work: BackgroundWork[];
+  /** The sessions the agent waits on. */
+  sessions: string[];
+};
+
+export type BackgroundKind = "agent" | "shell" | (string & {});
+
+/** One sub-agent or command that runs past its turn. */
+export type BackgroundWork = {
+  kind: BackgroundKind;
+  /** The sub-agent's task, or the command. Empty: the agent did not say. */
+  title: string;
+  startedAt?: Time | null;
+  /** Its end wakes the agent. */
+  waits: boolean;
+};
+
+/** The sha256 the app read, or null for a new file. If the file differs, the answer is file_changed. */
+export type BaseHash = string | null;
+
+/** A number of bytes: a size, or a place in a file or in a terminal's output. */
+export type Bytes = number;
+
+/** One call. Missing `args` means `{}`. */
+export type Call = {
+  id: number;
+  /** An operation's name, such as `sendSessionMessage`. */
+  call: string;
+  args?: {
+    [key: string]: unknown;
+  };
+};
+
+export type ChangeQueuedMessageArgs = {
+  session: string;
+  /** The queued message: its `turn` from `sendSessionMessage`. */
+  message: string;
+  change: QueueChange;
+  idempotencyKey: string;
+};
+
+export type ChangeSessionPullRequestsArgs = {
+  session: string;
+  change: PullRequestsChange;
+  idempotencyKey: string;
+};
+
+export type ChangeSessionWorktreeArgs = {
+  session: string;
+  change: WorktreeChange;
+  idempotencyKey: string;
+};
+
+export type ChangeStatus = "added" | "modified" | "deleted" | "renamed" | (string & {});
+
+export type ChangeTaskAnswer = {
+  /** After `background`: false when the agent did not move the command. */
+  backgrounded?: boolean | null;
+};
+
+export type ChangeTaskArgs = {
+  session: string;
+  change: TaskChange;
+  idempotencyKey: string;
+};
+
+export type ChangeTerminalArgs = {
+  session: string;
+  terminal: string;
+  change: TerminalChange;
+  idempotencyKey: string;
+};
+
+/** One changed file. A binary file counts no lines. */
+export type ChangedFile = {
+  path: string;
+  /** A renamed file's old path. */
+  from?: string | null;
+  status: ChangeStatus;
+  /** Lines added. */
+  added: number;
+  /** Lines removed. */
+  removed: number;
+  binary?: boolean;
+};
+
+/** A value to pick, and its name for people. */
+export type Choice = {
+  value: string;
+  name: string;
+};
+
+/** A frame from an app to a server. */
+export type ClientFrame = {
+  hello: ClientHello;
+} | Call;
+
+/** The app's hello. */
+export type ClientHello = {
+  /** The message format the app speaks: 2. */
+  protocol: number;
+  /**
+   * A Gateway token, or the engine's token from its token file. Never in the URL. Gateway sends none to an engine that
+   * connected to it.
+   */
+  token?: string | null;
+  /** Who the app is, for the server's logs and for consent on an engine. */
+  client?: ClientInfo | null;
+  /** The optional parts the app takes, including the screen work it can do for the engine. */
+  features?: Feature[];
+};
+
+/** An app's name and version. */
+export type ClientInfo = {
+  name: string;
+  version: string;
+};
+
+export type CloseTerminalArgs = {
+  session: string;
+  terminal: string;
+  idempotencyKey: string;
+};
+
+export type Commit = {
+  id: string;
+  subject: string;
+  author: string;
+  at: Time;
+};
+
+export type CompactSessionArgs = {
+  session: string;
+  /** What the summary must keep. Absent: the agent decides. */
+  instructions?: string | null;
+  idempotencyKey: string;
+};
+
+export type ConfigureSessionArgs = {
+  session: string;
+  agent?: string | null;
+  /** Empty: back to the agent's default. */
+  model?: string | null;
+  /** Empty: back to the model's default. */
+  effort?: string | null;
+  mode?: string | null;
+  /** Send this only when the row has `fast`: elsewhere `true` is refused. */
+  fast?: boolean | null;
+  /**
+   * The agent that the person saw when they chose another. When the session has a third one now, nothing changes.
+   * This field and the ones below are only for a server with the `sessionLifecycle` feature.
+   */
+  expectedAgent?: string | null;
+  /** Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. */
+  via?: string | null;
+  /** The plan account that pays from the next turn on. Empty: the agent's own sign-in. */
+  account?: string | null;
+  /** Whether the agent may start sessions of its own. */
+  orchestration?: boolean | null;
+  idempotencyKey: string;
+};
+
+export type CreateSessionAnswer = {
+  row: SessionRow;
+  /** The start the server used. */
+  start: SessionStart;
+  /** The first message's turn, for `getTurn`. */
+  turn: string;
+};
+
+/**
+ * What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets
+ * `start_refused`, with `param` naming the field.
+ */
+export type CreateSessionArgs = {
+  project: string;
+  /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
+  text: string;
+  /** Where to run it. */
+  where?: Place | null;
+  agent?: string | null;
+  /** The engine also takes `default`: the agent's own model, over the one that the project or the person saved. */
+  model?: string | null;
+  /** The engine also takes `default`: the model's own effort. */
+  effort?: string | null;
+  /** What the agent may do on its own, such as `plan`. */
+  mode?: string | null;
+  /** The account or service that runs the model. */
+  provider?: string | null;
+  /** Work in a new git worktree, not in the project's folder. */
+  worktree?: boolean | null;
+  /** The branch the worktree starts from. Only with a worktree. */
+  base?: string | null;
+  /** The name of the worktree's new branch. Only with a worktree. */
+  branch?: string | null;
+  /**
+   * How the branch's name starts when `branch` does not name it, such as `ada/`. An engine that keeps the person's
+   * own needs none.
+   */
+  branchPrefix?: string | null;
+  /** The pull request to review: its URL. */
+  review?: string | null;
+  /** Attachments from `uploadAttachment`. */
+  attachments?: string[];
+  /**
+   * The `account` of the start that the person saw. When another account is signed in now, the server starts
+   * nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
+   */
+  account?: string | null;
+  idempotencyKey: string;
+};
+
+export type Decision = "allow" | "allowSession" | "allowAlways" | "deny" | (string & {});
+
+export type DeleteSessionAnswer = {
+  /** What could not be deleted from the disk, in words for the person. */
+  left?: string | null;
+};
+
+export type DeleteSessionArgs = {
+  session: string;
+  /**
+   * The person agreed to lose work that is only in the session's folder. Without it, such work answers
+   * `confirmation_required`. Only for a server with the `sessionLifecycle` feature.
+   */
+  discardUncommitted?: boolean | null;
+  idempotencyKey: string;
+};
+
+/**
+ * Text of one item (an answer or a thinking block) before its final event, which carries the same `id`.
+ *
+ * No `offset`: `text` is the whole text so far, or with empty `text`, the partial text goes away.
+ * `offset` n: `text` follows the first n UTF-16 units of the text so far, and anything after them drops.
+ */
+export type Delta = {
+  id: string;
+  text: string;
+  /** In UTF-16 code units: the length of a JavaScript string. */
+  offset?: number | null;
+  /** The sub-agent's tool call the text belongs to. Absent: the main answer. */
+  parent?: string | null;
+};
+
+/** Files changed, with the lines added and removed in them. It counts only what the caller may read. */
+export type DiffTotal = {
+  files: number;
+  added: number;
+  removed: number;
+};
+
+/** No fields: `{}`. */
+export type Empty = Record<string, unknown>;
+
+export type Encoding = "utf8" | "base64" | (string & {});
+
+export type EntryKind = "file" | "folder" | "link" | (string & {});
+
+/** One error, as both servers and the REST API send it. */
+export type ErrorObject = {
+  /** The class of the error. Handle an unknown `code` by it. */
+  type: ErrorType;
+  /** Stable. The codes this protocol uses are in [`CODES`]. */
+  code: string;
+  /** For people. It can change at any time. */
+  message: string;
+  /** The argument at fault, when there is one. */
+  param?: string | null;
+  /** Details, when the error has any, such as `retryAfterMs`. */
+  nexus?: {
+    [key: string]: unknown;
+  } | null;
+};
+
+export type ErrorType = "invalid_request_error" | "authentication_error" | "permission_error" | "not_found" | "rate_limit_error" | "billing_error" | "server_error" | (string & {});
+
+/** An event's content. `kind` names it. The kinds are the session event types of nexus-session-types, plus `omitted` with its `bytes` and `reason`. Read an unknown kind as an unreadable event. */
+export type EventBody = {
+  kind: string;
+  [key: string]: unknown;
+};
+
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | (string & {});
+
+/** One changed file with its hunks. */
+export type FileDiff = {
+  file: ChangedFile;
+  /** Empty for a binary file, and with `tooLarge`. */
+  hunks: Hunk[];
+  /** Its changes alone are over `limits.diffBytes`. */
+  tooLarge?: boolean;
+};
+
+/** One entry of a folder. */
+export type FileEntry = {
+  name: string;
+  /** Relative to the session's folder. */
+  path: string;
+  kind: EntryKind;
+  /** A file's size. A `recursive` list gives none. */
+  size?: Bytes | null;
+  /** Git ignores it. Only the owner gets such entries. */
+  ignored?: boolean;
+};
+
+/** One match: a file, or a line of one. */
+export type FileMatch = {
+  path: string;
+  /** The line's number, from 1, in a search by text. */
+  line?: number | null;
+  /** The line, in a search by text. A server may shorten a long one. */
+  text?: string | null;
+  /** Where the line's first match starts in the whole line, from 1, in UTF-16 units: an editor's column. */
+  column?: number | null;
+  /** Where that match is in `text`. */
+  mark?: TextRange | null;
+  /** Git ignores the file. Only the owner gets such matches. */
+  ignored?: boolean;
+};
+
+export type FinishSessionAnswer = {
+  /** What the merge did. After `merge` and `keep`. */
+  merge?: SessionMerge | null;
+  /** The sessions that went to the archive. */
+  discarded?: string[];
+  /** The session is gone. After `close`. */
+  deleted?: boolean;
+};
+
+export type FinishSessionArgs = {
+  session: string;
+  how: SessionFinish;
+  idempotencyKey: string;
+};
+
+export type Folder = {
+  name: string;
+  /** As in [`ListFoldersAnswer::branch`]. A short commit when it is on no branch. */
+  branch?: string | null;
+  project?: string | null;
+};
+
+/**
+ * The project whose commands an app reads: `project`, or the one of `session`. A call names one of the two. Gateway
+ * takes a session only, because each computer keeps its own commands.
+ */
+export type GetProjectCommandsArgs = {
+  project?: string | null;
+  session?: string | null;
+};
+
+export type GetProjectSettingsArgs = {
+  project: string;
+};
+
+export type GetSessionAnswer = {
+  row: SessionRow;
+  prompts: OpenPrompt[];
+  turn?: Turn | null;
+};
+
+export type GetSessionChangesAnswer = {
+  /** By path. */
+  files: ChangedFile[];
+  /** Over every page. */
+  total: DiffTotal;
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type GetSessionChangesArgs = {
+  session: string;
+  against: Against;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** At most `limits.changedFiles`. */
+  limit?: number | null;
+  /**
+   * A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. Every path in the
+   * answer stays relative to the session's folder.
+   */
+  repo?: string | null;
+};
+
+export type GetSessionConnectionAnswer = {
+  /** What the agent's process reports now, as in the `connection` event: its model, who pays, its account, MCP servers, skills and plugins. */
+  connection: {
+    [key: string]: unknown;
+  };
+};
+
+/** One file's changes. Over `limits.diffBytes`, the call gets `diff_too_large`, with `added` and `removed` in `nexus`. */
+export type GetSessionDiffAnswer = {
+  /** The file's line counts. `null` when nothing changed. */
+  file?: ChangedFile | null;
+  /** Empty for a binary file. */
+  hunks: Hunk[];
+};
+
+export type GetSessionDiffArgs = {
+  session: string;
+  path: string;
+  against: Against;
+  /** As in `getSessionChanges`. `path` stays relative to the session's folder. */
+  repo?: string | null;
+};
+
+export type GetSessionGitArgs = {
+  session: string;
+  /** A repository inside the session's folder, by its path in `repositories`. */
+  repo?: string | null;
+};
+
+export type GetTurnArgs = {
+  session: string;
+  turn: string;
+  /**
+   * Where the page of `result.text` starts, in UTF-16 units: the last answer's `nextOffset`. Absent: 0.
+   * Past the text's end, or inside a character: `invalid_request`.
+   */
+  offset?: number | null;
+  /** Answer when the turn ends or this time passes, up to `limits.turnWaitMs`. Absent: answer now. */
+  waitMs?: number | null;
+};
+
+/** What git should do. */
+export type GitAction = {
+  kind: "commit";
+  message: string;
+} | {
+  kind: "fetch";
+} | {
+  kind: "pull";
+  /**
+   * Puts the branch's own commits on top of the upstream's. On a conflict nothing changes: `git_failed`, with
+   * the files in `nexus.conflicts`. Only for a server with the `fullWorkspace` feature.
+   */
+  rebase?: boolean;
+} | {
+  kind: "push";
+} | {
+  kind: "createBranch";
+  name: string;
+} | {
+  kind: "switchBranch";
+  name: string;
+};
+
+/** The session that handed its work to another one, as it was then. */
+export type HandoffFrom = {
+  session: string;
+  title: string;
+  agent: string;
+};
+
+/** One run of changed lines, with the lines around it. Line numbers start at 1. */
+export type Hunk = {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  /** The line above that git names for it, such as its function's. A server may leave it out. */
+  heading?: string | null;
+  /**
+   * Each line as git writes it: a space, `+` or `-`, then the text. `\ No newline at end of file` follows a last
+   * line with no line break.
+   */
+  lines: string[];
+};
+
+/** `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`. */
+export type Lagged = {
+  /** The session, for a subscription to one session. */
+  session?: string | null;
+  /** The last `seq` that reached the app on this `watchSession` subscription. A list watches again from the start. */
+  after?: Seq | null;
+  /** The terminal, for a `watchTerminal` subscription. Watch it again from the app's own cursor. */
+  terminal?: string | null;
+};
+
+/** A turn that the person's plan stopped at its usage limit. */
+export type Limited = {
+  /** When the limit resets. Absent: the agent did not say. */
+  resetsAt?: Time | null;
+  /** The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`. */
+  scheduled: boolean;
+};
+
+/** The limits and timings the server applies to this connection. Each server picks its own values. */
+export type Limits = {
+  /** A larger frame closes the connection with code 1009. */
+  frameBytes: number;
+  /** The server sends a WebSocket ping this often. */
+  pingIntervalMs: number;
+  /** The server closes a connection that reads nothing, or answers no ping, for this long. */
+  quietTimeoutMs: number;
+  /** The first reconnect waits a random time up to this. Each later wait may be twice as long. */
+  reconnectBaseMs: number;
+  /** No reconnect waits longer than this. A connection that stays up this long starts the waits over. */
+  reconnectMaxMs: number;
+  /** More calls in a minute get `rate_limited`. */
+  callsPerMinute?: number | null;
+  /** More subscriptions on the connection get `subscription_limit`. */
+  subscriptions?: number | null;
+  /** The longest `waitMs` that `getTurn` honours. */
+  turnWaitMs?: number | null;
+  /** The most UTF-16 units of `result.text` in one `getTurn` answer. */
+  turnTextUnits?: number | null;
+  /** The most tools in one `listSessionTools` page. */
+  tools?: number | null;
+  /** The most bytes of a file in one `readSessionFile` or `writeSessionFile`. */
+  fileBytes?: number | null;
+  /** A larger diff gets `diff_too_large`. */
+  diffBytes?: number | null;
+  /** The most entries in one `listSessionFiles` page. */
+  folderEntries?: number | null;
+  /** The most matches in one `searchSessionFiles` page. */
+  searchMatches?: number | null;
+  /** The most files in one page of a session's changes. */
+  changedFiles?: number | null;
+  /** More open terminals in a session get `terminal_limit`. */
+  terminals?: number | null;
+  /** The most bytes in one `terminalOutput`. */
+  terminalOutputBytes?: number | null;
+  /** The most bytes in one `writeTerminal`. */
+  terminalWriteBytes?: number | null;
+  /** The bytes of output the server keeps for each terminal. A watch cannot start before them. */
+  terminalKeptBytes?: number | null;
+};
+
+export type LinkedPullRequest = {
+  url: string;
+};
+
+/** The last inputs, the oldest first. What the person types is never in it. */
+export type ListAgentInputsAnswer = {
+  inputs: AgentInput[];
+  /** The agent typed more before these. */
+  truncated?: boolean;
+};
+
+export type ListAgentInputsArgs = {
+  session: string;
+  terminal: string;
+};
+
+export type ListAppActionsAnswer = {
+  actions: AppAction[];
+};
+
+export type ListFoldersAnswer = {
+  /** The folder's full path. */
+  path: string;
+  /** Its git branch, when it is a repository. */
+  branch?: string | null;
+  /** The id of the project it is already. */
+  project?: string | null;
+  /** The folders in it by name, hidden ones last. */
+  folders: Folder[];
+  /** There are more folders than the engine lists. */
+  truncated?: boolean;
+};
+
+export type ListFoldersArgs = {
+  /** A full path. `~` stands for the person's home folder, and so does an empty path. */
+  path: string;
+};
+
+export type ListModelsAnswer = {
+  agents: AgentModels[];
+};
+
+export type ListOrgsAnswer = {
+  orgs: Org[];
+};
+
+export type ListProjectsAnswer = {
+  projects: Project[];
+};
+
+export type ListProjectsArgs = {
+  /** Only this organization's projects. */
+  org?: string | null;
+};
+
+/** The changed files with their hunks. `getSessionChanges` gives the totals. */
+export type ListSessionDiffsAnswer = {
+  /** By path. */
+  diffs: FileDiff[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type ListSessionDiffsArgs = {
+  session: string;
+  against: Against;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** The most files, at most `limits.changedFiles`. A page ends earlier when its lines reach `limits.diffBytes`. */
+  limit?: number | null;
+  /** As in `getSessionChanges`. */
+  repo?: string | null;
+};
+
+export type ListSessionEventsAnswer = {
+  events: StoredEvent[];
+  /** The session's last stored `seq`. */
+  head: Seq;
+};
+
+export type ListSessionEventsArgs = {
+  session: string;
+  /** The last `seq` the app has, or 0 for none. */
+  after?: Seq;
+  /** At most 100 events, and at most 512 KiB. */
+  limit?: number | null;
+};
+
+export type ListSessionFilesAnswer = {
+  /** By name, or by path in a `recursive` list. The entries inside a folder need their own call. */
+  entries: FileEntry[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type ListSessionFilesArgs = {
+  session: string;
+  /** The folder. Absent or empty: the session's own folder. */
+  path?: string;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** At most `limits.folderEntries`. */
+  limit?: number | null;
+  /**
+   * Every file below the folder in one list, and no folder. Only a folder the list does not go into is an entry of
+   * its own: one that git ignores, or another repository. Only for a server with the `fullWorkspace` feature.
+   */
+  recursive?: boolean;
+};
+
+export type ListSessionToolsAnswer = {
+  tools: SessionTool[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type ListSessionToolsArgs = {
+  session: string;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** At most `limits.tools`. */
+  limit?: number | null;
+};
+
+export type ListSessionsAnswer = {
+  rows: SessionRow[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+/** Which rows a list or a watch covers. Every filter is optional. */
+export type ListSessionsArgs = {
+  project?: string | null;
+  /** Only rows in these states. */
+  state?: SessionState[];
+  /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
+  archived?: boolean | null;
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  details?: boolean;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** At most 200. */
+  limit?: number | null;
+};
+
+/**
+ * The first page has every open terminal, and the shared commands that ended last. Each later page has the commands
+ * that ended and are older. A page starts with its oldest.
+ */
+export type ListTerminalsAnswer = {
+  terminals: Terminal[];
+  /** The cursor of the next page. Absent on the last page, and from a server without the `commandHistory` feature. */
+  next?: string | null;
+};
+
+export type ListTerminalsArgs = {
+  session: string;
+  /** The `next` of the page before. Only for a server with the `commandHistory` feature. */
+  cursor?: string | null;
+  /** The most shared commands that ended, at most 200. Only for a server with the `commandHistory` feature. */
+  limit?: number | null;
+};
+
+/** Where people put a session in their lists. It belongs to the session, so every person and device sees the same. */
+export type Listing = {
+  /** Held at the top of its project. */
+  pinned: boolean;
+  /** Done with: out of the active list, and at rest. A person's message or a new turn brings it back. */
+  settled: boolean;
+  /** Out of the active list until this time. A time in the past is awake. */
+  snoozedUntil?: Time | null;
+};
+
+/** One model of an agent. */
+export type Model = {
+  id: string;
+  name: string;
+  /** The agent's default model. */
+  default?: boolean;
+};
+
+/**
+ * A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.
+ * A `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here
+ * with `deny`, the one option.
+ */
+export type OpenPrompt = {
+  requestId: string;
+  kind: PromptKind;
+  /** One line for a person, such as "Run `npm test`". */
+  summary: string;
+  /** The decisions the agent accepts. */
+  options: PromptOption[];
+  /** For a `ui` prompt: the app feature it waits for. Only an app that offers it can answer. */
+  feature?: Feature | null;
+};
+
+export type OpenSessionPullRequestAnswer = {
+  url: string;
+  /** Absent when the URL holds none. */
+  number?: number | null;
+};
+
+/**
+ * Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the
+ * new commits, and keeps its title and text.
+ */
+export type OpenSessionPullRequestArgs = {
+  session: string;
+  title: string;
+  /** Markdown. */
+  body?: string;
+  /** A line the person chose to put below every description. */
+  footer?: PullRequestFooter | null;
+  idempotencyKey: string;
+};
+
+export type OpenTerminalArgs = {
+  session: string;
+  cols: number;
+  rows: number;
+  /**
+   * Runs this one command in the person's login shell, and ends with it. Absent: a shell. Only for a server with the
+   * `sharedCommands` feature.
+   */
+  command?: string | null;
+  /** The agent can read it: it is of kind `command`. Only for a server with the `sharedCommands` feature. */
+  shared?: boolean;
+  idempotencyKey: string;
+};
+
+/** An organization. */
+export type Org = {
+  id: string;
+  name: string;
+  /** Its handle in addresses, when it has one. */
+  handle?: string | null;
+};
+
+/** The person a connection acts for. */
+export type Person = {
+  id: string;
+  name?: string | null;
+  email?: string | null;
+};
+
+export type PingAnswer = {
+  now: Time;
+};
+
+/** Where a session runs. */
+export type Place = {
+  kind: PlaceKind;
+  /** The machine, for a cloud or server session, or the computer, for a local session that Gateway serves. */
+  machine?: string | null;
+  /** The computer's name, for people. Only on a local session that Gateway serves. */
+  name?: string | null;
+  /**
+   * Whether the computer is connected to Gateway now. False: the rest of the row is what Gateway last stored.
+   * Only on a local session that Gateway serves.
+   */
+  online?: boolean | null;
+};
+
+/** A place to pick, and its name for people. */
+export type PlaceChoice = {
+  value: Place;
+  name: string;
+};
+
+export type PlaceKind = "cloud" | "local" | "server" | (string & {});
+
+/** A project. On an engine, a local project is a folder. */
+export type Project = {
+  id: string;
+  name: string;
+  org?: string | null;
+};
+
+export type ProjectAnswer = {
+  project: Project;
+};
+
+/** A named shell command that a person starts in a session's terminal. The server only keeps it. */
+export type ProjectCommand = {
+  /** The app's own, and the same after a rename. No two commands of a project share an id, a name or a shortcut. */
+  id: string;
+  name: string;
+  command: string;
+  /** The key that starts it, such as `Mod+Alt+Shift+KeyR`. */
+  shortcut?: string | null;
+};
+
+/** The commands as the server keeps them, with the space around each name and command taken off. */
+export type ProjectCommands = {
+  commands: ProjectCommand[];
+};
+
+/** A project as the engine keeps it, with no space around the name and the script. */
+export type ProjectSettings = {
+  project: Project;
+  pinned: boolean;
+  /** `listProjects` leaves out an archived project. Its sessions and files stay. */
+  archived: boolean;
+  /** The shell script that runs in each new worktree of the project before the agent's first turn. */
+  setup?: string | null;
+};
+
+export type PromptKind = "approval" | "question" | "ui" | (string & {});
+
+/** One decision a prompt accepts. */
+export type PromptOption = {
+  decision: Decision;
+  /** For people. */
+  label: string;
+  /** The rule that `allowAlways` adds, when it adds one. */
+  rule?: string | null;
+};
+
+/** A pull request, or a merge request, of the session's branch. */
+export type PullRequest = {
+  number: number;
+  title: string;
+  url: string;
+  state: PullRequestState;
+};
+
+export type PullRequestFooter = {
+  text: string;
+  /** Leave it out on a repository that is not the person's own. */
+  ownReposOnly?: boolean;
+};
+
+export type PullRequestState = "draft" | "open" | "merged" | "closed" | (string & {});
+
+/** What happens to a session's pull requests. None of it is activity of the session. */
+export type PullRequestsChange = {
+  kind: "found";
+  url: string;
+} | {
+  kind: "attach";
+  urls: string[];
+} | {
+  kind: "detach";
+  urls: string[];
+} | {
+  kind: "merged";
+  number: number;
+  /** It goes to the archive too. */
+  archive?: boolean;
+};
+
+/** A message the server sends on its own. A push of a subscription carries its `sub`. */
+export type Push = {
+  /** The push's name, such as `sessionEvents`. */
+  event: string;
+  sub?: number | null;
+  payload: unknown;
+};
+
+/** A branch on a repository, such as `feat` on `github.com` and `owner/name`. */
+export type PushedBranch = {
+  host: string;
+  repository: string;
+  branch: string;
+  /** When the agent first pushed it. */
+  at: Time;
+};
+
+/** What to do to a queued message. */
+export type QueueChange = {
+  kind: "edit";
+  text: string;
+  /**
+   * The `attachment` ids of uploads to add to the message. It keeps the ones it has.
+   * Only for a server with the `sessionLifecycle` feature.
+   */
+  attachments?: string[];
+} | {
+  kind: "move";
+  position: number;
+} | {
+  kind: "hold";
+  held: boolean;
+} | {
+  kind: "sendNow";
+} | {
+  kind: "cancel";
+};
+
+/** A message that waits for its turn. Whoever may read the session may read it. */
+export type QueuedMessage = {
+  /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
+  turn: string;
+  text: string;
+  /**
+   * It waits until a person lets it go: a person held it, or in a chat the answer before it was
+   * stopped or failed.
+   */
+  held: boolean;
+  /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
+  error?: ErrorObject | null;
+};
+
+export type ReadSessionFileAnswer = {
+  content: string;
+  encoding: Encoding;
+  /** The whole file's size. */
+  size: Bytes;
+  /** The whole file's hash, in lowercase hex. It changes between two pages when the file does. */
+  sha256: string;
+  /**
+   * Read again with this `offset` for the next range. `null` at the end of the file. A `utf8` range ends between two
+   * characters, so it can be shorter than `length`.
+   */
+  nextOffset?: Bytes | null;
+  /**
+   * What the file is by its name, such as `image/png`, `video/mp4` or `application/pdf`. Absent for a name that says
+   * nothing. An app checks `size` before it reads all of a picture or a video.
+   */
+  mediaType?: string | null;
+};
+
+export type ReadSessionFileArgs = {
+  session: string;
+  path: string;
+  /** Where the range starts, in bytes. Absent: 0. */
+  offset?: Bytes | null;
+  /** The range's length in bytes, at most `limits.fileBytes`. Absent: that limit. */
+  length?: number | null;
+};
+
+/** A read of a file that an answer of the session names, wherever it is on the session's computer. */
+export type ReadSessionOutputArgs = {
+  session: string;
+  /** Relative to the session's folder, absolute, or from the home folder with `~/`. */
+  path: string;
+  /** Where the range starts, in bytes. Absent: 0. */
+  offset?: Bytes | null;
+  /** The range's length in bytes, at most `limits.fileBytes`. Absent: that limit. */
+  length?: number | null;
+};
+
+export type ReadTaskOutputAnswer = {
+  /** The end of what the command wrote, at most 8 KiB. */
+  output: string;
+  /** All that it wrote so far. */
+  totalBytes: Bytes;
+  /** `output` does not have all of it. */
+  truncated: boolean;
+};
+
+export type ReadTaskOutputArgs = {
+  session: string;
+  /** The id of a command in the background. */
+  task: string;
+};
+
+export type RefreshAuthAnswer = {
+  expiresAt?: Time | null;
+};
+
+export type RefreshAuthArgs = {
+  token: string;
+};
+
+/** What the new session is to the one it comes from. */
+export type RelatedStart = {
+  kind: "fork";
+  /** The `turnEnd` event to go on from: its `seq`. Absent: the latest turn. */
+  after?: Seq | null;
+  /** Go on with this agent, on the person's own plan. Absent: the same agent, and the same payer. */
+  agent?: string | null;
+  /** The plan account that pays. It needs `agent`. Absent: the agent's own sign-in. */
+  account?: string | null;
+} | {
+  kind: "sideChat";
+} | {
+  kind: "child";
+  text: string;
+};
+
+export type RemoveProjectArgs = {
+  project: string;
+  idempotencyKey: string;
+};
+
+/** A repository inside a session's folder. */
+export type Repository = {
+  /** Relative to the session's folder: the `repo` of other calls. */
+  path: string;
+  /** Absent on a detached `HEAD`. */
+  branch?: string | null;
+  /** What a commit would take. */
+  uncommitted?: DiffTotal | null;
+};
+
+export type ResizeTerminalArgs = {
+  session: string;
+  terminal: string;
+  cols: number;
+  rows: number;
+  idempotencyKey: string;
+};
+
+export type ResolveSessionStartAnswer = {
+  start: SessionStart;
+  choices: StartChoices;
+  /**
+   * The signed-in account this start is for, as the server names it. Send it back in `createSession`. A server whose
+   * connections each have one account leaves it out.
+   */
+  account?: string | null;
+};
+
+export type RestoreSessionFilesAnswer = {
+  /** How many files changed, or would change. */
+  files: number;
+};
+
+export type RestoreSessionFilesArgs = {
+  session: string;
+  /** The `turnEnd` event whose files come back: its `seq`. */
+  after: Seq;
+  /** Only counts the files. */
+  dryRun?: boolean;
+  idempotencyKey: string;
+};
+
+/** A pull request that a session reviews. */
+export type ReviewedPull = {
+  number: number;
+  url: string;
+};
+
+export type RewindSessionArgs = {
+  session: string;
+  /** The `user` event to go back to: its `seq`. */
+  to: Seq;
+  idempotencyKey: string;
+};
+
+/** The answer that gives the session's row after the change. */
+export type RowAnswer = {
+  row: SessionRow;
+};
+
+export type RunAppActionAnswer = {
+  /** The run's id, for `undoAppAction`. Absent when the action cannot be undone. */
+  run?: string | null;
+  result?: unknown;
+};
+
+export type RunAppActionArgs = {
+  action: string;
+  args?: {
+    [key: string]: unknown;
+  };
+  /** The `nexus.confirmToken` of a `confirmation_required` error, once the person agrees. */
+  confirm?: string | null;
+  idempotencyKey: string;
+};
+
+export type RunSessionGitArgs = {
+  session: string;
+  action: GitAction;
+  /** A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. */
+  repo?: string | null;
+  idempotencyKey: string;
+};
+
+export type SearchBy = "name" | "text" | (string & {});
+
+export type SearchSessionFilesAnswer = {
+  matches: FileMatch[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type SearchSessionFilesArgs = {
+  session: string;
+  /** Plain text. It matches in any letter case, or only as written with `caseSensitive`. */
+  query: string;
+  by: SearchBy;
+  /** Only files in this folder. Absent or empty: the whole session's folder. */
+  path?: string;
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** At most `limits.searchMatches`. */
+  limit?: number | null;
+  /** Only for a server with the `fullWorkspace` feature. */
+  caseSensitive?: boolean;
+};
+
+export type SendSessionMessageAnswer = {
+  /** The id the message's turn has, or will have. */
+  turn: string;
+  /** The message waits in the queue. */
+  queued: boolean;
+  /** Its place in the queue, from 1, when it waits. */
+  position?: number | null;
+};
+
+export type SendSessionMessageArgs = {
+  session: string;
+  text: string;
+  /** Attachments from `uploadAttachment`. */
+  attachments?: string[];
+  /** The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it. */
+  turn?: string | null;
+  /**
+   * A chat: the slug of the team that pays for the answer. Absent: the person's default.
+   * Only for a server with the `chatSettings` feature.
+   */
+  team?: string | null;
+  /**
+   * A chat: whether the model may search the web, from this message's turn on. Absent: as it is.
+   * Only for a server with the `chatSettings` feature.
+   */
+  webSearch?: boolean | null;
+  idempotencyKey: string;
+};
+
+/** An event's number in its session. It starts at 1 and has no gaps. */
+export type Seq = number;
+
+/** A frame from a server to an app. */
+export type ServerFrame = {
+  hello: ServerHello;
+} | {
+  id: number;
+  ok: {
+    [key: string]: unknown;
+  };
+} | {
+  id?: number | null;
+  error: ErrorObject;
+} | Push;
+
+/** The server's hello. */
+export type ServerHello = {
+  /** The message format the server speaks on this connection. */
+  protocol: number;
+  server: ServerInfo;
+  /** The optional parts the server offers. An app uses a feature only when the server lists it. */
+  features?: Feature[];
+  limits: Limits;
+  /** Who the connection acts for. Absent on an engine that signs nobody in. */
+  auth?: Auth | null;
+  /** The server's clock, for relative times. */
+  now: Time;
+};
+
+/** Which server answered, and the name of this connection in its logs. */
+export type ServerInfo = {
+  kind: ServerKind;
+  version: string;
+  /** Names this connection in the server's logs. Show it in an app's diagnostics. */
+  connection: string;
+  /** An engine names its machine. */
+  machine?: string | null;
+};
+
+export type ServerKind = "gateway" | "engine" | (string & {});
+
+export type SessionArgs = {
+  session: string;
+};
+
+/**
+ * `sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.
+ * After a change, the list comes again from a page with `reset`.
+ */
+export type SessionChanges = {
+  session: string;
+  reset?: boolean;
+  more?: boolean;
+  files: ChangedFile[];
+  /** Over every page. */
+  total: DiffTotal;
+};
+
+/** A command on one session, with no other argument. */
+export type SessionCommandArgs = {
+  session: string;
+  idempotencyKey: string;
+};
+
+/** `sessionDelta`: streamed text of one item, before its final event. Deltas are never stored. */
+export type SessionDelta = {
+  session: string;
+  delta: Delta;
+};
+
+/** More facts about a session. A field that is absent, false or 0 does not apply. */
+export type SessionDetails = {
+  status: SessionStatus;
+  /** Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider. */
+  provider: string;
+  /** The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own. */
+  account?: string | null;
+  /** What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices. */
+  costUsd: number;
+  /** How full the agent's context is, and its size. */
+  contextTokens?: number | null;
+  contextWindow?: number | null;
+  /** Its own git worktree. Absent: it works in its project's folder. */
+  worktree?: SessionWorktree | null;
+  /** The addresses of the pull requests it opened, oldest first. */
+  pullRequests?: string[];
+  /** The one of `pullRequests` to show: the latest that it opened or that the person linked. */
+  pullRequest?: string | null;
+  /** The pull request that it reviews. */
+  review?: ReviewedPull | null;
+  /** Who started it, when it has a `parent`: `agent`, `person` or `crew`. */
+  startedBy?: string | null;
+  /** The session that it is a fork of. It may be deleted since. */
+  source?: string | null;
+  /** The same for the sessions that were started together. */
+  group?: string | null;
+  /** It is in another project than its `parent`. */
+  crossProject?: boolean;
+  /** Its agent may start sessions of its own. */
+  orchestration?: boolean;
+  /** It is too deep below other sessions for `orchestration`. */
+  atDepthLimit?: boolean;
+  /** Its agent's process runs, also between turns. False: the next message starts it. */
+  loaded?: boolean;
+  /** The mode that its running agent started in. `mode` is the one in force. */
+  startedMode?: string | null;
+  /** Its agent's requests that wait on the person: to start a session, or to change the app. */
+  openRequests?: number;
+  /** The sessions that its agent waits on, also while its turn runs. */
+  waitsOn?: string[];
+  /** The results of the sessions it started that its agent has not read. */
+  unreadResults?: number;
+  /** Why it runs no turn by itself: `person`, `parent` or `fault`. Absent: it may. */
+  halted?: string | null;
+  /** The sessions of its tree reached a limit, and run no turn by themselves until a person writes to the first one. */
+  paused?: boolean;
+  /** The limit was what the tree may spend. */
+  spendLimit?: SpendLimit | null;
+  /** The chats beside it. They have no row of their own. */
+  sideChats?: SideChat[];
+};
+
+/** `sessionEvents`: a page of stored events, in `seq` order with no gaps. */
+export type SessionEvents = {
+  session: string;
+  events: StoredEvent[];
+};
+
+export type SessionFinish = "sendBack" | "merge" | "keep" | "discard" | "close" | (string & {});
+
+/** A session's folder as git sees it, or the repository that `repo` names. */
+export type SessionGit = {
+  /** False: the folder has no git repository, and the other fields are empty. */
+  repository: boolean;
+  /** Absent on a detached `HEAD`. */
+  branch?: string | null;
+  /** The local branches the session can switch to, most recent first. */
+  branches?: string[];
+  /** The branch it tracks, as last fetched. Absent before the first push. */
+  upstream?: Tracking | null;
+  /** The branch the session started from. */
+  base?: Tracking | null;
+  /**
+   * The branch that `against` `base` compares with, such as `origin/main`. Absent when the branch has no other to
+   * compare with: then `base` is the last commit.
+   */
+  baseBranch?: string | null;
+  /** The turns whose changes `against` can give, oldest first: the number of each one's `turnEnd` event. */
+  recordedTurns?: Seq[];
+  /** What a commit would take. */
+  uncommitted?: DiffTotal | null;
+  /** The branch's newest commits, newest first. */
+  commits?: Commit[];
+  pullRequests?: PullRequest[];
+  /** The repositories right inside the folder, when the folder itself has none. The ones with changes come first. */
+  repositories?: Repository[];
+  /** The folder's full path on the session's computer. Only the owner gets it. */
+  folder?: string | null;
+};
+
+export type SessionKind = "code" | "chat" | (string & {});
+
+/** `sessionLive`: the catch-up has ended. Live events and deltas follow. */
+export type SessionLive = {
+  session: string;
+  /** The last stored `seq` now. */
+  head: Seq;
+  /** The text that streams now, each item's whole text so far. */
+  partials: Delta[];
+  prompts: OpenPrompt[];
+  turn?: Turn | null;
+  /**
+   * The messages that wait for their turn, the next one first. A server that sends it also sends `sessionQueue` when
+   * it changes. Absent: the server does not say, and the row's `queued` only counts them.
+   */
+  queue?: QueuedMessage[] | null;
+};
+
+export type SessionMerge = {
+  kind: SessionMergeKind;
+  /** The session's branch. */
+  branch: string;
+  /** The branch of its parent. */
+  into: string;
+  /** The merge commit. After `merged`. */
+  commit?: string | null;
+  /** The files that conflict. After `conflict`. */
+  paths?: string[];
+};
+
+export type SessionMergeKind = "merged" | "upToDate" | "conflict" | (string & {});
+
+/** What a session has of pull requests, on any repository. */
+export type SessionPullRequests = {
+  /** The pull requests that are linked to the session, the latest last. */
+  pullRequests?: LinkedPullRequest[];
+  /** The branches the session's agent pushed, oldest first. An app finds the pull request of each with them. */
+  pushedBranches?: PushedBranch[];
+};
+
+/** `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`. */
+export type SessionQueue = {
+  session: string;
+  queue: QueuedMessage[];
+};
+
+/** The person's answer. The first three answer a request to start a session, the last two a request to run an action. */
+export type SessionRequestAnswer = {
+  kind: "new";
+  /** Where: `computer` or `cloud`. Absent: the place that the request names. */
+  place?: StartPlace2 | null;
+  /** Do the same for each later request in this project. */
+  remember?: boolean;
+  /** With `remember`: where those start. */
+  later?: StartPlace2 | null;
+} | {
+  kind: "here";
+  /** Do the same for each later request in this project. */
+  remember?: boolean;
+} | {
+  kind: "dismiss";
+} | {
+  kind: "approve";
+} | {
+  kind: "decline";
+};
+
+/** One session, as lists and `getSession` give it. */
+export type SessionRow = {
+  /** Opaque. Do not parse it. */
+  id: string;
+  kind: SessionKind;
+  title: string;
+  state: SessionState;
+  /** A turn is running. */
+  busy: boolean;
+  /** The prompts that wait on a person. */
+  openPrompts: number;
+  /** The messages that wait in the queue. */
+  queued: number;
+  where: Place;
+  org?: string | null;
+  project?: string | null;
+  /** The agent's id, such as `claude`. Kept as text: the catalog of agents grows. */
+  agent?: string | null;
+  model?: string | null;
+  /** The session that started this one, when an agent delegated it. */
+  parent?: string | null;
+  archived: boolean;
+  createdAt: Time;
+  updatedAt: Time;
+  /**
+   * When a person last acted on it: made it, or sent it a message or a command. What an agent does never changes it.
+   * Absent: use `createdAt`.
+   */
+  actedAt?: Time | null;
+  /** When a person last had a reason to look: a turn ended, or the agent asked something. Absent: use `updatedAt`. */
+  attentionAt?: Time | null;
+  /**
+   * Where people put it in their lists. A server that keeps this sends it on every row, also when all is off.
+   * Absent: `updateSession` does not take `pinned`, `settled` or `snoozedUntil` here.
+   */
+  listing?: Listing | null;
+  /** How hard the agent thinks, such as `high`. Absent: the model's default when `mode` is there, else not known. */
+  effort?: string | null;
+  /** What the agent may do on its own, such as `plan` or `acceptEdits`. A server that knows it always sends it. */
+  mode?: string | null;
+  /**
+   * Fast mode: faster answers at a higher price. `configureSession` changes it.
+   * Absent: this session cannot have it, because of its agent, its model or who pays, or the server does not say.
+   */
+  fast?: boolean | null;
+  /**
+   * A short name that no other session has, for people and agents to call it by. Empty: it has none.
+   * A server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here.
+   */
+  name?: string | null;
+  /** The person's plan refused the last turn at its usage limit. Absent once they send a message. */
+  limited?: Limited | null;
+  /** What still runs after the turn ended. Absent while a turn runs, and when nothing does. */
+  background?: Background | null;
+  /** A wake-up the agent set for itself. */
+  wake?: Wake | null;
+  /** The session that handed its work to this one, as it was then. */
+  handoffFrom?: HandoffFrom | null;
+  /** More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it. */
+  details?: SessionDetails | null;
+};
+
+/**
+ * The start the server would use, or used. It leaves out `project`, `text` and `attachments`: they are always the
+ * caller's own. To start exactly what a preview showed, send its values as the intent.
+ */
+export type SessionStart = {
+  where: StartPlace;
+  agent: StartText;
+  /** `null`: the agent's default model. */
+  model: StartText;
+  /** `null`: the model's default. */
+  effort: StartText;
+  mode: StartText;
+  /** `null`: the agent's own sign-in. */
+  provider: StartText;
+  worktree: StartFlag;
+  /** `null`: no worktree. */
+  base: StartText;
+  /** `null`: no worktree, or a name made from the first message. */
+  branch: StartText;
+  /** `null`: not a review. */
+  review: StartText;
+};
+
+export type SessionState = "starting" | "running" | "stopped" | "failed" | (string & {});
+
+export type SessionStatus = "idle" | "starting" | "running" | "waiting" | "interrupted" | "failed" | (string & {});
+
+/** One tool the session's agent can call. */
+export type SessionTool = {
+  name: string;
+  /** What it does, in the tool's own words. */
+  description?: string | null;
+  /** The MCP server it comes from. Absent: Nexus's own tool, or the agent's. */
+  server?: string | null;
+  /** The app features it needs. Empty: it runs with no app. */
+  requires: Feature[];
+  /** Every feature it needs is there now: a connected app offers it. */
+  available: boolean;
+};
+
+/** A session's own git worktree. */
+export type SessionWorktree = {
+  branch: string;
+  /** What the branch started from, such as `origin/main`. */
+  base: string;
+  /** It is off the disk. The session can be read, and runs no more. */
+  removed?: boolean;
+  /** What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`. */
+  changes?: DiffTotal | null;
+};
+
+/**
+ * `sessionsChanged`: the first pushes carry `reset` and the whole list, in pages, with `more` until the last page.
+ * Later pushes carry `rows` to add or replace and `removed` ids.
+ */
+export type SessionsChanged = {
+  reset?: boolean;
+  more?: boolean;
+  rows?: SessionRow[];
+  removed?: string[];
+};
+
+export type SetProjectCommandsArgs = {
+  /** As in `getProjectCommands`. */
+  project?: string | null;
+  session?: string | null;
+  /** The whole list, in the person's order. It replaces the one before. */
+  commands: ProjectCommand[];
+  idempotencyKey: string;
+};
+
+/** A chat beside a session. */
+export type SideChat = {
+  id: string;
+  status: SessionStatus;
+  updatedAt: Time;
+  /** As on a row. */
+  attentionAt?: Time | null;
+  limited?: Limited | null;
+};
+
+/** Whose account the engine works for from now on. */
+export type SignInEngineArgs = {
+  /** Gateway's address, such as `https://gateway.example.com`. */
+  gateway: string;
+  /** The person's Gateway token. The engine keeps it in memory only. */
+  token: string;
+  /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
+  org: string;
+};
+
+/** What a tree of sessions may spend, and what it spent when that stopped it. */
+export type SpendLimit = {
+  capUsd: number;
+  spentUsd: number;
+};
+
+/**
+ * The values this caller may pick for each field, for the start beside it: `model` lists the models of its agent.
+ * An empty list: leave the field out. `branch` and `review` take any text, so they have no list.
+ */
+export type StartChoices = {
+  where: PlaceChoice[];
+  agent: Choice[];
+  model: Choice[];
+  effort: Choice[];
+  mode: Choice[];
+  provider: Choice[];
+  worktree: boolean[];
+  /** The branches a worktree can start from, the usual one first. */
+  base: Choice[];
+  /** The repository has more branches than `base` lists. The caller may name those too. */
+  moreBases?: boolean;
+};
+
+/** A field of the start that is on or off, and where its value came from. */
+export type StartFlag = {
+  value: boolean;
+  from: StartSource;
+};
+
+export type StartFromSessionArgs = {
+  /** The session that the new one comes from. */
+  session: string;
+  start: RelatedStart;
+  idempotencyKey: string;
+};
+
+/**
+ * What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets
+ * `start_refused`, with `param` naming the field.
+ */
+export type StartIntent = {
+  project: string;
+  /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
+  text: string;
+  /** Where to run it. */
+  where?: Place | null;
+  agent?: string | null;
+  /** The engine also takes `default`: the agent's own model, over the one that the project or the person saved. */
+  model?: string | null;
+  /** The engine also takes `default`: the model's own effort. */
+  effort?: string | null;
+  /** What the agent may do on its own, such as `plan`. */
+  mode?: string | null;
+  /** The account or service that runs the model. */
+  provider?: string | null;
+  /** Work in a new git worktree, not in the project's folder. */
+  worktree?: boolean | null;
+  /** The branch the worktree starts from. Only with a worktree. */
+  base?: string | null;
+  /** The name of the worktree's new branch. Only with a worktree. */
+  branch?: string | null;
+  /**
+   * How the branch's name starts when `branch` does not name it, such as `ada/`. An engine that keeps the person's
+   * own needs none.
+   */
+  branchPrefix?: string | null;
+  /** The pull request to review: its URL. */
+  review?: string | null;
+  /** Attachments from `uploadAttachment`. */
+  attachments?: string[];
+};
+
+/** Where the session runs, and where that value came from. */
+export type StartPlace = {
+  value: Place;
+  from: StartSource;
+};
+
+export type StartPlace2 = "computer" | "cloud" | "agent" | (string & {});
+
+export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
+
+/** A field of the start that holds text, and where its value came from. */
+export type StartText = {
+  value?: string | null;
+  from: StartSource;
+};
+
+export type StopSessionArgs = {
+  session: string;
+  /**
+   * The agent starts again with the next message, and the session's log says so.
+   * Only for a server with the `sessionLifecycle` feature.
+   */
+  restart?: boolean | null;
+  idempotencyKey: string;
+};
+
+/**
+ * One stored event and its place in the session.
+ *
+ * It never changes. A `tool` can come again as a new event, with the same `id` and its whole input: the later one counts.
+ */
+export type StoredEvent = {
+  seq: Seq;
+  /** When the engine stored it. */
+  at: Time;
+  /** The turn it belongs to, when it is inside one. */
+  turn?: string | null;
+  /**
+   * The stored message that the event is part of, on a server that keeps a chat as messages. None: the message is not
+   * stored yet, such as for a tool that only started.
+   */
+  messageId?: string | null;
+  event: EventBody;
+};
+
+/**
+ * `subscriptionEnded`: the server ended one subscription and keeps the connection open. Drop its state, and do
+ * not watch again unless the person asks. Codes: `access_revoked`, `session_deleted`, and any code an app does not
+ * know.
+ */
+export type SubscriptionEnded = {
+  error: ErrorObject;
+};
+
+/** What happens to a task of the agent: a sub-agent, or a command it runs. */
+export type TaskChange = {
+  kind: "stop";
+  /** The task's id in the session's events. */
+  task: string;
+} | {
+  kind: "background";
+  /** The command's tool call: its id in the session's events. */
+  toolCall: string;
+};
+
+/** One terminal. */
+export type Terminal = {
+  id: string;
+  kind: TerminalKind;
+  title: string;
+  state: TerminalState;
+  cols: number;
+  rows: number;
+  /** Whose keys it takes now. */
+  driver: TerminalDriver;
+  /** The person hides it from the agent. */
+  private?: boolean;
+  /** The cursor after its last byte. */
+  head: Bytes;
+  createdAt: Time;
+  /** Once it ended. Absent when a signal ended it. */
+  exitCode?: number | null;
+  /** The whole command it runs. Absent for a shell. */
+  command?: string | null;
+  /** Why the agent asks for the command, in its words. */
+  reason?: string | null;
+  /** The folder it started in: its full path on the session's computer. */
+  folder?: string | null;
+  /** A shared command that the agent does not wait for, such as a dev server. */
+  background?: boolean;
+  /** The person asked it to stop, and it still runs. */
+  stopping?: boolean;
+  /** It is private, and the agent got the `result` of the last `share`. */
+  shared?: boolean;
+  /**
+   * Only a record: the agent's own tools ran the command, or the engine restarted since. It has no output, and takes
+   * only `rename`, `restore` and `closeTerminal`.
+   */
+  record?: boolean;
+  /** Why the agent ran it with its own tools and not here. */
+  bypass?: string | null;
+  /** The same as a code, such as `agent_own_shell`. Only from a server with the `commandHistory` feature. */
+  bypassCode?: string | null;
+  /**
+   * How many times the agent typed in it. `listAgentInputs` has the text. Only from a server with the
+   * `commandHistory` feature.
+   */
+  agentInputs?: number;
+  /** When its process started. */
+  startedAt?: Time | null;
+  endedAt?: Time | null;
+};
+
+/** The answer that gives the terminal after the change. */
+export type TerminalAnswer = {
+  terminal: Terminal;
+};
+
+/** What to do to a shared command. A change its state does not allow gets `terminal_wrong_state`. */
+export type TerminalChange = {
+  kind: "run";
+  command?: string | null;
+  /** The text the person read. With another text by now, it does not run: `terminal_wrong_state`. */
+  expected?: string | null;
+  /** Hides it from the agent from the start. */
+  private?: boolean;
+} | {
+  kind: "stop";
+} | {
+  kind: "take";
+} | {
+  kind: "return";
+} | {
+  kind: "share";
+  /** The agent gets this text and nothing else, and the terminal stays private. */
+  result?: string | null;
+} | {
+  kind: "hide";
+} | {
+  kind: "decline";
+} | {
+  kind: "rename";
+  title: string;
+} | {
+  kind: "background";
+  on: boolean;
+} | {
+  kind: "askAgain";
+  command?: string | null;
+} | {
+  kind: "restore";
+};
+
+export type TerminalDriver = "person" | "agent" | (string & {});
+
+/** `terminalExit`: the terminal ended, after its last output. The subscription ends too. */
+export type TerminalExit = {
+  terminal: string;
+  /** `null` when a signal ended it, when it was closed, or when it never ran. */
+  exitCode?: number | null;
+};
+
+export type TerminalKind = "shell" | "command" | (string & {});
+
+/** `terminalOutput`: the next bytes, at most `limits.terminalOutputBytes`. Each push starts where the one before ended. */
+export type TerminalOutput = {
+  terminal: string;
+  /** The cursor of the first byte in `data`. */
+  at: Bytes;
+  /** The bytes, in base64. A push can end inside a character. */
+  data: string;
+  /** The server no longer keeps some bytes between the app's cursor and `at`. Clear the screen first. */
+  truncated?: boolean;
+};
+
+export type TerminalState = "awaitingUser" | "starting" | "running" | "completed" | "failed" | "interrupted" | "declined" | "cancelled" | "denied" | "lost" | (string & {});
+
+/** A part of a text, in UTF-16 units. */
+export type TextRange = {
+  /** From 0. */
+  start: number;
+  length: number;
+};
+
+/** An RFC 3339 time in UTC, such as 2026-12-21T07:00:00Z. */
+export type Time = string;
+
+/** Where the branch stands against another branch. */
+export type Tracking = {
+  /** Such as `origin/main`. */
+  name: string;
+  /** Commits here that it lacks. */
+  ahead: number;
+  /** Commits it has that are not here. */
+  behind: number;
+};
+
+/** A turn's state and, once it ends, its result (`getTurn`). */
+export type Turn = {
+  /** The id of the queued message the turn answers (`sendSessionMessage`'s `turn`). */
+  id: string;
+  state: TurnState;
+  startedAt?: Time | null;
+  endedAt?: Time | null;
+  /** A finished turn's result. */
+  result?: TurnResult | null;
+};
+
+/** What a finished turn gave: the agent's last answer in it, its usage and its cost. */
+export type TurnResult = {
+  /** One page of the answer. Long text comes in pages: see `nextOffset`. */
+  text?: string | null;
+  /** The whole answer's length, in UTF-16 units. A page never cuts a character in two. */
+  textLength?: number | null;
+  /** Call `getTurn` again with this `offset` for the next page. `null` on the last page. */
+  nextOffset?: number | null;
+  usage?: Usage | null;
+  costUsd?: number | null;
+};
+
+export type TurnState = "queued" | "running" | "done" | "failed" | "interrupted" | (string & {});
+
+/**
+ * `uiRequest`: work that needs a screen and a person. One of the owner's Nexus apps that listed the feature gets it,
+ * and answers with `answerUiRequest`.
+ */
+export type UiRequest = {
+  /** The open prompt's `requestId`. An app that connects while the request waits gets it with the same `id`. */
+  id: string;
+  /** The session whose agent asks. Absent: the request belongs to no session, such as a new app that wants to connect. */
+  session?: string | null;
+  feature: Feature;
+  command: string;
+  args?: unknown;
+};
+
+export type UndoAppActionArgs = {
+  run: string;
+  idempotencyKey: string;
+};
+
+export type UndoSessionActionArgs = {
+  /** The session whose agent ran the action. */
+  session: string;
+  /** The run's id. */
+  run: string;
+  idempotencyKey: string;
+};
+
+export type UnwatchArgs = {
+  sub: number;
+};
+
+/** Each absent field keeps what it has. The engine refuses the whole change or makes all of it. */
+export type UpdateProjectArgs = {
+  project: string;
+  /** Its name in the list. Its folder keeps its own. */
+  name?: string | null;
+  pinned?: boolean | null;
+  archived?: boolean | null;
+  /** As in [`ProjectSettings::setup`]. A blank one takes the script away. */
+  setup?: string | null;
+  idempotencyKey: string;
+};
+
+export type UpdateSessionArgs = {
+  session: string;
+  title?: string | null;
+  archived?: boolean | null;
+  /** Send this, `settled` and `snoozedUntil` only when the row has `listing`: an older server ignores them. */
+  pinned?: boolean | null;
+  /** `false` brings the session back, and the merge of a pull request does not settle it again. */
+  settled?: boolean | null;
+  /** A time in the past, such as `1970-01-01T00:00:00Z`, wakes the session. */
+  snoozedUntil?: Time | null;
+  /** Go on by itself when the plan's usage limit resets, or not. `true` needs a row whose `limited` has `resetsAt`. */
+  continueAtReset?: boolean | null;
+  /** Empty: no name. Send this only when the row has `name`: an older server ignores it. */
+  name?: string | null;
+  idempotencyKey: string;
+};
+
+export type UploadAttachmentAnswer = {
+  /** The attachment's id for `sendSessionMessage` or `createSession`, after the last chunk. */
+  attachment?: string | null;
+};
+
+export type UploadAttachmentArgs = {
+  /** The session the message goes to. Absent: for a session that does not exist yet (`createSession`). */
+  session?: string | null;
+  /** The app's name for this upload: the same on each chunk. */
+  upload: string;
+  name: string;
+  mediaType: string;
+  /** The chunk's bytes, in base64. At most 512 KiB before encoding. */
+  data: string;
+  /** The last chunk. */
+  done: boolean;
+  idempotencyKey: string;
+};
+
+/** The tokens a turn used. */
+export type Usage = {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+};
+
+/** A wake-up that a session's agent set for itself. */
+export type Wake = {
+  at: Time;
+  setAt: Time;
+  /** Why, in the agent's words. Empty: it gave no reason. */
+  reason: string;
+};
+
+/** The answer to every `watch…` call: the new subscription's number. */
+export type WatchAnswer = {
+  sub: number;
+};
+
+export type WatchSessionAnswer = {
+  sub: number;
+  /** The session's last stored `seq` when the watch began. */
+  head: Seq;
+};
+
+export type WatchSessionArgs = {
+  session: string;
+  /** The last `seq` the app has, or 0 for none. Above the session's last `seq`: `seq_ahead`. */
+  after?: Seq;
+};
+
+export type WatchSessionChangesArgs = {
+  session: string;
+  against: Against;
+  /** As in `getSessionChanges`. */
+  repo?: string | null;
+};
+
+/** Which rows a list or a watch covers. Every filter is optional. */
+export type WatchSessionsArgs = {
+  project?: string | null;
+  /** Only rows in these states. */
+  state?: SessionState[];
+  /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
+  archived?: boolean | null;
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  details?: boolean;
+};
+
+export type WatchTerminalAnswer = {
+  sub: number;
+  /** The cursor after the terminal's last byte when the watch began. */
+  head: Bytes;
+};
+
+export type WatchTerminalArgs = {
+  session: string;
+  terminal: string;
+  /** The cursor after the last byte the app has, or 0 for none. Past the last byte: `invalid_request`. */
+  after?: Bytes;
+};
+
+export type WhoamiAnswer = {
+  person: Person;
+  org?: Org | null;
+};
+
+export type WorktreeChange = "move" | "remove" | (string & {});
+
+export type WriteSessionFileAnswer = {
+  /** The new content's hash: the next write's `baseSha256`. */
+  sha256: string;
+  size: Bytes;
+};
+
+export type WriteSessionFileArgs = {
+  session: string;
+  path: string;
+  /** The whole new content, at most `limits.fileBytes` before encoding. */
+  content: string;
+  encoding: Encoding;
+  baseSha256: BaseHash;
+  idempotencyKey: string;
+};
+
+/**
+ * Writes the file that `uploadAttachment` took. It is for a file over `limits.fileBytes`, which `writeSessionFile`
+ * refuses.
+ */
+export type WriteSessionUploadArgs = {
+  session: string;
+  path: string;
+  /** The id that `uploadAttachment` answered, for an upload to this same session. A write that worked uses it up. */
+  attachment: string;
+  baseSha256: BaseHash;
+  idempotencyKey: string;
+};
+
+export type WriteTerminalArgs = {
+  session: string;
+  terminal: string;
+  /** The keys, in base64. At most `limits.terminalWriteBytes` before encoding. */
+  data: string;
+  idempotencyKey: string;
+};
+
+/** Each operation's arguments and answer, by name. */
+export interface Operations {
+
+  ping: { args: Empty; answer: PingAnswer };
+
+  refreshAuth: { args: RefreshAuthArgs; answer: RefreshAuthAnswer };
+
+  unwatch: { args: UnwatchArgs; answer: Empty };
+
+  whoami: { args: Empty; answer: WhoamiAnswer };
+
+  listOrgs: { args: Empty; answer: ListOrgsAnswer };
+
+  listProjects: { args: ListProjectsArgs; answer: ListProjectsAnswer };
+
+  addProject: { args: AddProjectArgs; answer: ProjectAnswer };
+
+  listFolders: { args: ListFoldersArgs; answer: ListFoldersAnswer };
+
+  getProjectSettings: { args: GetProjectSettingsArgs; answer: ProjectSettings };
+
+  updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
+
+  removeProject: { args: RemoveProjectArgs; answer: Empty };
+
+  watchAccount: { args: Empty; answer: WatchAnswer };
+
+  listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
+
+  watchSessions: { args: WatchSessionsArgs; answer: WatchAnswer };
+
+  getSession: { args: SessionArgs; answer: GetSessionAnswer };
+
+  listSessionEvents: { args: ListSessionEventsArgs; answer: ListSessionEventsAnswer };
+
+  watchSession: { args: WatchSessionArgs; answer: WatchSessionAnswer };
+
+  getTurn: { args: GetTurnArgs; answer: Turn };
+
+  listSessionTools: { args: ListSessionToolsArgs; answer: ListSessionToolsAnswer };
+
+  listModels: { args: Empty; answer: ListModelsAnswer };
+
+  sendSessionMessage: { args: SendSessionMessageArgs; answer: SendSessionMessageAnswer };
+
+  changeQueuedMessage: { args: ChangeQueuedMessageArgs; answer: Empty };
+
+  answerSessionPrompt: { args: AnswerSessionPromptArgs; answer: Empty };
+
+  interruptSession: { args: SessionCommandArgs; answer: Empty };
+
+  configureSession: { args: ConfigureSessionArgs; answer: RowAnswer };
+
+  rewindSession: { args: RewindSessionArgs; answer: Empty };
+
+  addSessionCard: { args: AddSessionCardArgs; answer: Empty };
+
+  uploadAttachment: { args: UploadAttachmentArgs; answer: UploadAttachmentAnswer };
+
+  resolveSessionStart: { args: StartIntent; answer: ResolveSessionStartAnswer };
+
+  createSession: { args: CreateSessionArgs; answer: CreateSessionAnswer };
+
+  stopSession: { args: StopSessionArgs; answer: Empty };
+
+  updateSession: { args: UpdateSessionArgs; answer: RowAnswer };
+
+  deleteSession: { args: DeleteSessionArgs; answer: DeleteSessionAnswer };
+
+  startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
+
+  finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
+
+  answerSessionRequest: { args: AnswerSessionRequestArgs; answer: Empty };
+
+  undoSessionAction: { args: UndoSessionActionArgs; answer: Empty };
+
+  changeTask: { args: ChangeTaskArgs; answer: ChangeTaskAnswer };
+
+  readTaskOutput: { args: ReadTaskOutputArgs; answer: ReadTaskOutputAnswer };
+
+  compactSession: { args: CompactSessionArgs; answer: Empty };
+
+  getSessionConnection: { args: SessionArgs; answer: GetSessionConnectionAnswer };
+
+  stopSessionSetup: { args: SessionCommandArgs; answer: Empty };
+
+  restoreSessionFiles: { args: RestoreSessionFilesArgs; answer: RestoreSessionFilesAnswer };
+
+  changeSessionWorktree: { args: ChangeSessionWorktreeArgs; answer: RowAnswer };
+
+  listAppActions: { args: Empty; answer: ListAppActionsAnswer };
+
+  runAppAction: { args: RunAppActionArgs; answer: RunAppActionAnswer };
+
+  undoAppAction: { args: UndoAppActionArgs; answer: Empty };
+
+  answerUiRequest: { args: AnswerUiRequestArgs; answer: Empty };
+
+  signInEngine: { args: SignInEngineArgs; answer: Empty };
+
+  listSessionFiles: { args: ListSessionFilesArgs; answer: ListSessionFilesAnswer };
+
+  searchSessionFiles: { args: SearchSessionFilesArgs; answer: SearchSessionFilesAnswer };
+
+  readSessionFile: { args: ReadSessionFileArgs; answer: ReadSessionFileAnswer };
+
+  writeSessionFile: { args: WriteSessionFileArgs; answer: WriteSessionFileAnswer };
+
+  readSessionOutput: { args: ReadSessionOutputArgs; answer: ReadSessionFileAnswer };
+
+  getSessionChanges: { args: GetSessionChangesArgs; answer: GetSessionChangesAnswer };
+
+  getSessionDiff: { args: GetSessionDiffArgs; answer: GetSessionDiffAnswer };
+
+  listSessionDiffs: { args: ListSessionDiffsArgs; answer: ListSessionDiffsAnswer };
+
+  watchSessionChanges: { args: WatchSessionChangesArgs; answer: WatchAnswer };
+
+  getSessionGit: { args: GetSessionGitArgs; answer: SessionGit };
+
+  runSessionGit: { args: RunSessionGitArgs; answer: SessionGit };
+
+  openSessionPullRequest: { args: OpenSessionPullRequestArgs; answer: OpenSessionPullRequestAnswer };
+
+  writeSessionUpload: { args: WriteSessionUploadArgs; answer: WriteSessionFileAnswer };
+
+  getSessionPullRequests: { args: SessionArgs; answer: SessionPullRequests };
+
+  changeSessionPullRequests: { args: ChangeSessionPullRequestsArgs; answer: SessionPullRequests };
+
+  getProjectCommands: { args: GetProjectCommandsArgs; answer: ProjectCommands };
+
+  setProjectCommands: { args: SetProjectCommandsArgs; answer: ProjectCommands };
+
+  listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
+
+  openTerminal: { args: OpenTerminalArgs; answer: TerminalAnswer };
+
+  watchTerminal: { args: WatchTerminalArgs; answer: WatchTerminalAnswer };
+
+  writeTerminal: { args: WriteTerminalArgs; answer: Empty };
+
+  resizeTerminal: { args: ResizeTerminalArgs; answer: Empty };
+
+  closeTerminal: { args: CloseTerminalArgs; answer: Empty };
+
+  changeTerminal: { args: ChangeTerminalArgs; answer: TerminalAnswer };
+
+  listAgentInputs: { args: ListAgentInputsArgs; answer: ListAgentInputsAnswer };
+
+}
+
+export type OperationName = keyof Operations;
+
+/** The operation table: level, scope, servers, feature, whether it needs idempotencyKey, and its pushes. */
+export const OPERATIONS = [
+  {
+    "name": "ping",
+    "level": "stable",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "refreshAuth",
+    "level": "stable",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "unwatch",
+    "level": "stable",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "whoami",
+    "level": "stable",
+    "scope": null,
+    "servers": [
+      "gateway"
+    ],
+    "feature": "account",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listOrgs",
+    "level": "stable",
+    "scope": "org.read",
+    "servers": [
+      "gateway"
+    ],
+    "feature": "account",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listProjects",
+    "level": "stable",
+    "scope": "projects.use",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "addProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listFolders",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "folders",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "getProjectSettings",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "updateProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "removeProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectSettings",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "watchAccount",
+    "level": "beta",
+    "scope": "org.read",
+    "servers": [
+      "gateway"
+    ],
+    "feature": "account",
+    "idempotencyKey": false,
+    "pushes": [
+      "accountChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "listSessions",
+    "level": "stable",
+    "scope": "sessions.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchSessions",
+    "level": "stable",
+    "scope": "sessions.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": [
+      "sessionsChanged",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "getSession",
+    "level": "stable",
+    "scope": "sessions.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listSessionEvents",
+    "level": "stable",
+    "scope": "sessions.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchSession",
+    "level": "stable",
+    "scope": "sessions.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": [
+      "sessionEvents",
+      "sessionLive",
+      "sessionDelta",
+      "sessionQueue",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "getTurn",
+    "level": "stable",
+    "scope": "sessions.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listSessionTools",
+    "level": "beta",
+    "scope": "sessions.read",
+    "servers": [
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listModels",
+    "level": "stable",
+    "scope": "models.use",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "sendSessionMessage",
+    "level": "stable",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeQueuedMessage",
+    "level": "beta",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "answerSessionPrompt",
+    "level": "stable",
+    "scope": "sessions.decide",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "interruptSession",
+    "level": "stable",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "configureSession",
+    "level": "beta",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "rewindSession",
+    "level": "beta",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "addSessionCard",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionCards",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "uploadAttachment",
+    "level": "beta",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "resolveSessionStart",
+    "level": "stable",
+    "scope": "sessions.start",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "createSession",
+    "level": "stable",
+    "scope": "sessions.start",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "stopSession",
+    "level": "stable",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "updateSession",
+    "level": "stable",
+    "scope": "sessions.steer",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "deleteSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "startFromSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "relatedSessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "finishSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "relatedSessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "answerSessionRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "undoSessionAction",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeTask",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "readTaskOutput",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "compactSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getSessionConnection",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "stopSessionSetup",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "restoreSessionFiles",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeSessionWorktree",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "agentWork",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listAppActions",
+    "level": "beta",
+    "scope": "actions.use",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "actions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "runAppAction",
+    "level": "beta",
+    "scope": "actions.use",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "actions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "undoAppAction",
+    "level": "beta",
+    "scope": "actions.use",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "actions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "answerUiRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "signInEngine",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listSessionFiles",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "searchSessionFiles",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "readSessionFile",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "writeSessionFile",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "readSessionOutput",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "fullWorkspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "getSessionChanges",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "getSessionDiff",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listSessionDiffs",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "fullWorkspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "watchSessionChanges",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": [
+      "sessionChanges",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "getSessionGit",
+    "level": "beta",
+    "scope": "workspace.read",
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "runSessionGit",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspace",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "openSessionPullRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "fullWorkspace",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "writeSessionUpload",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getSessionPullRequests",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "changeSessionPullRequests",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "getProjectCommands",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "setProjectCommands",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "workspaceExtras",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listTerminals",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminals",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "openTerminal",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminals",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "watchTerminal",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminals",
+    "idempotencyKey": false,
+    "pushes": [
+      "terminalOutput",
+      "terminalExit",
+      "lagged",
+      "subscriptionEnded"
+    ]
+  },
+  {
+    "name": "writeTerminal",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminals",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "resizeTerminal",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminals",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "closeTerminal",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminals",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "changeTerminal",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "terminals",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listAgentInputs",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "commandHistory",
+    "idempotencyKey": false,
+    "pushes": []
+  }
+] as const;
+
+/** Each push's payload, by event name. */
+export interface Pushes {
+
+  sessionEvents: SessionEvents;
+
+  sessionLive: SessionLive;
+
+  sessionDelta: SessionDelta;
+
+  sessionQueue: SessionQueue;
+
+  lagged: Lagged;
+
+  subscriptionEnded: SubscriptionEnded;
+
+  sessionsChanged: SessionsChanged;
+
+  accountChanged: AccountChanged;
+
+  sessionChanges: SessionChanges;
+
+  terminalOutput: TerminalOutput;
+
+  terminalExit: TerminalExit;
+
+  uiRequest: UiRequest;
+
+}
+
+export type PushName = keyof Pushes;
+
+/** The error codes the spec names, with their type. A server may send others. */
+export const ERROR_CODES = [
+  {
+    "code": "protocol_unsupported",
+    "type": "invalid_request_error",
+    "meaning": "The server does not speak this version. Its hello follows under `nexus.hello`."
+  },
+  {
+    "code": "seq_ahead",
+    "type": "invalid_request_error",
+    "meaning": "`after` is past the session's last event."
+  },
+  {
+    "code": "subscription_limit",
+    "type": "rate_limit_error",
+    "meaning": "The connection has too many subscriptions."
+  },
+  {
+    "code": "prompt_not_open",
+    "type": "invalid_request_error",
+    "meaning": "The prompt already has an answer, or it closed."
+  },
+  {
+    "code": "turn_not_found",
+    "type": "not_found",
+    "meaning": "No such turn in the session."
+  },
+  {
+    "code": "ui_unavailable",
+    "type": "server_error",
+    "meaning": "No app can take the request, and the engine has no fallback."
+  },
+  {
+    "code": "feature_required",
+    "type": "permission_error",
+    "meaning": "Only the owner's Nexus app that offers the prompt's feature may answer it."
+  },
+  {
+    "code": "start_refused",
+    "type": "invalid_request_error",
+    "meaning": "The caller may not use this value for a new session. `param` names the field."
+  },
+  {
+    "code": "name_taken",
+    "type": "invalid_request_error",
+    "meaning": "Another session has this name."
+  },
+  {
+    "code": "engine_signed_out",
+    "type": "authentication_error",
+    "meaning": "The local engine has no sign-in."
+  },
+  {
+    "code": "access_revoked",
+    "type": "permission_error",
+    "meaning": "The person lost access to the session, or remote control went off. It ends a subscription."
+  },
+  {
+    "code": "session_deleted",
+    "type": "not_found",
+    "meaning": "The session was deleted. It ends a subscription."
+  },
+  {
+    "code": "path_outside_session",
+    "type": "invalid_request_error",
+    "meaning": "The path leaves the session's folder."
+  },
+  {
+    "code": "path_protected",
+    "type": "invalid_request_error",
+    "meaning": "The path is inside `.git`."
+  },
+  {
+    "code": "path_private",
+    "type": "permission_error",
+    "meaning": "The file is git-ignored, or the folder has no git repository. Only the owner reads such files."
+  },
+  {
+    "code": "file_not_found",
+    "type": "not_found",
+    "meaning": "No such file or folder in the session."
+  },
+  {
+    "code": "file_changed",
+    "type": "invalid_request_error",
+    "meaning": "The file changed after the app read it."
+  },
+  {
+    "code": "file_too_large",
+    "type": "invalid_request_error",
+    "meaning": "The write is over the limit."
+  },
+  {
+    "code": "diff_too_large",
+    "type": "invalid_request_error",
+    "meaning": "The diff is over the limit. The answer still carries its line counts, as `nexus.added` and `nexus.removed`."
+  },
+  {
+    "code": "git_failed",
+    "type": "invalid_request_error",
+    "meaning": "Git refused the action. `nexus.output` holds its message."
+  },
+  {
+    "code": "terminal_not_found",
+    "type": "not_found",
+    "meaning": "No such terminal in the session."
+  },
+  {
+    "code": "terminal_limit",
+    "type": "rate_limit_error",
+    "meaning": "The session has too many open terminals. Close one first."
+  },
+  {
+    "code": "terminal_wrong_state",
+    "type": "invalid_request_error",
+    "meaning": "The terminal's state does not allow this, such as keys after it ended."
+  },
+  {
+    "code": "owner_only",
+    "type": "permission_error",
+    "meaning": "Only the session's owner may do this."
+  },
+  {
+    "code": "invalid_token",
+    "type": "authentication_error",
+    "meaning": "The hello's token is not valid. The server closes with code 1008."
+  },
+  {
+    "code": "unknown_call",
+    "type": "invalid_request_error",
+    "meaning": "This server has no such operation."
+  },
+  {
+    "code": "invalid_request",
+    "type": "invalid_request_error",
+    "meaning": "The arguments do not match the schema. `param` names the field."
+  },
+  {
+    "code": "session_not_found",
+    "type": "not_found",
+    "meaning": "This server holds no such session."
+  },
+  {
+    "code": "session_local",
+    "type": "invalid_request_error",
+    "meaning": "The session lives on a person's computer, and Gateway does not serve it: remote control does not include it."
+  },
+  {
+    "code": "session_ended",
+    "type": "invalid_request_error",
+    "meaning": "The session stopped or failed. It takes no more commands."
+  },
+  {
+    "code": "host_offline",
+    "type": "server_error",
+    "meaning": "Gateway cannot reach the session's machine now."
+  },
+  {
+    "code": "computer_offline",
+    "type": "invalid_request_error",
+    "meaning": "The session's computer is offline, and this call does not wait for it."
+  },
+  {
+    "code": "idempotency_key_required",
+    "type": "invalid_request_error",
+    "meaning": "This operation needs `idempotencyKey`."
+  },
+  {
+    "code": "idempotency_key_reused",
+    "type": "invalid_request_error",
+    "meaning": "The key came before with other arguments."
+  },
+  {
+    "code": "confirmation_required",
+    "type": "permission_error",
+    "meaning": "The action needs the person to confirm."
+  },
+  {
+    "code": "action_not_found",
+    "type": "not_found",
+    "meaning": "This server offers no such app action."
+  },
+  {
+    "code": "policy_locked",
+    "type": "permission_error",
+    "meaning": "A managed policy holds this setting. The person cannot change it either."
+  },
+  {
+    "code": "client_scope",
+    "type": "permission_error",
+    "meaning": "The token's scopes do not allow this operation."
+  },
+  {
+    "code": "rate_limited",
+    "type": "rate_limit_error",
+    "meaning": "Too many calls. `nexus.retryAfterMs` says when to retry."
+  }
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number]["code"] | (string & {});

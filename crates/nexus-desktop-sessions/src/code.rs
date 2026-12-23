@@ -4,31 +4,22 @@
 //! Reading needs no lock. Running sessions does: `code_run.rs` takes the store's lock (`run/workbench.lock`) when the
 //! Nexus app does not hold it, and this reader then follows what this build's own agents write.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
-use nexus_desktop_core::page_links;
 use nexus_workbench::crew_fold::{CrewCounts, fold_crew};
 #[cfg(test)]
 use nexus_workbench::event::Decision;
-use nexus_workbench::event::{NoticeKind, PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
+use nexus_workbench::event::{SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::interrupt::interrupted_since_message;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::store::Store;
-use nexus_workbench::subagent::{self, Nest, Slot};
-use serde_json::Value;
 
-mod account_moves;
 pub mod cloud_children;
-mod inbox_fold;
+pub mod cloud_rows;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
-mod subagents;
-pub mod versions;
-pub use subagents::{
-    AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of, span_label,
-};
 
 use crate::services::auto_preview::{self, Signal};
 
@@ -37,11 +28,10 @@ use crate::services::auto_preview::{self, Signal};
 pub const EVENTS: usize = 600;
 
 /// The local machine name used by Workbench surfaces.
-pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This computer"
-};
+pub use nexus_desktop_values::THIS_COMPUTER;
+
+/// The Desktop label when a custom session has no approved profile name.
+pub const CUSTOM_AGENT_LABEL: &str = "Custom agent";
 
 /// A session's transcript as read: its blocks from event `start` to the end.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,15 +68,20 @@ pub struct Transcript {
 impl Transcript {
     /// The transcript of `events`, oldest first, that hold every event from the first one's to the session's end.
     pub fn of(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        Self::fold(events, true)
+        Self::for_agent(events, None)
+    }
+
+    /// Fold the transcript with the session's agent for commands before the first recorded switch.
+    pub fn for_agent(events: Vec<(i64, i64, WbEvent)>, agent: Option<SessionAgent>) -> Transcript {
+        Self::fold(events, true, agent)
     }
 
     /// Custom ACP records each prompt only when its runtime takes it from the queue.
     pub(crate) fn of_delivered(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        Self::fold(events, false)
+        Self::fold(events, false, Some(SessionAgent::Acp))
     }
 
-    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool) -> Transcript {
+    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool, agent: Option<SessionAgent>) -> Transcript {
         let queue = if track_queue {
             Queue::of(&events)
         } else {
@@ -112,9 +107,10 @@ impl Transcript {
         // The agent only names the lead and its controls; the counts read the same for each.
         let crew = fold_crew(&stored, SessionAgent::Claude).counts;
         let interrupted = interrupted_since_message(&stored);
-        let (blocks, starts, turn_cost) = read_blocks(
+        let (blocks, starts, turn_cost) = read_blocks_for_agent(
             stored.into_iter().map(|stored| (stored.seq, stored.at, stored.event)),
             track_queue,
+            agent,
         );
         Transcript {
             queue,
@@ -136,15 +132,12 @@ impl Transcript {
     }
 }
 
-/// When the agent read each message: the first `Read` of its `User` event, at that event's time.
-fn reads(events: &[(i64, i64, WbEvent)]) -> BTreeMap<i64, i64> {
-    let mut reads = BTreeMap::new();
-    for (_, at, event) in events {
-        if let WbEvent::Read { seq } = event {
-            reads.entry(*seq).or_insert(*at);
-        }
-    }
-    reads
+/// The messages that wait behind the running turn, by their numbers, in their order.
+pub fn queued(blocks: &[Block]) -> impl Iterator<Item = (i64, &str)> {
+    blocks.iter().filter_map(|block| match block {
+        Block::Queued { seq, text } => Some((*seq, text.as_str())),
+        _ => None,
+    })
 }
 
 pub struct CodeStore {
@@ -160,151 +153,6 @@ pub use crate::models::code_sessions::{Aside, CodeProject, CodeSession, SideChat
 
 /// Where a session works: its worktree, or its project's folder.
 pub use nexus_workbench::reader::SessionFolder;
-
-/// What the transcript shows lives in the models crate; this path keeps it where it was.
-pub use crate::models::code_blocks::{Block, HandedOff, Todo, TodoStatus, ToolCall, ToolOutput};
-
-/// The subsession a completed `start_session` call started: its answer's `session_id` when the person (or a saved
-/// choice) picked a new session (`"choice": "new"`). None for "Do it here", a refusal or a failed call.
-pub fn started_subsession(tool: &str, text: &str, failed: bool) -> Option<String> {
-    if failed || !matches!(tool, "start_session" | "mcp__nexus_app__start_session") {
-        return None;
-    }
-    let text = text.trim();
-    // The answer as the agent got it; some agents hand it back inside a wrapper's text.
-    let json = match (text.find('{'), text.rfind('}')) {
-        (Some(start), Some(end)) if start < end => &text[start..=end],
-        _ => return None,
-    };
-    let answer: Value = serde_json::from_str(json).ok()?;
-    if answer
-        .get("choice")
-        .and_then(Value::as_str)
-        .is_some_and(|choice| choice != "new")
-    {
-        return None;
-    }
-    let id = answer.get("session_id")?.as_str()?.trim();
-    (!id.is_empty()).then(|| id.to_owned())
-}
-
-/// A `start_session` call that put its subsession in the cloud, as the parent's transcript tells it (board W2 of the
-/// cloud subsessions design page).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CloudStart {
-    /// Gateway took it (`"location": "cloud"` in the answer): the child starts on a machine of its own.
-    Starting,
-    /// The start was refused, with this reason. The call failed, so the parent's agent never waits on a child.
-    Refused(String),
-}
-
-/// The codes only Gateway gives a refused start (`OrchError::gateway_code`): the tree's limits and its parent.
-const GATEWAY_START_CODES: [&str; 3] = ["depth_limit", "fan_out_limit", "invalid_started_by"];
-
-/// Whether `call` (a `tool` call with its result in) started a cloud subsession, or tried and was refused. A refusal
-/// counts as a cloud one when the agent asked for the cloud (`location` in the input), the error names the cloud
-/// (`location` in the error) or Gateway refused it. None for a local child.
-pub fn cloud_start(tool: &str, call: &ToolCall) -> Option<CloudStart> {
-    if !matches!(tool, "start_session" | "mcp__nexus_app__start_session") {
-        return None;
-    }
-    let output = call.output.as_ref()?;
-    let text = output.text.trim();
-    let answer: Option<Value> = match (text.find('{'), text.rfind('}')) {
-        (Some(start), Some(end)) if start < end => serde_json::from_str(&text[start..=end]).ok(),
-        _ => None,
-    };
-    let field = |name: &str| {
-        answer
-            .as_ref()
-            .and_then(|answer| answer.get(name))
-            .and_then(Value::as_str)
-    };
-    if !output.error {
-        let started = started_subsession(tool, &output.text, false).is_some();
-        return (started && field("location") == Some("cloud")).then_some(CloudStart::Starting);
-    }
-    let asked = call.input.get("location").and_then(Value::as_str) == Some("cloud");
-    // The error names the place a refused start was to run in, such as Cloud picked on the start card.
-    let placed = field("location") == Some("cloud");
-    let gateway = field("code").is_some_and(|code| GATEWAY_START_CODES.contains(&code));
-    if !asked && !placed && !gateway {
-        return None;
-    }
-    // Claude Code wraps its own refusals in a tag, as the failed row strips it.
-    let bare = text
-        .strip_prefix("<tool_use_error>")
-        .and_then(|inner| inner.strip_suffix("</tool_use_error>"))
-        .unwrap_or(text);
-    let reason = field("message").unwrap_or(bare).trim();
-    Some(CloudStart::Refused(reason.to_owned()))
-}
-
-/// The todos in a TodoWrite's input (`timeline.ts` `parseTodos`); anything malformed is skipped.
-pub fn parse_todos(input: &Value) -> Vec<Todo> {
-    let Some(list) = input.get("todos").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|item| {
-            let content = item.get("content")?.as_str()?.to_string();
-            let status = match item.get("status").and_then(Value::as_str) {
-                Some("completed") => TodoStatus::Completed,
-                Some("in_progress") => TodoStatus::InProgress,
-                _ => TodoStatus::Pending,
-            };
-            let active_form = item.get("activeForm").and_then(Value::as_str).map(str::to_string);
-            Some(Todo {
-                content,
-                status,
-                active_form,
-            })
-        })
-        .collect()
-}
-
-/// The plan as the agent last wrote it, and whether it shows: something in it is not done yet, or it was finished in
-/// the turn still running (`timeline.ts` `planVisible`). A rewind clears it.
-#[derive(Default)]
-struct PlanFold {
-    todos: Vec<Todo>,
-    /// The turn that wrote `todos`, counted from the log's start; None outside a turn.
-    written_in: Option<usize>,
-    turns: usize,
-    running: bool,
-}
-
-impl PlanFold {
-    fn apply(&mut self, event: &WbEvent) {
-        match event {
-            WbEvent::TurnStart { .. } => {
-                self.turns += 1;
-                self.running = true;
-            }
-            WbEvent::TurnEnd { .. } => self.running = false,
-            WbEvent::Rewind { .. } => {
-                self.todos.clear();
-                self.written_in = None;
-            }
-            WbEvent::Tool {
-                name,
-                input,
-                parent: None,
-                ..
-            } if name == "TodoWrite" => {
-                self.todos = parse_todos(input);
-                self.written_in = self.running.then_some(self.turns);
-            }
-            _ => {}
-        }
-    }
-
-    fn visible(self) -> Option<Vec<Todo>> {
-        let open = self.todos.iter().any(|todo| todo.status != TodoStatus::Completed);
-        let this_turn = self.running && self.written_in == Some(self.turns);
-        (!self.todos.is_empty() && (open || this_turn)).then_some(self.todos)
-    }
-}
 
 impl CodeStore {
     /// The concrete local reader's immutable locator, independent of the visible route or current runner.
@@ -546,7 +394,7 @@ impl CodeReader {
         };
         let sessions = local.list_from(threads, Some(epoch)).await;
         let admitted = local.sidebar_epoch(self.scope.as_str()) == Some(epoch);
-        let mut names = HashMap::new();
+        let mut profiles = HashMap::new();
         let threads = sessions
             .into_iter()
             .filter_map(|session| {
@@ -554,12 +402,12 @@ impl CodeReader {
                     if !admitted {
                         return None;
                     }
-                    names.insert(session.summary.id.clone(), name);
+                    profiles.insert(session.summary.id.clone(), (name, session.profile_icon));
                 }
                 Some(session.summary)
             })
             .collect();
-        self.overview_from(Ok(threads), names)
+        self.overview_from(Ok(threads), profiles)
     }
 
     fn sidebar_threads(&self) -> Result<Vec<nexus_workbench::event::ThreadSummary>, String> {
@@ -573,7 +421,7 @@ impl CodeReader {
     fn overview_from(
         &self,
         threads: Result<Vec<nexus_workbench::event::ThreadSummary>, String>,
-        mut names: HashMap<String, String>,
+        mut profiles: HashMap<String, (String, Option<nexus_desktop_ui::profile_mark::ProfileImage>)>,
     ) -> (Result<Vec<CodeProject>, String>, Result<Vec<CodeSession>, String>) {
         let threads = match threads {
             Ok(threads) => threads,
@@ -582,7 +430,10 @@ impl CodeReader {
         let (archived, active): (Vec<_>, Vec<_>) = threads.into_iter().partition(|thread| thread.archived);
         let mut row = |thread| {
             let mut session = CodeSession::of(thread);
-            session.profile_name = names.remove(&session.id);
+            if let Some((name, icon)) = profiles.remove(&session.id) {
+                session.profile_name = Some(name);
+                session.profile_icon = icon;
+            }
             session
         };
         let mut archived: Vec<_> = archived
@@ -724,6 +575,29 @@ impl CodeReader {
     /// The session's transcript from event `start` to its end. With no `start`, the latest page; with `older`, the
     /// page before `start` too. A fixed start keeps the blocks above the reader in place as new events arrive.
     pub fn transcript(&self, thread_id: &str, start: Option<i64>, older: bool) -> Result<Transcript, String> {
+        self.fold_transcript(thread_id, self.events(thread_id, start, older)?)
+    }
+
+    pub(crate) fn fold_transcript(
+        &self,
+        thread_id: &str,
+        events: Vec<(i64, i64, WbEvent)>,
+    ) -> Result<Transcript, String> {
+        let agent = self
+            .reader
+            .thread(thread_id)
+            .map_err(|error| error.to_string())?
+            .map(|record| record.summary.agent);
+        Ok(Transcript::for_agent(events, agent))
+    }
+
+    /// The events of [`CodeReader::transcript`], with their numbers and times.
+    pub(crate) fn events(
+        &self,
+        thread_id: &str,
+        start: Option<i64>,
+        older: bool,
+    ) -> Result<Vec<(i64, i64, WbEvent)>, String> {
         let events = match start {
             None => self.reader.events_page(thread_id, None, Some(EVENTS))?.events,
             Some(start) => {
@@ -741,12 +615,10 @@ impl CodeReader {
             thread_id,
             events.iter().map(|stored| &stored.event),
         );
-        Ok(Transcript::of(
-            events
-                .into_iter()
-                .map(|stored| (stored.seq, stored.at, stored.event))
-                .collect(),
-        ))
+        Ok(events
+            .into_iter()
+            .map(|stored| (stored.seq, stored.at, stored.event))
+            .collect())
     }
 }
 
@@ -875,632 +747,6 @@ fn group_rows(
     projects
 }
 
-/// The blocks a session's events (with their numbers) make: what the person sent, the agent's text and thinking, one
-/// line per tool call (marked when its result was an error), each question to use a tool with its answer, and a
-/// failed turn's error. Messages still waiting behind the running turn come last, as [`Block::Queued`]; messages taken
-/// back are left out, and rewritten ones show their new text.
-#[cfg(any(test, feature = "test-support"))]
-pub fn blocks(events: impl IntoIterator<Item = (i64, WbEvent)>) -> Vec<Block> {
-    blocks_at(events.into_iter().map(|(seq, event)| (seq, 0, event)))
-}
-
-/// [`blocks`] from events with their times (ms since 1970): a message shows when it was sent.
-pub fn blocks_at(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> Vec<Block> {
-    read_blocks(events, true).0
-}
-
-/// Where an event shows, using its block's first event or the closest earlier event.
-pub fn locate(starts: &[i64], seq: i64) -> Option<usize> {
-    starts.iter().position(|&start| start == seq).or_else(|| {
-        starts
-            .iter()
-            .enumerate()
-            .filter(|(_, start)| **start <= seq)
-            .max_by_key(|(_, start)| **start)
-            .map(|(index, _)| index)
-    })
-}
-
-/// Nested blocks and their starting events, kept together when the tree changes reading order.
-pub fn blocks_and_starts(events: impl IntoIterator<Item = (i64, i64, WbEvent)>) -> (Vec<Block>, Vec<i64>) {
-    let (blocks, starts, _) = read_blocks(events, true);
-    (blocks, starts)
-}
-
-/// Fold nested blocks, their first events, and the running turn's cost.
-fn read_blocks(
-    events: impl IntoIterator<Item = (i64, i64, WbEvent)>,
-    track_queue: bool,
-) -> (Vec<Block>, Vec<i64>, Option<f64>) {
-    let mut running = false;
-    let mut before: Option<i64> = None;
-    let events: Vec<(i64, i64, WbEvent)> = events.into_iter().collect();
-    // Before the first switch in this page, its source agent ran the turns.
-    let mut agent = events.iter().find_map(|(_, _, event)| match event {
-        WbEvent::AgentSwitched { from, .. } => Some(*from),
-        _ => None,
-    });
-    // The sub-agents' status, steps and activity, as the Nexus app's agent tree reads them (`crew_fold`).
-    let crew = subagents::crew(&events);
-    // Other sessions' messages in the agent inbox, by where each sits (`inbox_fold.rs`).
-    let mut inbox = inbox_fold::InboxFold::of(&events);
-    // A sub-agent's blocks go under the call that started it (`subagent.rs`).
-    let mut blocks: Nest<(i64, Block)> = Nest::default();
-    let mut turns: Vec<Slot> = Vec::new();
-    // What the running turn spent so far (`timeline.ts`'s turnCost, turnTokens, turnModel).
-    let mut spent = (0f64, 0u64, None::<String>);
-    let mut tools: HashMap<String, Slot> = HashMap::new();
-    let mut setups: HashMap<String, Slot> = HashMap::new();
-    let mut approvals: HashMap<String, Slot> = HashMap::new();
-    let mut users: HashMap<i64, Slot> = HashMap::new();
-    let mut taken_back: Vec<(i64, i64)> = Vec::new();
-    let mut queue = Queue::default();
-    let mut plan = PlanFold::default();
-    let mut account = account_moves::AccountMoves::default();
-    let mut turn = 0;
-    // The blocks placed when the running turn began: a turn that placed none drew nothing. And whether the person
-    // wrote since the last turn ended: the workbench logs their message before the turn it starts.
-    let mut turn_from = 0;
-    let mut asked = false;
-    // The bypass codes whose notice is already shown.
-    let mut bypasses: HashSet<String> = HashSet::new();
-    let mut turn_notices: HashSet<String> = HashSet::new();
-    // The error the last turn ended with, while only notices follow it: an error event with its words joins it.
-    let mut turn_error: Option<Slot> = None;
-    for (seq, at, event) in events {
-        let since = before
-            .filter(|before| *before > 0 && at >= *before)
-            .map(|before| (at - before) as u64);
-        before = Some(at);
-        match &event {
-            WbEvent::TurnStart { .. } => running = true,
-            WbEvent::TurnEnd { .. } => running = false,
-            WbEvent::AgentSwitched { to, .. } => {
-                agent = Some(*to);
-                account.agent_switched();
-            }
-            _ => {}
-        }
-        if !matches!(
-            event,
-            WbEvent::TurnEnd { .. } | WbEvent::Notice { .. } | WbEvent::Error { .. }
-        ) {
-            turn_error = None;
-        }
-        // A message sent into the turn, or handed the next one, shows where the agent read it, not where it was sent:
-        // mid-answer it would read as part of what came before.
-        let read_now = match &event {
-            WbEvent::Read { seq: read } if queue.sending.iter().any(|message| message.seq == *read) => Some(*read),
-            _ => None,
-        };
-        if track_queue {
-            queue.apply(seq, at, &event);
-        }
-        plan.apply(&event);
-        if let Some(read) = read_now {
-            move_to_end(&mut blocks, &mut users, read);
-        }
-        let notice_kind = event.notice_kind();
-        match event {
-            WbEvent::Setup {
-                id,
-                command,
-                status,
-                output,
-                exit_code,
-                duration_ms,
-            } => {
-                let index = *setups.entry(id.clone()).or_insert_with(|| {
-                    blocks.place(
-                        (
-                            seq,
-                            Block::Setup(Box::new(nexus_workbench::setup_timeline::SetupRow::new(&id))),
-                        ),
-                        None,
-                    )
-                });
-                if let Some((_, Block::Setup(row))) = blocks.get_mut(index) {
-                    row.apply(&command, status, &output, exit_code, duration_ms);
-                }
-            }
-            // A row that carries inbox messages draws nothing: their own blocks show them, here (`inbox_fold.rs`).
-            WbEvent::User { inbox_ids, .. } if !inbox_ids.is_empty() => asked = true,
-            WbEvent::User { text, from, images, .. } if !text.trim().is_empty() || !images.is_empty() => {
-                asked = true;
-                let slot = blocks.place(
-                    (
-                        seq,
-                        Block::User {
-                            seq,
-                            at,
-                            text,
-                            from,
-                            rewound: false,
-                            images: images.len(),
-                            image_data: images,
-                        },
-                    ),
-                    None,
-                );
-                users.insert(seq, slot);
-            }
-            WbEvent::TurnStart { .. } => {
-                spent = (0., 0, None);
-                turn = seq;
-                turn_from = blocks.placed();
-                turn_notices.clear();
-            }
-            WbEvent::Usage {
-                model,
-                input_tokens,
-                output_tokens,
-                cost_usd,
-                parent,
-                ..
-            } => {
-                spent.0 += cost_usd;
-                spent.1 += input_tokens + output_tokens;
-                if parent.is_none() {
-                    spent.2 = Some(model);
-                }
-            }
-            // What a rewind or a revert takes back: the messages after `after`, before the event itself.
-            WbEvent::Rewind { before, .. } => taken_back.push((before - 1, seq)),
-            WbEvent::Revert { turn, .. } => taken_back.push((turn, seq)),
-            WbEvent::Text { text, parent, .. } if !text.trim().is_empty() => {
-                // A sub-agent's text stays under its call, never in the main answer.
-                let owner = blocks.owner(parent.as_deref());
-                match blocks.last_mut(owner).map(|(_, block)| block) {
-                    // Consecutive text from one turn (or one sub-agent) reads as one answer.
-                    Some(Block::Text(previous)) => {
-                        previous.push_str("\n\n");
-                        previous.push_str(&text);
-                    }
-                    _ => {
-                        blocks.place((seq, Block::Text(text)), parent.as_deref());
-                    }
-                }
-            }
-            WbEvent::Thinking { text, parent, .. } if !text.trim().is_empty() => {
-                blocks.place(
-                    (seq, Block::Thinking(text, since.filter(|_| at > 0))),
-                    parent.as_deref(),
-                );
-            }
-            WbEvent::Tool {
-                id,
-                name,
-                input,
-                parent,
-            } => {
-                let slot = if subagent::is_agent_tool(&name) {
-                    let row = AgentRow::of(&id, &input, crew.node_of_call(&id));
-                    blocks.place_call(&id, (seq, Block::Agent(Box::new(row))), parent.as_deref())
-                } else {
-                    let block = Block::Tool {
-                        call_id: id.clone(),
-                        summary: summarize(&input),
-                        edit: edited_file(&name, &input).map(|path| (seq, path)),
-                        name,
-                        error: None,
-                        images: Vec::new(),
-                        call: Box::new(ToolCall {
-                            id: id.clone(),
-                            input,
-                            output: None,
-                        }),
-                    };
-                    blocks.place((seq, block), parent.as_deref())
-                };
-                tools.insert(id, slot);
-            }
-            WbEvent::ToolResult {
-                id, output, is_error, ..
-            } if matches!(
-                tools
-                    .get(&id)
-                    .and_then(|slot| blocks.get_mut(*slot).map(|(_, block)| block)),
-                Some(Block::Agent(_))
-            ) =>
-            {
-                if let Some(Block::Agent(row)) = tools
-                    .get(&id)
-                    .and_then(|slot| blocks.get_mut(*slot).map(|(_, block)| block))
-                {
-                    row.ended(output, is_error);
-                }
-            }
-            WbEvent::ToolResult {
-                id,
-                output,
-                images,
-                is_error,
-                truncated,
-                parent,
-            } => {
-                if let Some(Block::Tool {
-                    images: shown,
-                    call,
-                    name,
-                    ..
-                }) = tools
-                    .get(&id)
-                    .and_then(|ix| blocks.get_mut(*ix).map(|(_, block)| block))
-                {
-                    *shown = crate::code_media::tool_images(images);
-                    call.output = Some(ToolOutput {
-                        handoff: HandedOff::parse(name, &output, is_error),
-                        subsession: started_subsession(name, &output, is_error),
-                        text: output.clone(),
-                        error: is_error,
-                        truncated,
-                    });
-                }
-                if is_error
-                    && let Some(Block::Tool { error, .. }) = tools
-                        .get(&id)
-                        .and_then(|ix| blocks.get_mut(*ix).map(|(_, block)| block))
-                {
-                    // Claude Code wraps its own refusals in a tag the person need not read.
-                    let output = output.trim();
-                    let output = output
-                        .strip_prefix("<tool_use_error>")
-                        .and_then(|inner| inner.strip_suffix("</tool_use_error>"))
-                        .unwrap_or(output);
-                    *error = Some(output.trim().chars().take(2000).collect());
-                }
-                if !is_error {
-                    let tool = match tools.get(&id).and_then(|ix| blocks.get_mut(*ix)) {
-                        Some((_, Block::Tool { name, .. })) => name.clone(),
-                        _ => String::new(),
-                    };
-                    if let Some(page) = page_links::page_in_result(&tool, &output) {
-                        blocks.place(
-                            (
-                                seq,
-                                Block::Page {
-                                    page_id: page.page_id,
-                                    title: page.label,
-                                    turn,
-                                    seq,
-                                    written: true,
-                                },
-                            ),
-                            parent.as_deref(),
-                        );
-                    }
-                }
-            }
-            WbEvent::TurnEnd {
-                status,
-                cost_usd,
-                duration_ms,
-                error,
-                ..
-            } => {
-                let cost_usd = cost_usd.or((spent.0 > 0.).then_some(spent.0));
-                let error = error.filter(|error| !error.trim().is_empty());
-                // A turn no message of the person's started, that drew nothing and completed, has no footer: Claude
-                // Code answers a sub-agent's late notice with an empty result, which the workbench logs as a turn of
-                // its own (`Workbench::handle`, "A result with no turn open"). Its footer would be a second mark under
-                // the answer before it. What it spent (the sub-agent's late usage) goes to that answer's footer. The
-                // person's own turn always keeps its footer, with Restore and Fork, and so does a stopped or failed
-                // one, which says so.
-                let quiet = !std::mem::take(&mut asked)
-                    && blocks.placed() == turn_from
-                    && status == TurnStatus::Completed
-                    && error.is_none();
-                let spent_any = cost_usd.is_some_and(|cost| cost > 0.) || spent.1 > 0;
-                let before = turns.last().copied();
-                if quiet
-                    && spent_any
-                    && let Some(Block::Turn {
-                        cost_usd: before_cost,
-                        tokens: before_tokens,
-                        ..
-                    }) = before.and_then(|slot| blocks.get_mut(slot)).map(|(_, block)| block)
-                {
-                    if let Some(cost) = cost_usd.filter(|cost| *cost > 0.) {
-                        *before_cost = Some(before_cost.unwrap_or(0.) + cost);
-                    }
-                    *before_tokens += spent.1;
-                    spent.2 = None;
-                } else if !quiet || spent_any {
-                    let turn = Block::Turn {
-                        seq,
-                        at,
-                        status,
-                        duration_ms,
-                        cost_usd,
-                        tokens: spent.1,
-                        model: spent.2.take(),
-                        agent,
-                        reverted: false,
-                    };
-                    turns.push(blocks.place((seq, turn), None));
-                }
-                turn_error = error
-                    .filter(|error| !turn_notices.contains(error.trim()))
-                    .map(|error| blocks.place((seq, Block::Error(error, None)), None));
-                turn_notices.clear();
-            }
-            // An agent that failed (`Workbench::finish`: it could not start, or it stopped) says why, with what it
-            // printed. A launch that failed ends its turn with the same words first (`Workbench::start`'s `fail`): the
-            // error shows once, with the detail under it.
-            WbEvent::Error { text, detail } if !text.trim().is_empty() => {
-                let detail = detail.filter(|detail| !detail.trim().is_empty());
-                match turn_error
-                    .take()
-                    .and_then(|slot| blocks.get_mut(slot))
-                    .map(|(_, block)| block)
-                {
-                    Some(Block::Error(said, shown)) if said.trim() == text.trim() => {
-                        if shown.is_none() {
-                            *shown = detail;
-                        }
-                    }
-                    _ => {
-                        blocks.place((seq, Block::Error(text, detail)), None);
-                    }
-                }
-            }
-            WbEvent::Notice { .. } if notice_kind == Some(NoticeKind::Omitted) => {
-                // The missing event could have separated two distinct errors.
-                turn_error = None;
-                turn_notices.clear();
-                blocks.place((seq, Block::Omitted), None);
-            }
-            WbEvent::Approval {
-                request_id,
-                tool,
-                input,
-                description,
-                suggestions,
-                ..
-            } => {
-                let approval = Block::Approval {
-                    request_id: request_id.clone(),
-                    summary: summarize(&input),
-                    tool,
-                    description: description.filter(|text| !text.trim().is_empty()),
-                    input,
-                    suggestions,
-                    answer: None,
-                    moved: false,
-                    message: None,
-                };
-                approvals.insert(request_id, blocks.place((seq, approval), None));
-            }
-            WbEvent::ApprovalResolved {
-                request_id,
-                decision,
-                message,
-            } => {
-                if let Some(Block::Approval {
-                    answer,
-                    moved,
-                    message: said,
-                    ..
-                }) = approvals
-                    .get(&request_id)
-                    .and_then(|slot| blocks.get_mut(*slot).map(|(_, block)| block))
-                {
-                    *answer = Some(decision);
-                    *moved = message.as_deref() == Some(MOVED_ON);
-                    *said = message;
-                }
-            }
-            // A command the agent ran outside the shared terminal: the first notice of each code says why, and the
-            // repeats are left out. An agent with its own shell bypasses on every command, which would bury the
-            // conversation. The Terminal tab lists each command with its reason, but not under the background service.
-            WbEvent::Notice { text, .. }
-                if text
-                    .strip_prefix(nexus_workbench::terminal::BYPASS_NOTICE)
-                    .and_then(|rest| rest.split_once(')'))
-                    .is_some_and(|(code, _)| !bypasses.insert(code.to_string())) => {}
-            WbEvent::Notice { text, .. } if !text.trim().is_empty() => {
-                turn_notices.insert(text.trim().to_owned());
-                // A watched command's end reads as its step, not as the sentence the agent got.
-                let block = match notice_kind {
-                    Some(NoticeKind::Watch(watch)) => Block::Watched(Box::new(watch)),
-                    _ => Block::Notice(text.clone()),
-                };
-                let slot = blocks.place((seq, block), None);
-                account.notice(&text, slot);
-            }
-            WbEvent::AgentSwitched { text, .. } if !text.trim().is_empty() => {
-                blocks.place((seq, Block::Notice(text)), None);
-            }
-            // A voice call held in the session ended: its card, at its place (`workspace/session_voice.rs`).
-            WbEvent::VoiceCall(call) => {
-                blocks.place((seq, Block::Voice(Box::new(call.into()))), None);
-            }
-            // An approved purchase's receipt, at its place (`side/browser/agent/purchase.rs`).
-            WbEvent::Receipt(receipt) => {
-                blocks.place((seq, Block::Notice(receipt.line())), None);
-            }
-            WbEvent::Connection { connection } => account.connected(&connection, seq, &mut blocks),
-            WbEvent::ModeChanged { agent, mode, .. } => {
-                blocks.place((seq, Block::Notice(mode_marker(agent, mode))), None);
-            }
-            WbEvent::QueueEdit { seq, text } => {
-                if let Some(Block::User { text: previous, .. }) = users
-                    .get(&seq)
-                    .and_then(|slot| blocks.get_mut(*slot).map(|(_, block)| block))
-                {
-                    *previous = text;
-                }
-            }
-            _ => {}
-        }
-        for block in inbox.take_at(seq) {
-            blocks.place(block, None);
-        }
-    }
-    let undone = |seq: i64| taken_back.iter().any(|&(after, at)| seq > after && seq < at);
-    for (seq, slot) in &users {
-        if let Some(Block::User { rewound, .. }) = blocks.get_mut(*slot).map(|(_, block)| block) {
-            *rewound = undone(*seq);
-        }
-    }
-    for slot in turns {
-        if let Some(Block::Turn { seq, reverted, .. }) = blocks.get_mut(slot).map(|(_, block)| block) {
-            *reverted = undone(*seq);
-        }
-    }
-    // On its way and not read yet, a message goes last, after the work it was sent during.
-    for seq in queue.sending.iter().map(|message| message.seq) {
-        move_to_end(&mut blocks, &mut users, seq);
-    }
-    // Taken back, a message leaves the conversation; still waiting, it moves to the dock.
-    let gone: HashSet<Slot> = queue
-        .cancelled
-        .iter()
-        .chain(queue.waiting.iter().map(|(seq, _)| seq))
-        .filter_map(|seq| users.get(seq).copied())
-        .collect();
-    for slot in gone {
-        blocks.remove(slot);
-    }
-    blocks.extend_top(
-        queue
-            .waiting
-            .into_iter()
-            .map(|(seq, text)| (seq, Block::Queued { seq, text })),
-    );
-    blocks.extend_top(plan.visible().map(|plan| (i64::MAX, Block::Plan(plan))));
-    blocks.extend_top(inbox.into_pinned());
-    let (blocks, starts) = subagents::flatten_at(blocks);
-    let (blocks, starts) = place_pages(blocks, starts);
-    let (blocks, starts) = mark_model_switches(blocks, starts);
-    (blocks, starts, running.then_some(spent.0))
-}
-
-/// The transcript's one line where a session's mode changed, in the words its picker used: "Mode: Manual".
-pub fn mode_marker(agent: SessionAgent, mode: PermissionMode) -> String {
-    format!("Mode: {}", crate::agents::modes::mode_words(agent, mode).0)
-}
-
-/// Moves the person's message `seq` to the end of the transcript's top level, where the next block will follow it.
-fn move_to_end(blocks: &mut Nest<(i64, Block)>, users: &mut HashMap<i64, Slot>, seq: i64) {
-    let Some(slot) = users.get(&seq).copied() else {
-        return;
-    };
-    let Some(entry) = blocks.get_mut(slot).map(|entry| entry.clone()) else {
-        return;
-    };
-    blocks.remove(slot);
-    users.insert(seq, blocks.place(entry, None));
-}
-
-/// A tool call in one line: the command, file, pattern or address it was given.
-/// The file a file tool's input names, as the Nexus app's `fileAuthors` reads it.
-fn edited_file(name: &str, input: &Value) -> Option<String> {
-    if !nexus_workbench::changes_source::FILE_TOOLS.contains(&name) {
-        return None;
-    }
-    ["file_path", "notebook_path", "path"]
-        .iter()
-        .find_map(|key| input.get(key).and_then(Value::as_str))
-        .filter(|path| !path.is_empty())
-        .map(str::to_string)
-}
-
-fn summarize(input: &Value) -> String {
-    let line = [
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-        "prompt",
-    ]
-    .iter()
-    .find_map(|key| input.get(key).and_then(Value::as_str))
-    .unwrap_or("");
-    let line = line.lines().next().unwrap_or("").trim();
-    let mut short: String = line.chars().take(90).collect();
-    if line.chars().count() > 90 {
-        short.push('…');
-    }
-    short
-}
-
-/// Where the agent's work in progress ends: the last block drawn, past the person's messages. A message sent into the
-/// running turn lands after the call the agent is in, and does not end that call. Nor does another session's message.
-pub fn work_tail(blocks: &[Block]) -> Option<usize> {
-    blocks.iter().rposition(|block| {
-        !matches!(
-            block,
-            Block::Queued { .. } | Block::Plan(_) | Block::User { .. } | Block::Inbox(_)
-        )
-    })
-}
-
-/// The question the agent waits on, if any: the latest unanswered one.
-pub fn pending_approval(blocks: &[Block]) -> Option<&Block> {
-    blocks
-        .iter()
-        .rev()
-        .find(|block| matches!(block, Block::Approval { answer: None, .. }))
-}
-
-/// What the planning session is told when its plan goes to a new session (`plan.ts`'s `MOVED_ON`); its plan's row
-/// then reads "Moved to a new session".
-pub const MOVED_ON: &str =
-    "The user is implementing this plan in a new session. Do not implement it here. Stop and wait.";
-
-/// A message's time as the Nexus app shows it under the message (Nexus UI's `relativeMessageTime`): "Just now",
-/// "5 minutes ago", "1 hour ago", "3 days ago".
-pub fn message_time(at_ms: i64, now_ms: i64) -> String {
-    let seconds = (now_ms - at_ms).max(0) / 1000;
-    if seconds < 60 {
-        return "Just now".into();
-    }
-    let (size, unit) = [
-        (31_536_000, "year"),
-        (2_592_000, "month"),
-        (86_400, "day"),
-        (3_600, "hour"),
-        (60, "minute"),
-    ]
-    .into_iter()
-    .find(|(size, _)| seconds >= *size)
-    .unwrap_or((60, "minute"));
-    let count = seconds / size;
-    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
-}
-
-/// A message's exact time, for its tooltip (`MessageTime`'s `dateStyle: "full", timeStyle: "short"`):
-/// "Friday, November 6, 2026 at 3:04 PM".
-pub fn message_time_exact(at_ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(at_ms)
-        .map(|at| {
-            at.with_timezone(&chrono::Local)
-                .format("%A, %B %-d, %Y at %-I:%M %p")
-                .to_string()
-        })
-        .unwrap_or_default()
-}
-
-/// How long ago, as the sidebar's mono ages say it: `now`, `5m`, `3h`, `2d`, `4w`.
-/// How long ago, as the Nexus app's `shortAgo` (`status.tsx`): "now", "5m", "3h", "6d", then the
-/// local date ("Oct 26").
-pub fn age(updated_at_ms: i64, now_ms: i64) -> String {
-    let minutes = (now_ms - updated_at_ms).max(0) / 60_000;
-    match minutes {
-        0 => "now".into(),
-        1..=59 => format!("{minutes}m"),
-        60..=1439 => format!("{}h", minutes / 60),
-        1440..=10079 => format!("{}d", minutes / 1440),
-        _ => chrono::DateTime::from_timestamp_millis(updated_at_ms)
-            .map(|at| at.with_timezone(&chrono::Local).format("%b %-d").to_string())
-            .unwrap_or_default(),
-    }
-}
-
 pub use crate::services::clock::now_ms;
 
 pub use crate::models::code_picker::is_default_entry;
@@ -1528,155 +774,11 @@ pub fn default_model_name(models: &[nexus_workbench::agent_models::Model]) -> Op
     }
 }
 
-/// A model id as a name (`modelLabel`): "claude-opus-5-5" (or "claude-opus-5-5-20261101") is "Opus 5.5". The rule is
-/// shared with the model keys' step (`nexus_workbench::cycle`).
-pub fn model_label(id: &str) -> String {
-    nexus_workbench::cycle::model_label(id)
-}
+/// What the transcript shows, and how the log's events make it, at their old path.
+pub use nexus_desktop_transcript::read::*;
 
-/// `blocks` with a one-line notice ("Switched to Opus 5.5") after the person's message that opens a turn on another
-/// model than the turn before it. The notice takes the message's event, so it keeps its place as the list updates. A
-/// turn still running names no model yet, so its notice comes when it ends. Only the top level counts: a sub-agent's
-/// own model is not a switch.
-fn mark_model_switches(blocks: Vec<Block>, starts: Vec<i64>) -> (Vec<Block>, Vec<i64>) {
-    // Each top-level turn's model, as a name, by the index of the message that opens it.
-    let mut opened_on: HashMap<usize, String> = HashMap::new();
-    let mut opener: Option<usize> = None;
-    for (ix, block) in blocks.iter().enumerate() {
-        match block {
-            Block::User { from: None, .. } => opener = Some(ix),
-            Block::Turn { model, .. } => {
-                if let (Some(at), Some(model)) = (opener.take(), model.as_deref()) {
-                    opened_on.insert(at, model_label(model));
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut marked = Vec::with_capacity(blocks.len());
-    let mut marked_starts = Vec::with_capacity(starts.len());
-    let mut last: Option<&String> = None;
-    for (ix, (block, start)) in blocks.into_iter().zip(starts).enumerate() {
-        marked.push(block);
-        marked_starts.push(start);
-        let Some(model) = opened_on.get(&ix) else {
-            continue;
-        };
-        if last.is_some_and(|last| last != model) {
-            marked.push(Block::Notice(format!("Switched to {model}")));
-            marked_starts.push(start);
-        }
-        last = Some(model);
-    }
-    (marked, marked_starts)
-}
-
-/// `blocks` with a card after each answer for the pages it links to, and one card per page in a turn: a later one
-/// (a new version, or a link to a page already written) updates the first.
-fn place_pages(blocks: Vec<Block>, starts: Vec<i64>) -> (Vec<Block>, Vec<i64>) {
-    let mut placed: Vec<Block> = Vec::with_capacity(blocks.len());
-    let mut placed_starts = Vec::with_capacity(starts.len());
-    let mut cards: HashMap<(Vec<String>, String), usize> = HashMap::new();
-    for (block, start) in blocks.into_iter().zip(starts) {
-        let (path, block) = match block {
-            Block::Inside { path, block } => (path, *block),
-            block => (Vec::new(), block),
-        };
-        match block {
-            Block::User { .. } | Block::Turn { .. } => {
-                cards.retain(|(owner, _), _| owner != &path);
-                placed.push(in_agent(&path, block));
-            }
-            Block::Page { .. } => place_page(&mut placed, &mut cards, &path, block),
-            Block::Text(text) => {
-                let linked = page_links::page_links_in(&text);
-                placed.push(in_agent(&path, Block::Text(text)));
-                for page in linked {
-                    let card = Block::Page {
-                        page_id: page.page_id,
-                        title: page.label,
-                        turn: 0,
-                        seq: 0,
-                        written: false,
-                    };
-                    place_page(&mut placed, &mut cards, &path, card);
-                }
-            }
-            block => placed.push(in_agent(&path, block)),
-        }
-        placed_starts.resize(placed.len(), start);
-    }
-    (placed, placed_starts)
-}
-
-fn in_agent(path: &[String], block: Block) -> Block {
-    if path.is_empty() {
-        block
-    } else {
-        Block::Inside {
-            path: path.to_vec(),
-            block: Box::new(block),
-        }
-    }
-}
-
-/// Add the page card `card`, or update the turn's card for the same page.
-fn place_page(
-    placed: &mut Vec<Block>,
-    cards: &mut HashMap<(Vec<String>, String), usize>,
-    path: &[String],
-    card: Block,
-) {
-    let Block::Page {
-        page_id,
-        title,
-        turn,
-        seq,
-        written,
-    } = card
-    else {
-        return;
-    };
-    let key = (path.to_vec(), page_id.clone());
-    let first = cards
-        .get(&key)
-        .and_then(|ix| placed.get_mut(*ix))
-        .map(|block| match block {
-            Block::Inside { block, .. } => block.as_mut(),
-            block => block,
-        });
-    let Some(Block::Page {
-        title: first_title,
-        turn: first_turn,
-        seq: first_seq,
-        written: first_written,
-        ..
-    }) = first
-    else {
-        cards.insert(key, placed.len());
-        placed.push(in_agent(
-            path,
-            Block::Page {
-                page_id,
-                title,
-                turn,
-                seq,
-                written,
-            },
-        ));
-        return;
-    };
-    // A call's title is the page's; a link's text only names a page that has none yet.
-    if written {
-        (*first_turn, *first_seq, *first_written) = (turn, seq, true);
-        if title.is_some() {
-            *first_title = title;
-        }
-    } else if first_title.is_none() {
-        *first_title = title;
-    }
-}
-
+#[cfg(test)]
+mod inbox_queue_tests;
 #[cfg(test)]
 mod notice_tests;
 
@@ -1855,7 +957,8 @@ mod tests {
     }
 
     use super::*;
-    use serde_json::json;
+    use nexus_workbench::event::TurnStatus;
+    use serde_json::{Value, json};
 
     fn ordered_thread(
         id: &str,
@@ -1906,79 +1009,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    fn message(seq: i64) -> Block {
-        Block::User {
-            seq,
-            at: 0,
-            text: "hi".into(),
-            from: None,
-            rewound: false,
-            images: 0,
-            image_data: Vec::new(),
-        }
-    }
-
-    fn turn_on(seq: i64, model: Option<&str>) -> Block {
-        Block::Turn {
-            seq,
-            at: 0,
-            status: TurnStatus::Completed,
-            duration_ms: 0,
-            cost_usd: None,
-            tokens: 0,
-            model: model.map(str::to_string),
-            agent: None,
-            reverted: false,
-        }
-    }
-
-    #[test]
-    fn a_turn_on_another_model_opens_with_a_switch_notice() {
-        let blocks = vec![
-            message(1),
-            Block::Text("a".into()),
-            turn_on(2, Some("claude-sonnet-5-5")),
-            message(3),
-            Block::Text("b".into()),
-            turn_on(4, Some("claude-opus-5-5")),
-        ];
-        let (blocks, starts) = mark_model_switches(blocks, vec![1, 1, 2, 3, 3, 4]);
-        assert_eq!(blocks[4], Block::Notice("Switched to Opus 5.5".into()));
-        assert_eq!(starts, vec![1, 1, 2, 3, 3, 3, 4]);
-        assert_eq!(
-            blocks.iter().filter(|block| matches!(block, Block::Notice(_))).count(),
-            1
-        );
-    }
-
-    #[test]
-    fn the_same_model_the_first_turn_and_a_running_turn_mark_nothing() {
-        let blocks = vec![
-            message(1),
-            turn_on(2, Some("claude-opus-5-5")),
-            message(3),
-            turn_on(4, Some("claude-opus-5-5-20261101")),
-            message(5),
-            turn_on(6, None),
-            message(7),
-            Block::Text("still writing".into()),
-        ];
-        let (marked, _) = mark_model_switches(blocks.clone(), (1..=8).collect());
-        assert_eq!(marked, blocks);
-    }
-
-    #[test]
-    fn page_cards_keep_their_agent_path_and_event_positions() {
-        let text = || Block::Text("[Draft](https://gw.example.com/app/acme/pages/pag_1)".into());
-        let nested = || in_agent(&["agent".into()], text());
-        let (blocks, starts) = place_pages(vec![nested(), nested(), text()], vec![1, 2, 3]);
-        assert_eq!(starts, vec![1, 1, 2, 3, 3]);
-        assert!(
-            matches!(&blocks[1], Block::Inside {path, block} if path == &["agent"] && matches!(block.as_ref(), Block::Page { page_id, .. } if page_id == "pag_1"))
-        );
-        assert!(matches!(&blocks[4], Block::Page { page_id, .. } if page_id == "pag_1"));
     }
 
     #[test]
@@ -3094,6 +2124,7 @@ mod tests {
             description: None,
             suggestions: Vec::new(),
             parent: None,
+            feature: None,
         };
         let moved = |message: Option<&str>| {
             let resolved = WbEvent::ApprovalResolved {
@@ -3126,11 +2157,152 @@ mod tests {
         assert!(message_time_exact(now).contains(" at "));
     }
 
+    fn folded_approval_summary(agent: SessionAgent, event: WbEvent) -> String {
+        blocks(vec![
+            (1, event),
+            (
+                2,
+                WbEvent::AgentSwitched {
+                    from: agent,
+                    to: SessionAgent::Claude,
+                    text: String::new(),
+                    left: None,
+                },
+            ),
+        ])
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Approval { summary, .. } => Some(summary),
+            _ => None,
+        })
+        .expect("folded approval")
+    }
+
+    fn approval(tool: &str, input: Value) -> WbEvent {
+        WbEvent::Approval {
+            request_id: "fixture".into(),
+            tool_use_id: None,
+            tool: tool.into(),
+            input,
+            description: Some("Review this request".into()),
+            suggestions: Vec::new(),
+            parent: None,
+            feature: None,
+        }
+    }
+
     #[test]
-    fn tool_calls_read_as_one_line() {
-        assert_eq!(summarize(&json!({ "command": "cargo test\n--all" })), "cargo test");
-        assert_eq!(summarize(&json!({ "file_path": "src/main.rs" })), "src/main.rs");
-        assert_eq!(summarize(&json!({})), "");
+    fn approval_summaries_keep_edit_paths_and_leave_questions_to_their_prompt() {
+        for (agent, tool, arguments, expected) in [
+            (
+                SessionAgent::Claude,
+                "Edit",
+                json!({"file_path":"src/fixture.rs","old_string":"old","new_string":"new"}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Write",
+                json!({"file_path":"src/fixture.rs","content":"updated"}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Read",
+                json!({"file_path":"src/fixture.rs","offset":20}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Bash",
+                json!({"command":"make check","run_in_background":true}),
+                "make check",
+            ),
+            (
+                SessionAgent::Codex,
+                "Edit",
+                json!({"path":"src/fixture.rs","diff":"updated"}),
+                "src/fixture.rs",
+            ),
+        ] {
+            assert_eq!(
+                folded_approval_summary(agent, approval(tool, arguments)),
+                expected,
+                "{agent:?} {tool}"
+            );
+        }
+        let question = approval(
+            "AskUserQuestion",
+            json!({"questions":[{"question":"Choose an option"}]}),
+        );
+        assert_eq!(folded_approval_summary(SessionAgent::Claude, question), "");
+    }
+
+    #[test]
+    fn approval_summaries_keep_the_recorded_codex_command_compact() {
+        use nexus_workbench::driver::{Out, Start};
+        use nexus_workbench::event::PermissionMode;
+        let fixture = include_str!("../../nexus-workbench/tests/fixtures/codex-0.164.0-nested-spawn.jsonl")
+            .lines()
+            .find(|line| line.contains(r#""method":"item/commandExecution/requestApproval""#))
+            .expect("recorded approval");
+        let request: Value = serde_json::from_str(fixture).expect("recorded request");
+        let mut protocol = nexus_workbench::driver::protocol(
+            SessionAgent::Codex,
+            &Start {
+                on_subscription: true,
+                mode: PermissionMode::Default,
+                model: None,
+                effort: None,
+                fast: false,
+                native_id: "fixture",
+                resume: false,
+                fork: false,
+                cwd: "/work/session",
+                rewind: None,
+                rewind_required: false,
+                instructions: None,
+                prompt: None,
+                name: None,
+            },
+        );
+        let approval = protocol
+            .read(fixture)
+            .into_iter()
+            .find_map(|out| match out {
+                Out::Event(event @ WbEvent::Approval { .. }) => Some(event),
+                _ => None,
+            })
+            .expect("Codex approval");
+        let expected = request["params"]["command"].as_str().expect("recorded command");
+        let store = CodeStore {
+            data: std::path::PathBuf::new(),
+            store: Store::in_memory().unwrap(),
+            scope: "gateway|org".into(),
+            include_local: false,
+            sources: source_memo::SourceMemo::off(),
+        };
+        let mut summary = ordered_thread("thread", "p", 1, None);
+        summary.agent = SessionAgent::Codex;
+        store
+            .store
+            .insert_thread(&nexus_workbench::store::ThreadRecord {
+                summary,
+                native_id: "native".into(),
+                native_started: true,
+                scope: "gateway|org".into(),
+                fork_from: None,
+                seed: None,
+                automatic_title: false,
+                delivered_seq: 0,
+                halt: None,
+            })
+            .unwrap();
+        store.store.append("thread", 1, &approval).unwrap();
+        let transcript = store.reader().transcript("thread", None, false).unwrap();
+        assert!(
+            matches!(&transcript.blocks[..], [Block::Approval { summary, .. }] if summary == expected.lines().next().unwrap())
+        );
     }
 
     #[test]

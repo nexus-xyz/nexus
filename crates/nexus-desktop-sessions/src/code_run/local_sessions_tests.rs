@@ -293,6 +293,21 @@ async fn sidebar_projects_keep_the_builtin_rows_in_order() {
     assert_eq!(custom.profile_name.as_deref(), Some("load"));
     assert_eq!(with, without.unwrap());
     assert_eq!(archived_with.unwrap(), archived_without.unwrap());
+
+    let Some(SessionIdentity::Acp(profile)) = pair.custom.identity else {
+        panic!("fixture has a custom profile");
+    };
+    pair.fixture
+        .change_profiles(move |owner, profiles| profiles.revoke(profile, owner).map_err(str::to_owned))
+        .await;
+    let (revoked, _) = reader.sidebar_overview(Some(&pair.layer)).await;
+    let row = revoked
+        .unwrap()
+        .into_iter()
+        .flat_map(|project| project.sessions)
+        .find(|row| row.id == pair.custom.summary.id)
+        .unwrap();
+    assert_eq!(row.profile_name.as_deref(), Some(crate::code::CUSTOM_AGENT_LABEL));
     pair.finish().await;
 }
 
@@ -375,7 +390,7 @@ async fn sidebar_commands_pin_rename_archive_and_delete_custom_history() {
         .flat_map(|p| p.sessions)
         .find(|row| &row.id == id)
         .unwrap();
-    assert_eq!(row.profile_name.as_deref(), Some("Unreadable ACP profile"));
+    assert_eq!(row.profile_name.as_deref(), Some(crate::code::CUSTOM_AGENT_LABEL));
     runs.update_session_answer(UpdateArgs {
         thread_id: id.clone(),
         archived: Some(true),

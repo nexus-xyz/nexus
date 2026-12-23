@@ -35,19 +35,22 @@ pub fn render_heading(heading: Heading, palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// Why the list is empty: a search found nothing, Gateway's models are still read, or no agent is installed here.
-pub fn empty_text(searching: bool, plain: bool) -> &'static str {
-    if searching {
-        "No model matches."
+/// Why the list is empty: the `unread` agent has not listed its models, a search found nothing, Gateway's models are
+/// still read, or no agent is installed here.
+pub fn empty_text(searching: bool, plain: bool, unread: Option<&str>) -> SharedString {
+    if let Some(agent) = unread {
+        format!("{agent} has not listed its models yet.").into()
+    } else if searching {
+        "No model matches.".into()
     } else if plain {
-        "Loading models…"
+        "Loading models…".into()
     } else {
-        "No agent is installed here."
+        "No agent is installed here.".into()
     }
 }
 
 /// The empty list's line.
-pub fn render_empty(searching: bool, plain: bool, palette: Palette) -> AnyElement {
+pub fn render_empty(searching: bool, plain: bool, unread: Option<&str>, palette: Palette) -> AnyElement {
     div()
         .w_full()
         .px(px(12.))
@@ -55,7 +58,38 @@ pub fn render_empty(searching: bool, plain: bool, palette: Palette) -> AnyElemen
         .text_center()
         .text_size(px(13.))
         .text_color(palette.muted)
-        .child(empty_text(searching, plain))
+        .child(empty_text(searching, plain, unread))
+        .into_any_element()
+}
+
+/// The active profile owns its model selection.
+pub fn render_current_profile(name: &str, mark: AnyElement, palette: Palette) -> AnyElement {
+    use nexus_desktop_ui::model_panel_parts::{RowParts, model_row, reason_line};
+
+    let note = format!("{name} chooses its own model.");
+    let selector = note.clone();
+    gpui_kit::component::v_flex()
+        .child(
+            model_row(
+                "current-profile",
+                RowParts {
+                    name: name.to_owned(),
+                    runs_by: None,
+                    mark: Some(mark),
+                    badge: None,
+                    picked: true,
+                    cursor: true,
+                },
+                palette,
+            )
+            .cursor(CursorStyle::Arrow),
+        )
+        .child(
+            div()
+                .pl(px(8.))
+                .debug_selector(move || selector.clone())
+                .child(reason_line(note, palette)),
+        )
         .into_any_element()
 }
 

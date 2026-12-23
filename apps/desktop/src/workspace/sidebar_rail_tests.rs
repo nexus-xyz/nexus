@@ -2,6 +2,12 @@
 //! list beside it, Archived stays at the Work list's foot, and a session filed in a section shows only there.
 
 use crate::code::CodeSession;
+use crate::workspace::channels::ChannelsOpen;
+use crate::workspace::gateway_chat::{
+    self,
+    tests::{Probe, account},
+};
+use crate::workspace::overlay::OverlaySlot;
 use crate::workspace::{CodeProject, Workspace};
 use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
 use nexus_desktop_sidebar::rail::RailTab;
@@ -92,12 +98,6 @@ fn on_the_rail_draws_and_its_tabs_change_the_list(cx: &mut TestAppContext) {
     assert!(drawn(cx, "rail-chat-list"));
     assert!(!drawn(cx, "rail-work-list"));
     assert!(!drawn(cx, "code-one-title"), "sessions stay in Work");
-
-    pick(&workspace, RailTab::Board, cx);
-    assert!(drawn(cx, "rail-board-list"));
-    workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(super::rail::showing(workspace, cx), RailTab::Board);
-    });
 
     // Switching back off from Settings draws today's sidebar again.
     crate::paths::set_new_design_in_memory(false);
@@ -208,4 +208,111 @@ fn sections_and_projects_are_one_list_starting_with_todays_order(cx: &mut TestAp
         top(cx, "project-app") < top(cx, head),
         "the project moved over the section"
     );
+}
+
+/// A signed-in window with an organization, its channels and one chat with Nexus.
+fn with_channels(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    crate::paths::set_new_design_in_memory(true);
+    let probe = Probe::new();
+    let (workspace, cx) = gateway_chat::tests::fixture(cx, &probe);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.org_scope.put_account(Some(account("org-a", "ada")), cx);
+        workspace.org_scope.board = Some(ChannelsOpen::fixture(window, cx));
+        workspace.chat_sessions.edit(cx, |chats| {
+            chats.load_result(Ok(vec![crate::model::SessionSummary {
+                id: "plan".into(),
+                title: "Plan".into(),
+                day: None,
+                at_ms: None,
+            }]))
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[gpui_kit::test]
+fn the_chat_tab_lists_the_channels_over_the_chats_with_nexus(cx: &mut TestAppContext) {
+    let (workspace, cx) = with_channels(cx);
+    pick(&workspace, RailTab::Chat, cx);
+    let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+    };
+    let channels = bounds(cx, "board-new-group");
+    let chats = bounds(cx, "rail-chats-head");
+    assert!(channels.bottom() <= chats.top(), "people first, then Nexus");
+
+    // Folding the chats leaves the channels.
+    let head = chats.center();
+    cx.simulate_click(head, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).chats_folded));
+    assert!(drawn(cx, "board-new-group"));
+
+    // Another organization, with no channels: the last one's are gone, and the tab stays.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.leave_org(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(drawn(cx, "rail-chat-list"));
+    assert!(!drawn(cx, "board-new-group") && !drawn(cx, "rail-chats-head"));
+}
+
+#[gpui_kit::test]
+fn work_gives_back_what_a_channel_covered(cx: &mut TestAppContext) {
+    let (workspace, cx) = with_channels(cx);
+    pick(&workspace, RailTab::Chat, cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.org_scope.board_active = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    pick(&workspace, RailTab::Work, cx);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.org_scope.active_board().is_none()));
+}
+
+#[gpui_kit::test]
+fn the_picture_and_the_shortcut_open_the_organizations_on_every_tab(cx: &mut TestAppContext) {
+    let (workspace, cx) = with_channels(cx);
+    for tab in RailTab::ALL {
+        pick(&workspace, tab, cx);
+        assert!(
+            drawn(cx, "rail-person-org"),
+            "{tab:?}: the picture wears the organization"
+        );
+        let picture = cx.debug_bounds("rail-person").expect("the picture").center();
+        cx.simulate_click(picture, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert!(drawn(cx, "rail-orgs"), "{tab:?}: a click opens the organizations");
+        switch(&workspace, cx);
+        assert!(
+            workspace.read_with(cx, |workspace, _| !workspace.overlay.person_menu()),
+            "{tab:?}: the shortcut closes the same menu"
+        );
+    }
+    // The person's own account wears no mark: there is no company to name.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let mut own = account("org-a", "ada");
+        own.personal = true;
+        workspace.org_scope.put_account(Some(own), cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!drawn(cx, "rail-person-org"));
+
+    // With no picture on screen, the shortcut still reaches the organizations.
+    workspace.update_in(cx, |workspace, _, _| workspace.sidebar.open = false);
+    switch(&workspace, cx);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.overlay.palette().is_some()));
+}
+
+fn switch(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        super::rail_account::switch(workspace, window, cx);
+    });
+    cx.run_until_parked();
 }

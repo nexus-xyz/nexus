@@ -53,18 +53,10 @@ use nexus_desktop_models::agent::{Call, Chunk, Effect, Entry, Message, Pane, Sen
 /// Whether the app draws this page (true) or opens it in the browser.
 pub const NATIVE: bool = true;
 
-/// Nexus's avatar beside its bubbles, and in the expanded header (brand v5 A13·A).
-pub const AVATAR: f32 = 28.;
-pub const HEADER_AVATAR: f32 = 60.;
-/// The condensed header's mark: under 24 px, the one-ink small cut (A13).
-const BAR_AVATAR: f32 = 18.;
 /// The thread condenses its header once it has scrolled this far: about where the name leaves the view.
 const CONDENSE_AT: f32 = 96.;
 /// While the app is offline, a message not sent is tried again this often, as "Messages send when you're back" says.
 const RESEND_EVERY: Duration = Duration::from_secs(15);
-/// What the thread says while the agent service does not answer (A1·C·i).
-pub const OFFLINE: &str = "You’re offline. Messages send when you’re back.";
-
 /// The page, kept by the workspace while the person is elsewhere (`workspace/assistant.rs`). `scope` is "Personal" or
 /// the organization's name, under Nexus in the header.
 pub fn build(
@@ -87,26 +79,26 @@ mod brief;
 mod child_cards;
 mod composer;
 mod contact_card;
-mod decisions;
-mod reactions;
 mod remembered;
 mod runs_on;
 mod sign_in;
 mod text_card;
-mod thread_cards;
-mod thread_layout;
-mod thread_links;
 mod watch_card;
 #[cfg(any(test, feature = "test-support"))]
 pub use contact_card::{ACCOUNTS_PATH as CARD_ACCOUNTS, SETTINGS_WEB as CARD_SETTINGS};
-pub use decisions::Decisions;
+/// The rules, and the drawing the browser app shares, at the paths they had here.
+pub use nexus_assistant::decisions::Decisions;
 #[cfg(any(test, feature = "test-support"))]
-pub use decisions::Phase;
+pub use nexus_assistant::decisions::Phase;
+pub use nexus_assistant::reactions::{Reactions, Tapback};
+pub use nexus_assistant::thread_layout::{Item, label as time_label};
+use nexus_assistant::{reactions, thread_layout};
+pub use nexus_desktop_assistant::thread::*;
+pub use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes};
+use nexus_desktop_assistant::thread_cards::{first_open, starters};
+use nexus_desktop_assistant::thread_links;
+use nexus_desktop_assistant::thread_message::{self, Thread};
 use nexus_desktop_core::agent_cards::Decision;
-pub use reactions::{Reactions, Tapback};
-use thread_cards::connect_card;
-pub use thread_cards::{Approval, Decides, EditBoxes, approval_card};
-pub use thread_layout::{Item, label as time_label};
 
 /// Who the first open greets: the first word of their name, and whether this is their Personal account.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -390,7 +382,7 @@ impl AgentPage {
             arcs: HashMap::new(),
             undos: HashMap::new(),
             _forgetting: HashMap::new(),
-            step: cx.new(|_| thread_links::StepLine::new()),
+            step: cx.new(|_| thread_links::StepLine::default()),
             voice: None,
             brief: brief::BriefState::default(),
             _subscriptions: subscriptions,
@@ -717,6 +709,8 @@ impl AgentPage {
             VoiceEvent::SwitchToText => self.composer.update(cx, |state, cx| state.focus(window, cx)),
             // The Assistant's call asks the agent API itself: it relays nothing.
             VoiceEvent::Relay { .. } => {}
+            // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`).
+            VoiceEvent::Card { .. } => {}
         }
         cx.notify();
     }
@@ -730,11 +724,7 @@ impl AgentPage {
     /// The thread changed: its time lines again (`thread_layout.rs`), and its quick replies and link cards
     /// (`thread_links.rs`).
     fn relayout(&mut self, cx: &mut Context<Self>) {
-        // One slot per entry, so an entry without a time still draws.
-        let times: Vec<_> = (0..self.pane.entries.len())
-            .map(|ix| self.pane.times.get(ix).copied().flatten())
-            .collect();
-        self.items = thread_layout::layout(&times, chrono::Local::now());
+        self.items = thread_layout::of(&self.pane);
         self.links = thread_links::Links::of(&self.pane.entries);
         self.keep_arcs(cx);
         self.start_text_cards(cx);
@@ -1037,30 +1027,7 @@ impl AgentPage {
         }
         cx.notify();
     }
-
-    /// An answer's Markdown view, made once, with its long links shown short.
-    fn answer_view(&mut self, key: (usize, usize), text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
-        self.answers
-            .entry(key)
-            .or_insert_with(|| {
-                cx.new(|cx| TextViewState::markdown(&nexus_desktop_ui::short_links::short_links(text), cx))
-            })
-            .clone()
-    }
 }
-
-/// Open a link of a reply in the browser: http and https only.
-pub fn open_link(href: &str, cx: &mut App) {
-    if let Some(url) = rules::safe_url(href) {
-        crate::external_link::open(&url, cx);
-    }
-}
-
-/// Nexus's avatar, in the ui crate; this path keeps it where it was.
-pub use crate::motion::avatar;
-
-/// The board's quiet ink for the thread's small lines (`nexus-desktop-ui`).
-pub use crate::palette::quiet_ink;
 
 /// Which side of the thread a bubble is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1069,20 +1036,8 @@ enum Side {
     Nexus,
 }
 
-/// Whether a message of Nexus's reply is a bubble: a card only when it carries an action (A1·D).
-fn is_bubble(message: &Message) -> bool {
-    match message {
-        Message::Answer { .. } | Message::Notice { .. } | Message::Memories { .. } | Message::Forgotten { .. } => true,
-        Message::Insight { url, .. } => rules::safe_url(url).is_none(),
-        _ => false,
-    }
-}
-
 /// About where the expanded header ends, at the top of the thread: the contact card opens under it.
 const HEADER_BOTTOM: f32 = 150.;
-
-/// The space between the thread's rows (A22's desktop thread).
-const ROW_GAP: f32 = 14.;
 
 impl Decides for AgentPage {
     fn decisions(&self) -> &Decisions {
@@ -1120,6 +1075,70 @@ impl Decides for AgentPage {
     }
 }
 
+impl Thread for AgentPage {
+    fn name(&self) -> &SharedString {
+        &self.name
+    }
+
+    fn links(&self) -> &thread_links::Links {
+        &self.links
+    }
+
+    fn arc(&self, key: &str) -> Option<&Entity<thread_links::TurningArc>> {
+        self.arcs.get(key)
+    }
+
+    fn answer_view(&mut self, key: (usize, usize), text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.answers
+            .entry(key)
+            .or_insert_with(|| thread_message::answer(text, cx))
+            .clone()
+    }
+
+    fn open_draft(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        AgentPage::open_draft(self, url, window, cx);
+    }
+
+    fn framed(&self, key: (usize, usize), bubble: Div, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.nexus_bubble(key, bubble, palette, cx)
+    }
+
+    /// The texts Nexus prepared, and a quiet row for each note it kept.
+    fn own_cards(&mut self, key: (usize, usize), palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut cards = self.text_cards(key, palette, cx);
+        cards.extend(
+            self.remembered_rows(key, palette, cx)
+                .map(IntoElement::into_any_element),
+        );
+        cards
+    }
+
+    fn own_notice(
+        &mut self,
+        key: (usize, usize),
+        message: &Message,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        // A watch Nexus proposes (A3·b): its line, then the card. Nothing is kept until Keep.
+        if let (Message::Notice { text, .. }, Some(proposal)) =
+            (message, nexus_desktop_core::agent_watches::notice_proposal(message))
+        {
+            let line = bubble(palette, false).child(text.clone());
+            let column = v_flex()
+                .w_full()
+                .items_start()
+                .gap(px(4.))
+                .child(self.nexus_bubble(key, line, palette, cx))
+                .child(self.watch_card(key, &proposal, palette, cx));
+            return Some(column.into_any_element());
+        }
+        // "Remembered" with its note: only the quiet row, with Undo.
+        self.remembered_rows(key, palette, cx)
+            .map(IntoElement::into_any_element)
+    }
+}
+
 impl Render for AgentPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
@@ -1133,7 +1152,13 @@ impl Render for AgentPage {
             .max_w(px(widths.column))
             .gap(px(ROW_GAP))
             .pb(px(24.))
-            .child(header(self.name.clone(), self.scope.clone(), busy, palette, cx));
+            .child(header(
+                self.name.clone(),
+                self.scope.clone(),
+                busy,
+                palette,
+                Some(Box::new(cx.listener(|this, _, _, cx| this.toggle_card(cx)))),
+            ));
         if self.pane.loading {
             thread = thread.child(ui::note("Loading the conversation…", palette));
         }
@@ -1229,11 +1254,13 @@ impl Render for AgentPage {
                             list.iter()
                                 .enumerate()
                                 .map(|(n, message)| {
-                                    self.render_message((ix, n), message, tail && n == last, palette, cx)
+                                    thread_message::message(self, (ix, n), message, tail && n == last, palette, cx)
                                 })
                                 .collect::<Vec<_>>(),
                         )
-                        .children(replies.map(|replies| thread_links::quick_replies(ix, &replies, palette, cx)))
+                        .children(
+                            replies.map(|replies| thread_links::quick_replies(ix, &replies, palette, self.sends(cx))),
+                        )
                         .children(reply_time(ix, at, footer.join(" · "), palette));
                     let row = from_nexus(ix, false, column, palette);
                     // A reply that came whole pops in; one streamed into the typing bubble is already there.
@@ -1248,32 +1275,7 @@ impl Render for AgentPage {
         }
         if let Some(draft) = &self.pane.draft {
             let thinking = draft.text.is_empty();
-            let bubble = match (&self.draft, thinking) {
-                // Thinking (A1·C b): the breathing mark and the live step line, no bubble.
-                _ if draft.thinking_line().is_some() => div()
-                    .h(px(34.))
-                    .flex()
-                    .items_center()
-                    .child(self.step.clone())
-                    .into_any_element(),
-                (Some(view), false) => bubble(palette, true)
-                    .child(nexus_desktop_ui::prose::prose(
-                        crate::external_link::text_view(view).selectable(true).stream_fade(true),
-                        palette,
-                    ))
-                    .into_any_element(),
-                // Typing (A1·C·c), once the answer has a model and no tool runs: three dots in a 34 px bubble.
-                _ => h_flex()
-                    .h(px(34.))
-                    .px(px(14.))
-                    .rounded_tl(px(18.))
-                    .rounded_tr(px(18.))
-                    .rounded_br(px(18.))
-                    .rounded_bl(px(6.))
-                    .bg(palette.selected)
-                    .child(self.typing.clone())
-                    .into_any_element(),
-            };
+            let bubble = thread_message::draft(draft, self.draft.as_ref(), &self.step, &self.typing, palette);
             let column = v_flex().flex_1().min_w(px(0.)).items_start().child(bubble);
             // The answer under way is the thread's next entry: its avatar keeps its turn as it lands.
             let row = from_nexus(entries.len(), thinking, column, palette);
@@ -1327,19 +1329,7 @@ impl Render for AgentPage {
         // is text, Stop while Nexus answers.
         let in_call = self.in_call(cx);
         let send_enabled = !busy && !in_call && self.boxed.wire(self.composer.read(cx).value().as_ref()).is_some();
-        let composer = v_flex()
-            .relative()
-            .w_full()
-            .max_w(px(widths.composer))
-            .gap(px(10.))
-            .pt(px(12.))
-            .pr(px(12.))
-            .pb(px(10.))
-            .pl(px(16.))
-            .rounded(px(16.))
-            .bg(palette.raised)
-            .border_1()
-            .border_color(palette.border)
+        let composer = composer_box(widths.composer, palette)
             .children(self.composer_menu(palette, cx))
             .children(self.composer_chips(palette, cx))
             .child(
@@ -1362,34 +1352,12 @@ impl Render for AgentPage {
                         bar.child(voice_button(in_call, palette, cx))
                     })
                     .child(if busy {
-                        round_button("agent-stop", palette)
-                            .border_1()
-                            .border_color(palette.border)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(palette.hover))
+                        stop_button(palette)
                             .tip_icon_keys("Stop", "escape")
                             .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded(px(2.))
-                                    .border(px(1.5))
-                                    .border_color(palette.muted),
-                            )
                     } else {
-                        round_button("agent-send", palette)
-                            .bg(palette.primary)
-                            .when(!send_enabled, |button| button.opacity(0.4))
-                            .when(send_enabled, |button| {
-                                button.cursor_pointer().hover(|style| style.opacity(0.88))
-                            })
-                            .aria_label("Send")
+                        send_button(send_enabled, palette)
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                            .child(
-                                Icon::new(Lucide::ArrowUp)
-                                    .size(px(16.))
-                                    .text_color(palette.primary_foreground),
-                            )
                     }),
             );
         let card = self
@@ -1425,7 +1393,13 @@ impl Render for AgentPage {
                     // Scrolled under the header, it condenses into one line at the top (A13·e).
                     .when(condensed, |area| {
                         area.child(crate::motion::fade_in(
-                            condensed_header(self.name.clone(), self.scope.clone(), busy, palette, cx),
+                            condensed_header(
+                                self.name.clone(),
+                                self.scope.clone(),
+                                busy,
+                                palette,
+                                cx.listener(|this, _, _, cx| this.toggle_card(cx)),
+                            ),
                             "agent-condensed-header",
                         ))
                     })
@@ -1459,6 +1433,24 @@ impl Render for AgentPage {
 }
 
 impl AgentPage {
+    /// The first open's lines and starters (A19), for this person and account.
+    fn first_open_view(&self, intro: &cards::Intro, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let headline = cards::intro_headline(intro, self.person.first_name.as_deref(), &self.name);
+        let reads = cards::intro_reads(intro, Some(&self.scope), self.person.personal, &self.name);
+        let starters = self.starter_row(cards::starters_for(Some(intro)), palette, cx);
+        first_open(headline, reads, starters, palette)
+    }
+
+    /// The starters of an empty conversation: one click sends the line as the person's ask.
+    fn starter_row(&self, lines: Vec<String>, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        starters(lines, self.pane.busy(), palette, self.sends(cx))
+    }
+
+    /// Sends a line the person picked, a starter or a quick reply.
+    fn sends(&self, cx: &Context<Self>) -> impl Fn(&String, &mut Window, &mut App) + 'static {
+        cx.listener(|this, line: &String, window, cx| this.start_with(line, window, cx))
+    }
+
     /// The person's message (A1·D): raised with a hairline on the right, radius 18 with its tail at the bottom right,
     /// and under the last one where it stands. "Retry" in Not sent asks it again.
     fn user_message(
@@ -1646,418 +1638,6 @@ impl AgentPage {
         let id = key.0 * 100 + key.1 + 1;
         self.reactable(reactions::key(key.0, Some(key.1)), id, Side::Nexus, bubble, palette, cx)
     }
-
-    /// An answer's session cards (A1·5), as the thread read them.
-    fn session_cards(&self, key: (usize, usize), palette: Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let Some(links) = self.links.messages.get(&key) else {
-            return Vec::new();
-        };
-        links
-            .sessions
-            .iter()
-            .enumerate()
-            .map(|(ix, session)| {
-                let arc = self.arcs.get(&thread_links::session_key(&session.url));
-                thread_links::session_card((key.0 * 100 + key.1) * 10 + ix, session, arc, palette, cx)
-            })
-            .collect()
-    }
-
-    /// One message of the agent's reply, as Nexus UI's `AgentReplyView`, with the desktop's own write card. An answer
-    /// or a note is a bubble; a card only when it carries an action (A1·A rules).
-    fn render_message(
-        &mut self,
-        key: (usize, usize),
-        message: &Message,
-        tail: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match message {
-            Message::Answer {
-                text,
-                sources,
-                ai_notice,
-                ..
-            } => {
-                let view = self.answer_view(key, text, cx);
-                let sources: Vec<(String, String)> = sources
-                    .iter()
-                    .filter_map(|source| {
-                        let url = rules::safe_url(&source.url)?;
-                        let title = if source.title.is_empty() {
-                            nexus_desktop_ui::short_links::short_url(
-                                &url,
-                                nexus_desktop_ui::short_links::SHORT_URL_CHARS,
-                            )
-                        } else {
-                            source.title.clone()
-                        };
-                        Some((title, url))
-                    })
-                    .collect();
-                let answer = bubble(palette, tail).child(nexus_desktop_ui::prose::prose(
-                    crate::external_link::text_view(&view)
-                        .selectable(true)
-                        .on_link_click(|href, _, _, cx| open_link(href, cx)),
-                    palette,
-                ));
-                v_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(4.))
-                    .child(self.nexus_bubble(key, answer, palette, cx))
-                    .when(!sources.is_empty(), |column| {
-                        column.child(
-                            v_flex()
-                                .pl(px(4.))
-                                .pt(px(2.))
-                                .gap(px(2.))
-                                .child(ui::label("Sources", palette))
-                                .children(sources.into_iter().enumerate().map(|(ix, (title, url))| {
-                                    link(
-                                        ("agent-source", key.0 * 1000 + key.1 * 100 + ix),
-                                        format!("{}. {title}", ix + 1),
-                                        url,
-                                        palette,
-                                    )
-                                })),
-                        )
-                    })
-                    .when(*ai_notice, |column| {
-                        column.child(ui::note("AI can make mistakes. Check what matters.", palette).pl(px(4.)))
-                    })
-                    .children(
-                        cards::answer_connects(message)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(ix, connect)| {
-                                connect_card((key.0 * 100 + key.1) * 10 + ix, connect, &self.name, palette)
-                            }),
-                    )
-                    .children(self.session_cards(key, palette, cx))
-                    .children(self.text_cards(key, palette, cx))
-                    .children(self.remembered_rows(key, palette, cx))
-                    .into_any_element()
-            }
-            Message::Refused { detail, billing_url } => card(palette)
-                .child(card_title("Refused", palette))
-                .child(body(detail.clone(), palette))
-                .when_some(billing_url.as_deref().and_then(rules::safe_url), |card, url| {
-                    card.child(link(
-                        ("agent-billing", key.0 * 100 + key.1),
-                        "Open billing",
-                        url,
-                        palette,
-                    ))
-                })
-                .into_any_element(),
-            Message::PendingAction { .. } => match Approval::of(self.decisions.resolve(message)) {
-                Some(approval) => approval_card(self, key.0 * 100 + key.1, approval, cx).into_any_element(),
-                None => div().into_any_element(),
-            },
-            Message::Notice { text, .. } if nexus_desktop_core::agent_watches::notice_proposal(message).is_some() => {
-                // A watch Nexus proposes (A3·b): its line, then the card. Nothing is kept until Keep.
-                let Some(proposal) = nexus_desktop_core::agent_watches::notice_proposal(message) else {
-                    return div().into_any_element();
-                };
-                let line = bubble(palette, false).child(text.clone());
-                v_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(4.))
-                    .child(self.nexus_bubble(key, line, palette, cx))
-                    .child(self.watch_card(key, &proposal, palette, cx))
-                    .into_any_element()
-            }
-            Message::Notice { .. }
-                if self
-                    .links
-                    .messages
-                    .get(&key)
-                    .is_some_and(|links| !links.remembered.is_empty()) =>
-            {
-                // "Remembered" with its note: only the quiet row, with Undo.
-                self.remembered_rows(key, palette, cx)
-                    .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
-            }
-            Message::Notice { text, .. } => {
-                self.nexus_bubble(key, bubble(palette, tail).child(text.clone()), palette, cx)
-            }
-            Message::Insight { text, url } => match rules::safe_url(url) {
-                Some(url) => card(palette)
-                    .child(body(text.clone(), palette))
-                    .child(link(("agent-insight", key.0 * 100 + key.1), "Open it", url, palette))
-                    .into_any_element(),
-                None => self.nexus_bubble(key, bubble(palette, tail).child(text.clone()), palette, cx),
-            },
-            Message::Memories { enabled, notes } => {
-                let heading =
-                    nexus_desktop_core::agent_memory::thread_memory_heading(*enabled, notes.is_empty(), &self.name);
-                let bubble = bubble(palette, tail);
-                let bubble = if *enabled && !notes.is_empty() {
-                    bubble.child(
-                        v_flex()
-                            .child(heading)
-                            .children(notes.iter().map(|note| format!("• {}", note.text))),
-                    )
-                } else {
-                    bubble.child(heading)
-                };
-                self.nexus_bubble(key, bubble, palette, cx)
-            }
-            Message::Forgotten { count, notes } => {
-                let lines = nexus_desktop_core::agent_memory::thread_forgotten_lines(u64::from(*count), notes);
-                self.nexus_bubble(key, bubble(palette, tail).child(v_flex().children(lines)), palette, cx)
-            }
-            Message::Error { request_id, cut } => {
-                let what = if *cut {
-                    "The answer was cut off before it finished.".to_string()
-                } else {
-                    format!("{} could not finish this answer.", self.name)
-                };
-                let request = request_id
-                    .as_deref()
-                    .map(|id| format!(" Request {id}."))
-                    .unwrap_or_default();
-                notice_error(format!("{what}{request}"), palette).into_any_element()
-            }
-            Message::Unknown => div().into_any_element(),
-        }
-    }
-}
-
-/// The header at the top of the thread (A13·e, A22): the mark at 60 px, the Assistant's name at 17 px with a 12 px
-/// chevron, and "Your assistant in <scope>" quietly under it (ASSISTANT.md §2). A click opens its contact card, as ⌘I
-/// does.
-fn header(
-    name: SharedString,
-    scope: SharedString,
-    thinking: bool,
-    palette: Palette,
-    cx: &mut Context<AgentPage>,
-) -> impl IntoElement {
-    v_flex().w_full().items_center().child(
-        v_flex()
-            .id("agent-header")
-            .items_center()
-            .gap(px(10.))
-            .pt(px(18.))
-            .pb(px(8.))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_card(cx)))
-            .child(avatar("agent-header-mark", HEADER_AVATAR, thinking, palette))
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        h_flex()
-                            .gap(px(4.))
-                            .child(div().text_size(px(17.)).text_color(palette.foreground).child(name))
-                            .child(
-                                Icon::new(Lucide::ChevronRight)
-                                    .size(px(12.))
-                                    .text_color(quiet_ink(palette)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(quiet_ink(palette))
-                            .child(cards::header_line(&scope)),
-                    ),
-            ),
-    )
-}
-
-/// The header condensed into one 44 px line at the top, while the thread is scrolled (A13·e). It opens the card too.
-fn condensed_header(
-    name: SharedString,
-    scope: SharedString,
-    thinking: bool,
-    palette: Palette,
-    cx: &mut Context<AgentPage>,
-) -> Stateful<Div> {
-    h_flex()
-        .id("agent-condensed-header-bar")
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(44.))
-        .px(px(20.))
-        .gap(px(8.))
-        .bg(crate::frost::cover(&palette))
-        .border_b_1()
-        .border_color(palette.border)
-        .text_size(px(13.))
-        .cursor_pointer()
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_card(cx)))
-        .child(avatar("agent-bar-mark", BAR_AVATAR, thinking, palette))
-        .child(div().text_color(palette.foreground).child(name))
-        .child(div().text_color(palette.muted).child(format!("· {scope}")))
-}
-
-/// What Nexus says (A1·A): its 28 px avatar at the column's foot, 10 px from the column. `ix` is the reply's place in
-/// the thread, which keeps its avatar's turn.
-pub fn from_nexus(ix: usize, thinking: bool, column: impl IntoElement, palette: Palette) -> Div {
-    h_flex()
-        .w_full()
-        .items_end()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex_none()
-                .w(px(AVATAR))
-                .child(avatar(("agent-avatar", ix), AVATAR, thinking, palette)),
-        )
-        .child(column)
-}
-
-/// The person's bubble (A1·D): raised with a hairline, radius 18 with its tail at the bottom right, at most 420 px.
-pub fn person_bubble(text: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .max_w(px(420.))
-        .px(px(14.))
-        .py(px(8.))
-        .rounded_tl(px(18.))
-        .rounded_tr(px(18.))
-        .rounded_bl(px(18.))
-        .rounded_br(px(6.))
-        .bg(palette.raised)
-        .border_1()
-        .border_color(palette.border)
-        .text_size(px(14.5))
-        .line_height(relative(1.45))
-        .text_color(palette.foreground)
-        .child(text.into())
-}
-
-/// Nexus's bubble (A1·D): the select tone, radius 18, with its 6 px tail at the bottom left when nothing follows it in
-/// the reply, 14.5/1.45 text, at most 440 px.
-pub fn bubble(palette: Palette, tail: bool) -> Div {
-    div()
-        .max_w(px(440.))
-        .px(px(14.))
-        .py(px(8.))
-        .rounded_tl(px(18.))
-        .rounded_tr(px(18.))
-        .rounded_br(px(18.))
-        .rounded_bl(px(if tail { 6. } else { 18. }))
-        .bg(palette.selected)
-        .text_size(px(14.5))
-        .line_height(relative(1.45))
-        .text_color(palette.foreground)
-}
-
-/// The time under a reply (A1·A): mono 11 px, quiet, 4 px in. A reply read back without a time shows its model, when
-/// the answer has one, in its place. Never an amount (ASSISTANT.md §3).
-pub fn reply_time(
-    ix: usize,
-    at: Option<chrono::DateTime<chrono::Local>>,
-    footer: String,
-    palette: Palette,
-) -> Option<AnyElement> {
-    let line = |text: String| {
-        div()
-            .id(("agent-reply-time", ix))
-            .pl(px(4.))
-            .font_family(ui::MONO)
-            .text_size(px(11.))
-            .text_color(quiet_ink(palette))
-            .child(text)
-    };
-    match at {
-        Some(at) => Some(line(at.format("%H:%M").to_string()).into_any_element()),
-        None if !footer.is_empty() => Some(line(footer).into_any_element()),
-        None => None,
-    }
-}
-
-/// A centered time line (A1·C·j): "Today 07:58", 11.5 px, quiet.
-pub fn time_line(label: String, palette: Palette) -> impl IntoElement {
-    div()
-        .w_full()
-        .py(px(2.))
-        .text_center()
-        .text_size(px(11.5))
-        .text_color(quiet_ink(palette))
-        .child(label)
-}
-
-/// The line while the agent service does not answer (A1·C·i): the still mark and the words, centred and quiet.
-fn offline_line(palette: Palette) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .justify_center()
-        .gap(px(8.))
-        .text_size(px(12.))
-        .text_color(quiet_ink(palette))
-        .child(avatar("agent-offline-mark", 18., false, palette))
-        .child(OFFLINE)
-}
-
-/// A note of the agent's that carries an action: raised, a hairline, never coloured (A1·D).
-pub fn card(palette: Palette) -> Div {
-    v_flex()
-        .w_full()
-        .max_w(px(440.))
-        .gap(px(6.))
-        .px(px(14.))
-        .py(px(12.))
-        .rounded(px(12.))
-        .bg(palette.raised)
-        .border_1()
-        .border_color(palette.border)
-}
-
-pub fn card_title(text: &'static str, palette: Palette) -> Div {
-    div()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.muted)
-        .child(text)
-}
-
-pub fn body(text: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .text_size(px(14.))
-        .line_height(px(22.))
-        .text_color(palette.foreground)
-        .child(text.into())
-}
-
-/// The line under an answer.
-fn meta(text: String, palette: Palette) -> Div {
-    div().text_size(px(12.)).text_color(palette.faint).child(text)
-}
-
-/// A failure, as `.notice.error`.
-pub fn notice_error(text: String, palette: Palette) -> Div {
-    div()
-        .w_full()
-        .px(px(14.))
-        .py(px(10.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(palette.destructive.opacity(0.4))
-        .text_size(px(13.))
-        .text_color(palette.destructive)
-        .child(text)
-}
-
-/// A link of a reply, opened in the browser.
-pub fn link(id: impl Into<ElementId>, text: impl Into<SharedString>, url: String, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .text_size(px(13.))
-        .text_color(palette.muted)
-        .underline()
-        .cursor_pointer()
-        .hover(|style| style.text_color(palette.strong))
-        .on_click(move |_, _, cx| open_link(&url, cx))
-        .child(text.into())
 }
 
 /// The composer's voice button (A18, `voice::pane::button`): a click opens voice mode in this conversation.
@@ -2065,16 +1645,4 @@ fn voice_button(in_call: bool, palette: Palette, cx: &mut Context<AgentPage>) ->
     crate::voice::pane::button("agent-voice", in_call, palette).when(!in_call, |button| {
         button.on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
     })
-}
-
-/// The composer's 28px round button.
-pub fn round_button(id: &'static str, _palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(28.))
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
 }

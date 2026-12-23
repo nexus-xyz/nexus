@@ -4,7 +4,8 @@
 //! approves it there; the token is kept beside the CLI's config (`desktop-access.json`, 0600).
 //!
 //! `list`, `show`, `start`, `send`, `stop` and `name` call the app's MCP tools; `mcp` relays an outside agent's MCP
-//! messages. `start --cloud` is the one exception: it starts a headless cloud session through Gateway, signed in.
+//! messages. Cloud sessions are the exception: `start --cloud` starts one through Gateway, signed in, and `show`,
+//! `wait`, `send`, `stop` and `list --cloud` reach them there (`sessions_cloud.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,17 +19,29 @@ use crate::cli::cli_client;
 use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::pretty;
+use crate::safe_text::safe_text;
 use crate::sessions_wait;
 use crate::style::{Style, pad_end};
 
 #[path = "sessions_desktop.rs"]
 mod desktop;
 pub use desktop::{Desktop, exchange};
+#[path = "sessions_cloud.rs"]
+mod cloud;
+pub(crate) use cloud::{Cloud, cloud_command};
+#[path = "sessions_engine.rs"]
+mod engine;
+pub use engine::serve as serve_engine;
+pub(crate) use engine::{engine_command, sign_out as sign_out_of_engine};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (
         "list [--project P] [--archived] [--limit N] [--pr <url|owner/repo#N>] [--json]",
         "Code sessions in Nexus for desktop, newest first: id, status, name, branch, pull requests (* marks one the session created), title and project. --pr lists only the sessions that hold that pull request, its owner first (the session that created it). Run in a session, --json also says whether that session can reach each one",
+    ),
+    (
+        "list --cloud [--archived] [--limit N] [--json]",
+        "Your cloud sessions through Gateway, signed in, newest first: id, status and title. show, wait, send and stop take their ids (cs_…) too",
     ),
     (
         "show <id|name|title|pr> [--turns N] [--json]",
@@ -47,12 +60,16 @@ pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
         "Start a headless cloud session through Gateway, signed in, instead of in Nexus for desktop: its machine clones --repo and its agent (claude or codex; with no --agent, --model picks it) gets the prompt. Prints the session's id; --wait reads it until it runs, stops or fails",
     ),
     (
-        "send <id|name|title> \"<message>\"",
+        "send <id|name|title> \"<message>\" [--key K]",
         "Message a session; a busy one gets it after its current turn (- reads stdin). Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
     ),
     (
         "stop <id|name|title>",
         "Stop a session's current turn. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
+    ),
+    (
+        "answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]",
+        "Answer what a session asks before a tool runs: a cloud session, or one here when no desktop app is installed. show prints the question; --request names one when several wait. In the app, answer it there",
     ),
     (
         "name <id|name|title> [<new-name>] [--clear] [--json]",
@@ -216,13 +233,29 @@ fn names_pull(word: &str) -> bool {
             || (word.contains('/') && word.contains('#')))
 }
 
-/// `send_message`'s arguments, with `as_session` from [`sender`].
-fn send_arguments(id: &str, text: &str, as_session: Option<Value>) -> Value {
+/// `send_message`'s arguments, with `as_session` from [`sender`]. A session's message carries a key: `key`, else one
+/// from its sender, target and text. An agent that runs the command again after a timeout then reaches the first
+/// message, not a second one.
+fn send_arguments(id: &str, text: &str, as_session: Option<Value>, key: Option<&str>) -> Value {
     let mut arguments = json!({"session_id": id, "text": text});
     if let Some(as_session) = as_session {
+        let from = as_session["session_id"].as_str().unwrap_or_default();
+        arguments["key"] = json!(key.map_or_else(|| send_key(from, id, text), str::to_string));
         arguments["as_session"] = as_session;
     }
     arguments
+}
+
+/// The default key of a message from session `from` to `target`: a hash of the three, so the same send gives the same
+/// key.
+fn send_key(from: &str, target: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [from, target, text] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Where the tokens the app granted are kept: beside the CLI's config.
@@ -399,7 +432,7 @@ fn number(args: &Args, name: &str) -> Result<Option<u64>> {
 pub fn sessions_help(style: &Style) -> Vec<String> {
     let mut lines = vec![
         format!(
-            "{}  nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]",
+            "{}  nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]",
             style.bold("Usage")
         ),
         String::new(),
@@ -476,6 +509,104 @@ fn line_of(style: &Style, session: &Value, widths: &[usize]) -> String {
     )
 }
 
+/// `list`'s lines.
+fn print_list(ctx: &Context, style: &Style, sessions: &[Value]) {
+    let widths: Vec<usize> = COLUMNS
+        .iter()
+        .map(|column| {
+            let width = |session: &Value| column(session).chars().count();
+            sessions.iter().map(width).max().unwrap_or(0)
+        })
+        .collect();
+    for session in sessions {
+        ctx.io.out(&line_of(style, session, &widths));
+    }
+}
+
+/// `show`'s lines: the title, the facts, then each turn.
+fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
+    let out = |line: &str| ctx.io.out(line);
+    out(&style.bold(shown["title"].as_str().unwrap_or_default()));
+    let facts = [
+        shown["status"].as_str(),
+        shown["agent"].as_str(),
+        shown["model"].as_str(),
+        shown["permissionMode"].as_str(),
+        shown["name"].as_str(),
+        shown["id"].as_str(),
+    ];
+    out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
+    if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
+        out(&style.dim(path));
+    }
+    for turn in shown["turns"].as_array().into_iter().flatten() {
+        out("");
+        out(&format!(
+            "{} {}",
+            style.cyan("›"),
+            turn["prompt"].as_str().unwrap_or_default()
+        ));
+        if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
+            out(answer);
+        }
+        let status = turn["status"].as_str().unwrap_or_default();
+        match turn["error"].as_str() {
+            Some(error) => out(&style.dim(&format!("{status}: {error}"))),
+            None => out(&style.dim(status)),
+        }
+    }
+    let id = shown["id"].as_str().unwrap_or_default();
+    for asked in shown["asks"].as_array().into_iter().flatten() {
+        out("");
+        let summary = asked["summary"].as_str().unwrap_or_default();
+        out(&format!("Asks: {}", safe_text(summary)));
+        // A summary can be the agent's own words, so what would run is there in full.
+        if let Some(tool) = asked["tool"].as_str() {
+            let input = match asked["input"]["command"].as_str() {
+                Some(command) => command.to_owned(),
+                None => pretty(&asked["input"]),
+            };
+            out(&format!("{}: {}", safe_text(tool), safe_text(&input)));
+        }
+        out(&style.dim(&format!("nexus sessions answer {id} <yes|no>")));
+    }
+}
+
+const START_USAGE: &str =
+    "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
+
+const NAME_USAGE: &str = "nexus sessions name <id|name|title> (<new-name> | --clear)";
+
+/// The name `name` gives a session. Empty: `--clear` takes its name away.
+fn new_name(rest: &[String], args: &Args) -> Result<String> {
+    match (rest.get(2), args.has("clear")) {
+        (Some(name), false) if !name.is_empty() => Ok(name.clone()),
+        (None, true) => Ok(String::new()),
+        (Some(_), true) => usage("Give a new name or --clear, not both.", Some(NAME_USAGE)),
+        _ => usage("Give the new name, or --clear to remove it.", Some(NAME_USAGE)),
+    }
+}
+
+/// The first message of a start on this computer, once its flags make sense together.
+fn start_prompt(ctx: &Context, rest: &[String], args: &Args) -> Result<String> {
+    let prompt = text_of(ctx, rest.get(1), "first message", START_USAGE)?;
+    person_only(ctx, "start")?;
+    // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would start in
+    // the wrong place.
+    for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
+        if args.flags.contains_key(flag) || args.has(flag) {
+            return usage(
+                format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
+                Some(START_USAGE),
+            );
+        }
+    }
+    if args.has("worktree") && args.has("folder") {
+        return usage("Pick --worktree or --folder, not both.", Some(START_USAGE));
+    }
+    Ok(prompt)
+}
+
 pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool, style: &Style) -> Result<i32> {
     let out = |line: &str| ctx.io.out(line);
     let print = |value: &Value| {
@@ -496,7 +627,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         "help" => {
             if json {
                 return print(&json!({
-                    "usage": "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]",
+                    "usage": "nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]",
                     "commands": ["list", "show", "wait", "start", "send", "stop", "name", "connect", "disconnect", "mcp"],
                 }));
             }
@@ -535,16 +666,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
                 }
                 return Ok(0);
             }
-            let widths: Vec<usize> = COLUMNS
-                .iter()
-                .map(|column| {
-                    let width = |session: &Value| column(session).chars().count();
-                    sessions.iter().map(width).max().unwrap_or(0)
-                })
-                .collect();
-            for session in &sessions {
-                out(&line_of(style, session, &widths));
-            }
+            print_list(ctx, style, &sessions);
             Ok(0)
         }
         "show" => {
@@ -559,35 +681,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             if json {
                 return print(&shown);
             }
-            out(&style.bold(shown["title"].as_str().unwrap_or_default()));
-            let facts = [
-                shown["status"].as_str(),
-                shown["agent"].as_str(),
-                shown["model"].as_str(),
-                shown["permissionMode"].as_str(),
-                shown["name"].as_str(),
-                shown["id"].as_str(),
-            ];
-            out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
-            if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
-                out(&style.dim(path));
-            }
-            for turn in shown["turns"].as_array().into_iter().flatten() {
-                out("");
-                out(&format!(
-                    "{} {}",
-                    style.cyan("›"),
-                    turn["prompt"].as_str().unwrap_or_default()
-                ));
-                if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
-                    out(answer);
-                }
-                let status = turn["status"].as_str().unwrap_or_default();
-                match turn["error"].as_str() {
-                    Some(error) => out(&style.dim(&format!("{status}: {error}"))),
-                    None => out(&style.dim(status)),
-                }
-            }
+            print_shown(ctx, style, &shown);
             Ok(0)
         }
         "wait" => {
@@ -595,23 +689,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             sessions_wait::command(ctx, style, word, args)
         }
         "start" => {
-            const USAGE: &str =
-                "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
-            let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
-            person_only(ctx, "start")?;
-            // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would
-            // start in the wrong place.
-            for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
-                if args.flags.contains_key(flag) || args.has(flag) {
-                    return usage(
-                        format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
-                        Some(USAGE),
-                    );
-                }
-            }
-            if args.has("worktree") && args.has("folder") {
-                return usage("Pick --worktree or --folder, not both.", Some(USAGE));
-            }
+            let prompt = start_prompt(ctx, rest, args)?;
             let project = project_of(ctx, args.flag_set("project").unwrap_or("."));
             let mut arguments = json!({"project": project, "prompt": prompt});
             for (flag, key) in [
@@ -640,13 +718,23 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             Ok(0)
         }
         "send" => {
-            const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\"";
+            const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\" [--key K]";
             let word = word_of(USAGE)?;
             let text = text_of(ctx, rest.get(2), "message", USAGE)?;
             let as_session = sender(ctx, &word)?;
+            let key = args.flag_set("key").filter(|key| !key.is_empty());
+            if key.is_none() && (args.flags.contains_key("key") || args.has("key")) {
+                return usage("--key needs a value.", Some(USAGE));
+            }
+            if key.is_some() && as_session.is_none() {
+                return usage(
+                    "--key is for a session's message: only a command a session's agent runs sends with one.",
+                    Some(USAGE),
+                );
+            }
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
-            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session))?;
+            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session, key))?;
             if json {
                 return print(&sent);
             }
@@ -658,6 +746,14 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
                 None => out(&format!("Sent to {id}.")),
             }
             Ok(0)
+        }
+        "answer" => {
+            word_of(cloud::ANSWER_USAGE)?;
+            Err(CliError::hint(
+                "Nexus for desktop has this computer's sessions, and answers are given there. Nothing was answered.",
+                "Open the session in Nexus to answer it.",
+            )
+            .into())
         }
         "stop" => {
             let word = word_of("nexus sessions stop <id|name|title>")?;
@@ -672,14 +768,8 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             Ok(0)
         }
         "name" => {
-            const USAGE: &str = "nexus sessions name <id|name|title> (<new-name> | --clear)";
-            let word = word_of(USAGE)?;
-            let name = match (rest.get(2), args.has("clear")) {
-                (Some(name), false) if !name.is_empty() => name.clone(),
-                (None, true) => String::new(),
-                (Some(_), true) => return usage("Give a new name or --clear, not both.", Some(USAGE)),
-                _ => return usage("Give the new name, or --clear to remove it.", Some(USAGE)),
-            };
+            let word = word_of(NAME_USAGE)?;
+            let name = new_name(rest, args)?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
             let named = desktop.call("name_session", json!({"session_id": id, "name": name}))?;
@@ -725,7 +815,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         }
         other => usage(
             format!("Unknown sessions command: {other}."),
-            Some("nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]"),
+            Some("nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]"),
         ),
     }
 }

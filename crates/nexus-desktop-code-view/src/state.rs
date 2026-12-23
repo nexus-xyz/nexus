@@ -7,6 +7,7 @@ use gpui_kit::*;
 use nexus_desktop_composer::message_editor;
 use nexus_desktop_sessions::code_run::NewSession;
 use nexus_desktop_sessions::transcript_reading::MovedFrom;
+pub use nexus_desktop_transcript::rewind_card::Rewinding;
 
 /// A session sent from New session that the runner is still making (`new-session.tsx`'s launch): the view opens at
 /// once under a draft id, shows the message, and takes the session's id when it is made.
@@ -17,18 +18,12 @@ pub struct Pending {
     pub images: std::sync::Arc<Vec<nexus_desktop_sessions::code_media::ToolImage>>,
     /// Why the session could not be made; the view offers Try again and Edit.
     pub failed: Option<SharedString>,
+    /// The failure's Details are open: its raw words show under its sentence (`rows::start_failed`).
+    pub details: bool,
     /// Set when the session implements another one's plan: once it is made, the planning session is told to stop.
     pub moved_from: Option<MovedFrom>,
     /// A cloud session (the app's `cloud_view.rs`): its machine comes up first, under the message.
     pub cloud: Option<nexus_desktop_sessions::cloud::CloudStart>,
-}
-
-/// The rewind a person asked for on one of their messages, waiting on their confirmation or on the store.
-pub struct Rewinding {
-    /// The message's event.
-    pub seq: i64,
-    pub busy: bool,
-    pub error: Option<SharedString>,
 }
 
 /// A message being edited in place (`user-message.tsx`'s editor): sending rewinds to before it and sends the new text.

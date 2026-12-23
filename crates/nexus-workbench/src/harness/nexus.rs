@@ -4,12 +4,12 @@
 use serde_json::Value;
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL,
-    LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
-    PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
+    McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
 use crate::driver::{Protocol, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{McpServer, Values};
 
 /// The approval level `nexus __agent` takes for a permission mode: Auto and Full access run without asking, Accept
@@ -60,15 +60,12 @@ impl Harness for Nexus {
             offers_workspace_choice: true,
             uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: false,
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {
@@ -89,7 +86,7 @@ impl Harness for Nexus {
     }
 
     fn label(&self) -> &'static str {
-        "Nexus"
+        SessionAgent::Nexus.label()
     }
 
     fn log_title(&self) -> &'static str {

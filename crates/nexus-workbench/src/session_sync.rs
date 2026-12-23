@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Result, Workbench};
 
+#[cfg(test)]
+pub(crate) mod test_backend;
+
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(2);
@@ -192,6 +195,18 @@ impl Workbench {
         let backend = self.inner.host.session_sync()?;
         (self.persistent() && backend.identity().scope == scope && self.sync_current(backend.as_ref()))
             .then(|| backend.identity().clone())
+    }
+
+    /// Whether session `id` syncs for the account session sync is signed in to. None when sync says nothing about it:
+    /// the session is not bound to an account, or sync is off or signed out here.
+    pub(crate) fn synced_for_me(&self, id: &str) -> Result<Option<bool>> {
+        // Its own statement: `session_sync_identity` takes the store again, and std's Mutex does not re-enter.
+        let Some(target) = self.store().sync_target(id)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .session_sync_identity(&target.identity.scope)
+            .map(|me| me == target.identity))
     }
 
     pub(crate) fn inherited_sync_identity(&self, source: &crate::store::ThreadRecord) -> Option<Identity> {

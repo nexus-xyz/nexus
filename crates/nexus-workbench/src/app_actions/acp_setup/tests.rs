@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 
 use super::*;
-use crate::acp_profile::Profile;
+use crate::acp_profile::{LocalProfile, Profile, ProfileId, Profiles};
 use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadSummary, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
@@ -24,8 +25,10 @@ struct Draft {
 
 struct ReviewQueue {
     authority: Mutex<Option<Authority>>,
+    surface: AtomicBool,
     draft: Mutex<Option<Draft>>,
     before_admission: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    profiles: Mutex<BTreeMap<String, Profiles>>,
 }
 
 impl ReviewQueue {
@@ -64,12 +67,39 @@ impl ReviewQueue {
 }
 
 impl Review for ReviewQueue {
-    fn authority(&self) -> Option<Authority> {
-        self.authority.lock().expect("authority").clone()
+    fn authority(&self) -> std::result::Result<Authority, Unavailable> {
+        let authority = self
+            .authority
+            .lock()
+            .expect("authority")
+            .clone()
+            .ok_or(Unavailable::Account)?;
+        self.surface
+            .load(Ordering::SeqCst)
+            .then_some(authority)
+            .ok_or(Unavailable::ReviewSurface)
+    }
+
+    fn revoke_target(&self, authority: &Authority, id: ProfileId) -> Result<Option<RevokeTarget>> {
+        let registries = self.profiles.lock().expect("profiles");
+        let Some(profiles) = registries.get(&authority.scope) else {
+            return Ok(None);
+        };
+        Ok(RevokeTarget::lookup(profiles, authority.local_scope, id)?)
+    }
+
+    fn revoke_profile(&self, _wb: &Workbench, authority: &Authority, target: &RevokeTarget) -> Result<()> {
+        let current = self.authority.lock().expect("authority");
+        if !current.as_ref().is_some_and(|current| authority.same_epoch(current)) {
+            return Err("The account changed.".into());
+        }
+        let mut registries = self.profiles.lock().expect("profiles");
+        let profiles = registries.get_mut(&authority.scope).expect("scope registry");
+        Ok(target.revoke(profiles, authority.local_scope)?)
     }
 
     fn propose(&self, submission: Submission, _proposal: Proposal) -> Outcome {
-        let Some(authority) = self.authority() else {
+        let Ok(authority) = self.authority() else {
             return Outcome::Unavailable;
         };
         if let Some(before_admission) = self.before_admission.lock().expect("admission callback").take() {
@@ -99,7 +129,7 @@ impl Review for ReviewQueue {
     }
 
     fn status(&self, owner: Owner) -> Outcome {
-        let Some(authority) = self.authority() else {
+        let Ok(authority) = self.authority() else {
             return Outcome::Unavailable;
         };
         if !owner.is_current(&authority) {
@@ -118,20 +148,23 @@ impl Review for ReviewQueue {
                     && draft.owner.run_id() == owner.run_id()
                     && draft.owner.authority().same_epoch(owner.authority())
             })
-            .map_or(Outcome::Unavailable, |draft| draft.status)
+            .map_or(Outcome::Unavailable, |draft| draft.status.clone())
     }
 }
 
 struct Desktop {
     queue: Arc<ReviewQueue>,
-    surface: AtomicBool,
+    setup_blocker: Mutex<Option<Unavailable>>,
     remote: AtomicBool,
     choice_identity: Mutex<String>,
 }
 
 impl Host for Desktop {
-    fn acp_setup(&self) -> Option<Arc<dyn Review>> {
-        self.surface.load(Ordering::SeqCst).then(|| self.queue.clone() as _)
+    fn acp_setup(&self) -> std::result::Result<Arc<dyn Review>, Unavailable> {
+        if let Some(reason) = *self.setup_blocker.lock().expect("setup blocker") {
+            return Err(reason);
+        }
+        Ok(self.queue.clone())
     }
 
     fn local_acp_profiles(&self) -> Result<Value> {
@@ -216,10 +249,12 @@ impl Fixture {
                     epoch: Uuid::new_v4(),
                     composer_authority: Some(COMPOSER.into()),
                 })),
+                surface: AtomicBool::new(true),
                 draft: Mutex::new(None),
                 before_admission: Mutex::new(None),
+                profiles: Mutex::new(BTreeMap::new()),
             }),
-            surface: AtomicBool::new(true),
+            setup_blocker: Mutex::new(None),
             remote: AtomicBool::new(false),
             choice_identity: Mutex::new("fixture-account".into()),
         });
@@ -239,6 +274,53 @@ impl Fixture {
         setup_rights::with_desktop_input(Some(COMPOSER.into()), self.wb.send(CALLER, "Set up a custom ACP agent"))
             .await
             .expect("direct composer turn");
+        // A send can return while the previous turn's checkpoint delays delivery.
+        let live = self.wb.live(CALLER).expect("live run");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !live
+                .state()
+                .turns
+                .front()
+                .is_some_and(|turn| turn.phase == TurnPhase::Active)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("composer turn reached the peer");
+    }
+
+    fn approved_profile(&self, scope: &str) -> (ProfileId, Profile) {
+        let authority = self.host.queue.authority().expect("authority");
+        let owner = authority.local_scope;
+        let mut registries = self.host.queue.profiles.lock().expect("profiles");
+        let profiles = registries
+            .entry(scope.into())
+            .or_insert_with(|| Profiles::new(owner).expect("registry"));
+        let id = ProfileId::generate();
+        let command = std::env::current_exe().expect("fixture executable");
+        let profile = Profile::parse(
+            &json!({"version": 1, "protocol": "acp", "name": "Fixture agent", "command": command}).to_string(),
+        )
+        .expect("fixture profile");
+        profiles
+            .insert(
+                id,
+                owner,
+                LocalProfile::new(profile.clone(), BTreeMap::new()).expect("local profile"),
+            )
+            .expect("insert profile");
+        let review = profiles.review(id, owner).expect("review");
+        profiles.approve(id, owner, review).expect("approve");
+        (id, profile)
+    }
+
+    async fn answer(&self, pending: Value, approve: bool) -> Result<Value> {
+        let request = pending["request"].as_str().expect("confirmation request").to_owned();
+        let wb = self.wb.clone();
+        nexus_task::spawn_blocking(move || wb.answer_app_action(CALLER, &request, approve))
+            .await
+            .expect("answer confirmation")
     }
 
     async fn finish_turn(&self) {
@@ -288,7 +370,7 @@ impl Fixture {
             env: Default::default(),
         };
         self.wb
-            .arm(&record, &live, &mut spawn, &mut SessionMcp::default())
+            .arm(&record, &live, &mut spawn, &mut SessionMcp::default(), None)
             .await;
         let grant = live.state().grant.clone().expect("run grant");
         let port = self.wb.orchestra().await.expect("loopback listener");
@@ -486,7 +568,7 @@ async fn acp_setup_refuses_profiles_that_exceed_the_limit_after_normalization() 
     assert!(fixture.host.queue.draft.lock().expect("queue").is_none());
 }
 
-async fn assert_hidden(client: &Client) {
+async fn assert_unavailable(client: &Client, message: &str) {
     let init = client.rpc("initialize", json!({})).await;
     assert!(
         !init["result"]["instructions"]
@@ -495,22 +577,56 @@ async fn assert_hidden(client: &Client) {
             .contains(HELP)
     );
     let result = client.find(QUERY).await;
+    let actions = result["actions"].as_array().expect("actions");
+    let help = actions
+        .iter()
+        .find(|action| action["id"] == HELP)
+        .expect("help is discoverable");
+    assert_eq!(help["tier"], "read");
     assert!(
-        result["actions"]
+        actions
+            .iter()
+            .all(|action| !matches!(action["id"].as_str(), Some(PROPOSE | STATUS)))
+    );
+    assert_eq!(
+        client.action(HELP, json!({})).await,
+        json!({"status": "unavailable", "message": message})
+    );
+    assert_status(client.action(PROPOSE, json!({"profile": EXAMPLE})).await, "unavailable");
+    assert_status(client.action(STATUS, json!({})).await, "unavailable");
+    let actions = client.find(REVOKE_PROFILE).await;
+    assert!(
+        actions["actions"]
             .as_array()
             .expect("actions")
             .iter()
-            .all(|action| !matches!(action["id"].as_str(), Some(HELP | PROPOSE | STATUS)))
+            .all(|action| action["id"] != REVOKE_PROFILE)
     );
-    assert_status(client.action(HELP, json!({})).await, "unavailable");
-    assert_status(client.action(PROPOSE, json!({"profile": EXAMPLE})).await, "unavailable");
-    assert_status(client.action(STATUS, json!({})).await, "unavailable");
+    assert_status(client.action(REVOKE_PROFILE, json!({})).await, "unavailable");
+}
+
+#[tokio::test]
+async fn acp_setup_explains_flag_off_over_mcp() {
+    let fixture = Fixture::new();
+    *fixture.host.setup_blocker.lock().expect("setup blocker") = Some(Unavailable::FlagOff);
+    fixture.host.queue.surface.store(false, Ordering::SeqCst);
+    let client = fixture.arm().await;
+    assert_unavailable(
+        &client,
+        "Custom agents are off in this Desktop. On Linux, start Desktop with NEXUS_DESKTOP_LOCAL_ACP=1.",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn acp_setup_profile_discovery_and_execution_use_the_same_gate() {
     let fixture = Fixture::new();
     let client = fixture.arm().await;
+    assert!(
+        crate::app_actions::find_outside(Some(REVOKE_PROFILE))
+            .iter()
+            .all(|action| action.id != REVOKE_PROFILE)
+    );
     for remote in [false, true] {
         fixture.host.remote.store(remote, Ordering::SeqCst);
         let found = client.find(LIST_PROFILES).await;
@@ -520,9 +636,19 @@ async fn acp_setup_profile_discovery_and_execution_use_the_same_gate() {
             .iter()
             .any(|action| action["id"] == LIST_PROFILES);
         assert_eq!(visible, !remote);
+        let revoke = client.find(REVOKE_PROFILE).await;
+        assert_eq!(
+            revoke["actions"]
+                .as_array()
+                .expect("actions")
+                .iter()
+                .any(|action| action["id"] == REVOKE_PROFILE),
+            visible
+        );
         let response = client.action(LIST_PROFILES, json!({})).await;
         if remote {
             assert_status(response, "unavailable");
+            assert_status(client.action(REVOKE_PROFILE, json!({})).await, "unavailable");
         } else {
             assert_eq!(response["result"]["profiles"], json!([]));
         }
@@ -530,31 +656,83 @@ async fn acp_setup_profile_discovery_and_execution_use_the_same_gate() {
 }
 
 #[tokio::test]
+async fn revocation_waits_for_confirmation_and_keeps_the_saved_profile() {
+    let fixture = Fixture::new();
+    let (id, profile) = fixture.approved_profile(SCOPE);
+    let client = fixture.arm().await;
+    let args = json!({"profile_id": id.to_string()});
+    let pending = client.action(REVOKE_PROFILE, args.clone()).await;
+    let cards = fixture.wb.app_action_requests(CALLER);
+    let [card] = cards.as_slice() else {
+        panic!("expected one confirmation card")
+    };
+    assert!(card.question.contains(profile.name()));
+    assert!(card.detail.contains(profile.command_text()));
+    fixture.answer(pending, false).await.expect("decline");
+    let owner = fixture.host.queue.authority().expect("authority").local_scope;
+    assert!(
+        fixture.host.queue.profiles.lock().expect("profiles")[SCOPE]
+            .check_approval(id, owner)
+            .is_ok()
+    );
+
+    let pending = client.action(REVOKE_PROFILE, args.clone()).await;
+    fixture.answer(pending, true).await.expect("confirm");
+    {
+        let registries = fixture.host.queue.profiles.lock().expect("profiles");
+        let registry = &registries[SCOPE];
+        assert!(registry.get(id, owner).is_some());
+        assert!(registry.check_approval(id, owner).is_err());
+    }
+    let answer = client.action(REVOKE_PROFILE, args).await;
+    assert!(answer["message"].is_string());
+    assert!(fixture.wb.app_action_requests(CALLER).is_empty());
+}
+
+#[tokio::test]
+async fn revocation_refuses_unknown_and_other_scope_profiles() {
+    let fixture = Fixture::new();
+    let (other, _) = fixture.approved_profile("gateway|other");
+    let client = fixture.arm().await;
+    for id in [ProfileId::generate(), other] {
+        let result = client
+            .action(REVOKE_PROFILE, json!({"profile_id": id.to_string()}))
+            .await;
+        assert_eq!(result["message"], "No custom ACP profile has that id.");
+    }
+    assert!(fixture.wb.app_action_requests(CALLER).is_empty());
+    let owner = fixture.host.queue.authority().expect("authority").local_scope;
+    assert!(
+        fixture.host.queue.profiles.lock().expect("profiles")["gateway|other"]
+            .check_approval(other, owner)
+            .is_ok()
+    );
+}
+
+#[tokio::test]
 async fn acp_setup_refuses_unavailable_and_policy_blocked_origins() {
     let fixture = Fixture::new();
     let client = fixture.arm().await;
-    fixture.host.surface.store(false, Ordering::SeqCst);
-    assert_hidden(&client).await;
-    fixture.host.surface.store(true, Ordering::SeqCst);
+    fixture.host.queue.surface.store(false, Ordering::SeqCst);
+    assert_unavailable(&client, "Open the Nexus Desktop window and try again.").await;
     fixture.host.remote.store(true, Ordering::SeqCst);
-    assert_hidden(&client).await;
+    assert_unavailable(&client, "Ask in a top-level session in Desktop.").await;
     fixture.host.remote.store(false, Ordering::SeqCst);
     let authority = fixture.host.queue.authority.lock().expect("authority").take();
-    assert_hidden(&client).await;
+    assert_unavailable(&client, "Sign in to Nexus in Desktop first.").await;
     *fixture.host.queue.authority.lock().expect("authority") = authority;
 
     let mut record = fixture.wb.record(CALLER).expect("session");
     record.summary.permission_mode = PermissionMode::Plan;
     fixture.wb.store().save_thread(&record).expect("enter Plan mode");
-    assert_hidden(&client).await;
-    record.summary.permission_mode = PermissionMode::Default;
+    assert_unavailable(&client, "Leave plan mode to set up a custom agent.").await;
     record.summary.parent_thread_id = Some("parent".into());
     fixture
         .wb
         .store()
         .save_thread(&record)
         .expect("session now has a parent");
-    assert_hidden(&client).await;
+    assert_unavailable(&client, "Ask in a top-level session in Desktop.").await;
 
     record.summary.parent_thread_id = None;
     record.summary.agent = SessionAgent::Acp;
@@ -847,6 +1025,7 @@ fn acp_setup_proposal_input_is_redacted_from_tool_and_approval_events() {
             description: None,
             suggestions: vec![],
             parent: None,
+            feature: None,
         },
     ];
     let fixture = Fixture::new();

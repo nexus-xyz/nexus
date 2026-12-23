@@ -2,10 +2,10 @@ use serde_json::Value;
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures,
 };
 use crate::driver::{Out, Protocol, Say, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::local_acp::{Acp, LOCAL_ONLY, UNAVAILABLE};
 use crate::mcp_servers::{McpServer, Values};
 
@@ -51,17 +51,11 @@ impl Harness for Acp {
             offers_workspace_choice: false,
             uses_simple_approvals: true,
             effort_selection: false,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: false,
             steers_mid_turn: false,
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "This agent does not offer task controls.",
-            cannot_background: "This agent does not offer background tasks.",
         }
     }
 
@@ -81,7 +75,7 @@ impl Harness for Acp {
     }
 
     fn label(&self) -> &'static str {
-        "Custom ACP"
+        SessionAgent::Acp.label()
     }
 
     fn log_title(&self) -> &'static str {

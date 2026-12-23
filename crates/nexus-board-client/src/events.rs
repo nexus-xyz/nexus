@@ -1,15 +1,16 @@
 //! The live event feed, `GET /events` over SSE. The board pings every 15 s and closes the stream after about 280 s;
-//! the feed reconnects at once after a close, after a wait after a failure, and resumes with `Last-Event-ID` from
+//! every reconnect waits, even after a clean close. The feed resumes with `Last-Event-ID` from
 //! the last cursor it read, so nothing is skipped or repeated.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use futures::Stream;
-use reqwest::header::ACCEPT;
-use reqwest::{Method, Response, Url};
+use futures::{Stream, StreamExt as _};
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::{Method, Url};
 
 use crate::error::transport;
+use crate::platform::{self, Chunks, sleep};
 use crate::sse::{Frame, Parser};
 use crate::{Board, Error, Event, Result};
 
@@ -22,8 +23,7 @@ pub(crate) struct Feed {
     url: Url,
     /// The last `id` the board sent: where the next connection resumes.
     cursor: Option<String>,
-    response: Option<Response>,
-    received_bytes: bool,
+    response: Option<Chunks>,
     parser: Parser,
     ready: VecDeque<Result<Event>>,
     /// Failures in a row: the next connection waits for them.
@@ -38,7 +38,6 @@ impl Feed {
             url,
             cursor,
             response: None,
-            received_bytes: false,
             parser: Parser::default(),
             ready: VecDeque::new(),
             failures: 0,
@@ -46,7 +45,7 @@ impl Feed {
         }
     }
 
-    pub(crate) fn into_stream(self) -> impl Stream<Item = Result<Event>> + Send + 'static {
+    pub(crate) fn into_stream(self) -> impl Stream<Item = Result<Event>> + 'static {
         futures::stream::unfold(
             self,
             |mut feed| async move { feed.next().await.map(|item| (item, feed)) },
@@ -63,48 +62,44 @@ impl Feed {
             }
             let Some(response) = self.response.as_mut() else {
                 if self.failures > 0 {
-                    tokio::time::sleep(backoff(self.failures)).await;
+                    sleep(backoff(self.failures)).await;
                 }
                 match self.connect().await {
                     Ok(response) => {
-                        self.received_bytes = false;
                         self.parser = Parser::default();
                         self.response = Some(response);
                     }
                     Err(error) => {
-                        self.failures += 1;
+                        self.failures = self.failures.saturating_add(1);
                         self.done = error.is_final();
                         return Some(Err(error));
                     }
                 }
                 continue;
             };
-            match response.chunk().await {
-                Ok(Some(bytes)) => {
-                    self.received_bytes = true;
-                    self.failures = 0;
+            match response.next().await {
+                Some(Ok(bytes)) => {
                     for frame in self.parser.push(&bytes) {
                         self.read(frame);
                     }
                 }
-                // A normal close after data or pings reconnects immediately. An empty 200 must not spin.
-                Ok(None) => {
+                // The board ended the stream, as it does every ~280 s.
+                None => {
+                    // A successful handshake can still be an empty proxy response.
                     self.response = None;
-                    if !self.received_bytes {
-                        self.failures += 1;
-                    }
+                    self.failures = self.failures.saturating_add(1);
                 }
-                // A drop, or 45 s without even a ping (the client's read timeout).
-                Err(error) => {
+                // A drop, or 45 s without even a ping (`platform.rs`).
+                Some(Err(error)) => {
                     self.response = None;
-                    self.failures += 1;
-                    return Some(Err(transport(error)));
+                    self.failures = self.failures.saturating_add(1);
+                    return Some(Err(error));
                 }
             }
         }
     }
 
-    async fn connect(&self) -> Result<Response> {
+    async fn connect(&mut self) -> Result<Chunks> {
         let mut request = self
             .board
             .request(Method::GET, self.url.clone())
@@ -112,10 +107,21 @@ impl Feed {
         if let Some(cursor) = &self.cursor {
             request = request.header("last-event-id", cursor);
         }
-        self.board.answer(request).await
+        let response = self.board.answer(request).await?;
+        let stream = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+        if !stream || response.status() == reqwest::StatusCode::NO_CONTENT {
+            return Err(transport("expected a Board event stream"));
+        }
+        Ok(platform::chunks(response))
     }
 
     fn read(&mut self, frame: Frame) {
+        self.failures = 0;
         if let Some(id) = frame.id.filter(|id| !id.is_empty()) {
             self.cursor = Some(id);
         }

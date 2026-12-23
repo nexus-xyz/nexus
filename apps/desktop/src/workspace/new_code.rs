@@ -29,11 +29,11 @@ use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
 use super::code_dock::{effort, menu_box};
+use super::cold_start::{recent_placeholder, recents_head};
 use super::model_menu::{harness_mark, maker_mark, provider_model_maker};
 use super::place_links::{LinkNote, MissingRepo};
 #[cfg(test)]
 pub(super) use super::project_menu::ProjectPick;
-use super::project_menu::{Badge, pick_row};
 use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace, run_place};
 pub(super) use crate::agents::agent_maker;
@@ -42,16 +42,19 @@ use crate::code_run::AgentAccess;
 use crate::code_run::{NewSession, Payer};
 use crate::motion;
 use crate::palette::Palette;
+use crate::project_groups::RunAt;
 pub(super) use nexus_desktop_new_session::chips::{cloud_closed, toolbar_chip, usage_donut};
 use nexus_desktop_new_session::chips::{effort_name, home_note};
 #[cfg(test)]
 pub(super) use nexus_desktop_new_session::form::RowPay;
 pub(super) use nexus_desktop_new_session::form::{
     CodeForm, LaunchList, LaunchRow, LocalProviderChoice, PanelPick, PickerGroup, RowNames, SessionPick, SessionUpdate,
-    default_name, listed_pick_in, plan_only, project_pick, source_at,
+    default_name, listed_pick_in, project_pick, source_at,
 };
-use nexus_desktop_new_session::host::{ModelPanelHost, NewSessionHost};
-use nexus_desktop_new_session::machine_menu::{MachineMenu, MachinePick, render_machine_menu};
+use nexus_desktop_new_session::host::{LaunchMenuHost, ModelPanelHost, NewSessionHost};
+use nexus_desktop_new_session::machine_menu::{
+    DefaultPlace, MachineMenu, MachinePick, SetDefault, render_machine_menu,
+};
 pub(super) use nexus_desktop_new_session::menus::{DROP, LaunchMenu, menu_by_chip, menu_under_box, model_panel_width};
 use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, ProviderLook, render_model_detail};
 use nexus_desktop_new_session::model_panel::{
@@ -62,8 +65,12 @@ use nexus_desktop_new_session::model_rows::{
     render_auto_any_row, render_empty, render_gap, render_heading, render_more_models_row, render_pinned_note,
 };
 use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place as PanelPlace};
+use nexus_desktop_new_session::project_row::{Badge, pick_row};
+use nexus_desktop_new_session::section_chip::render_section_chip;
 use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_new_session::workspace_menu::{WorkspacePick, render_workspace_menu};
+pub(super) use nexus_workbench::start_resolver::rules::plan_only;
+use nexus_workbench::start_resolver::rules::worktree_choices;
 
 mod who_pays;
 
@@ -120,7 +127,7 @@ impl Workspace {
         }
         // Before the projects are read (the launch lands as soon as the account is known), "no project" may be wrong:
         // `settle_new_session` picks again once they are, while the screen is still untouched.
-        self.new_session_unsettled = !self.code_list.loaded;
+        self.home_load.unsettled = !self.code_list.loaded;
         self.groups.pending = None;
         let fresh = !matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
@@ -168,10 +175,10 @@ impl Workspace {
     /// later click show the same row. Only while nothing was typed, attached or opened there yet. The list's read
     /// calls it as it lands (`refresh_code_overview`): that is the only change that settles it.
     pub(super) fn settle_new_session(&mut self, cx: &mut Context<Self>) {
-        if !self.new_session_unsettled || !self.code_list.loaded {
+        if !self.home_load.unsettled || !self.code_list.loaded {
             return;
         }
-        self.new_session_unsettled = false;
+        self.home_load.unsettled = false;
         if !matches!(self.view, View::NewCode) || self.groups.pending.is_some() {
             return;
         }
@@ -746,8 +753,12 @@ impl Workspace {
             .projects
             .iter()
             .any(|project| project.id == project_id && run_place::on_cloud_machine(self, project));
-        // No commit yet: nothing to start a worktree from, so the session works in the project folder.
-        let worktree = (form.worktree && !form.base.no_commits(&project_id)) || shared;
+        let choices = worktree_choices(git, !form.base.no_commits(&project_id), shared);
+        let worktree = if choices.contains(&form.worktree) {
+            form.worktree
+        } else {
+            choices[0]
+        };
         let base = form
             .base
             .for_project(&project_id)
@@ -825,21 +836,42 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_in_gateway_project_on(project, cloud, None, window, cx);
+    }
+
+    /// [`Self::open_in_gateway_project`], with the set-up dialog on server `server` when one is picked (design
+    /// `pag_CAq2QUD3PExg`).
+    pub(super) fn open_in_gateway_project_on(
+        &mut self,
+        project: super::cloud_default::InProject,
+        cloud: bool,
+        server: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_new_code(window, cx);
         self.code_form.project = None;
         // The session is the project's: not the last New session's No project, nor the repository it had on Cloud.
-        // The project's own default applies afresh, as "Cloud by default for this project" does.
+        // The project's own default applies afresh, as picking the place tagged "Default" in Runs on does.
         self.leave_plain();
         self.leave_cloud(cx);
         self.cloud_ui.missing = None;
         let (id, name) = (project.id.clone(), project.name.clone());
         let repo = project.repo.clone().filter(|_| cloud);
+        // New sessions set to run on a server: entering the project follows that default there.
+        let kept_server = server.is_none() && !cloud && self.groups.groups.run_server(&id).is_some();
         self.enter_project(Some(project), window, cx);
-        if !self.cloud_ui.on && repo.is_some() {
+        if kept_server {
+            // The default took it to its copy there, or opened its set-up there.
+        } else if !self.cloud_ui.on && repo.is_some() {
             self.cloud_ui.repo = repo;
             // The project's own default, read again later, does not move it back to a computer with no copy.
             self.cloud_ui.run_picked = true;
             self.pick_cloud(window, cx);
+        } else if !self.cloud_ui.on
+            && let Some(server) = server
+        {
+            self.set_up_on_server(server, window, cx);
         } else if !self.cloud_ui.on {
             let summary = self
                 .org_scope
@@ -848,7 +880,7 @@ impl Workspace {
                 .gateway_projects()
                 .and_then(|listed| listed.projects.iter().find(|project| project.id == id).cloned());
             if let Some(summary) = summary {
-                super::project_clone_here::CloneHere::open(self, &summary, name, true, window, cx);
+                super::project_clone_here::CloneHere::open(self, &summary, name, true, None, window, cx);
             }
         }
         self.focus_composer(window, cx);
@@ -1057,17 +1089,13 @@ impl Workspace {
         let read = crate::pages::local_providers::read_for_picker(cx);
         self.code_form.provider_load = Some(cx.spawn(async move |this, cx| {
             let choices = read.await.map(|settings| {
-                nexus_workbench::provider::ProviderSet::from_settings(&settings, &Default::default(), None, true)
-                    .iter()
+                nexus_workbench::start_resolver::SavedProvider::list(&settings)
+                    .into_iter()
                     .map(|provider| LocalProviderChoice {
-                        id: provider.id().clone(),
-                        name: provider.name(),
-                        agents: provider.agents(),
-                        server_models: settings
-                            .servers
-                            .iter()
-                            .find(|server| &server.id == provider.id())
-                            .map(|server| server.models.clone()),
+                        id: provider.id,
+                        name: provider.name,
+                        agents: provider.agents,
+                        server_models: provider.models,
                     })
                     .collect::<Vec<_>>()
             });
@@ -1116,21 +1144,19 @@ impl Workspace {
 
     /// The launch head (`wb-new-title`): the Nexus AI mark, then the question, centred over the composer.
     /// The same with or without a project, as the Nexus app's `new-session.tsx` and the web's home.
+    /// At a cold start the mark spins in and turns while the window loads, and the question rises in after it
+    /// (`cold_start.rs`).
     pub(super) fn render_launch_head(&self, palette: Palette) -> impl IntoElement {
+        let mark = match self.home_load.mark() {
+            Some(mark) => mark.clone().into_any_element(),
+            None => maker_mark("nexus", super::cold_start::MARK, palette).into_any_element(),
+        };
+        let question = crate::ui::chat_message::launch_question(palette);
         v_flex()
             .w_full()
             .items_center()
-            .child(maker_mark("nexus", 32., palette))
-            .child(
-                div()
-                    .mt(px(8.))
-                    .text_size(px(20.))
-                    .line_height(px(28.))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(palette.foreground)
-                    .text_center()
-                    .child("What should we build?"),
-            )
+            .child(mark)
+            .child(self.home_load.rise(question, super::cold_start::Rise::Heading))
     }
 
     /// The where line under the classic composer's box (Settings › Appearance › Minimal composer off), full width. None
@@ -1179,9 +1205,9 @@ impl Workspace {
     }
 
     /// The where line under the composer: the project, where it runs and the workspace. Who pays is in the model
-    /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project", "No branch" and
-    /// the machine. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the machine's
-    /// name before the project and section truncate (`where_fit.rs`).
+    /// panel. Each chip opens its menu 8px under it. `plain`: no project, so the row reads "No project" and the machine,
+    /// with no branch chip. `in_strip`: the line shares the strip with the launch chips, so a crowded strip drops the
+    /// machine's name before the project and section truncate (`where_fit.rs`).
     pub(super) fn render_where_line(
         &self,
         plain: bool,
@@ -1258,11 +1284,19 @@ impl Workspace {
                 .collect();
             fit.measure_names(machine_names, section_name).into_any_element()
         });
+        let section = shows_section.then(|| {
+            // An opening forgets the last menu's side before the chip reads it.
+            self.menu_side.track(self.overlay.launch_menu());
+            let side = self.menu_side.side();
+            render_section_chip(self, project_label.clone(), side, frosted, section_icon, palette, cx)
+        });
         let look = WhereLook {
             plain,
             project: project_label,
             short_project: tier.short_project,
-            section: shows_section.then_some(section_icon),
+            project_by_tab: false,
+            project_mark: (!plain).then(|| self.project_mark(cx)).flatten(),
+            section,
             machine: shows_machine.then_some(place),
             default_label,
             machine_icon_only,
@@ -1274,28 +1308,27 @@ impl Workspace {
         render_where_line(self, look, palette, cx)
     }
 
-    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window.
+    /// "Runs on" (`MachinePicker`, `nexus_desktop_new_session::machine_menu`): what it shows, read from the window. The
+    /// project's default (`cloud_default.rs`) tags its place and adds Set default…; No project has none.
     fn machine_menu(&self, cx: &mut Context<Self>) -> MachineMenu {
+        let (default, set_default) = if self.new_plain() {
+            (None, SetDefault::Hidden)
+        } else {
+            self.menu_default(cx)
+        };
         MachineMenu {
             place: run_place::place(self, cx),
-            // The project's default row is checked instead of Cloud while the session follows it.
-            following: !self.new_plain() && self.default_chip(cx).is_some(),
+            default,
             servers: run_place::server_rows(self, cx),
             running: run_place::running_rows(self, cx),
             cloud_closed: cloud_closed(self.cloud_ui.account.as_ref()),
+            set_default,
         }
     }
 
-    /// "Runs on" with the project's own choice (`projects_mode.rs`, `cloud_default.rs`) after Cloud.
     fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.machine_menu(cx);
-        let default_row = (!self.new_plain())
-            .then(|| {
-                let row = self.default_row(cx);
-                super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
-            })
-            .flatten();
-        render_machine_menu(self, &menu, default_row, palette, cx)
+        render_machine_menu(self, &menu, palette, cx)
     }
 
     /// Run the new session on this computer (None) or on server `server`: its latest project, as a server's + does.
@@ -1330,6 +1363,8 @@ impl Workspace {
             });
             match (copy, server) {
                 (Some(copy), _) => return self.open_new_code_in(copy, window, cx),
+                // A Gateway project not set up on the server: its set-up opens there, for the whole project.
+                (None, Some(server)) if self.set_up_on_server(server, window, cx) => return,
                 (None, _) => {
                     self.code_form.project = None;
                     self.set_missing(Some(repo), server.map(String::from), window, cx);
@@ -1338,12 +1373,19 @@ impl Workspace {
                 }
             }
         }
+        let own = self.own_copy_on(server, None, cx);
+        if own.is_none()
+            && let Some(server) = server
+            && self.set_up_on_server(server, window, cx)
+        {
+            return;
+        }
         let there = || {
             self.projects
                 .iter()
                 .filter(|project| project.machine.as_deref() == server && !project.empty_workspace)
         };
-        let project = self.own_copy_on(server, None, cx).or_else(|| {
+        let project = own.or_else(|| {
             there()
                 .find(|project| picked.is_some() && super::repo_groups::repo_key(&project.remotes) == picked)
                 .or_else(|| there().next())
@@ -1378,6 +1420,20 @@ impl Workspace {
             .filter(|copy| copy.machine.as_deref() == server && !copy.empty_workspace)
             .find(|copy| view.own_copy(copy, &project.id))
             .map(|copy| copy.id.clone())
+    }
+
+    /// The new session is in a Gateway project with no copy of its own on server `server`: the dialog that sets it up
+    /// there opens, and the message waits for it (design `pag_CAq2QUD3PExg`, board N2). False outside a Gateway
+    /// project, and for one with no repository to clone.
+    pub(super) fn set_up_on_server(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(project) = self.cloud_ui.project.clone() else {
+            return false;
+        };
+        if !self.set_project_missing(&project, server, window, cx) {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     /// Run the new session on another session's cloud machine, in a worktree of its own there.
@@ -1595,7 +1651,10 @@ impl Workspace {
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let open = self.overlay.launch_menu();
         // The mark says what runs: the agent's (rule M1). Who pays is the gauge's mark, after this chip.
-        let mark = maker_mark(harness_mark(agent), 14., palette).into_any_element();
+        let mark = profile.map_or_else(
+            || maker_mark(harness_mark(agent), 14., palette),
+            |row| nexus_desktop_ui::profile_mark::mark(&row.label, row.icon.as_ref(), 14., palette),
+        );
         let effort_tip = if efforts.is_empty() {
             String::new()
         } else {
@@ -1783,7 +1842,7 @@ impl Workspace {
     }
 
     fn picker_agent_installed(&self, agent: SessionAgent) -> bool {
-        if self.cloud_ui.on && matches!(self.view, View::NewCode) {
+        if self.cloud_ui.on && matches!(self.view, View::NewCode) || self.picker_machine_away() {
             return super::harness::offers_agent_on(agent, true);
         }
         self.picker_harness_info(agent).is_some_and(|info| info.path.is_some())
@@ -1833,7 +1892,7 @@ impl Workspace {
 
     /// The agents an open session's panel would list if it could switch to any of them: listed here, offered on the
     /// session's machine, and installed. The ones it can't switch to show dim, with the reason.
-    fn session_offered_agents(&self) -> Vec<SessionAgent> {
+    pub(super) fn session_offered_agents(&self) -> Vec<SessionAgent> {
         let remote = self.picker_machine().is_some();
         SessionAgent::ALL
             .into_iter()
@@ -1921,6 +1980,16 @@ impl Workspace {
 
     pub(super) fn launch_rows(&self, cx: &App) -> Vec<LaunchRow> {
         self.launch_panel(cx).rows
+    }
+
+    /// The picked agent, when it has listed no model: it is slow to answer, or did not answer in time. An open session's
+    /// agent is installed, so its menu says this with no search too.
+    fn unread_agent(&self, searching: bool, plain: bool) -> Option<&'static str> {
+        if plain || !searching && self.session_pick().is_none() {
+            return None;
+        }
+        let (agent, _) = self.picked_pair();
+        self.agent_catalog(agent).is_empty().then(|| label(agent))
     }
 
     /// The model panel's list as it draws: its rows, the items that carry them, and what each row's name and check
@@ -2023,6 +2092,7 @@ impl Workspace {
             session,
             searching,
             plain,
+            unread: self.unread_agent(searching, plain),
         }
     }
 
@@ -2267,6 +2337,9 @@ impl Workspace {
         if matches!(self.view, View::Code(_)) {
             self.refresh_picker_harness(cx);
         }
+        if super::acp_picker::custom_picker_session(self).is_some() {
+            return;
+        }
         self.reset_model_search(window, cx);
         self.composer.edit(cx, |composer, _| composer.picker.browse = false);
         // The pane opens on the model in use (`panel_state.rs`, Opened).
@@ -2371,6 +2444,9 @@ impl Workspace {
     /// the highlighted row's settings on the right: a pin, who pays, the reasoning and the permissions. A new
     /// session's panel and an open session's share it; a session keeps its agent and has no pin or payer.
     pub(super) fn render_launch_model_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(session) = super::acp_picker::custom_picker_session(self) {
+            return super::acp_picker::render_custom_session_picker(self, session, palette, cx);
+        }
         // The rows follow catalogs, machines, Favorites, the search and the organization's policy, which change in too
         // many places to list. The cursor keeps its row as they change: reconciled here, before the rows draw.
         self.sync_model_rows(cx);
@@ -2439,7 +2515,7 @@ impl Workspace {
     ) -> AnyElement {
         use super::code_picker::PanelItem;
         match item {
-            PanelItem::Empty => render_empty(launch.searching, launch.plain, palette),
+            PanelItem::Empty => render_empty(launch.searching, launch.plain, launch.unread, palette),
             PanelItem::Heading(heading) => render_heading(heading, palette),
             PanelItem::PinnedNote => render_pinned_note(palette),
             PanelItem::AutoAgent => render_auto_any_row(self, palette, cx),
@@ -2449,11 +2525,23 @@ impl Workspace {
                 let look = ModelRowLook {
                     name: profile.label.clone(),
                     runs_by: None,
-                    mark: Some(maker_mark(harness_mark(SessionAgent::Acp), 13., palette)),
+                    mark: Some(nexus_desktop_ui::profile_mark::mark(
+                        &profile.label,
+                        profile.icon.as_ref(),
+                        13.,
+                        palette,
+                    )),
                     favorite: false,
                     picked: launch.selected_profile == Some(profile.id),
                 };
-                render_model_row(self, launch.panel.rows.len() + ix, look, palette, cx)
+                nexus_desktop_new_session::model_row::render_model_row_with_subtitle(
+                    self,
+                    launch.panel.rows.len() + ix,
+                    look,
+                    Some(profile.command_label.clone()),
+                    palette,
+                    cx,
+                )
             }
             PanelItem::MoreModels => {
                 render_more_models_row(self, launch.panel.rows.len() + launch.profiles.len(), palette, cx)
@@ -2611,7 +2699,10 @@ impl Workspace {
             .filter(|via| Some(*via) != form.via_for(row.agent))
             .map(|via| self.forced_line(row, via, cx));
 
-        let efforts = self.row_efforts(row.agent, row.model.as_deref());
+        let efforts = match session {
+            Some(session) if picked => self.session_efforts(session),
+            _ => self.row_efforts(row.agent, row.model.as_deref()),
+        };
         let effort = match (&values, picked) {
             (Some(values), true) => values.effort,
             (Some(values), false) => self.panel_session_effort(row, values.effort),
@@ -2879,7 +2970,7 @@ impl Workspace {
 
     /// The latest sessions, the picked project's first, under the where line: "Pick up where you left off". Plain rows,
     /// no card: the status mark, the title, "{project} · {agent}" and the age.
-    pub(super) fn render_recents(&self, palette: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_recents(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let current = self.code_form.project.as_deref();
         // A deleted or archived session leaves this list with its sidebar row, not when the call answers.
         let exits = &self.sidebar.state(cx).row_exits;
@@ -2894,97 +2985,122 @@ impl Workspace {
                     .map(move |session| (project.id.as_str(), project.name.as_str(), session))
             })
             .collect();
+        // Before the first read, placeholder rows wait where the list goes, still and then breathing. They take no
+        // height: the read may find no session, and the centred home must not jump when they leave.
+        if sessions.is_empty() && self.sidebar_loading(cx) {
+            let since = self.home_load.lanes.recents.wait();
+            let rows = self
+                .recents_frame(palette, cx)
+                .child(recents_head(palette))
+                .children([0.46, 0.62, 0.38].map(|title| recent_placeholder(title, palette)));
+            let rows = motion::waiting(rows, "recents-waiting", since, cx);
+            return Some(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(0.))
+                    .child(div().absolute().top_0().left_0().right_0().child(rows))
+                    .into_any_element(),
+            );
+        }
         if sessions.is_empty() {
             return None;
         }
+        let landed = self.home_load.lanes.recents.arrived();
         sessions.sort_by(|(a_project, _, a), (b_project, _, b)| {
             (Some(*b_project) == current)
                 .cmp(&(Some(*a_project) == current))
                 .then_with(|| crate::code::list_order(a, b))
         });
         let now = crate::code::now_ms();
-        let rows = sessions.into_iter().take(RECENTS).map(|(_, project, session)| {
-            let id = session.id.clone();
-            h_flex()
-                .id(SharedString::from(format!("recent-{}", session.id)))
-                .h(px(32.))
-                .px(px(8.))
-                .gap(px(8.))
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_code(&id, window, cx)))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(16.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(super::sidebar::status_mark(&session.id, session.status, palette)),
-                )
-                .child(
-                    div()
-                        .flex_shrink(1.)
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_color(palette.foreground)
-                        .child(session.title.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(palette.faint)
-                        .child(format!("{project} · {}", label(session.agent))),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(palette.faint)
-                        .child(crate::code::age(session.updated_at, now)),
-                )
-        });
-        let head = h_flex()
-            .h(px(28.))
-            .px(px(8.))
-            .justify_between()
-            .text_size(px(12.))
-            .text_color(palette.faint)
-            .child("Pick up where you left off")
-            .child(
-                div()
-                    .id("recents-all")
+        let rows = sessions
+            .into_iter()
+            .take(RECENTS)
+            .enumerate()
+            .map(|(row, (_, project, session))| {
+                let id = session.id.clone();
+                let landing = SharedString::from(format!("recent-landed-{}", session.id));
+                let item = h_flex()
+                    .id(SharedString::from(format!("recent-{}", session.id)))
+                    .h(px(32.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
                     .cursor_pointer()
-                    .text_color(palette.muted)
-                    .hover(|style| style.text_color(palette.foreground))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
-                    .child("All sessions"),
-            );
-        // On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
-        let frosted = self.frosted(cx);
+                    .hover(|style| style.bg(palette.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_code(&id, window, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(super::sidebar::status_mark(&session.id, session.status, palette)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink(1.)
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_color(palette.foreground)
+                            .child(session.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(format!(
+                                "{project} · {}",
+                                super::session_peek::session_agent_label(session, label)
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(crate::code::age(session.updated_at, now)),
+                    );
+                // Just after the first read, the rows rise into the placeholders' place one after another.
+                motion::land(item, landing, landed, row + 1)
+            });
+        let head = recents_head(palette).child(
+            div()
+                .id("recents-all")
+                .cursor_pointer()
+                .text_color(palette.muted)
+                .hover(|style| style.text_color(palette.foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
+                .child("All sessions"),
+        );
         Some(
-            v_flex()
-                .w_full()
-                .when(frosted, |list| {
-                    list.relative()
-                        .p(px(6.))
-                        .rounded(px(16.))
-                        .border_1()
-                        .border_color(palette.border)
-                        .child(super::backdrop::frost(
-                            16.,
-                            crate::frost::Look::now(&palette).surface,
-                            Some(palette.border),
-                        ))
-                })
-                .child(head)
-                .children(rows),
+            self.recents_frame(palette, cx)
+                .child(motion::land(head, "recents-head-landed", landed, 0))
+                .children(rows)
+                .into_any_element(),
         )
+    }
+
+    /// The recents' column. On a background, the list sits on frosted glass (`backdrop.rs`) so it reads over the art.
+    fn recents_frame(&self, palette: Palette, cx: &App) -> Div {
+        let frosted = self.frosted(cx);
+        v_flex().w_full().when(frosted, |list| {
+            list.relative()
+                .p(px(6.))
+                .rounded(px(16.))
+                .border_1()
+                .border_color(palette.border)
+                .child(super::backdrop::frost(
+                    16.,
+                    crate::frost::Look::now(&palette).surface,
+                    Some(palette.border),
+                ))
+        })
     }
 
     pub(super) fn render_new_code(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3036,19 +3152,22 @@ impl Workspace {
                     .child(self.render_launch_head(palette))
                     // On Cloud, the setup card or the repository picker stands in for the composer until they are done.
                     .child(
-                        div()
-                            .mt(px(20.))
-                            .w_full()
-                            .child(match self.render_cloud_instead(palette, cx) {
-                                Some(instead) => instead,
-                                // Who pays is in the model panel, so the plan's usage stays by the composer.
-                                None => v_flex()
-                                    .w_full()
-                                    .gap(px(8.))
-                                    .children(self.render_usage_warning(palette, cx))
-                                    .child(self.composer.element())
-                                    .into_any_element(),
-                            }),
+                        self.home_load.rise(
+                            div()
+                                .mt(px(20.))
+                                .w_full()
+                                .child(match self.render_cloud_instead(palette, cx) {
+                                    Some(instead) => instead,
+                                    // Who pays is in the model panel, so the plan's usage stays by the composer.
+                                    None => v_flex()
+                                        .w_full()
+                                        .gap(px(8.))
+                                        .children(self.render_usage_warning(palette, cx))
+                                        .child(self.composer.element())
+                                        .into_any_element(),
+                                }),
+                            super::cold_start::Rise::Composer,
+                        ),
                     )
                     // The where line is the composer's strip, under its box (`composer_strip.rs`), or 8px under a
                     // classic box.
@@ -3098,15 +3217,7 @@ impl ModelPanelHost for Workspace {
     }
 }
 
-impl NewSessionHost for Workspace {
-    fn form(&self) -> &CodeForm {
-        &self.code_form
-    }
-
-    fn form_mut(&mut self) -> &mut CodeForm {
-        &mut self.code_form
-    }
-
+impl LaunchMenuHost for Workspace {
     fn launch_box(&self, id: &'static str, width: f32, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         Workspace::launch_box(self, id, width, palette, cx)
     }
@@ -3125,6 +3236,25 @@ impl NewSessionHost for Workspace {
 
     fn menu_side(&self) -> &super::menu_side::MenuSide {
         &self.menu_side
+    }
+
+    fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match menu {
+            LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
+            LaunchMenu::Machine => self.render_machine_menu(palette, cx),
+            LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
+            _ => div().into_any_element(),
+        }
+    }
+}
+
+impl NewSessionHost for Workspace {
+    fn form(&self) -> &CodeForm {
+        &self.code_form
+    }
+
+    fn form_mut(&mut self) -> &mut CodeForm {
+        &mut self.code_form
     }
 
     fn sections(&self) -> &[crate::project_groups::Section] {
@@ -3152,17 +3282,21 @@ impl NewSessionHost for Workspace {
                 cx.notify();
             }
             MachinePick::Here => {
-                self.run_picked(false, cx);
+                self.run_picked(RunAt::Here, cx);
                 self.run_on(None, window, cx);
+            }
+            // Cloud tagged "Default": the session follows the project's default again, as it does with no pick.
+            MachinePick::Cloud if !self.new_plain() && self.menu_default(cx).0 == Some(DefaultPlace::Cloud) => {
+                self.pick_project_default(window, cx)
             }
             MachinePick::Cloud => {
                 if !self.new_plain() {
-                    self.run_picked(true, cx);
+                    self.run_picked(RunAt::Cloud, cx);
                 }
                 self.pick_cloud(window, cx)
             }
             MachinePick::Server(id) => {
-                self.run_picked(false, cx);
+                self.run_picked(RunAt::Server(id.clone()), cx);
                 self.run_on(Some(&id), window, cx)
             }
             MachinePick::Running(id) => self.run_on_running(&id, window, cx),
@@ -3171,6 +3305,8 @@ impl NewSessionHost for Workspace {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Servers), window, cx);
                 return;
             }
+            // The page takes the focus, on where new sessions run.
+            MachinePick::SetDefault => return self.open_default_setting(window, cx),
         }
         // The picked row is gone, and a keyboard pick had the focus on it: the person goes on typing.
         if self.overlay.launch_menu().is_none() {
@@ -3200,15 +3336,6 @@ impl NewSessionHost for Workspace {
 
     fn browse_all_models(&mut self, cx: &mut Context<Self>) {
         Workspace::browse_all_models(self, cx);
-    }
-
-    fn launch_menu_body(&self, menu: LaunchMenu, plain: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        match menu {
-            LaunchMenu::Project => self.render_project_menu(plain, palette, cx),
-            LaunchMenu::Machine => self.render_machine_menu(palette, cx),
-            LaunchMenu::Workspace => self.render_workspace_menu(palette, cx),
-            _ => div().into_any_element(),
-        }
     }
 
     fn new_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4112,7 +4239,7 @@ mod tests {
 
 #[cfg(test)]
 #[path = "model_picker_tests.rs"]
-mod model_picker_tests;
+pub(super) mod model_picker_tests;
 #[cfg(test)]
 #[path = "new_session_settle_tests.rs"]
 mod new_session_settle_tests;
@@ -4124,3 +4251,7 @@ mod project_picker_tests;
 #[cfg(test)]
 #[path = "runs_on_cloud_tests.rs"]
 mod runs_on_cloud_tests;
+
+#[cfg(test)]
+#[path = "session_start_fixture_tests.rs"]
+mod session_start_fixture_tests;

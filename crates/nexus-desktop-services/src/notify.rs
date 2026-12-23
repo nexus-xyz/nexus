@@ -450,6 +450,7 @@ mod tests {
             description: None,
             suggestions: vec![],
             parent: None,
+            feature: None,
         };
         state.show(
             Moment::NeedsYou,

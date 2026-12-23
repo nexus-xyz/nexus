@@ -108,7 +108,9 @@ fn with_default(efforts: Vec<(Effort, &'static str)>) -> Vec<Option<Effort>> {
 impl Workspace {
     /// A Code screen is on screen: Code's keys are its, as when the Nexus app's Code page claims the keyboard.
     pub(super) fn on_code_screen(&self) -> bool {
-        self.workspace_open() && matches!(self.view, View::Code(_) | View::NewCode)
+        self.org_scope.active_board().is_none()
+            && self.workspace_open()
+            && matches!(self.view, View::Code(_) | View::NewCode)
     }
 
     /// The open session's id, on its Code screen.
@@ -538,6 +540,7 @@ pub(super) mod tests {
     pub(in crate::workspace) fn session(id: &str) -> CodeSession {
         CodeSession {
             profile_name: None,
+            profile_icon: None,
             saved_provider: false,
             linked: None,
             name: None,

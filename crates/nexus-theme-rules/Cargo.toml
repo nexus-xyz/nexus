@@ -18,3 +18,7 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 # in a layout's page. No pattern
 # engine and no URL parser: they made the WebAssembly build four times larger.
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+
+[dev-dependencies]
+# tests/properties.rs: hostile input in, inert themes out. The version Cargo.lock already has.
+proptest = "1.12"

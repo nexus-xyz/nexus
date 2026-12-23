@@ -24,6 +24,7 @@ fn at_step(mut machine: CloudView, step: CloudStep, error: Option<&str>) -> Clou
         error: error.map(str::to_string),
         code: None,
         wake: false,
+        retry: None,
     });
     machine
 }
@@ -123,6 +124,26 @@ fn a_failure_shows_over_a_message_on_its_way() {
             (Status::Failed, Some("It did not start."))
         );
     }
+}
+
+/// The app could not reach a running machine and waits for Gateway to start the session there (#2170): the row works,
+/// though the machine's last step failed here. A machine that failed still fails the row.
+#[test]
+fn a_start_gateway_may_run_on_a_running_machine_is_no_failed_row() {
+    let ready = at_step(
+        machine(CloudState::Ready, unreachable()),
+        CloudStep::Install,
+        Some("download failed"),
+    );
+    let state = row_state(Some(&ready), &Delivery::Reconnecting, Status::Idle, 0);
+    assert_eq!(state.mark, Status::Running, "{:?}", state.label);
+    let failed = at_step(
+        machine(CloudState::Failed, Link::Closed),
+        CloudStep::Install,
+        Some("download failed"),
+    );
+    let state = row_state(Some(&failed), &Delivery::Reconnecting, Status::Idle, 0);
+    assert_eq!(state.mark, Status::Failed);
 }
 
 /// A deleted machine never connects: a message or a start on its way to it has failed, not "Connecting".
@@ -249,4 +270,14 @@ fn an_unread_session_takes_the_place_it_keeps_once_read() {
     );
     let ids: Vec<&str> = placed.iter().map(|session| session.id.as_str()).collect();
     assert_eq!(ids, ["new", "a", "here", "b", "c", "lost"]);
+
+    // Pinned: with the pinned ones, before the others.
+    let pinned = |session: &CodeSession| CodeSession {
+        pinned: true,
+        ..session.clone()
+    };
+    let (a, c) = (pinned(&a), pinned(&c));
+    let placed = place_unread(vec![&a, &here], [(&c, Spot::Ranked(2)), (&b, Spot::Ranked(1))], rank);
+    let ids: Vec<&str> = placed.iter().map(|session| session.id.as_str()).collect();
+    assert_eq!(ids, ["a", "c", "here", "b"]);
 }

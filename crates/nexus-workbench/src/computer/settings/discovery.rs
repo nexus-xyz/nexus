@@ -2,11 +2,15 @@
 use super::*;
 use crate::api::AgentInfo;
 use crate::event::Effort;
-use nexus_client::local_agents::Login;
+use nexus_client::local_agents::{Login, remove_env_var};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// The longest one agent's model list may take. A phone's request is good for 15 s (`device_link/serve/plan.rs`), so
+/// an agent that is slower than this lists without its models, and does not cost the phone every other agent.
+const MODELS_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct GatewayChoices {
     access: Option<Value>,
@@ -26,6 +30,12 @@ fn vendor(agent: SessionAgent) -> Option<&'static str> {
         SessionAgent::Antigravity => "google",
         #[cfg(feature = "grok")]
         SessionAgent::Grok => "xai",
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => "github",
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => "mistral",
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => "meta",
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => "opencode",
     })
@@ -42,6 +52,14 @@ fn model_id(agent: SessionAgent, value: &str) -> String {
 fn valid_model(id: &str) -> bool {
     !id.is_empty() && id.chars().count() <= 256 && !id.chars().any(char::is_control)
 }
+// Deduplicating the finite Effort enum bounds the list without dropping a model's highest level.
+fn model_efforts(agent: SessionAgent, mut efforts: Vec<Effort>) -> Vec<Effort> {
+    let features = crate::harness::harness(agent).session_features();
+    efforts.retain(|level| features.accepts_advertised_effort(*level));
+    efforts.sort();
+    efforts.dedup();
+    efforts
+}
 fn installed_models(agent: SessionAgent, models: Option<&[crate::agent_models::Model]>) -> Vec<ModelChoice> {
     let mut seen = HashSet::new();
     models
@@ -52,14 +70,10 @@ fn installed_models(agent: SessionAgent, models: Option<&[crate::agent_models::M
             if !valid_model(&id) || !seen.insert(id.clone()) {
                 return None;
             }
-            let mut efforts = m.efforts.clone();
-            efforts.sort();
-            efforts.dedup();
-            efforts.truncate(8);
             Some(ModelChoice {
                 id,
                 name: label(&m.name, 256),
-                efforts,
+                efforts: model_efforts(agent, m.efforts.clone()),
             })
         })
         .take(128)
@@ -88,7 +102,7 @@ fn catalog_models(
                     model_id(agent, &m.id) == id || m.resolved_id.as_ref().is_some_and(|r| model_id(agent, r) == id)
                 })
             });
-            let mut efforts = m
+            let efforts = m
                 .pointer("/reasoning/efforts")
                 .and_then(Value::as_array)
                 .map(|values| {
@@ -98,13 +112,10 @@ fn catalog_models(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_else(|| native.map(|m| m.efforts.clone()).unwrap_or_default());
-            efforts.sort();
-            efforts.dedup();
-            efforts.truncate(8);
             Some(ModelChoice {
                 id: id.into(),
                 name: label(m["name"].as_str().unwrap_or(id), 256),
-                efforts,
+                efforts: model_efforts(agent, efforts),
             })
         })
         .take(128)
@@ -249,10 +260,8 @@ fn profile_env(
     profiles: &AccountProfiles,
 ) -> HashMap<String, String> {
     let mut env = env.clone();
-    if let Some(account) = crate::accounts::config_dir(profiles.get(&agent).map(PathBuf::as_path))
-        && let Some(variable) = crate::accounts::account_variable(agent)
-    {
-        env.insert(variable.into(), account.to_string_lossy().into_owned());
+    if let Some(account) = crate::accounts::config_dir(profiles.get(&agent).map(PathBuf::as_path)) {
+        crate::accounts::set_account_dir_env(&mut env, agent, account);
     }
     env
 }
@@ -265,6 +274,7 @@ async fn agent_choices(
 ) -> (AgentChoices, Login) {
     let agent = info.agent;
     let installed = info.path.is_some();
+    let mut problem = info.problem.clone();
     let mut auth_env = profile_env(agent, env, profiles);
     let login = if let (Some(program), Some(client_agent)) = (info.path.as_ref(), agent.coding()) {
         let program = PathBuf::from(program);
@@ -273,26 +283,42 @@ async fn agent_choices(
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let probe_env = auth_env.clone();
-        nexus_task::spawn_blocking(move || {
-            // An agent without a sign-in check (`None`) cannot be verified here either.
-            nexus_client::local_agents::login_with(client_agent, &program, &probe_env, &cwd)
-                .map_or(Login::Unknown, |(login, _, _)| login)
+        match nexus_task::spawn_blocking(move || {
+            nexus_client::local_agents::try_login_with(client_agent, &program, &probe_env, &cwd)
         })
         .await
-        .unwrap_or(Login::Unknown)
+        {
+            Ok(Ok(Some((login, _, _)))) => login,
+            Ok(Err(error)) => {
+                problem.get_or_insert(error);
+                Login::Unknown
+            }
+            _ => Login::Unknown,
+        }
     } else {
         Login::Unknown
     };
     if let Some(client_agent) = agent.coding() {
         for name in client_agent.entry().billing.plan_overrides {
-            auth_env.remove(*name);
+            remove_env_var(&mut auth_env, name);
         }
     }
     let path = auth_env.get("PATH").map(String::as_str).unwrap_or_default();
     let discovered = if let (Some(program), Some(coding)) = (info.path.as_deref(), agent.coding()) {
-        nexus_local_agents::agents::local(coding)
-            .models(Path::new(program), path, info.version.as_deref(), Some(&auth_env))
-            .await
+        let models = nexus_local_agents::agents::local(coding).models(
+            Path::new(program),
+            path,
+            info.version.as_deref(),
+            Some(&auth_env),
+        );
+        match tokio::time::timeout(MODELS_TIMEOUT, models).await {
+            Ok(Ok(models)) => models,
+            Err(_) => None,
+            Ok(Err(error)) => {
+                problem.get_or_insert_with(|| error.to_string());
+                None
+            }
+        }
     } else {
         None
     };
@@ -323,6 +349,12 @@ async fn agent_choices(
                 models: models.clone(),
                 default_model: None,
             });
+        }
+    }
+    if let Some(problem) = problem {
+        for route in &mut routes {
+            route.detail = Some(problem.clone());
+            route.state = Availability::Unavailable;
         }
     }
     (
@@ -379,6 +411,11 @@ pub fn native_choices_by_account(
             policy,
             catalog,
         };
+        let installed = agents
+            .iter()
+            .filter(|info| info.path.is_some())
+            .map(|info| info.agent)
+            .collect();
         let entries = futures::future::join_all(
             agents
                 .into_iter()
@@ -390,6 +427,7 @@ pub fn native_choices_by_account(
         Ok(NativeChoices {
             agents: entries.into_iter().map(|(a, _)| a).collect(),
             logins,
+            installed,
         })
     })
 }
@@ -400,10 +438,8 @@ pub async fn check_launch_payer(
     program: PathBuf,
     mut env: HashMap<String, String>,
 ) -> Result<()> {
-    if let Some(dir) = crate::accounts::config_dir(request.account_dir.as_deref())
-        && let Some(variable) = crate::accounts::account_variable(request.agent)
-    {
-        env.insert(variable.into(), dir.to_string_lossy().into_owned());
+    if let Some(dir) = crate::accounts::config_dir(request.account_dir.as_deref()) {
+        crate::accounts::set_account_dir_env(&mut env, request.agent, dir);
     }
     check_spawn_payer(
         request.required_payer,
@@ -442,7 +478,7 @@ pub(crate) async fn check_spawn_payer(
     let checked =
         nexus_task::spawn_blocking(move || nexus_client::local_agents::check_login(agent, &program, &env, &cwd))
             .await
-            .map_err(|_| "Could not verify this computer's provider sign-in.")?;
+            .map_err(|_| "Could not verify this computer's provider sign-in.")??;
     // A check that gave no answer in time does not stop the start: the agent's own sign-in error says what is wrong.
     let login = match checked {
         Some(nexus_client::local_agents::LoginCheck::NoAnswer) => return Ok(()),
@@ -506,6 +542,35 @@ esac
         assert_eq!(direct_routes, [(BillingPayer::Plan, Availability::Usable)]);
     }
 
+    /// It lists without models, in time for the phone's request.
+    #[cfg(all(unix, feature = "opencode"))]
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_slow_to_list_its_models_does_not_hold_the_choices() {
+        let root = tempfile::tempdir().expect("test directory");
+        let program = root.path().join("opencode");
+        crate::process::write_fake_script(&program, "#!/bin/sh\n[ \"$1\" = api ] && exec sleep 60\nexit 1\n");
+        let started = tokio::time::Instant::now();
+        let (choices, _) = agent_choices(
+            AgentInfo {
+                agent: SessionAgent::Opencode,
+                path: Some(program.display().to_string()),
+                version: Some("1.18.34".into()),
+                models: None,
+                problem: None,
+            },
+            &GatewayChoices {
+                access: Some(serde_json::json!({"agentSubscriptions": true})),
+                policy: None,
+                catalog: None,
+            },
+            &HashMap::from([("HOME".into(), root.path().display().to_string())]),
+            &AccountProfiles::default(),
+        )
+        .await;
+        assert!(started.elapsed() <= MODELS_TIMEOUT, "{:?}", started.elapsed());
+        assert!(choices.routes.iter().all(|route| route.models.is_empty()));
+    }
+
     /// Each agent the phone may start reaches its choices, and none is cut from the list.
     #[tokio::test]
     async fn every_agent_the_phone_may_start_reaches_its_choices() {
@@ -535,6 +600,68 @@ esac
             .expect("choices");
         let listed: Vec<_> = choices.agents.iter().map(|choice| choice.agent).collect();
         assert_eq!(listed, offered);
+    }
+
+    #[test]
+    fn phone_handoff_accepts_known_agents_and_refuses_disabled_ids() {
+        for (agent, enabled) in [
+            (nexus_agents::Agent::Claude, true),
+            (nexus_agents::Agent::Copilot, cfg!(feature = "copilot")),
+            (nexus_agents::Agent::Vibe, cfg!(feature = "vibe")),
+            (nexus_agents::Agent::Muse, cfg!(feature = "muse")),
+        ] {
+            let id = agent.as_str();
+            let request = serde_json::json!({
+                "kind": "startSession", "projectId": "project", "revision": "revision", "text": "Continue",
+                "handoff": {"sourceThreadId": "thread", "agent": id}
+            });
+            let parsed = SessionAgent::parse(id);
+            let result = serde_json::from_value::<crate::computer::Operation>(request);
+            if enabled {
+                let Ok(crate::computer::Operation::StartSession {
+                    handoff: Some(handoff), ..
+                }) = result
+                else {
+                    panic!("expected a handoff for {id}");
+                };
+                assert_eq!(Some(handoff.agent), parsed);
+            } else {
+                assert_eq!(parsed, None, "{id}");
+                assert!(
+                    result
+                        .err()
+                        .expect("handoff refused")
+                        .to_string()
+                        .contains("unknown variant")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn model_choices_keep_every_distinct_codex_level() {
+        let levels = serde_json::json!([
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+            "low"
+        ]);
+        let raw = serde_json::json!({"data": [{"id": "openai/astra", "reasoning": {"efforts": levels}}]});
+        let catalog = catalog_models(SessionAgent::Codex, &raw, None);
+        assert_eq!(catalog[0].efforts.len(), 9);
+        assert_eq!(catalog[0].efforts.last(), Some(&Effort::Persistent));
+        let model = serde_json::from_value(serde_json::json!({"id": "astra", "name": "Astra", "efforts": levels}))
+            .expect("valid installed Codex model");
+        let installed = installed_models(SessionAgent::Codex, Some(&[model]));
+        assert_eq!(installed[0].efforts, catalog[0].efforts);
+        let other = catalog_models(SessionAgent::Claude, &raw, None);
+        assert!(!other[0].efforts.contains(&Effort::Persistent));
     }
 
     #[test]

@@ -120,28 +120,28 @@ pub(super) fn provider_model_maker(model: Option<&str>, catalog_maker: Option<&s
         .or_else(|| catalog_maker.map(str::to_owned))
 }
 
-/// Which maker's mark a model ID carries.
-fn maker_of(model: &str) -> Option<&'static str> {
-    let model = model.to_ascii_lowercase();
-    if model.starts_with("xai/") {
-        return Some("xai");
-    }
-    let model = model.rsplit('/').next().unwrap_or(&model);
-    if model.starts_with("claude") || ["opus", "sonnet", "haiku"].iter().any(|name| model.starts_with(name)) {
-        Some("anthropic")
-    } else if model.starts_with("gpt") || model.contains("codex") || model.starts_with("o3") || model.starts_with("o4")
-    {
-        Some("openai")
-    } else if model.starts_with("gemini") {
-        Some("google")
-    } else if model.starts_with("grok") {
-        Some("xai")
+pub(super) use nexus_desktop_composer::marks::maker_mark;
+use nexus_desktop_transcript::marks::maker_of;
+
+pub(super) fn session_mark(
+    session: &crate::code::CodeSession,
+    size: f32,
+    palette: crate::palette::Palette,
+) -> AnyElement {
+    if session.agent == SessionAgent::Acp {
+        nexus_desktop_ui::profile_mark::mark(
+            session
+                .profile_name
+                .as_deref()
+                .unwrap_or(crate::code::CUSTOM_AGENT_LABEL),
+            session.profile_icon.as_ref(),
+            size,
+            palette,
+        )
     } else {
-        None
+        maker_mark(harness_mark(session.agent), size, palette)
     }
 }
-
-pub(super) use nexus_desktop_composer::marks::maker_mark;
 
 #[cfg(test)]
 #[path = "model_menu_tests.rs"]

@@ -154,6 +154,9 @@ pub(super) struct OrgWindow {
     /// The organization shown, and its account and spend reads. The window follows its events (`follow_org`).
     pub(super) entity: Entity<OrgScope>,
     pub(super) team_presence: team_presence::TeamPresence,
+    /// Scoped to this account. Returning to Board reuses the channel list, scroll positions and drafts.
+    pub(super) board: Option<super::channels::ChannelsOpen>,
+    pub(super) board_active: bool,
     /// Whether the organization's Gateway has projects on, and its projects: its own model (`models/projects_mode.rs`).
     pub(super) projects_mode: Entity<ProjectsMode>,
     /// The window's own state for the organization's projects: a name being edited in its row, and the project page
@@ -169,6 +172,10 @@ pub(super) struct OrgWindow {
 }
 
 impl OrgWindow {
+    pub(super) fn active_board(&self) -> Option<&super::channels::ChannelsOpen> {
+        self.board.as_ref().filter(|_| self.board_active)
+    }
+
     /// No organization yet. Both models are the window's own, made before the window subscribes to them.
     pub(super) fn new(
         entity: Entity<OrgScope>,
@@ -178,6 +185,8 @@ impl OrgWindow {
         Self {
             entity,
             team_presence: Default::default(),
+            board: None,
+            board_active: false,
             projects_mode,
             project_ui: Default::default(),
             bots,
@@ -244,7 +253,11 @@ impl Workspace {
     /// foot of the window is its own view: this takes it away first.
     pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
         self.dismiss_delete_notice(cx);
+        self.org_scope.board_active = false;
+        self.org_scope.board = None;
         self.cancel_live_chats(cx);
+        // A voice call speaks for the old organization's session (`session_voice.rs`).
+        self.code_state.voice.end_call(cx);
         self.chat_share = None;
         self.forget_org_pays(cx);
         self.forget_owner_cloud(cx);
@@ -267,7 +280,7 @@ impl Workspace {
         self.projects.clear();
         self.code_list.archived.clear();
         self.code_list.archived_projects.clear();
-        self.inbox_state = inbox_view::InboxState::new();
+        self.inbox_state = inbox_view::new_state();
         self.org_scope.team_presence = Default::default();
         // A rename or a project page still open names the old organization's project.
         self.org_scope.project_ui = Default::default();
@@ -319,6 +332,7 @@ impl Workspace {
             return;
         };
         let account = self.org_scope.account(cx);
+        let conversation = account.as_ref().is_some_and(|account| account.bot_conversation);
         let org = account
             .filter(|account| {
                 crate::models::bots_rows::shown(true, crate::services::config::bots_override(), account.bots_served)
@@ -327,7 +341,10 @@ impl Workspace {
         match (org, self.account_gateway()) {
             (Some(org), Some(gateway)) => {
                 let gateway = Rc::new(gateway) as Rc<dyn BotsGateway>;
-                bots.update(cx, |bots, cx| bots.enter(org, gateway, cx));
+                bots.update(cx, |bots, cx| {
+                    bots.enter(org, gateway, cx);
+                    bots.set_conversation_served(conversation, cx);
+                });
             }
             _ if bots.read(cx).org().is_some() => bots.update(cx, |bots, cx| bots.leave(cx)),
             _ => {}
@@ -538,11 +555,13 @@ impl Workspace {
             cx.observe(projects_mode, |this, _, cx| {
                 // A bot's Overview names projects from the list: it follows each change.
                 this.sync_bot_projects(cx);
+                this.follow_list_for_import(cx);
                 cx.notify();
             }),
             cx.subscribe(projects_mode, |this, _, event, cx| match event {
                 ProjectsEvent::Listed => {
                     this.link_project_folders(cx);
+                    this.refresh_import_sheet(cx);
                     this.read_linked_for_offer(cx);
                     super::gateway_project_delete::GatewayDelete::say_left(this, cx);
                 }
@@ -690,6 +709,14 @@ impl Workspace {
             .update(cx, |mode, cx| mode.refresh(gateway, cx));
     }
 
+    /// Read the Gateway's projects again now, after a change they show, such as a setup step done elsewhere.
+    pub(super) fn projects_reread(&mut self, cx: &mut Context<Self>) {
+        let gateway = self.projects_gateway();
+        self.org_scope
+            .projects_mode
+            .update(cx, |mode, cx| mode.reread(gateway, cx));
+    }
+
     /// Gateway mode, and the last read could not reach the Gateway: the offline line, and no writes.
     pub(super) fn projects_offline(&self, cx: &App) -> bool {
         self.org_scope.projects_mode.read(cx).offline()
@@ -727,10 +754,12 @@ impl Workspace {
         // A folder the person put in a project (Import) is linked as their own pick.
         let groups = &self.groups.groups;
         let picks = |local: &str| groups.gateway_link(local).map(str::to_string);
+        let rev = |local: &str| groups.gateway_link_rev(local).unwrap_or(0);
+        let drops = groups.gateway_drops();
         let changed = self
             .org_scope
             .projects_mode
-            .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
+            .update(cx, |mode, _| mode.link(&self.projects, &picks, &rev, drops, folder));
         // Every call, not only on a change: a sign-in again to the same account restarts the syncs. The syncs run
         // under this sign-in's account handle, and only for links read in the account recorded for it.
         let sign_in = self
@@ -796,9 +825,10 @@ impl Workspace {
             return;
         };
         let rows = link_rows(links.clone(), &self.groups.groups, crate::code::now_ms());
+        let drops = drop_rows(&self.groups.groups);
         let still = self.org_scope.still_writes_for(scope.clone());
         let stayed = self.org_scope.still_writes_for(scope.clone());
-        let answer = runner.set_project_links(scope.clone(), rows, still);
+        let answer = runner.set_project_links(scope.clone(), rows, drops, still);
         cx.spawn(async move |this, cx| {
             if matches!(answer.await, Ok(Ok(()))) {
                 return;
@@ -977,14 +1007,29 @@ fn link_rows(
         .collect()
 }
 
+/// The drops the store gets with the window's links: each folder the groups file took out of its Gateway project, at
+/// its revision (`project_links::replace_automatic`). A drop another window made, or a rename's move brought, reaches
+/// the store this way, not only through the action that made it.
+fn drop_rows(groups: &crate::project_groups::Groups) -> Vec<nexus_workbench::project_links::LinkDrop> {
+    groups
+        .gateway_drops()
+        .into_iter()
+        .map(|(local, rev)| nexus_workbench::project_links::LinkDrop {
+            local_project_id: local,
+            rev: i64::try_from(rev).unwrap_or(i64::MAX),
+        })
+        .collect()
+}
+
 /// Where the window's links go: the runner, which writes them to the store (`project_links`).
 pub(super) trait LinkSink {
-    /// Write `rows` for `scope`, unless `still` says no when the write runs. The answer says whether the store took
-    /// them; a dropped answer is a failure.
+    /// Write `rows` and `drops` for `scope`, unless `still` says no when the write runs. The answer says whether the
+    /// store took them; a dropped answer is a failure.
     fn set_project_links(
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>>;
 }
@@ -994,9 +1039,10 @@ impl LinkSink for crate::code_run::CodeRunner {
         &self,
         scope: String,
         rows: Vec<nexus_workbench::project_links::ProjectLink>,
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
         still: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        crate::code_run::CodeRunner::set_project_links(self, scope, rows, still)
+        crate::code_run::CodeRunner::set_project_links(self, scope, rows, drops, still)
     }
 }
 

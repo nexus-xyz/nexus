@@ -66,6 +66,8 @@ describe("the phone app's calls to Gateway against openapi.json", () => {
       // `cloud-socket.ts` opens the cloud machine's stream at the address and with the headers the kit's
       // `cloudMachineConnect` builds: the platform's WebSocket, which the kit does not hold.
       "cloud-socket.ts": ["socket"],
+      // `core-socket.ts` opens the core protocol's socket at the address the kit's `coreConnect` gives.
+      "core-socket.ts": ["socket"],
       // `link-socket.ts` opens a device link: Gateway's relay leg at the address and with the headers the kit's
       // `computerLinkConnect` builds, or a computer's private address from its encrypted `hello`.
       "link-socket.ts": ["socket"],

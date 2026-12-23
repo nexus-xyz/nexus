@@ -233,14 +233,21 @@ fn invalid_or_ambiguous_details_never_reach_the_card() {
 
 fn store_request(queue: &Mutex<Requests>, now: Instant) -> Result<String, crate::linked::OrchError> {
     let action = crate::app_actions::action("session.delete").expect("session.delete action");
-    queue.lock().expect("request queue lock").enqueue(
-        "session",
-        "personal".into(),
+    let request = super::super::ActionRequest {
+        id: String::new(),
+        action: action.id.into(),
+        question: "Delete?".into(),
+        detail: String::new(),
+        schedule: None,
+    };
+    let ask = super::super::Ask::Action {
         action,
-        ("Delete?".into(), String::new()),
-        now,
-        serde_json::Value::Null,
-    )
+        operation: super::super::Operation::Store(serde_json::Value::Null),
+    };
+    queue
+        .lock()
+        .expect("request queue lock")
+        .enqueue("session", "personal".into(), ask, request, now)
 }
 
 #[test]

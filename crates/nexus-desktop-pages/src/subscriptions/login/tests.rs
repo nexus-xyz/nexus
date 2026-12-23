@@ -299,6 +299,23 @@ fn a_login_with_no_plan_is_kept_and_said() {
     assert_eq!(finish(&key, &[], true, false), Finish::NotYet);
 }
 
+#[test]
+fn a_check_that_failed_after_the_login_is_not_no_plan() {
+    use super::{Finish, finish};
+    // The login exited 0, then Claude Code did not answer the check: that says nothing about the plan.
+    let unread = nexus_workbench::plans::PlanUsage {
+        signed_in: false,
+        error: Some("Claude Code did not answer.".into()),
+        ..claude_login(Some("a_6"), "dee@acme.dev")
+    };
+    assert_eq!(
+        finish(&unread, &[], true, true),
+        Finish::Unread("Claude Code did not answer.".into())
+    );
+    // Before the login ends, a failed poll is only "not yet".
+    assert_eq!(finish(&unread, &[], true, false), Finish::NotYet);
+}
+
 // ---------------------------------------------------------------- the runner, on fake logins
 
 #[cfg(unix)]
@@ -608,7 +625,15 @@ fn browser_login_starts_both_native_providers_with_the_selected_profile() {
         return;
     }
 
-    for (agent, url) in [(SessionAgent::Claude, CLAUDE_LINK), (SessionAgent::Codex, CODEX_LINK)] {
+    for (agent, url, variable, mixed) in [
+        (
+            SessionAgent::Claude,
+            CLAUDE_LINK,
+            "CLAUDE_CONFIG_DIR",
+            "Claude_Config_Dir",
+        ),
+        (SessionAgent::Codex, CODEX_LINK, "CODEX_HOME", "Codex_Home"),
+    ] {
         let home = tempfile::tempdir().unwrap();
         let profile = home.path().join("Work account");
         std::fs::create_dir(&profile).unwrap();
@@ -621,6 +646,7 @@ fn browser_login_starts_both_native_providers_with_the_selected_profile() {
             env.insert(name.into(), home_path.clone());
         }
         env.insert(PROVIDER.into(), agent.as_str().into());
+        env.insert(mixed.into(), home_path.clone());
         let test = std::thread::current().name().unwrap().to_string();
         let options = Options {
             agent,
@@ -633,6 +659,15 @@ fn browser_login_starts_both_native_providers_with_the_selected_profile() {
             mode: Mode::Browser,
             deadline: Duration::from_secs(20),
         };
+        let spawn = super::command(&options, Mode::Browser).expect("build login command");
+        assert_eq!(
+            spawn.env.get(variable).map(String::as_str),
+            Some(options.cwd.to_str().expect("profile path"))
+        );
+        assert_eq!(
+            spawn.env.get(mixed).map(String::as_str),
+            (!cfg!(windows)).then_some(home_path.as_str())
+        );
         let (_runner, events) = Runner::start(options);
         let seen = futures::executor::block_on(events.collect::<Vec<_>>());
         assert_eq!(seen.first(), Some(&Event::Started(Mode::Browser)), "{seen:?}");

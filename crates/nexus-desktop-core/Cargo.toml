@@ -11,6 +11,10 @@ publish = false
 license = "MIT"
 
 [dependencies]
+# The Assistant's rules, which the browser app shares.
+nexus-assistant.workspace = true
+# Whether an organization's chats may search the web (src/chat.rs): the browser app reads the same rule.
+nexus-client-core.workspace = true
 nexus-task = { path = "../nexus-task" }
 # Persisted query answers.
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
@@ -24,6 +28,7 @@ nexus-workbench = { path = "../nexus-workbench" }
 nexus-providers = { path = "../nexus-providers" }
 # Settings' check of an SSH destination before a server is added (`ssh::valid_destination`).
 nexus-remote = { path = "../nexus-remote" }
+nexus-desktop-values = { path = "../nexus-desktop-values" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 base64 = "=0.22.1"
