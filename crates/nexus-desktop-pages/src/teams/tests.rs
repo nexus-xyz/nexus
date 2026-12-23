@@ -765,15 +765,15 @@ fn detail_absent_and_null_counts_are_unknown() {
     );
 }
 
-fn set_create_fields(cx: &mut TestAppContext, page: &Entity<TeamsPage>, name: &str, slug: &str) {
+fn set_create_fields(cx: &mut VisualTestContext, page: &Entity<TeamsPage>, name: &str, slug: &str) {
     cx.update(|window, cx| {
         page.update(cx, |page, cx| {
             page.create
                 .name
-                .update(cx, |state, cx| state.set_value(name, window, cx));
+                .update(cx, |state, cx| state.set_value(name.to_string(), window, cx));
             page.create
                 .slug
-                .update(cx, |state, cx| state.set_value(slug, window, cx));
+                .update(cx, |state, cx| state.set_value(slug.to_string(), window, cx));
             cx.notify();
         });
     });
