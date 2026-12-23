@@ -223,5 +223,8 @@ async fn known_reads_no_models_and_keeps_those_already_read() {
     let cold = cache.known(agent).await.expect("installed");
     assert_eq!((cold.path.as_deref(), cold.models), (Some("/bin/agy"), None));
     cache.get(agent).await.expect("models");
-    assert_eq!(cache.known(agent).await.expect("installed").models, Some(list("gemini")));
+    assert_eq!(
+        cache.known(agent).await.expect("installed").models,
+        Some(list("gemini"))
+    );
 }
