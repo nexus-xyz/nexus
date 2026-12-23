@@ -21,10 +21,19 @@ impl ConnectorsPage {
                 .mb(px(20.))
                 .text_size(px(14.))
                 .text_color(palette.muted)
-                .child("Agents use your accounts on these services."),
+                .child(if rights.own {
+                    "Agents use your accounts on these services."
+                } else {
+                    "See which services your agents can use."
+                }),
         );
         if link.is_some() {
-            page = page.child(self.render_scope(Lucide::User, "Only you see and change these".into(), link, palette));
+            let scope = if rights.own {
+                "Only you see and change these"
+            } else {
+                "Personal accounts are restricted"
+            };
+            page = page.child(self.render_scope(Lucide::User, scope.into(), link, palette));
         }
         page = page.child(self.render_toolbar(palette, cx));
         if !self.refresh_errors.is_empty() {
@@ -117,6 +126,11 @@ impl ConnectorsPage {
         }
         let connects_own = rights.own && connector.connects.iter().any(|scope| scope == "user");
         let usable = connector.usable == Access::Usable;
+        let heading = match card.mine.len() {
+            0 if connector.offered => "Connect your account",
+            1 => "Your account",
+            _ => "Your accounts",
+        };
         // The action first: the person's accounts and Connect, or why there is nothing to connect.
         details = match (connects_own, connector.usable) {
             (_, Access::Unavailable) => details.child(
@@ -135,9 +149,19 @@ impl ConnectorsPage {
                 palette,
             )),
             (true, Access::Usable) => details.child(block(
-                "Your account",
+                heading,
                 None,
                 self.render_holder(card, "user", &card.mine, true, connector.offered, palette, cx),
+                palette,
+            )),
+            (false, Access::Usable) if shelf(card, rights) == Some(Shelf::Restricted) => details.child(block(
+                "Personal accounts restricted",
+                None,
+                ui::note(
+                    "You do not have permission to manage personal accounts for this service.",
+                    palette,
+                )
+                .text_color(palette.muted),
                 palette,
             )),
             (false, Access::Usable) => details.child(ui::note(
@@ -148,7 +172,7 @@ impl ConnectorsPage {
         // Accounts held where access was refused or unknown can still be disconnected.
         if !usable && !card.mine.is_empty() && rights.own {
             details = details.child(block(
-                "Your account",
+                heading,
                 None,
                 self.render_holder(card, "user", &card.mine, true, false, palette, cx),
                 palette,

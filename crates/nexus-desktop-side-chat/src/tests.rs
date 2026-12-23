@@ -39,6 +39,18 @@ fn said(seq: i64, at: i64, text: &str, parent: Option<&str>) -> StoredEvent {
 }
 
 #[test]
+fn side_chat_uses_its_agent_for_the_command_summary() {
+    let command = "\nprintf fixture\nprintf follow-up";
+    let ask = serde_json::from_value(serde_json::json!({
+        "kind":"approval","requestId":"fixture","tool":"Bash",
+        "input":{"command":command,"run_in_background":true},"suggestions":[]
+    }))
+    .expect("Claude approval");
+    let blocks = super::own_blocks(&[event(1, 100, ask)], 100, nexus_workbench::event::SessionAgent::Claude);
+    assert!(matches!(&blocks[..], [Block::Approval { summary, .. }] if summary == "printf fixture"));
+}
+
+#[test]
 fn side_questions_keep_the_question_and_require_a_complete_command() {
     assert_eq!(
         side_question("/btw Explain this\nwithout edits"),
@@ -52,7 +64,7 @@ fn side_questions_keep_the_question_and_require_a_complete_command() {
 #[test]
 fn copied_parent_messages_do_not_appear_in_the_side_conversation() {
     let mut events = vec![said(1, 10, "Parent response", None)];
-    assert!(own_blocks(&events, 100).is_empty());
+    assert!(own_blocks(&events, 100, nexus_workbench::event::SessionAgent::Claude).is_empty());
     events.push(event(
         2,
         110,
@@ -64,7 +76,7 @@ fn copied_parent_messages_do_not_appear_in_the_side_conversation() {
         },
     ));
     events.push(said(3, 120, "Side answer", None));
-    let blocks = own_blocks(&events, 100);
+    let blocks = own_blocks(&events, 100, nexus_workbench::event::SessionAgent::Claude);
     assert!(
         matches!(&blocks[..], [Block::User { text, .. }, Block::Text(answer)] if text == "My question" && answer == "Side answer")
     );
@@ -481,7 +493,11 @@ fn command_permission_uses_a_card_and_keeps_the_draft(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("side-allow").is_some());
     assert!(cx.debug_bounds("side-deny").is_some());
     assert_eq!(
-        crate::models::permission_rules::payload(&serde_json::json!({"command":"cargo test\n--workspace"})),
+        crate::models::permission_rules::payload(
+            None,
+            "Bash",
+            &serde_json::json!({"command":"cargo test\n--workspace"})
+        ),
         "cargo test\n--workspace"
     );
     chat.read_with(cx, |chat, cx| {

@@ -1,7 +1,8 @@
 //! Reasoning and speed choices shared by the new and open Code composers.
+use nexus_session_types::picker_values::Values;
 pub use nexus_workbench::agent_models::levels::{is_auto, raw_id};
 use nexus_workbench::agent_models::{Model, levels};
-use nexus_workbench::event::{Effort, SessionAgent, Via};
+use nexus_workbench::event::{Effort, ModelEfforts, SessionAgent, Via};
 
 /// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
 pub const EFFORTS: [(Effort, &str); 9] = [
@@ -35,7 +36,27 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
 
 /// The levels `agent` takes on `selected`, with their names.
 pub fn options(agent: SessionAgent, models: &[Model], selected: Option<&str>) -> Vec<(Effort, &'static str)> {
-    let levels = levels::levels(agent, models, selected);
+    labels(&levels::levels(agent, models, selected))
+}
+
+/// The current model's live levels only apply to the model that reported them.
+pub fn session_options(
+    agent: SessionAgent,
+    models: &[Model],
+    shown: &Values,
+    reported: Option<&ModelEfforts>,
+) -> Vec<(Effort, &'static str)> {
+    let selected = shown.model.as_deref();
+    if let Some(reported) = reported
+        && !shown.waiting_model
+        && selected.is_none_or(|id| reported.model == id)
+    {
+        return labels(&reported.levels);
+    }
+    options(agent, models, selected)
+}
+
+fn labels(levels: &[Effort]) -> Vec<(Effort, &'static str)> {
     EFFORTS
         .iter()
         .copied()
@@ -112,6 +133,47 @@ mod tests {
             resolved_id: None,
             fast: false,
         }
+    }
+
+    #[cfg(feature = "vibe")]
+    #[test]
+    fn live_levels_follow_the_confirmed_model_and_an_empty_report_clears_them() {
+        use nexus_workbench::event::{Pending, PermissionMode};
+
+        let agent = SessionAgent::Vibe;
+        let models = [model("planned", &[Effort::High])];
+        let mut reported = ModelEfforts {
+            model: "running".into(),
+            levels: vec![Effort::Low],
+        };
+        let active = Values::with_pending(Some("running"), None, PermissionMode::Default, None);
+        assert_eq!(
+            session_options(agent, &models, &active, Some(&reported)),
+            [(Effort::Low, "Low")]
+        );
+
+        let pending = Pending {
+            model: Some(Some("planned".into())),
+            ..Pending::default()
+        };
+        let choosing = Values::with_pending(Some("running"), None, PermissionMode::Default, Some(&pending));
+        assert_eq!(
+            session_options(agent, &models, &choosing, Some(&reported)),
+            [(Effort::High, "High")]
+        );
+
+        let picked = Values::with_pending(Some("planned"), None, PermissionMode::Default, None);
+        assert_eq!(
+            session_options(agent, &models, &picked, Some(&reported)),
+            [(Effort::High, "High")]
+        );
+        reported.model = "planned".into();
+        reported.levels.clear();
+        assert!(session_options(agent, &models, &picked, Some(&reported)).is_empty());
+        assert_eq!(
+            session_options(agent, &models, &picked, None),
+            options(agent, &models, Some("planned"))
+        );
     }
 
     #[test]

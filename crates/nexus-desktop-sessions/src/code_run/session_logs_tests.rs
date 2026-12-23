@@ -5,6 +5,7 @@ use std::path::Path;
 
 use nexus_protocol_client::transport::ServerSide;
 use nexus_workbench::core_test::{Facts, PlayedSession};
+use nexus_workbench::event::ThreadSummary;
 use nexus_workbench::{Config, Workbench};
 use serde_json::{Value, json};
 
@@ -17,17 +18,18 @@ use crate::machines::tests::until;
 const SCOPE: &str = "gateway|session-logs";
 
 /// This app with its store in a folder and one running session.
-struct App {
+pub(crate) struct App {
     host: Arc<GpuiHost>,
     api: Api,
-    session: PlayedSession,
-    reader: CodeReader,
+    pub(crate) session: PlayedSession,
+    store: CodeStore,
+    pub(crate) reader: CodeReader,
     id: &'static str,
     _kept: Option<crate::local_store::Kept>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
-fn event(event: Value) -> WbEvent {
+pub(crate) fn event(event: Value) -> WbEvent {
     serde_json::from_value(event).expect("an event")
 }
 
@@ -43,7 +45,7 @@ fn machine(host: &Arc<GpuiHost>, home: &Path) -> Arc<GpuiMachine> {
 }
 
 impl App {
-    fn new(id: &'static str) -> App {
+    pub(crate) fn new(id: &'static str) -> App {
         let root = tempfile::tempdir().expect("a folder");
         let store = nexus_workbench::app_store::open(root.path(), true).expect("a store");
         let kept = crate::local_store::keep(root.path(), &store).expect("the store's readers");
@@ -66,27 +68,41 @@ impl App {
             event(json!({"kind": "turnStart", "turnId": "tu_1"})),
         ];
         let session = workbench.play_session(&facts, &events).expect("a session");
-        let reader = CodeStore::open_in(root.path(), SCOPE)
+        let store = CodeStore::open_in(root.path(), SCOPE)
             .expect("the store opens")
-            .expect("a store")
-            .reader();
+            .expect("a store");
         App {
             api: Api::new(workbench, machine(&host, root.path())),
             host,
             session,
-            reader,
+            reader: store.reader(),
+            store,
             id,
             _kept: kept,
-            _root: root,
+            root,
         }
     }
 
-    fn logs(&self) -> &Arc<SessionLogs> {
+    /// The session as the sidebar reads it.
+    pub(crate) fn summary(&self) -> ThreadSummary {
+        self.store.summary(self.id).expect("a read").expect("the session")
+    }
+
+    /// The folder of the app's store.
+    pub(crate) fn folder(&self) -> &Path {
+        self.root.path()
+    }
+
+    pub(crate) fn api(&self) -> &Api {
+        &self.api
+    }
+
+    pub(crate) fn logs(&self) -> &Arc<SessionLogs> {
         &self.host.session_logs
     }
 
     /// The engine is this app's own workbench.
-    fn serves(&self, replies: ReplyStreaming) {
+    pub(crate) fn serves(&self, replies: ReplyStreaming) {
         let runtime = tokio::runtime::Handle::current();
         self.host.follow_sessions(replies, |logs, tell| {
             logs.serve_here(self.api.clone(), &runtime, tell);
@@ -94,7 +110,7 @@ impl App {
     }
 
     /// The engine is one the test plays.
-    fn is_served(&self) -> MemoryServer {
+    pub(crate) fn is_served(&self) -> MemoryServer {
         let (transport, connections) = pair();
         let runtime = tokio::runtime::Handle::current();
         let connect = {
@@ -111,7 +127,7 @@ impl App {
     }
 
     /// Opens the session, as a window does.
-    fn opens(&self) -> Transcript {
+    pub(crate) fn opens(&self) -> Transcript {
         let read = self.logs().transcript(&self.reader, self.id, None, false, None);
         read.expect("a read").expect("a transcript")
     }
@@ -205,19 +221,31 @@ async fn a_reply_shows_as_the_person_chose() {
     assert_eq!(app.shows(), None);
 }
 
-/// The played engine's side, once it took the hello and the watch from event `after`.
-async fn watched(connections: &mut MemoryServer, id: &str, after: u64) -> ServerSide {
-    let connection = tokio::time::timeout(Duration::from_secs(5), connections.next()).await;
-    let mut side = connection.expect("in time").expect("a connection");
-    side.receive().await.expect("the hello");
-    let hello = json!({"hello": {
+pub(crate) fn hello() -> Value {
+    hello_with(&["sessions"])
+}
+
+pub(crate) fn hello_with(features: &[&str]) -> Value {
+    json!({"hello": {
         "protocol": 2, "server": {"kind": "engine", "version": "1", "connection": "co_1"},
-        "features": ["sessions"], "auth": null, "now": "2026-12-22T07:00:00Z",
+        "features": features, "auth": null, "now": "2026-12-22T07:00:00Z",
         "limits": {
             "frameBytes": 100_000, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1,
             "reconnectMaxMs": 1,
         },
-    }});
+    }})
+}
+
+/// The played engine's side, once it took the hello and the watch from event `after`.
+pub(crate) async fn watched(connections: &mut MemoryServer, id: &str, after: u64) -> ServerSide {
+    watched_on(connections, id, after, hello()).await
+}
+
+/// The same, on an engine that says `hello`.
+pub(crate) async fn watched_on(connections: &mut MemoryServer, id: &str, after: u64, hello: Value) -> ServerSide {
+    let connection = tokio::time::timeout(Duration::from_secs(5), connections.next()).await;
+    let mut side = connection.expect("in time").expect("a connection");
+    side.receive().await.expect("the hello");
     side.send(Incoming::Text(hello.to_string()));
     let call: Value = serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON");
     assert_eq!(call["call"], "watchSession");
@@ -234,7 +262,7 @@ fn push(side: &ServerSide, event: &str, payload: Value) {
     ));
 }
 
-fn live(side: &ServerSide, id: &str, head: u64, partials: Value) {
+pub(crate) fn live(side: &ServerSide, id: &str, head: u64, partials: Value) {
     let live = json!({"session": id, "head": head, "partials": partials, "prompts": [], "turn": null});
     push(side, "sessionLive", live);
 }
@@ -307,4 +335,14 @@ async fn an_event_the_protocol_left_out_comes_from_the_store() {
     let stored = app.reader.transcript(app.id, Some(1), false).expect("a transcript");
     assert_eq!(read.blocks, stored.blocks);
     assert_eq!(app.told(), Some(3), "the store filled the gap");
+}
+
+/// Else the first call after a launch, such as a new session, finds no connection and goes the older way.
+#[tokio::test]
+async fn the_connection_opens_when_the_service_is_ready() {
+    let app = App::new("ready");
+    let mut connections = app.is_served();
+    app.logs().engine_ready();
+    let opened = tokio::time::timeout(Duration::from_secs(5), connections.next()).await;
+    assert!(opened.expect("in time").is_some());
 }

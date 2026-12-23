@@ -240,7 +240,7 @@ impl Machine for SlowDiscovery {
                 #[cfg(feature = "copilot")]
                 SessionAgent::Copilot => panic!("unavailable agent reached model discovery"),
                 #[cfg(feature = "vibe")]
-                SessionAgent::Vibe => panic!("unavailable agent reached model discovery"),
+                SessionAgent::Vibe => Some(one_model("vibe-model")),
                 #[cfg(feature = "muse")]
                 SessionAgent::Muse => panic!("unavailable agent reached model discovery"),
                 SessionAgent::Claude => Some(one_model("claude-model")),
@@ -297,8 +297,6 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
     for agent in [
         #[cfg(feature = "copilot")]
         SessionAgent::Copilot,
-        #[cfg(feature = "vibe")]
-        SessionAgent::Vibe,
         #[cfg(feature = "muse")]
         SessionAgent::Muse,
     ] {

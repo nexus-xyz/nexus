@@ -29,7 +29,13 @@ fn takes(filter: &WatchSessionsArgs, row: &Value) -> bool {
 impl FakeServer {
     pub(crate) fn rows(&self, filter: &WatchSessionsArgs) -> Vec<Value> {
         let shown = self.sessions.values().filter(|session| self.shows(session));
-        let rows = shown.map(|session| session.row());
+        let rows = shown.map(|session| {
+            let mut row = session.row();
+            if let Some(details) = session.row.get("details").filter(|_| filter.details) {
+                row["details"] = details.clone();
+            }
+            row
+        });
         rows.filter(|row| takes(filter, row)).collect()
     }
 

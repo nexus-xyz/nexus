@@ -11,13 +11,14 @@ use nexus_protocol::args::{AnswerUiRequestArgs, Empty};
 use nexus_protocol::envelope::{Call, Push, ServerFrame};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Feature;
-use nexus_protocol::ops;
+use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::session::UiRequest;
 use nexus_workbench::Workbench;
 use nexus_workbench::ui_prompts::{UiAnswer, UiAsk};
 use tokio::sync::mpsc;
 
 use super::calls::{Answer, Client, args, failed, ok, read};
+use super::commands::Runs;
 
 /// The connected version 2 apps. They keep the app's service up as version 1's do, and are not in the
 /// [`Hub`](crate::server::Hub)'s own count: that one says whether a version 1 app is there to answer an agent's call.
@@ -198,7 +199,7 @@ pub(super) fn push(request: &UiRequest) -> ServerFrame {
     })
 }
 
-fn not_open() -> ErrorObject {
+pub(super) fn not_open() -> ErrorObject {
     ErrorObject::new("prompt_not_open", "The request is not open any more.").with_param("request")
 }
 
@@ -218,6 +219,16 @@ impl Client {
             Some((asks, feature)) if asks == session => self.offers(&feature),
             _ => Ok(()),
         }
+    }
+
+    /// `answerUiRequest` closes a prompt of a session it does not name. Until this is dropped, that session's pushes
+    /// wait, as they do for a command.
+    pub(super) fn holds_for_ui(&self, call: &Call) -> Option<Runs> {
+        if call.call != ops::AnswerUiRequest::INFO.name {
+            return None;
+        }
+        let (session, _) = self.server.hub.v2.waiting(call.args.get("request")?.as_str()?)?;
+        Some(self.running.starts_on(session))
     }
 
     pub(super) async fn answer_ui(&self, call: Call) -> Answer {

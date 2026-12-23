@@ -227,6 +227,7 @@ impl Workspace {
             self.library.reader = None;
         }
         // Another session is open: ask who controlled it (`controlled_from.rs`).
+        self.read_told_session();
         self.probe_controlled_from(cx);
         // Another session or the New session form: its host's plans (`plan_probe.rs`).
         self.probe_plans_in_view(cx);

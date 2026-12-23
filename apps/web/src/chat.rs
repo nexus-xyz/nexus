@@ -10,6 +10,7 @@ use nexus_desktop_transcript::prompts::keys::ApprovalKeys;
 use nexus_desktop_ui::assets::APP_MARK;
 use nexus_desktop_ui::buttons::{self, focusable};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
+use nexus_desktop_ui::composer_strip::{strip_row, strip_tier};
 use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::palette::Palette;
@@ -18,9 +19,9 @@ use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 use crate::app::{NexusWeb, narrow};
 use crate::composer::{PageDown, PageUp, Stop};
-use crate::lines::Kind;
+use crate::lines::{Kind, Line};
 use crate::transcript::Move;
-use crate::{direction, fonts};
+use crate::{direction, fonts, shell};
 
 /// What the composer asks for in an empty chat, and in one with messages (Desktop's word for it).
 pub(crate) const ASK: &str = "Ask Nexus anything";
@@ -46,9 +47,12 @@ pub(crate) fn column(gutter: Pixels) -> Div {
         .px(gutter)
 }
 
-/// The height of the composer's dock with one line in it: the box and the room under it. The first frame of a chat
-/// leaves this much room, so its last message does not start under the composer and jump up a frame later.
-pub(crate) const RESTING_DOCK: f32 = 44. + chat_message::FOOT;
+/// The height of the composer's dock with one line in it: the box, its strip and the room under them. The first frame
+/// of a chat leaves this much room, so its last message does not start under the composer and jump up a frame later.
+pub(crate) const RESTING_DOCK: f32 = 44. + STRIP + chat_message::FOOT;
+
+/// The height of the strip under the box, with its chips or before they are known, so nothing jumps when they come.
+const STRIP: f32 = 32.;
 
 impl NexusWeb {
     /// Keeps the composer's placeholder on the open chat's state. Setting it draws the window again, so it is set only
@@ -166,7 +170,7 @@ impl NexusWeb {
             };
         };
         match message.kind {
-            Kind::Question => return self.render_question(index, &message.text, palette, cx),
+            Kind::Question => return self.render_question(index, message, palette, cx),
             Kind::Note | Kind::Error => return note(message.text.clone(), palette).into_any_element(),
             Kind::Answer => {}
         }
@@ -254,8 +258,9 @@ impl NexusWeb {
     }
 
     /// The person's message in its bubble on the right, with Copy under it on hover.
-    fn render_question(&self, index: usize, text: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let text: SharedString = text.to_string().into();
+    fn render_question(&self, index: usize, line: &Line, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let text = line.text.clone();
+        let words = !text.trim().is_empty();
         // Right-to-left text (Arabic, Hebrew, ...) aligns right, as a browser's `dir="auto"` does (`direction`).
         let right = direction::right_to_left(&text);
         v_flex()
@@ -263,12 +268,15 @@ impl NexusWeb {
             .w_full()
             .items_end()
             .gap(px(4.))
-            .child(
-                chat_message::question_bubble(palette)
-                    .when(right, |bubble| bubble.text_right())
-                    .child(MessageText::new(("question-text", index), text)),
-            )
-            .child(self.render_actions(index, false, palette, cx))
+            .when(words, |row| {
+                row.child(
+                    chat_message::question_bubble(palette)
+                        .when(right, |bubble| bubble.text_right())
+                        .child(MessageText::new(("question-text", index), text)),
+                )
+            })
+            .children(line.files.clone().map(|files| note(files, palette).text_right()))
+            .when(words, |row| row.child(self.render_actions(index, false, palette, cx)))
             .into_any_element()
     }
 
@@ -336,27 +344,59 @@ impl NexusWeb {
             )
     }
 
-    /// Desktop's one-line composer. The browser attaches no files yet, so it has the text and Send.
+    /// The line under the composer's box, as Desktop's: where a new session runs on the left, its model on the right.
+    fn render_strip(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let sidebar = if self.sidebar_open(window) && !narrow(window) {
+            shell::sidebar_width(window)
+        } else {
+            0.
+        };
+        let room = f32::from(window.viewport_size().width - gutter(window) * 2.) - sidebar;
+        let tier = strip_tier(room.min(CHAT_WIDTH));
+        let place = self
+            .open()
+            .is_empty()
+            .then(|| self.render_where(tier, palette, window, cx))
+            .flatten();
+        let two_rows = tier.two_rows && place.is_some();
+        let model = self.picks_model(cx).then(|| self.model_menu.clone().into_any_element());
+        strip_row(
+            place.map(IntoElement::into_any_element),
+            div(),
+            model.into_iter().collect(),
+            two_rows,
+        )
+        .min_h(px(STRIP))
+    }
+
+    /// Desktop's composer: the images and files, the text and its buttons on one line, and the strip under the box.
     fn render_composer(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.composer.read(cx).value().trim().is_empty();
         let focused = self.composer.focus_handle(cx).is_focused(window);
-        let ready = !empty && !self.composer_waits();
-        let send = composer::send_circle("send", ready, palette)
-            .aria_label("Send")
-            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-            .into_any_element();
+        let nothing = empty && self.drafts.images(&self.open().id).is_empty();
+        let ready = !nothing && !self.composer_waits();
         let body = ComposerBody {
             textarea: Textarea::new(&self.composer).appearance(false),
             empty,
             stacked: self.composer_stacked.clone(),
-            attach: None,
+            attach: self.attach_button(palette, cx),
             chips: None,
-            tools: self.composer_buttons(send, empty, palette, cx),
+            tools: self.composer_buttons(nothing, ready, palette, cx),
         };
-        let shell = composer::composer_shell(false, palette).children(composer::composer_body(true, body));
-        Self::takes_paste(crate::composer::keys(), cx)
+        let shell = composer::composer_shell(false, palette)
+            .children(self.render_images(palette, cx))
+            .children(composer::composer_body(true, body));
+        let keys = self.takes_skill_keys(crate::composer::keys(), window, cx);
+        Self::takes_paste(keys, cx)
+            .children(self.render_skills(palette, window, cx))
             .children(self.paste_note.clone().map(|note| crate::paste::note(note, palette)))
-            .child(composer::composer_frame(shell, focused, palette))
+            .child(
+                div()
+                    .relative()
+                    .child(composer::composer_frame(shell, focused, palette))
+                    .children(self.drop_overlay(palette)),
+            )
+            .child(self.render_strip(palette, window, cx))
     }
 }
 

@@ -28,6 +28,16 @@ impl Machine for Lists {
     }
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
+        #[cfg(feature = "vibe")]
+        if agent == SessionAgent::Vibe {
+            return AgentInfo {
+                agent,
+                path: Some("/bin/vibe".into()),
+                version: Some("3.2.8".into()),
+                models: None,
+                problem: None,
+            };
+        }
         AgentInfo {
             agent,
             path: (agent == SessionAgent::Antigravity).then(|| "/bin/agy".into()),
@@ -42,6 +52,10 @@ impl Machine for Lists {
     }
 
     fn discover_models(&self, info: &AgentInfo, _: &str) -> BoxFuture<'static, Result<Option<Vec<Model>>>> {
+        #[cfg(feature = "vibe")]
+        if info.agent == SessionAgent::Vibe {
+            return Box::pin(async { Err("Vibe did not list its models. It asks for a Mistral sign-in.".into()) });
+        }
         if info.agent != SessionAgent::Antigravity {
             return Box::pin(async { Ok(None) });
         }
@@ -89,6 +103,25 @@ async fn custom_acp_model_discovery_is_refused() {
             .info
             .agent,
         SessionAgent::Nexus
+    );
+}
+
+#[cfg(feature = "vibe")]
+#[tokio::test]
+async fn the_picker_keeps_an_installed_vibe_when_the_catalog_fails() {
+    let cache = Cache::new(Arc::new(probe_answers([Some(list("neon"))])));
+    let agents = cache.each(|_| {}).await.expect("picker catalogs");
+    let vibe = agents
+        .iter()
+        .find(|info| info.agent == SessionAgent::Vibe)
+        .expect("Vibe row");
+    assert_eq!(vibe.path.as_deref(), Some("/bin/vibe"));
+    assert_eq!(vibe.version.as_deref(), Some("3.2.8"));
+    assert!(vibe.models.is_none());
+    assert!(
+        vibe.problem
+            .as_deref()
+            .is_some_and(|problem| problem.contains("Mistral sign-in"))
     );
 }
 

@@ -236,6 +236,15 @@ impl Protocol for Titled {
         self.inner.app_http_discovery(discovered);
     }
 
+    fn limit_project_settings(
+        &mut self,
+        project: std::path::PathBuf,
+        spawn: &mut crate::process::Spawn,
+        instructions: Option<&std::path::Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        self.inner.limit_project_settings(project, spawn, instructions)
+    }
+
     fn agent_temp_dir(&mut self, path: std::path::PathBuf) {
         self.inner.agent_temp_dir(path);
     }
@@ -255,6 +264,10 @@ impl Protocol for Titled {
     fn open(&mut self) -> Vec<Out> {
         let out = self.inner.open();
         self.filter(out)
+    }
+
+    fn child_ready(&mut self) {
+        self.inner.child_ready();
     }
 
     fn can_run_unreserved_steer(&self) -> bool {
@@ -301,8 +314,8 @@ impl Protocol for Titled {
         self.inner.live_steering()
     }
 
-    fn quiet_after(&self) -> Option<std::time::Duration> {
-        self.inner.quiet_after()
+    fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.inner.wake_at(last_line)
     }
 
     fn quiet(&mut self) -> Vec<Out> {

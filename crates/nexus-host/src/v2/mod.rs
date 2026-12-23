@@ -5,18 +5,27 @@
 //! `nexus-protocol`'s, and its scenarios run against this module (`conformance_tests.rs`).
 //!
 //! The host trusts the computer's own user, as in version 1: a client that has the host's token gets full access. A
-//! hello never signs the host in, and changes none of its settings.
+//! hello never signs the host in, and changes none of its settings: the call `signInEngine` does the first.
 #![expect(
     clippy::result_large_err,
     reason = "an error is what the client is told, built once for its call and sent at once"
 )]
 
+mod actions;
+#[cfg(test)]
+mod actions_tests;
+mod agent_work;
+#[cfg(test)]
+mod agent_work_tests;
 mod calls;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
+mod extras;
+#[cfg(test)]
+mod extras_tests;
 #[cfg(test)]
 mod full_workspace_tests;
 #[cfg(test)]
@@ -25,10 +34,15 @@ mod fuzz_tests;
 mod independence_tests;
 #[cfg(test)]
 mod played_folder;
+mod project_settings;
 #[cfg(test)]
 mod row_facts_tests;
 #[cfg(test)]
 mod security_tests;
+#[cfg(test)]
+mod session_facts_tests;
+#[cfg(test)]
+mod sign_in_tests;
 mod terminals;
 #[cfg(test)]
 mod terminals_tests;
@@ -144,13 +158,26 @@ fn now() -> Time {
 fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
     let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
-    let mut features = vec![Feature::Sessions, Feature::Workspace, Feature::FullWorkspace];
+    let mut features = vec![
+        Feature::Sessions,
+        Feature::Workspace,
+        Feature::FullWorkspace,
+        Feature::SessionLifecycle,
+        Feature::RelatedSessions,
+        Feature::SessionCards,
+        Feature::SessionRequests,
+        Feature::WorkspaceExtras,
+        Feature::AgentWork,
+        Feature::SessionDetails,
+        Feature::ProjectSettings,
+        Feature::Folders,
+    ];
     let shares = server.api.workbench().shares_commands();
     if server.shells.is_some() || shares {
         features.push(Feature::Terminals);
     }
     if shares {
-        features.push(Feature::SharedCommands);
+        features.extend([Feature::SharedCommands, Feature::CommandHistory]);
     }
     ServerHello {
         protocol: PROTOCOL_VERSION,
@@ -167,14 +194,16 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     }
 }
 
-/// Reads the client's hello: this host's answer, and the features the app offers. `Err`: what the client is told before
+/// A hello that this host takes: its answer, the features the app offers, and the app's name.
+struct Welcome {
+    ours: ServerHello,
+    offers: Vec<Feature>,
+    name: String,
+}
+
+/// Reads the client's hello. `Err`: what the client is told before
 /// it is let go.
-fn hello(
-    first: Option<Frame>,
-    server: &Server,
-    peer: Peer,
-    limits: Limits,
-) -> Result<(ServerHello, Vec<Feature>), ErrorObject> {
+fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> Result<Welcome, ErrorObject> {
     let not_a_hello = || ErrorObject::new("invalid_request", "The first message is a hello.").with_param("hello");
     let Some(Ok(Message::Text(text))) = first else {
         return Err(not_a_hello());
@@ -207,7 +236,14 @@ fn hello(
             .and_then(|features| serde_json::from_value(features.clone()).ok())
             .unwrap_or_default(),
     };
-    Ok((ours, offers))
+    if actions::offered(server, peer) {
+        ours.features.push(Feature::Actions);
+    }
+    Ok(Welcome {
+        ours,
+        offers,
+        name: actions::named(&frame),
+    })
 }
 
 fn text(frame: &ServerFrame) -> Message {
@@ -277,7 +313,7 @@ pub(crate) async fn serve<Si, St>(
     Si: Sink<Message> + Unpin,
     St: Stream<Item = Frame> + Unpin,
 {
-    let (hello, offers) = match hello(source.next().await, &server, peer, limits) {
+    let Welcome { ours, offers, name } = match hello(source.next().await, &server, peer, limits) {
         Ok(hello) => hello,
         Err(error) => {
             let _ = sink.send(text(&ServerFrame::Error { id: None, error })).await;
@@ -285,7 +321,7 @@ pub(crate) async fn serve<Si, St>(
             return;
         }
     };
-    if sink.send(text(&ServerFrame::Hello { hello })).await.is_err() {
+    if sink.send(text(&ServerFrame::Hello { hello: ours })).await.is_err() {
         return;
     }
     let (joined, mut requests) = server.hub.v2.joins(offers.clone());
@@ -298,6 +334,7 @@ pub(crate) async fn serve<Si, St>(
         server,
         peer,
         limits,
+        name,
         running: commands::Running::new(),
         offers,
     });
@@ -369,9 +406,11 @@ pub(crate) async fn serve<Si, St>(
                             } else {
                                 // Each call runs on its own, so one that waits holds back no other.
                                 nexus_task::spawn(async move {
+                                    let runs = client.holds_for_ui(&call);
                                     let id = call.id;
                                     let frame = answered(id, client.answer(call).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
+                                    drop(runs);
                                 });
                                 continue;
                             }
