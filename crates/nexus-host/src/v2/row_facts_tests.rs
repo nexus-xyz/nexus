@@ -7,7 +7,7 @@ use super::conformance_tests::{Host, on_a_still_clock};
 use super::watch_tests::{call, frame};
 
 /// A host with session `a` at rest, whose row also says `facts`, and an app that said hello.
-async fn at_rest(facts: Value) -> Host {
+pub(super) async fn at_rest(facts: Value) -> Host {
     let mut row = json!({"id": "a", "title": "Fix the login", "agent": "claude", "createdAt": "2026-12-20T06:30:00Z",
         "updatedAt": "2026-12-20T06:59:00Z", "actedAt": "2026-12-20T06:40:00Z", "attentionAt": "2026-12-20T06:58:00Z"});
     for (field, value) in facts.as_object().expect("an object") {
@@ -22,7 +22,7 @@ async fn at_rest(facts: Value) -> Host {
     host
 }
 
-async fn command(host: &mut Host, name: &str, key: &str, mut args: Value) -> Value {
+pub(super) async fn command(host: &mut Host, name: &str, key: &str, mut args: Value) -> Value {
     args["session"] = "a".into();
     args["idempotencyKey"] = key.into();
     call(host, name, args).await
