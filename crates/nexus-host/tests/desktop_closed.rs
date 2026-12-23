@@ -531,7 +531,7 @@ async fn an_agents_tools_work_or_say_why_with_the_desktop_closed() {
         ),
     );
     let git = |args: &[&str]| {
-        let done = std::process::Command::new("git")
+        let done = nexus_workbench::process::command("git")
             .current_dir(root.join("repo"))
             .args(args)
             .status();
