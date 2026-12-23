@@ -8,8 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 SCRIPT = Path(__file__).resolve().parent / "ci_changed.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import ci_changed  # noqa: E402
 PATTERNS = "apps/cli/** crates/** Cargo.lock"
 
 
@@ -58,7 +61,9 @@ class Repo(unittest.TestCase):
         proc = subprocess.run([sys.executable, str(SCRIPT), base or self.base], cwd=self.repo, env=env,
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        return out.read_text(), proc.stdout
+        run, _, rest = out.read_text().partition("\n")
+        self.assertEqual(rest, "draft=false\n")  # none of these events is a draft
+        return f"{run}\n", proc.stdout
 
 
 class CiChangedTest(Repo):
@@ -144,6 +149,46 @@ class ClosureTest(Repo):
     def test_a_push_without_a_before_runs(self) -> None:
         self.commit("crates/unused/src/lib.rs")
         self.assertEqual(self.decide("push", base="0" * 40, settings=PUSH_DIFFS)[0], "run=true\n")
+
+
+def pull(draft: bool, *labels: str) -> dict[str, Any]:
+    return {"number": 7, "draft": draft, "labels": [{"name": name} for name in labels]}
+
+
+class DraftTest(unittest.TestCase):
+    """Whether the tests are deferred: only when the event and the API both say so."""
+
+    def deferred(self, event_pull: Any, live: Any, event: str = "pull_request") -> bool:
+        self.reads: list[int] = []
+
+        def api(number: int) -> Any:
+            self.reads.append(number)
+            if isinstance(live, Exception):
+                raise live
+            return live
+        return ci_changed.draft_decision(event, {"pull_request": event_pull}, api)[0]
+
+    def test_a_draft_defers_the_tests(self) -> None:
+        self.assertTrue(self.deferred(pull(True, "bug"), pull(True, "bug")))
+        self.assertEqual(self.reads, [7])
+
+    def test_a_ready_pull_request_or_the_label_runs_them(self) -> None:
+        for ready in (pull(False), pull(True, "bug", "full-ci")):
+            self.assertFalse(self.deferred(ready, pull(True)))
+            self.assertEqual(self.reads, [])
+
+    # A re-run, or a late event, still calls the pull request a draft.
+    def test_an_event_that_is_out_of_date_runs_them(self) -> None:
+        self.assertFalse(self.deferred(pull(True), pull(False)))
+        self.assertFalse(self.deferred(pull(True), pull(True, "full-ci")))
+
+    def test_a_pull_request_it_cannot_read_runs_them(self) -> None:
+        self.assertFalse(self.deferred(pull(True), OSError("no answer")))
+        self.assertFalse(self.deferred(pull(True), {"message": "Not Found"}))
+
+    def test_the_merge_queue_and_a_push_run_them(self) -> None:
+        self.assertFalse(self.deferred(pull(True), pull(True), event="merge_group"))
+        self.assertFalse(self.deferred(pull(True), pull(True), event="push"))
 
 
 if __name__ == "__main__":
