@@ -2,9 +2,7 @@
 
 use crate::draft_boundary::ReplyStop;
 use crate::event::NoticeKind;
-use crate::{
-    DeferredInterrupt, InterruptSource, Live, LiveState, Out, Result, StopReason, TurnPhase, Workbench, linked,
-};
+use crate::{DeferredInterrupt, InterruptSource, Live, LiveState, Result, StopReason, TurnPhase, Workbench, linked};
 
 impl Workbench {
     /// Interrupt the current turn. A spend trip targets only the automatic turn that exceeded its cap.
@@ -58,27 +56,16 @@ impl Workbench {
         let Some(turn) = turn else {
             return Ok(());
         };
-        let handled = if held {
-            Ok(())
-        } else {
-            let out: Vec<_> = source
-                .interrupt(&live, &turn)
-                .into_iter()
-                .filter(|out| matches!(out, Out::Result { .. } | Out::Close))
-                .collect();
-            if out.is_empty() {
-                Ok(())
-            } else {
-                self.outs(thread_id, &live, out)
-            }
-        };
+        if !held {
+            source.interrupt(&live, &turn);
+        }
         let this = self.clone();
         let grace = self.config().interrupt_grace;
         nexus_task::spawn(async move {
             tokio::time::sleep(grace).await;
             this.stop_live(&live, StopReason::Stop, Some((&turn, &source)));
         });
-        handled
+        Ok(())
     }
 
     /// Confirm the captured turn in the same order as turn start and completion.

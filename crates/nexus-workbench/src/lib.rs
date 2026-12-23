@@ -1048,16 +1048,14 @@ impl DeferredInterrupt {
 }
 
 impl InterruptSource {
-    fn interrupt(&self, live: &Live, turn_id: &str) -> Vec<Out> {
+    fn interrupt(&self, live: &Live, turn_id: &str) {
         let request = live.next_request();
         live.tell_if(Say::Interrupt { request }, |state, _| {
             state.can_send_input()
                 && state.turns.front().is_some_and(|turn| {
                     turn.id == turn_id && turn.phase != TurnPhase::ResultReady && self.applies_to(Some(turn))
                 })
-        })
-        .map(|(_, out)| out)
-        .unwrap_or_default()
+        });
     }
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {

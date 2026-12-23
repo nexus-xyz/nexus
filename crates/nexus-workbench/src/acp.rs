@@ -2290,11 +2290,11 @@ impl Protocol for Driver {
             }
             Say::User { text, images } | Say::Steer { text, images, .. } => self.prompt(text, images),
             Say::Interrupt { request } => {
-                let opening_cancelled = self.interrupt_admission();
-                let mut out = self.cancel();
-                if opening_cancelled {
-                    out.push(Out::Close);
+                if self.admission.interruption_pending() {
+                    return ack(request);
                 }
+                let interrupted_admission = self.interrupt_admission();
+                let mut out = self.cancel();
                 let has_mode_option = self.profile.mode_option.is_some();
                 let stop_own_turn = self.own_turn
                     && if has_mode_option {
@@ -2318,11 +2318,19 @@ impl Protocol for Driver {
                         interrupted: true,
                         context_window: self.context_window,
                     });
-                    if let Some((text, images)) = self.waiting.pop_front() {
+                    if !interrupted_admission && let Some((text, images)) = self.waiting.pop_front() {
                         out.extend(self.prompt(text, images));
                     }
                 }
                 out.extend(ack(request));
+                if interrupted_admission {
+                    if self.closed {
+                        out.push(Out::Close);
+                    } else {
+                        self.running = true;
+                    }
+                    return self.admission.defer_interrupt(out);
+                }
                 out
             }
             Say::Mode { request, mode } => {
@@ -2461,6 +2469,9 @@ impl Protocol for Driver {
     }
 
     fn quiet(&mut self) -> Vec<Out> {
+        if let Some(out) = self.finish_interrupted_admission() {
+            return out;
+        }
         if let Some(out) = self.admission_timeout() {
             return out;
         }

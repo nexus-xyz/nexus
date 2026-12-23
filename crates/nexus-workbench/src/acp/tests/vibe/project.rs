@@ -178,34 +178,54 @@ fn trusted_projects_continue_without_an_admission_request() {
     assert_eq!(methods(&say(driver.as_mut())), ["session/prompt"]);
 }
 
+fn interrupt_check(driver: &mut dyn Protocol, probe: &Value, expect_close: bool) {
+    let out = driver.say(Say::Interrupt { request: "stop".into() });
+    assert_eq!(out, [Out::ProtocolWake]);
+    assert!(trust(driver, probe, "untrusted").is_empty());
+
+    let now = tokio::time::Instant::now();
+    assert!(driver.wake_at(now).is_some_and(|at| at <= tokio::time::Instant::now()));
+    let out = driver.quiet();
+    assert!(
+        out.iter()
+            .any(|out| matches!(out, Out::Result { interrupted: true, .. }))
+    );
+    assert_eq!(out.contains(&Out::Close), expect_close);
+    assert!(!out.iter().any(|out| matches!(out, Out::Init { .. })));
+    assert!(methods(&out).iter().all(|method| method == "session/cancel"));
+}
+
 #[test]
 fn stop_during_a_check_cannot_send_the_cancelled_input() {
     let fixture = tempfile::tempdir().expect("project");
     let cwd = fixture.path().canonicalize().expect("fixture path");
     let path = cwd.join(".vibe/config.toml");
+
     create(&path, "active_model = 'test'\n");
-    let mut opening_driver = setup(&cwd, &cwd, None, false);
-    let out = begin(opening_driver.as_mut(), true);
-    let before_open = request(&out, "_trust/status");
-    let out = opening_driver.say(Say::Interrupt { request: "stop".into() });
-    assert!(out.contains(&Out::Close));
-    assert!(trust(opening_driver.as_mut(), &before_open, "untrusted").is_empty());
-    fs::remove_file(&path).expect("clear settings before reopening");
-    let mut driver = setup(&cwd, &cwd, None, false);
-    let opening = begin(driver.as_mut(), true);
-    reply(driver.as_mut(), &request(&opening, "session/new"), opened_result());
-    create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
-    let out = say(driver.as_mut());
+    let mut opening = setup(&cwd, &cwd, None, false);
+    assert!(say(opening.as_mut()).is_empty());
+    let out = begin(opening.as_mut(), true);
+    interrupt_check(opening.as_mut(), &request(&out, "_trust/status"), true);
+
+    fs::remove_file(&path).expect("clear fixture settings");
+    let mut just_opened = setup(&cwd, &cwd, None, false);
+    assert!(say(just_opened.as_mut()).is_empty());
+    let out = begin(just_opened.as_mut(), true);
+    create(&path, "active_model = 'test'\n");
+    let out = reply(just_opened.as_mut(), &request(&out, "session/new"), opened_result());
+    interrupt_check(just_opened.as_mut(), &request(&out, "_trust/status"), true);
+
+    fs::remove_file(&path).expect("clear fixture settings");
+    let mut ready = setup(&cwd, &cwd, None, false);
+    let out = begin(ready.as_mut(), true);
+    reply(ready.as_mut(), &request(&out, "session/new"), opened_result());
+    create(&path, "active_model = 'test'\n");
+    let out = say(ready.as_mut());
     assert!(out.contains(&Out::ProtocolWake));
-    let probe = request(&out, "_trust/status");
-    let out = driver.say(Say::Interrupt { request: "stop".into() });
-    assert!(
-        out.iter()
-            .any(|out| matches!(out, Out::Result { interrupted: true, .. }))
-    );
-    assert!(trust(driver.as_mut(), &probe, "untrusted").is_empty());
-    let second = say(driver.as_mut());
-    let out = trust(driver.as_mut(), &request(&second, "_trust/status"), "untrusted");
+    interrupt_check(ready.as_mut(), &request(&out, "_trust/status"), false);
+
+    let second = say(ready.as_mut());
+    let out = trust(ready.as_mut(), &request(&second, "_trust/status"), "untrusted");
     assert_eq!(methods(&out), ["session/prompt"]);
 }
 

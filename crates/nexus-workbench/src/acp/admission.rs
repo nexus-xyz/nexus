@@ -40,6 +40,7 @@ pub(super) enum Admission {
     Limited {
         checks: Box<dyn Checks>,
         pending: Option<Pending>,
+        interrupted: Option<Vec<Out>>,
     },
 }
 
@@ -59,7 +60,34 @@ impl Admission {
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
+        if self.interruption_pending() {
+            return Some(Instant::now());
+        }
         self.pending().map(|pending| pending.until)
+    }
+
+    pub(super) fn interruption_pending(&self) -> bool {
+        matches!(
+            self,
+            Self::Limited {
+                interrupted: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(super) fn defer_interrupt(&mut self, out: Vec<Out>) -> Vec<Out> {
+        if let Self::Limited { interrupted, .. } = self {
+            *interrupted = Some(out);
+        }
+        vec![Out::ProtocolWake]
+    }
+
+    fn take_interrupt(&mut self) -> Option<Vec<Out>> {
+        match self {
+            Self::Limited { interrupted, .. } => interrupted.take(),
+            _ => None,
+        }
     }
 
     pub(super) fn limit(
@@ -72,7 +100,11 @@ impl Admission {
             return Ok(None);
         };
         let (checks, directory) = factory(root, spawn, instructions)?;
-        *self = Self::Limited { checks, pending: None };
+        *self = Self::Limited {
+            checks,
+            pending: None,
+            interrupted: None,
+        };
         Ok(Some(directory))
     }
 
@@ -90,7 +122,9 @@ impl Driver {
 
     pub(super) fn admit_project_settings(&mut self, next: Next) -> Vec<Out> {
         let probes = match &self.admission {
-            Admission::Limited { pending: None, checks } => checks.probes(),
+            Admission::Limited {
+                pending: None, checks, ..
+            } => checks.probes(),
             Admission::Limited { pending: Some(_), .. } => return Vec::new(),
             _ => return self.after_admission(next),
         };
@@ -150,15 +184,25 @@ impl Driver {
     }
 
     pub(super) fn interrupt_admission(&mut self) -> bool {
-        if self
-            .take_admission()
-            .is_some_and(|pending| matches!(pending.next, Next::Open | Next::Opened(_)))
-        {
+        let Some(pending) = self.take_admission() else {
+            return false;
+        };
+        if matches!(pending.next, Next::Open | Next::Opened(_)) {
             self.closed = true;
             self.waiting.clear();
-            return true;
         }
-        false
+        true
+    }
+
+    pub(super) fn finish_interrupted_admission(&mut self) -> Option<Vec<Out>> {
+        let mut out = self.admission.take_interrupt()?;
+        if !self.closed {
+            self.running = false;
+            if let Some((text, images)) = self.waiting.pop_front() {
+                out.extend(self.prompt(text, images));
+            }
+        }
+        Some(out)
     }
 
     fn take_admission(&mut self) -> Option<Pending> {
