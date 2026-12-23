@@ -6494,7 +6494,7 @@ impl Workbench {
             // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
             if state.steered_notices.holds() && !state.paused {
                 let before = state.turns.iter().skip(1).find_map(|turn| turn.seq);
-                queue_hold::to_position(&mut state, at, 1);
+                queue_hold::to_next(&mut state, at);
                 drop(state);
                 if before != Some(seq) {
                     self.append(thread_id, WbEvent::QueueMove { seq, before })?;
