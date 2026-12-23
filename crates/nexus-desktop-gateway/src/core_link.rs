@@ -160,7 +160,7 @@ async fn lacks_protocol(rest: &Rest) -> bool {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::TcpListener;
     use tokio::runtime::{Builder, Handle, Runtime};
 
@@ -212,25 +212,47 @@ mod tests {
     fn a_gateway_without_the_protocol_is_left_alone() {
         runtime().block_on(async {
             let (listener, gateway) = listen().await;
-            let asked = Arc::new(AtomicUsize::new(0));
-            let count = asked.clone();
+            let tries = Arc::new(AtomicUsize::new(0));
+            let questions = Arc::new(AtomicUsize::new(0));
+            let (socket_tries, plain_questions) = (tries.clone(), questions.clone());
             drop(nexus_task::spawn(async move {
-                while let Ok((mut stream, _)) = listener.accept().await {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut stream = BufReader::new(stream);
+                    let mut request = String::new();
+                    while !request.ends_with("\r\n\r\n") {
+                        if !matches!(stream.read_line(&mut request).await, Ok(read) if read > 0) {
+                            break;
+                        }
+                    }
+                    if !request.ends_with("\r\n\r\n") {
+                        continue;
+                    }
+                    let upgrade = request.lines().any(|line| {
+                        line.split_once(':').is_some_and(|(name, value)| {
+                            name.eq_ignore_ascii_case("upgrade") && value.trim().eq_ignore_ascii_case("websocket")
+                        })
+                    });
+                    let count = if upgrade { &socket_tries } else { &plain_questions };
                     count.fetch_add(1, Ordering::SeqCst);
-                    let mut request = [0; 4096];
-                    let _ = stream.read(&mut request).await;
                     let answer = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
-                    let _ = stream.write_all(answer.as_bytes()).await;
+                    let _ = stream.get_mut().write_all(answer.as_bytes()).await;
                 }
             }));
             gateway.test_set_token(Some("one".into()));
             let client = gateway.core().expect("a try");
             reaches(&client, Status::Closed).await;
-            let after = asked.load(Ordering::SeqCst);
+            let before_tries = tries.load(Ordering::SeqCst);
+            let before_questions = questions.load(Ordering::SeqCst);
+            assert!(before_tries >= 1, "the client tried the socket");
+            assert_eq!(before_questions, 1, "one plain question detects the missing protocol");
             tokio::time::sleep(Duration::from_millis(1500)).await;
             assert!(gateway.core().is_none());
-            assert_eq!(asked.load(Ordering::SeqCst), after, "it is not asked again");
-            assert_eq!(after, 2, "one try and one question");
+            assert_eq!(tries.load(Ordering::SeqCst), before_tries, "no try after close");
+            assert_eq!(
+                questions.load(Ordering::SeqCst),
+                before_questions,
+                "no question after close"
+            );
         });
     }
 }
