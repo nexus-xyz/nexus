@@ -2210,8 +2210,8 @@ impl FileView {
 
     /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
     /// field, the find bar; from the go-to-page field, the field; from the contents' filter, text to clear or a
-    /// sidebar over the pages to close. The window's
-    /// own Escape (leaving focus reading, putting a maximized Workbench back) waits for these.
+    /// sidebar over the pages to close. The window's own Escape (leaving focus reading, putting a maximized Workbench
+    /// back) waits for these.
     pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
         let State::Ready {
             body: Body::Pdf(pdf), ..
