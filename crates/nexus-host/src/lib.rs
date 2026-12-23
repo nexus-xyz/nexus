@@ -355,8 +355,6 @@ pub async fn serve_locked(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     locked();
-    // The port of a host that was killed. The held lock says that this one runs, and an app would take that port for ours.
-    let _ = std::fs::remove_file(paths.port());
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
