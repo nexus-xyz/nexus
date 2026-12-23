@@ -47,6 +47,10 @@ const SKIPPED: &[(&str, &str)] = &[
     ("continue-after-limit", NOT_SAID),
     ("fast-mode", NOT_SAID),
     ("session-name", NOT_SAID),
+    (
+        "account",
+        "this host has no list of the person's organizations and projects",
+    ),
     ("ui-who-answers", GUEST),
     (
         "terminal-lagged",
