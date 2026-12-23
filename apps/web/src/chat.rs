@@ -10,6 +10,7 @@ use nexus_desktop_transcript::prompts::keys::ApprovalKeys;
 use nexus_desktop_ui::assets::APP_MARK;
 use nexus_desktop_ui::buttons::{self, focusable};
 use nexus_desktop_ui::composer_parts::{self as composer, ComposerBody};
+use nexus_desktop_ui::composer_strip::{strip_row, strip_tier};
 use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::palette::Palette;
@@ -20,7 +21,7 @@ use crate::app::{NexusWeb, narrow};
 use crate::composer::{PageDown, PageUp, Stop};
 use crate::lines::{Kind, Line};
 use crate::transcript::Move;
-use crate::{direction, fonts};
+use crate::{direction, fonts, shell};
 
 /// What the composer asks for in an empty chat, and in one with messages (Desktop's word for it).
 pub(crate) const ASK: &str = "Ask Nexus anything";
@@ -46,9 +47,12 @@ pub(crate) fn column(gutter: Pixels) -> Div {
         .px(gutter)
 }
 
-/// The height of the composer's dock with one line in it: the box and the room under it. The first frame of a chat
-/// leaves this much room, so its last message does not start under the composer and jump up a frame later.
-pub(crate) const RESTING_DOCK: f32 = 44. + chat_message::FOOT;
+/// The height of the composer's dock with one line in it: the box, its strip and the room under them. The first frame
+/// of a chat leaves this much room, so its last message does not start under the composer and jump up a frame later.
+pub(crate) const RESTING_DOCK: f32 = 44. + STRIP + chat_message::FOOT;
+
+/// The height of the strip under the box, with its chips or before they are known, so nothing jumps when they come.
+const STRIP: f32 = 32.;
 
 impl NexusWeb {
     /// Keeps the composer's placeholder on the open chat's state. Setting it draws the window again, so it is set only
@@ -336,33 +340,48 @@ impl NexusWeb {
                 column(gutter)
                     .gap(px(8.))
                     .child(self.render_composer(palette, window, cx))
-                    .children(self.render_where(palette, window, cx))
                     .children(self.error.clone().map(|error| error_row(error, palette))),
             )
     }
 
-    /// Desktop's one-line composer: the images and files, the text and Send.
+    /// The line under the composer's box, as Desktop's: where a new session runs on the left, its model on the right.
+    fn render_strip(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let sidebar = if self.sidebar_open(window) && !narrow(window) {
+            shell::sidebar_width(window)
+        } else {
+            0.
+        };
+        let room = f32::from(window.viewport_size().width - gutter(window) * 2.) - sidebar;
+        let tier = strip_tier(room.min(CHAT_WIDTH));
+        let place = self
+            .open()
+            .is_empty()
+            .then(|| self.render_where(tier, palette, window, cx))
+            .flatten();
+        let two_rows = tier.two_rows && place.is_some();
+        let model = self.picks_model(cx).then(|| self.model_menu.clone().into_any_element());
+        strip_row(
+            place.map(IntoElement::into_any_element),
+            div(),
+            model.into_iter().collect(),
+            two_rows,
+        )
+        .min_h(px(STRIP))
+    }
+
+    /// Desktop's composer: the images and files, the text and its buttons on one line, and the strip under the box.
     fn render_composer(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.composer.read(cx).value().trim().is_empty();
         let focused = self.composer.focus_handle(cx).is_focused(window);
         let nothing = empty && self.drafts.images(&self.open().id).is_empty();
         let ready = !nothing && !self.composer_waits();
-        let send = composer::send_circle("send", ready, palette)
-            .aria_label("Send")
-            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-            .into_any_element();
         let body = ComposerBody {
             textarea: Textarea::new(&self.composer).appearance(false),
             empty,
             stacked: self.composer_stacked.clone(),
             attach: self.attach_button(palette, cx),
             chips: None,
-            tools: self
-                .picks_model(cx)
-                .then(|| self.model_menu.clone().into_any_element())
-                .into_iter()
-                .chain(self.composer_buttons(send, nothing, palette, cx))
-                .collect(),
+            tools: self.composer_buttons(nothing, ready, palette, cx),
         };
         let shell = composer::composer_shell(false, palette)
             .children(self.render_images(palette, cx))
@@ -377,6 +396,7 @@ impl NexusWeb {
                     .child(composer::composer_frame(shell, focused, palette))
                     .children(self.drop_overlay(palette)),
             )
+            .child(self.render_strip(palette, window, cx))
     }
 }
 

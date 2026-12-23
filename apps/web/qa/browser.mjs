@@ -203,7 +203,14 @@ export class App {
   get composer() {
     const { width, height } = this.page.viewportSize();
     const left = width < 640 ? 0 : 256;
-    return { x: Math.round((left + width) / 2), y: height - 42 };
+    return { x: Math.round((left + width) / 2), y: height - 82 };
+  }
+
+  /** The model's chip, at the right end of the line under the composer of a chat with messages. */
+  get modelChip() {
+    const { width, height } = this.page.viewportSize();
+    const column = Math.min(720, width < 640 ? width - 32 : width - 256 - 48);
+    return { x: Math.round(this.composer.x + column / 2) - 30, y: height - 41 };
   }
 
   /** A click in the composer: at the window's foot, or in the middle of an empty chat. */

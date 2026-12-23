@@ -1234,43 +1234,10 @@ impl Workspace {
         let two_rows = self.composer.state(cx).layout.strip.two_rows;
         // Stacked, the spacer no longer sits beside the where line, so its room says nothing about it.
         let fits = fits && !two_rows;
-        Some(
-            h_flex()
-                .debug_selector(|| "composer-strip".into())
-                .w_full()
-                .min_h(px(28.))
-                .pt(px(6.))
-                .px(px(4.))
-                .gap(px(2.))
-                .when(two_rows, |strip| strip.flex_wrap())
-                // The left half stays in the tree when it is empty, so the chips keep their place as a new chat
-                // becomes an open one.
-                .child(
-                    h_flex()
-                        .debug_selector(|| "composer-strip-where".into())
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .when(two_rows, |half| half.w_full())
-                        .children(left),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w(px(super::where_fit::SPACER_MIN))
-                        .when(fits, |spacer| {
-                            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .debug_selector(|| "composer-strip-who".into())
-                        .flex_none()
-                        .gap(px(2.))
-                        .children(right),
-                )
-                .into_any_element(),
-        )
+        let spacer = div().when(fits, |spacer| {
+            spacer.child(self.composer.state(cx).where_fit.clone().measure_spare(cx))
+        });
+        Some(super::composer_strip::strip_row(left, spacer, right, two_rows).into_any_element())
     }
 
     /// The session's model, effort and mode chips. In a sub-agent's view they are the lead's: shown, not changed from
