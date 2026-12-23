@@ -3,6 +3,7 @@
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
+import { FakeProjects } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
@@ -41,9 +42,6 @@ const GUEST_TOKEN = "$var:guestToken";
 /** The token of a third-party app that the owner allowed, with every scope. */
 const APP_TOKEN = "$var:appToken";
 
-/** The one folder of the fake's computer. A scenario names it, and the fake needs no value for it. */
-const FOLDER = "$var:folder";
-const PROJECT: JsonObject = { id: "pr_folder", name: "folder", org: null };
 
 /** The calls on a session that Gateway answers while the session's computer is offline. A new message waits there. */
 const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSession", "getTurn", "sendSessionMessage"]);
@@ -52,6 +50,9 @@ const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSessi
 const INTERNAL = new Set([
   "answerUiRequest",
   "addProject",
+  "getProjectSettings",
+  "updateProject",
+  "removeProject",
   "signInEngine",
   "deleteSession",
   "startFromSession",
@@ -79,6 +80,8 @@ const INTERNAL = new Set([
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
   "addProject",
+  "updateProject",
+  "removeProject",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -118,6 +121,9 @@ const REQUIRED: Record<string, string[]> = {
   watchAccount: [],
   listProjects: [],
   addProject: ["folder"],
+  getProjectSettings: ["project"],
+  updateProject: ["project"],
+  removeProject: ["project"],
   signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
@@ -337,6 +343,7 @@ export class FakeServer implements Target {
   private commands = new FakeCommands();
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
+  private projects = new FakeProjects([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -354,6 +361,7 @@ export class FakeServer implements Target {
     this.limits = { ...LIMITS, ...setup.limits };
     this.start = setup.start ?? {};
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
+    this.projects = new FakeProjects(setup.projects ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -545,7 +553,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "projectSettings"],
       limits: this.limits,
       now: this.now(),
     };
@@ -702,7 +710,7 @@ export class FakeServer implements Target {
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
       case "listProjects":
-        return { projects: (this.account.projects ?? []).filter((project) => args.org === undefined || project.org === args.org) };
+        return { projects: this.projects.list().filter((project) => args.org === undefined || project.org === args.org) };
       case "signInEngine":
         for (const field of ["gateway", "org"]) {
           if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
@@ -724,6 +732,8 @@ export class FakeServer implements Target {
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
         return pullsOf(this.session(args.session));
+      case "getProjectSettings":
+        return this.projects.settings(args.project);
       case "getProjectCommands":
         return this.commands.of(this.namedProject(args));
       default:
@@ -734,12 +744,9 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
-    if (name === "addProject") {
-      if (args.folder !== FOLDER) throw new Refusal("invalid_request", `${String(args.folder)} is not a folder.`, "folder");
-      const projects = this.account.projects ?? [];
-      if (!projects.some((project) => project.id === PROJECT.id)) this.account.projects = [...projects, PROJECT];
-      return { project: PROJECT };
-    }
+    if (name === "addProject") return this.projects.add(args);
+    if (name === "updateProject") return this.projects.update(args);
+    if (name === "removeProject") return this.projects.remove(args);
     if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);
@@ -899,11 +906,7 @@ export class FakeServer implements Target {
     if ((project === undefined) === (session === undefined)) {
       throw new Refusal("invalid_request", "Name a project or a session.", "project");
     }
-    if (project !== undefined) {
-      const known = (this.account.projects ?? []).some(({ id }) => id === project);
-      if (!known) throw new Refusal("invalid_request", "There is no such project.", "project");
-      return String(project);
-    }
+    if (project !== undefined) return this.projects.named(project);
     const own = this.session(session).row.project;
     if (typeof own !== "string") throw new Refusal("invalid_request", "The session has no project.", "session");
     return own;
