@@ -23,7 +23,7 @@ pub enum RelatedStart {
     Fork {
         /// The `turnEnd` event to go on from: its `seq`. Absent: the latest turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        at: Option<Seq>,
+        after: Option<Seq>,
         /// Go on with this agent, on the person's own plan. Absent: the same agent, and the same payer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,

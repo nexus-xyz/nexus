@@ -407,7 +407,7 @@ impl Api {
     pub async fn start_from_session(&self, args: StartFromSessionArgs) -> Done<String> {
         let session = args.session;
         let started = match args.start {
-            RelatedStart::Fork { at, agent, account } => {
+            RelatedStart::Fork { after, agent, account } => {
                 let subscription = match agent {
                     Some(agent) => Some(ForkSubscription {
                         agent: SessionAgent::parse(&agent)
@@ -419,7 +419,7 @@ impl Api {
                     }
                     None => None,
                 };
-                let turn = at.map(|Seq(at)| i64::try_from(at).unwrap_or(i64::MAX));
+                let turn = after.map(|Seq(end)| i64::try_from(end).unwrap_or(i64::MAX));
                 self.thread_fork_with_subscription(&session, turn, subscription).await?
             }
             RelatedStart::SideChat => self.side_chat(&session).await?,

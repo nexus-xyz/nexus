@@ -101,7 +101,7 @@ async fn each_call_has_its_older_answer() {
     };
     let forked = tokio::spawn(async move { logs.fork(id, Some(7), Some(&other)).await });
     let call: Value = serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON");
-    let start = json!({"kind": "fork", "at": 7, "agent": "codex", "account": "me"});
+    let start = json!({"kind": "fork", "after": 7, "agent": "codex", "account": "me"});
     assert_eq!(
         (&call["call"], &call["args"]["start"]),
         (&json!("startFromSession"), &start)

@@ -473,7 +473,7 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 
 - `startFromSession` answers the new session's row. `start` says what it is:
   - `fork` goes on from the end of a turn, in a folder of its own, with the files as they were then.
-    `at` is that turn's `turnEnd` event. Without it, the fork goes on from the latest turn.
+    `after` is that turn's `turnEnd` event. Without it, the fork goes on from the latest turn.
     `agent` and `account` go on with another agent on the person's own plan.
   - `sideChat` is a conversation beside the session, in its folder. It reads and changes nothing.
     It starts without a message, and no session list has it.

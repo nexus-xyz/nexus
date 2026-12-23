@@ -74,9 +74,9 @@ impl SessionLogs {
         turn: Option<i64>,
         subscription: Option<&ForkSubscription>,
     ) -> Option<Result<String, String>> {
-        let at = turn.map(u64::try_from).transpose().ok()?.map(Seq);
+        let after = turn.map(u64::try_from).transpose().ok()?.map(Seq);
         let start = RelatedStart::Fork {
-            at,
+            after,
             agent: subscription.map(|chosen| chosen.agent.as_str().into()),
             account: subscription.and_then(|chosen| chosen.account.clone()),
         };

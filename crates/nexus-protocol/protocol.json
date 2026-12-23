@@ -4223,7 +4223,7 @@
               "type": "string",
               "const": "fork"
             },
-            "at": {
+            "after": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/Seq"
