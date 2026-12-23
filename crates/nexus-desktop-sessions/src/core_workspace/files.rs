@@ -148,8 +148,11 @@ impl CoreWorkspace {
         json(result)
     }
 
-    /// The session's folder on its computer. It can move, so it is asked for each time.
+    /// The session's folder on its computer. It can move, so the server says it each time unless the caller did.
     pub(super) async fn folder(&self) -> Got<String> {
+        if let Some(folder) = &self.folder {
+            return Ok(folder.clone());
+        }
         let args = GetSessionGitArgs {
             session: self.session.clone(),
             repo: None,

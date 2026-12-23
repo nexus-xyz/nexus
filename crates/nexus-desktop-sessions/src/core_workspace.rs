@@ -119,6 +119,8 @@ fn not_served(code: &str) -> bool {
 pub(crate) struct CoreWorkspace {
     client: Client,
     session: String,
+    /// The session's folder, when the caller knows it.
+    folder: Option<String>,
 }
 
 fn text<'a>(args: &'a Value, name: &str) -> Got<&'a str> {
@@ -133,7 +135,19 @@ impl CoreWorkspace {
     /// None: the server does not have all that the views need.
     pub(crate) fn new(client: Client, session: String) -> Option<CoreWorkspace> {
         let full = client.hello()?.features.contains(&Feature::FullWorkspace);
-        full.then_some(CoreWorkspace { client, session })
+        full.then_some(CoreWorkspace {
+            client,
+            session,
+            folder: None,
+        })
+    }
+
+    /// The same session, whose folder is `folder`.
+    pub(crate) fn in_folder(self, folder: String) -> CoreWorkspace {
+        CoreWorkspace {
+            folder: Some(folder),
+            ..self
+        }
     }
 
     /// The answer of the workbench's `call` with `args`. None: this is no such call, or the server did not do it.

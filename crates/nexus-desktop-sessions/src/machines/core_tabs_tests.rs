@@ -78,18 +78,48 @@ async fn a_session_shows_its_files_and_git_without_its_machine() {
     assert_eq!(other.await.expect("an answer"), not_here());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_pull_request_shows_on_its_session() {
-    let machines = opened("tabs2");
-    let (_client, mut connections) = connect(&machines);
-    let mut side = followed(&machines, "tabs2", &mut connections, &["sessions", "fullWorkspace"]).await;
+fn session() -> ThreadSummary {
     let session = json!({
         "id": "t1", "projectId": "p1", "title": "T", "name": "t", "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [],
         "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false,
     });
-    let session: ThreadSummary = serde_json::from_value(session).expect("a session");
-    machines.with_server("tabs2", |server| server.threads.insert("t1".into(), session));
+    serde_json::from_value(session).expect("a session")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_a_file_reads_no_git_state_when_the_folder_is_known() {
+    let machines = opened("tabs5");
+    let (_client, mut connections) = connect(&machines);
+    let mut side = followed(&machines, "tabs5", &mut connections, &["sessions", "fullWorkspace"]).await;
+    let project = json!({"id": "p1", "name": "app", "path": "/srv/app", "branch": "main", "remotes": [], "addedAt": 1});
+    let project = serde_json::from_value(project).expect("a project");
+    machines.with_server("tabs5", |server| {
+        server.threads.insert("t1".into(), session());
+        server.projects.push(project);
+    });
+    let args = json!({"threadId": "t1", "path": "/srv/app/a.txt"});
+    let preview = machines.call("tabs5", "wb_file_preview", args);
+    let call = next(&mut side).await;
+    assert_eq!(
+        (&call["call"], &call["args"]["path"]),
+        (&json!("readSessionFile"), &json!("a.txt"))
+    );
+    let file = json!({"path": "a.txt", "size": 3, "sha256": "0".repeat(64), "encoding": "utf8", "content": "hi\n"});
+    answer(&side, &call, json!({ "ok": file }));
+    let preview = preview.await.expect("an answer").expect("a preview");
+    assert_eq!(
+        (&preview["path"], &preview["text"]),
+        (&json!("/srv/app/a.txt"), &json!("hi\n"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_pull_request_shows_on_its_session() {
+    let machines = opened("tabs2");
+    let (_client, mut connections) = connect(&machines);
+    let mut side = followed(&machines, "tabs2", &mut connections, &["sessions", "fullWorkspace"]).await;
+    machines.with_server("tabs2", |server| server.threads.insert("t1".into(), session()));
     let args =
         json!({"threadId": "t1", "title": "Add it", "body": "Why", "footer": {"text": "By us", "ownReposOnly": true}});
     let opened = machines.call("tabs2", "wb_pull_request", args);
