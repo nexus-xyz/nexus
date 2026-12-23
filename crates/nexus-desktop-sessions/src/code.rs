@@ -730,6 +730,16 @@ impl CodeReader {
     /// The session's transcript from event `start` to its end. With no `start`, the latest page; with `older`, the
     /// page before `start` too. A fixed start keeps the blocks above the reader in place as new events arrive.
     pub fn transcript(&self, thread_id: &str, start: Option<i64>, older: bool) -> Result<Transcript, String> {
+        self.events(thread_id, start, older).map(Transcript::of)
+    }
+
+    /// The events of [`CodeReader::transcript`], with their numbers and times.
+    pub(crate) fn events(
+        &self,
+        thread_id: &str,
+        start: Option<i64>,
+        older: bool,
+    ) -> Result<Vec<(i64, i64, WbEvent)>, String> {
         let events = match start {
             None => self.reader.events_page(thread_id, None, Some(EVENTS))?.events,
             Some(start) => {
@@ -747,12 +757,10 @@ impl CodeReader {
             thread_id,
             events.iter().map(|stored| &stored.event),
         );
-        Ok(Transcript::of(
-            events
-                .into_iter()
-                .map(|stored| (stored.seq, stored.at, stored.event))
-                .collect(),
-        ))
+        Ok(events
+            .into_iter()
+            .map(|stored| (stored.seq, stored.at, stored.event))
+            .collect())
     }
 }
 
