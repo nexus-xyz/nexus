@@ -16,7 +16,7 @@ pub(super) enum Shelf {
     Restricted,
     Unavailable,
     Unknown,
-    /// Not offered by this Gateway, with an account the person still holds.
+    /// Not offered by this Gateway, with an account that the person or the organization still holds.
     Preview,
 }
 
@@ -47,7 +47,7 @@ pub(super) const SHELVES: [(Shelf, &str, &str); 7] = [
     (
         Shelf::Preview,
         "In preview",
-        "This Gateway does not offer these yet. Your accounts are kept, and no call uses them.",
+        "This Gateway does not offer these yet. Their accounts are kept, and no call uses them.",
     ),
 ];
 
@@ -77,7 +77,7 @@ impl Shelf {
 pub(super) fn shelf(card: &Card, rights: Rights) -> Option<Shelf> {
     let connector = &card.connector;
     if !connector.offered {
-        return (!card.mine.is_empty()).then_some(Shelf::Preview);
+        return (!card.mine.is_empty() || !card.org.is_empty()).then_some(Shelf::Preview);
     }
     let personal = connector.connects.iter().any(|scope| scope == "user");
     Some(match connector.usable {
@@ -129,8 +129,8 @@ pub(super) fn owners_label(card: &Card, org: &str) -> String {
         (false, false) => format!("{count} accounts · yours and shared"),
         (true, _) if count > 1 => format!("{count} accounts · shared by {org}"),
         (true, _) => format!("Shared by {org}"),
-        (false, true) if count > 1 => format!("{count} accounts · only you"),
-        (false, true) => "Only you".to_string(),
+        (false, true) if count > 1 => format!("{count} accounts · only you, in {org}"),
+        (false, true) => format!("Only you, in {org}"),
     }
 }
 

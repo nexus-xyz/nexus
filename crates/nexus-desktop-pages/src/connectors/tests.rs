@@ -447,7 +447,7 @@ fn a_persons_page_groups_by_what_they_do_next_and_shows_shared_accounts_as_conne
     let connections = parse_connections(&json!({ "connections": [
         { "connector": "linear", "scope": "user", "account": "mine", "status": "needs_reconnect" },
         { "connector": "jira", "scope": "org", "account": "acme" },
-        { "connector": "old-thing", "scope": "user", "account": "kept" }
+        { "connector": "old-thing", "scope": "org", "account": "kept" }
     ]}));
     let shelves = mine_shelves(&connectors, &connections, member);
     let named: Vec<(Shelf, Vec<&str>)> = shelves
@@ -468,7 +468,7 @@ fn a_persons_page_groups_by_what_they_do_next_and_shows_shared_accounts_as_conne
     assert!(jira.mine.is_empty());
     assert_eq!(jira.org[0].account, "acme");
     assert_eq!(owners_label(jira, "Acme"), "Shared by Acme");
-    assert_eq!(owners_label(&shelves[0].1[0], "Acme"), "Only you");
+    assert_eq!(owners_label(&shelves[0].1[0], "Acme"), "Only you, in Acme");
     // A connector that accepts personal accounts does not prove the organization provides an account.
     let reader = Rights::default();
     for connector in &connectors[..2] {

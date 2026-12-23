@@ -295,7 +295,12 @@ impl ConnectorsPage {
                         .gap(px(2.))
                         .child(div().text_size(px(13.)).text_color(palette.strong).truncate().child(
                             if scope == "org" {
-                                format!("Disconnect {}'s shared {} account?", self.org_words(), card.name)
+                                format!(
+                                    "Disconnect {}'s shared {} account {}?",
+                                    self.org_words(),
+                                    card.name,
+                                    item.name
+                                )
                             } else {
                                 format!("Disconnect your {} account {}?", card.name, item.name)
                             },
