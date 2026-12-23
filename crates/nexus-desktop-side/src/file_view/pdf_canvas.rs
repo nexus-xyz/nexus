@@ -1482,82 +1482,82 @@ pub(super) fn element(
             }
         })
         .key_context("PdfPage");
-    let page_document =
-        pdf_flags::with_note_keys(pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx), cx)
-            .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
-            .on_action(cx.listener(FileView::copy_selection))
-            .on_action(cx.listener(FileView::copy_with_citation))
-            .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
-            .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-            .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
-            .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
-            .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-            // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                if this.close_preview(cx) | this.close_flag_preview(cx) | this.close_pdf_menus(cx) {
-                    cx.stop_propagation();
-                } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
-                    this.close_find(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .relative()
-            .w(px(placed.width))
-            .h(px(placed.height))
-            .cursor(CursorStyle::IBeam)
-            .children(pages)
-            .children(notes_under)
-            .children(found)
-            .children(notes_ink)
-            .children(tints)
-            .children(links)
-            .children(notes_over)
-            // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                let zooming = if cfg!(target_os = "macos") {
-                    event.modifiers.platform
-                } else {
-                    event.modifiers.control
-                };
-                if !zooming {
-                    return;
-                }
-                let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
-                if let Some(scale) = this.canvas().map(Canvas::scale) {
-                    this.zoom_canvas(Zoom::Scale(scale * (dy / 100.).exp()), Some(event.position), cx);
-                }
+    let page_document = pdf_flags::with_note_keys(page_document, cx);
+    let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx)
+        .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
+        .on_action(cx.listener(FileView::copy_selection))
+        .on_action(cx.listener(FileView::copy_with_citation))
+        .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
+        .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
+        .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
+        .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
+        .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
+        // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if this.close_preview(cx) | this.close_flag_preview(cx) | this.close_pdf_menus(cx) {
                 cx.stop_propagation();
-            }))
-            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
-                if let Some(scale) = this.canvas().map(Canvas::scale) {
-                    this.zoom_canvas(Zoom::Scale(scale * (1. + event.delta)), Some(event.position), cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.select_on_canvas(event.position, true, false, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.select_on_canvas(event.position, false, true, window, cx)
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.select_on_canvas(event.position, false, true, window, cx)
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| this.open_pdf_menu(event.position, window, cx)),
-            );
+            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+                this.close_find(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .relative()
+        .w(px(placed.width))
+        .h(px(placed.height))
+        .cursor(CursorStyle::IBeam)
+        .children(pages)
+        .children(notes_under)
+        .children(found)
+        .children(notes_ink)
+        .children(tints)
+        .children(links)
+        .children(notes_over)
+        // ⌘ or Ctrl with the wheel zooms at the pointer instead of scrolling.
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+            let zooming = if cfg!(target_os = "macos") {
+                event.modifiers.platform
+            } else {
+                event.modifiers.control
+            };
+            if !zooming {
+                return;
+            }
+            let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+            if let Some(scale) = this.canvas().map(Canvas::scale) {
+                this.zoom_canvas(Zoom::Scale(scale * (dy / 100.).exp()), Some(event.position), cx);
+            }
+            cx.stop_propagation();
+        }))
+        .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+            if let Some(scale) = this.canvas().map(Canvas::scale) {
+                this.zoom_canvas(Zoom::Scale(scale * (1. + event.delta)), Some(event.position), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.select_on_canvas(event.position, true, false, window, cx)
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                this.select_on_canvas(event.position, false, true, window, cx)
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                this.select_on_canvas(event.position, false, true, window, cx)
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| this.open_pdf_menu(event.position, window, cx)),
+        );
     let chip = back_chip(pdf, palette, cx);
     let menu = pdf_menu(pdf, palette, cx);
     let preview = link_preview(pdf, canvas, palette, cx);

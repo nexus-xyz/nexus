@@ -2527,9 +2527,10 @@ fn selectable_page(
         .id("file-pdf-text")
         .debug_selector(|| "file-pdf-text".into())
         .key_context("PdfPage");
+    let page = pdf_flags::with_note_keys(page, cx);
     let palette = cx.global::<crate::pages::Theme>().0;
     let menu = pdf_menu(pdf, palette, cx);
-    pdf_flags::with_note_keys(pdf_find::with_find_keys(with_travel_keys(page, cx), cx), cx)
+    pdf_find::with_find_keys(with_travel_keys(page, cx), cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
         .on_action(cx.listener(FileView::copy_with_citation))
