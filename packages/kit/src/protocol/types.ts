@@ -436,6 +436,8 @@ export type Hunk = {
   oldLines: number;
   newStart: number;
   newLines: number;
+  /** The line above that git names for it, such as its function's. A server may leave it out. */
+  heading?: string | null;
   /**
    * Each line as git writes it: a space, `+` or `-`, then the text. `\ No newline at end of file` follows a last
    * line with no line break.
@@ -1044,6 +1046,13 @@ export type SessionGit = {
   upstream?: Tracking | null;
   /** The branch the session started from. */
   base?: Tracking | null;
+  /**
+   * The branch that `against` `base` compares with, such as `origin/main`. Absent when the branch has no other to
+   * compare with: then `base` is the last commit.
+   */
+  baseBranch?: string | null;
+  /** The turns whose changes `against` can give, oldest first: the number of each one's `turnEnd` event. */
+  recordedTurns?: Seq[];
   /** What a commit would take. */
   uncommitted?: DiffTotal | null;
   /** The branch's newest commits, newest first. */
