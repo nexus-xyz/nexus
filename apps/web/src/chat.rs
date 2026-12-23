@@ -367,7 +367,9 @@ impl NexusWeb {
         let shell = composer::composer_shell(false, palette)
             .children(self.render_images(palette, cx))
             .children(composer::composer_body(true, body));
-        Self::takes_paste(crate::composer::keys(), cx)
+        let keys = self.takes_skill_keys(crate::composer::keys(), window, cx);
+        Self::takes_paste(keys, cx)
+            .children(self.render_skills(palette, window, cx))
             .children(self.paste_note.clone().map(|note| crate::paste::note(note, palette)))
             .child(
                 div()

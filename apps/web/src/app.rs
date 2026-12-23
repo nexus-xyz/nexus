@@ -34,6 +34,7 @@ use crate::images::Message;
 use crate::lines::{Kind, Line};
 use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::skills::Skills;
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
 use nexus_desktop_ui::palette::Palette;
@@ -144,6 +145,8 @@ pub struct NexusWeb {
     pub(crate) composer: Entity<TextareaState>,
     /// The model of the open chat (`model_menu.rs`).
     pub(crate) model_menu: Entity<ModelMenu>,
+    /// The composer's `/` menu (`skills.rs`).
+    pub(crate) skills: Skills,
     /// The person drags files over the page.
     pub(crate) files_over: bool,
     /// How many pastes, drops and picks are being read, and whether the message goes out after them.
@@ -206,6 +209,8 @@ impl NexusWeb {
         );
         let model_menu = cx.new(|_| ModelMenu::default());
         let picks = cx.subscribe_in(&model_menu, window, Self::on_model_menu);
+        // The caret moves with no change to the text.
+        let caret = cx.observe(&composer, |this, _, cx| this.follow_skills(cx));
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
         let transcript = Transcript::new();
         let transcript_focus = cx.focus_handle();
@@ -246,6 +251,7 @@ impl NexusWeb {
             paste_note: None,
             composer,
             model_menu,
+            skills: Skills::default(),
             files_over: false,
             attaching: 0,
             send_when_ready: false,
@@ -263,7 +269,7 @@ impl NexusWeb {
             transcript_focus,
             #[cfg(target_family = "wasm")]
             _sign_in: None,
-            _subscriptions: vec![subscription, picks, sidebar_events, cloud_changes, unsent],
+            _subscriptions: vec![subscription, picks, caret, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
         #[cfg(target_family = "wasm")]
@@ -575,7 +581,7 @@ impl NexusWeb {
     }
 
     /// Keeps what the composers hold in the tab's storage: sign-in loads the page again.
-    fn keep_drafts(&self, cx: &App) {
+    pub(crate) fn keep_drafts(&self, cx: &App) {
         let kept = self.drafts.save(&self.composer.read(cx).value());
         #[cfg(target_family = "wasm")]
         if let Some(org) = &self.org {

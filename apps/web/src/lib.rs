@@ -39,6 +39,7 @@ mod samples;
 pub mod saved;
 mod session_rows;
 mod shell;
+mod skills;
 mod start;
 mod transcript;
 

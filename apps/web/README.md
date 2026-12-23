@@ -109,6 +109,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
 - A new chat may search the web when its organization allows it, as on Desktop. The organization's connectors work in
   every chat by themselves. Neither has a button in the composer.
+- `/` in a chat lists the person's skills and their organization's. Arrows and Enter, Tab or a press pick one, and its
+  name goes into the message (`src/skills.rs`). There is no `@`: a Desktop chat has none either.
 - A message that did not go out returns to the composer. A failed answer offers "Try again".
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
