@@ -28,12 +28,9 @@ pub use desktop::{Desktop, exchange};
 #[path = "sessions_cloud.rs"]
 mod cloud;
 pub(crate) use cloud::{Cloud, cloud_command};
-#[cfg(unix)]
 #[path = "sessions_engine.rs"]
 mod engine;
-#[cfg(unix)]
 pub use engine::serve as serve_engine;
-#[cfg(unix)]
 pub(crate) use engine::{engine_command, sign_out as sign_out_of_engine};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
@@ -558,6 +555,18 @@ fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
 const START_USAGE: &str =
     "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
 
+const NAME_USAGE: &str = "nexus sessions name <id|name|title> (<new-name> | --clear)";
+
+/// The name `name` gives a session. Empty: `--clear` takes its name away.
+fn new_name(rest: &[String], args: &Args) -> Result<String> {
+    match (rest.get(2), args.has("clear")) {
+        (Some(name), false) if !name.is_empty() => Ok(name.clone()),
+        (None, true) => Ok(String::new()),
+        (Some(_), true) => usage("Give a new name or --clear, not both.", Some(NAME_USAGE)),
+        _ => usage("Give the new name, or --clear to remove it.", Some(NAME_USAGE)),
+    }
+}
+
 /// The first message of a start on this computer, once its flags make sense together.
 fn start_prompt(ctx: &Context, rest: &[String], args: &Args) -> Result<String> {
     let prompt = text_of(ctx, rest.get(1), "first message", START_USAGE)?;
@@ -731,14 +740,8 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             Ok(0)
         }
         "name" => {
-            const USAGE: &str = "nexus sessions name <id|name|title> (<new-name> | --clear)";
-            let word = word_of(USAGE)?;
-            let name = match (rest.get(2), args.has("clear")) {
-                (Some(name), false) if !name.is_empty() => name.clone(),
-                (None, true) => String::new(),
-                (Some(_), true) => return usage("Give a new name or --clear, not both.", Some(USAGE)),
-                _ => return usage("Give the new name, or --clear to remove it.", Some(USAGE)),
-            };
+            let word = word_of(NAME_USAGE)?;
+            let name = new_name(rest, args)?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
             let named = desktop.call("name_session", json!({"session_id": id, "name": name}))?;
