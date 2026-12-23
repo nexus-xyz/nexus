@@ -54,12 +54,13 @@ pub struct Target {
 
 impl Target {
     /// Open the cache, making it if need be, while the sync's epoch is current; None once a sign-out or another
-    /// sign-in moved it, and while a sign-out's cleanup is unfinished ([`cleanup::cleared`]). It opens under the gate,
+    /// sign-in moved it, and while a sign-out's cleanup is unfinished or a sweep in any process runs
+    /// ([`cleanup::cleared`]). It opens under the gate,
     /// so it waits at most [`OPEN_BUSY`] for a session that writes to the cache: a sign-out never waits on SQLite
     /// behind it. A busy cache is an error, and the pass tries again later.
     pub(super) fn open(&self) -> Option<std::io::Result<ProjectCache>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open_waiting(&self.cache, OPEN_BUSY))
+            cleanup::cleared(&self.root).map(|_held| ProjectCache::open_waiting(&self.cache, OPEN_BUSY))
         })
         .flatten()
     }
@@ -69,7 +70,7 @@ impl Target {
     /// (busy, for one), which a caller may try again. Like [`Self::open`], it waits at most [`OPEN_BUSY`] under the gate.
     pub(super) fn open_existing(&self) -> Option<std::io::Result<Option<ProjectCache>>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open_existing_waiting(&self.cache, OPEN_BUSY))
+            cleanup::cleared(&self.root).map(|_held| ProjectCache::open_existing_waiting(&self.cache, OPEN_BUSY))
         })
         .flatten()
     }
