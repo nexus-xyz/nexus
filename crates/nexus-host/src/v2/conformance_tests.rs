@@ -512,15 +512,10 @@ impl AsyncTarget for Host {
 
 /// Runs a test on a clock that moves only when the test moves it ([`Host::settle`]).
 pub(super) fn on_a_still_clock(test: impl Future<Output = ()>) {
-    on_a_still_clock_with(1, test);
-}
-
-/// With more than one thread for blocking work, one job can wait while the others go on.
-pub(super) fn on_a_still_clock_with(blocking_threads: usize, test: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .start_paused(true)
-        .max_blocking_threads(blocking_threads)
+        .max_blocking_threads(1)
         .build()
         .expect("a runtime")
         .block_on(test);

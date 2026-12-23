@@ -10,9 +10,9 @@ use nexus_workbench::ui_prompts::UiAsk;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::conformance_tests::{Host, on_a_still_clock, on_a_still_clock_with};
+use super::conformance_tests::{Host, on_a_still_clock};
 use super::ui::Unanswered;
-use super::watch_tests::{call, frame, host, made};
+use super::watch_tests::{call, host, made};
 use crate::app_relay::{AppRelay, FileLocation};
 
 /// A tool of `session` asks for an app, as a scenario's `emit.ui` says.
@@ -105,49 +105,6 @@ fn a_request_goes_on_to_the_next_app() {
     });
 }
 
-/// The app that answers a request gets the answer to its call first, and then the event that its answer made. Here the
-/// call is still under way when that event is in the log.
-#[test]
-fn the_answer_to_a_call_comes_before_its_event() {
-    on_a_still_clock_with(2, async {
-        let mut host = made(&["a"], json!({})).await;
-        host.connect().await;
-        host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["secret"]}}))
-            .await;
-        assert!(frame(&mut host).await["hello"].is_object());
-        let _asked = asks(&host, "a", &secret("rq_1"));
-        assert_eq!(frame(&mut host).await["event"], "uiRequest");
-        let watched = call(&mut host, "watchSession", json!({"session": "a", "after": 3})).await;
-        assert_eq!(watched["ok"]["head"], 3, "{watched}");
-        assert_eq!(frame(&mut host).await["event"], "sessionLive");
-
-        let agent = host.sessions.remove("a").expect("the session");
-        let held = agent.holds_status();
-        let answer = json!({"request": "rq_1", "answer": {"value": "x"}});
-        host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
-            .await;
-        let head = |host: &Host| {
-            let feed = host.server.api.workbench().feed_session("a", 0).expect("the log");
-            feed.expect("the session").1.0
-        };
-        // The call has a thread of its own, so the clock's rounds do not wait for it.
-        let long = Duration::from_secs(30);
-        let since = std::time::Instant::now();
-        while head(&host) < 4 {
-            assert!(since.elapsed() < long, "the event never came in the log");
-            host.settle().await;
-        }
-        let early = host.receive().await;
-        assert!(matches!(early, Received::Quiet), "{early:?}");
-        drop(held);
-
-        assert_eq!(frame(&mut host).await["id"], 2);
-        let resolved = frame(&mut host).await;
-        let event = &resolved["payload"]["events"][0]["event"];
-        assert_eq!(event["kind"], "approvalResolved", "{resolved}");
-    });
-}
-
 /// The next frame, on a clock that runs.
 async fn comes(host: &mut Host) -> Value {
     for _ in 0..500 {
@@ -157,6 +114,58 @@ async fn comes(host: &mut Host) -> Value {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("no frame came");
+}
+
+/// The app that answers a request gets the answer to its call first, and then the event that its answer made. Here the
+/// call is still under way when that event is in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answer_to_a_call_comes_before_its_event() {
+    let mut host = made(&["a"], json!({})).await;
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["secret"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    let _asked = asks(&host, "a", &secret("rq_1"));
+    assert_eq!(comes(&mut host).await["event"], "uiRequest");
+    host.send(json!({"id": 1, "call": "watchSession", "args": {"session": "a", "after": 3}}))
+        .await;
+    assert_eq!(comes(&mut host).await["ok"]["head"], 3);
+    assert_eq!(comes(&mut host).await["event"], "sessionLive");
+
+    let agent = host.sessions.remove("a").expect("the session");
+    let held = agent.holds_status();
+    let answer = json!({"request": "rq_1", "answer": {"value": "x"}});
+    host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
+        .await;
+    let workbench = host.server.api.workbench().clone();
+    let head = || {
+        workbench
+            .feed_session("a", 0)
+            .expect("the log")
+            .expect("the session")
+            .1
+            .0
+    };
+    let stored = async {
+        while head() < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), stored)
+        .await
+        .expect("the event in the log");
+    // The watch has long read the event by then. It says nothing while the call is under way.
+    for _ in 0..20 {
+        let early = host.receive().await;
+        assert!(matches!(early, Received::Quiet), "{early:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(held);
+
+    assert_eq!(comes(&mut host).await["id"], 2);
+    let resolved = comes(&mut host).await;
+    let event = &resolved["payload"]["events"][0]["event"];
+    assert_eq!(event["kind"], "approvalResolved", "{resolved}");
 }
 
 /// An agent's `request_secret`, from its socket to the app and back. The value is in a file, and nowhere else.
