@@ -147,6 +147,7 @@ mod tests {
     fn waiting() -> Status {
         Status::Waiting {
             code: None,
+            error: None,
             retry_in: ms(1000),
         }
     }
