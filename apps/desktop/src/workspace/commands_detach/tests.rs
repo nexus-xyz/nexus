@@ -181,7 +181,11 @@ fn commands_of_the_background_service_show_in_this_window_and_stay_there(cx: &mu
         workspace
             .commands_attached_source(THREAD, window.window_handle().window_id(), cx)
             .expect("the Commands of a session that the service runs");
-        let refused = workspace.detach_commands(window, cx).err().expect("a refusal").to_string();
+        let refused = workspace
+            .detach_commands(window, cx)
+            .err()
+            .expect("a refusal")
+            .to_string();
         assert!(refused.contains("stay in this window"), "{refused}");
     });
 }
