@@ -145,13 +145,13 @@ export default {
     t.note({ back: text });
     await t.shot("back");
     await app.page.keyboard.press("Escape");
-    t.check((await app.until((now) => now.title === "New chat")).title === "New chat", "the chat is still there");
+    t.check((await app.until((now) => now.title === "New session")).title === "New session", "the chat is still there");
   },
 
   async "no Board for this page"(t) {
     const app = await t.open("/acme/board");
-    const text = await app.until((now) => now.title === "New chat");
-    t.check(text.title === "New chat" && app.url === "/acme", `a new chat, got ${text.title} at ${app.url}`);
+    const text = await app.until((now) => now.title === "New session");
+    t.check(text.title === "New session" && app.url === "/acme", `a new chat, got ${text.title} at ${app.url}`);
     t.check(!text.chats.includes("Board"), "and no Board in the sidebar");
   },
 

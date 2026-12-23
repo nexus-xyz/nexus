@@ -109,7 +109,7 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
   opens on the list's column from the first frame; a chat's address on the chat.
 - An address that names someone else's organization says "You don't have access to <org>", with links to the
-  person's own workspace, the account picker and Sign out. A chat that is not there says "Chat not found" at the
+  person's own workspace, the account picker and Sign out. A session that is not there says "Session not found" at the
   same address.
 - Chinese, Japanese, Korean and emoji draw with the browser's fonts. Greek, Arabic, Hebrew, Thai, Devanagari,
   Bengali, Tamil, rarer Latin and Cyrillic letters, arrows and symbols draw with Noto fallback fonts. The app fetches
@@ -139,7 +139,7 @@ reactions, direct messages, files, search, groups and unread marks work as in De
 
 - The groups, the marks of what is read, and the width of the thread are kept in this browser. Desktop keeps its own.
 - Escape goes back to the chat, which kept its place.
-- "Start session" on a message opens a new chat with the message as a quote.
+- "Start session" on a message opens a new session with the message as a quote.
 
 Left out: the private Nexus pane beside a channel, which runs on code that does not build for the browser yet, and an
 address for each channel.
