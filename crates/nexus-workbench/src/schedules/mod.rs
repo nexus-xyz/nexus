@@ -10,6 +10,7 @@
 //! Each run is a new session through [`Workbench::create_thread_once`], the start a person's new session takes, so the
 //! host checks the organization's policy, opens the Gateway session that applies its budgets, and routes the agent as
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
+//! A run whose session fails to start does not count.
 //!
 //! Only the person turns a schedule on: in Settings, or with Turn on on the card an agent asks for ([`approval`]).
 
@@ -364,6 +365,13 @@ impl Schedule {
         }
         self.runs_on_day += 1;
         Ok(())
+    }
+
+    /// Gives back a run [`Schedule::take_run`] counted at `at` whose session did not start: only started runs count.
+    pub fn give_back_run<Tz: TimeZone>(&mut self, at: i64, tz: &Tz) {
+        if self.day == day_of(at, tz) {
+            self.runs_on_day = self.runs_on_day.saturating_sub(1);
+        }
     }
 
     /// Turns it off: it keeps everything else, and runs only when the person turns it on again.
@@ -753,7 +761,11 @@ impl Workbench {
         payload: Option<String>,
     ) -> Result<ThreadSummary> {
         let started = async {
-            self.project(&schedule.project_id)?;
+            let project = self.project(&schedule.project_id)?;
+            // A schedule names no repository. In a folder of several, its session starts in the folder, and the agent
+            // picks the repositories its prompt needs, as a person's session there does.
+            let worktree =
+                schedule.worktree && crate::worktree_source(std::path::Path::new(&project.path), None).is_ok();
             let new = NewThread {
                 name: None,
                 project_id: schedule.project_id.clone(),
@@ -765,7 +777,7 @@ impl Workbench {
                 provider: None,
                 text: schedule.text(payload.as_deref()),
                 images: vec![],
-                worktree: schedule.worktree.then(NewWorktree::default),
+                worktree: worktree.then(NewWorktree::default),
                 parent: None,
                 orchestration: self.config().subsessions,
                 fast: false,
@@ -801,6 +813,9 @@ impl Workbench {
         let store = self.store();
         // Re-read: a person may have changed it while the session started. Deleted meanwhile: nothing to remember.
         if let Ok(Some((scope, mut saved))) = store.schedule(&schedule.id) {
+            if started.is_err() {
+                saved.give_back_run(run.at, &Local);
+            }
             saved.record(run);
             if let Err(error) = store.save_schedule(&scope, &saved) {
                 eprintln!("nexus-workbench: schedule {}: {error}", schedule.id);
@@ -976,6 +991,11 @@ mod tests {
         };
         assert!(note.contains("2 times today"), "{note}");
         assert!(schedule.take_run(THURSDAY + 21 * MINUTE, &Utc).is_err());
+        // A run that failed to start gives its place back, but not to another day.
+        schedule.give_back_run(THURSDAY + 22 * MINUTE, &Utc);
+        assert!(schedule.take_run(THURSDAY + 23 * MINUTE, &Utc).is_ok());
+        schedule.give_back_run(THURSDAY - HOUR, &Utc);
+        assert_eq!(schedule.runs_on_day, 2);
         // The cap moved its time on all the same, and a new day starts a new count.
         assert_eq!(schedule.next_run_at, Some(THURSDAY + 30 * MINUTE));
         let tomorrow = THURSDAY + 24 * HOUR;
