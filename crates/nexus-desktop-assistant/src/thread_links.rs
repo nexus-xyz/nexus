@@ -105,13 +105,15 @@ pub struct StepLine {
     line: SharedString,
 }
 
-impl StepLine {
-    pub fn new() -> StepLine {
+impl Default for StepLine {
+    fn default() -> StepLine {
         StepLine {
             line: "Thinking".into(),
         }
     }
+}
 
+impl StepLine {
     /// Show `line`; a notify only when it changed.
     pub fn set(&mut self, line: &str, cx: &mut Context<Self>) {
         if self.line != line {

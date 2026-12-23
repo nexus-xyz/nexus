@@ -381,7 +381,7 @@ impl AgentPage {
             arcs: HashMap::new(),
             undos: HashMap::new(),
             _forgetting: HashMap::new(),
-            step: cx.new(|_| thread_links::StepLine::new()),
+            step: cx.new(|_| thread_links::StepLine::default()),
             voice: None,
             brief: brief::BriefState::default(),
             _subscriptions: subscriptions,
