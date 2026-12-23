@@ -953,7 +953,7 @@ mod tests {
 
     use super::*;
     use nexus_workbench::event::TurnStatus;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn ordered_thread(
         id: &str,
@@ -2236,6 +2236,7 @@ mod tests {
     #[test]
     fn approval_summaries_keep_the_recorded_codex_command_compact() {
         use nexus_workbench::driver::{Out, Start};
+        use nexus_workbench::event::PermissionMode;
         let fixture = include_str!("../../nexus-workbench/tests/fixtures/codex-0.164.0-nested-spawn.jsonl")
             .lines()
             .find(|line| line.contains(r#""method":"item/commandExecution/requestApproval""#))
