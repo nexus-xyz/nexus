@@ -270,6 +270,22 @@ fn each_question_takes_its_own_answer() {
     });
 }
 
+/// Answers cannot go out with a permission: it asks nothing, so nobody would read them.
+#[test]
+fn a_permission_takes_no_answers() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let approval = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "Bash",
+            "input": {"command": "npm test"}, "description": null, "suggestions": []});
+        asks(&mut host, approval).await;
+        let args = json!({"session": "a", "requestId": "rq", "decision": "allow", "answers": {"colours": ["red"]}});
+        let refused = command(&mut host, "answerSessionPrompt", args).await;
+        assert_eq!(refused["error"]["param"], "answers", "{refused}");
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"][0]["requestId"], "rq", "still open: {now}");
+    });
+}
+
 /// The agent gets its own rule back unchanged, so it saves it where it said.
 #[test]
 fn always_allow_hands_the_agent_its_saved_rule() {

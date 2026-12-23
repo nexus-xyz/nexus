@@ -845,7 +845,10 @@ impl SharedTerminals {
                 .unwrap_or_else(|_| Err("The session runner stopped.".into()));
             let staged = matches!(op, "request_user" | "stage_shell");
             if staged {
-                if let Ok(value) = result {
+                // Over the core protocol it runs already.
+                if let Ok(value) = &result
+                    && value["status"].as_str().is_none_or(|status| status == "awaitingUser")
+                {
                     result = dispatch(
                         thread,
                         "execute".into(),

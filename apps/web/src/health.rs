@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use nexus_protocol::error::ErrorType;
 use nexus_protocol_client::Status;
 
 use crate::gateway::Failure;
@@ -23,6 +24,8 @@ pub struct Health {
     failed: bool,
     /// Why nexus.inc gave no token last time.
     sign_in: Option<Failure>,
+    /// Why the server has no room for this tab, in its own words.
+    full: Option<String>,
     /// This Gateway has no core protocol yet, or it is switched off.
     unsupported: bool,
     /// The chats came at least once. The client asks again by itself for a list that a busy server did not give.
@@ -36,6 +39,7 @@ impl Health {
             since: now,
             failed: false,
             sign_in: None,
+            full: None,
             unsupported: false,
             has_list: false,
         }
@@ -45,13 +49,19 @@ impl Health {
         if self.is_up() != (status == Status::Up) {
             self.since = now;
         }
-        match status {
+        match &status {
             Status::Up => {
                 self.failed = false;
                 self.sign_in = None;
+                self.full = None;
                 self.unsupported = false;
             }
-            Status::Waiting { .. } | Status::Stopped { .. } => self.failed = true,
+            Status::Waiting { error, .. } => {
+                self.failed = true;
+                let full = error.as_ref().filter(|error| error.kind == ErrorType::RateLimit);
+                self.full = full.map(|error| notice::said(error));
+            }
+            Status::Stopped { .. } => self.failed = true,
             Status::Connecting | Status::Closed => {}
         }
         self.status = status;
@@ -104,9 +114,10 @@ impl Health {
         if now.saturating_sub(self.since) < self.patience() {
             return None;
         }
-        Some(match &self.sign_in {
-            Some(failure) => format!("{} Trying again.", notice::cause(failure)),
-            None => "Couldn't reach Nexus. Trying again.".into(),
+        Some(match (&self.sign_in, &self.full) {
+            (Some(failure), _) => format!("{} Trying again.", notice::cause(failure)),
+            (None, Some(full)) => full.clone(),
+            (None, None) => "Couldn't reach Nexus. Trying again.".into(),
         })
     }
 
@@ -210,6 +221,28 @@ mod tests {
             health
                 .notice(true, ms(0))
                 .is_some_and(|text| text.contains("can't open Nexus"))
+        );
+    }
+
+    #[test]
+    fn a_person_with_too_many_tabs_is_told_to_close_one() {
+        let words = "You have as many connections open as one person may. Close one.";
+        let mut health = Health::new(ms(0));
+        health.status(
+            Status::Waiting {
+                code: Some(1008),
+                error: Some(Box::new(ErrorObject::new("rate_limited", words))),
+                retry_in: ms(5000),
+            },
+            ms(0),
+        );
+        health.status(Status::Connecting, ms(5000));
+        assert_eq!(health.notice(true, ms(5000)).as_deref(), Some(words));
+        health.status(waiting(), ms(6000));
+        assert_ne!(
+            health.notice(true, ms(6000)).as_deref(),
+            Some(words),
+            "another reason since"
         );
     }
 
