@@ -300,7 +300,7 @@ fn refused(error: &CallError) -> Error {
 struct Tail {
     from: u64,
     to: u64,
-    events: Vec<WbEvent>,
+    events: Vec<(u64, WbEvent)>,
 }
 
 /// Stored events in order, and the last stored number (`head`).
@@ -540,7 +540,7 @@ impl Cloud {
         let turns = self
             .tail
             .as_ref()
-            .map(|tail| shown_turns::collect(&tail.events))
+            .map(|tail| shown_turns::collect(tail.events.iter().map(|(seq, event)| (*seq as i64, event))))
             .unwrap_or_default();
         let last = turns.last().map(|turn| turn.status);
         let ended = !matches!(last, None | Some("running" | "approval"));
@@ -630,14 +630,15 @@ impl Cloud {
             let Some(last) = events.last().map(|(seq, _)| *seq) else {
                 break;
             };
-            tail.events.extend(events.into_iter().filter_map(|(_, event)| event));
+            tail.events
+                .extend(events.into_iter().filter_map(|(seq, event)| Some((seq, event?))));
             tail.to = last;
             if last >= head {
                 break;
             }
         }
-        let prompts = |events: &[WbEvent]| {
-            let prompt = |event: &&WbEvent| matches!(event, WbEvent::User { .. });
+        let prompts = |events: &[(u64, WbEvent)]| {
+            let prompt = |event: &&(u64, WbEvent)| matches!(event.1, WbEvent::User { .. });
             events.iter().filter(prompt).count()
         };
         while tail.from > 0 && tail.to - tail.from < MOST_EVENTS && prompts(&tail.events) < count {
@@ -650,7 +651,7 @@ impl Cloud {
                     break;
                 };
                 let before = events.into_iter().filter(|(seq, _)| *seq <= tail.from);
-                older.extend(before.filter_map(|(_, event)| event));
+                older.extend(before.filter_map(|(seq, event)| Some((seq, event?))));
                 at = last;
             }
             older.append(&mut tail.events);

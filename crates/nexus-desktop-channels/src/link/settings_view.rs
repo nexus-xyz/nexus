@@ -4,7 +4,7 @@ use crate::palette::Palette;
 use gpui_kit::component::{h_flex, v_flex};
 
 impl Channels {
-    pub(in crate::workspace::channels) fn slack_settings(&self, p: Palette, cx: &Context<Self>) -> Div {
+    pub(crate) fn slack_settings(&self, p: Palette, cx: &Context<Self>) -> Div {
         let status = self.link.status.as_ref();
         let mut form = v_flex()
             .w_full()

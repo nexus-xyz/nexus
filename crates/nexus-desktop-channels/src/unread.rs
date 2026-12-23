@@ -122,7 +122,7 @@ impl Channels {
     }
 
     /// Whether a direct message waits: the one kind addressed to the person, so the only one the rail marks.
-    pub(super) fn unread_direct(&self) -> bool {
+    pub fn unread_direct(&self) -> bool {
         self.directory
             .rooms
             .as_ref()
