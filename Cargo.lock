@@ -5974,6 +5974,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-assistant"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "nexus-client-core",
+ "nexus-session-types",
+ "serde",
+ "serde_json",
+ "url",
+ "web-time",
+]
+
+[[package]]
 name = "nexus-board-client"
 version = "0.1.0"
 dependencies = [
@@ -6246,6 +6260,7 @@ dependencies = [
  "core-foundation-sys",
  "dirs 7.0.0",
  "keyring",
+ "nexus-assistant",
  "nexus-client",
  "nexus-client-core",
  "nexus-credentials",
@@ -6437,6 +6452,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui-kit",
+ "nexus-assistant",
  "nexus-client",
  "nexus-cloud",
  "nexus-desktop-core",

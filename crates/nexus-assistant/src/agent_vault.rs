@@ -16,7 +16,7 @@
 //! The API answers 503 `vault_off` while it has no vault source, and an older API answers 404: both read as off.
 
 use chrono::{DateTime, Datelike as _, TimeZone, Timelike as _, Utc};
-use nexus_client::Method;
+use nexus_client_core::Method;
 use serde_json::{Map, Value, json};
 
 pub const VAULT_PATH: &str = "/agent/vault";
@@ -633,7 +633,7 @@ pub enum Request {
     /// `POST /agent/vault/asks/{id}/approve` or `…/decline`.
     Decide { path: String, body: String },
     /// `PUT /agent/vault/index`: this device's index. Its body was refused locally if it held a secret's
-    /// shape ([`crate::vault_local::check_index_body`]), so one that is here is safe to send.
+    /// shape ([`check_index_body`]), so one that is here is safe to send.
     Index { body: String },
 }
 
@@ -668,9 +668,7 @@ impl Request {
 
     /// The device's index, or None when it is not an index, or holds a secret's shape (refused here, never sent).
     pub fn index(body: String) -> Option<Request> {
-        crate::vault_local::check_index_body(&body)
-            .is_ok()
-            .then_some(Request::Index { body })
+        check_index_body(&body).is_ok().then_some(Request::Index { body })
     }
 
     /// Its method, path and body.
@@ -901,6 +899,126 @@ pub const VAULT_FOOT: &str =
     "Encrypted on this device before it leaves. Nexus never sees or repeats a password, and each use takes Face ID.";
 /// What a source says while no importer exists here: nothing is read.
 pub const IMPORT_NOT_ON: &str = "Importing needs the Nexus vault, which is not on here yet. Nothing was read.";
+
+/// The most logins one index holds (the kit's `VAULT_INDEX_MAX_LOGINS`).
+pub const MAX_LOGINS: usize = 2000;
+/// The most activity lines one index holds (the kit's `VAULT_INDEX_MAX_ACTIVITY`).
+pub const MAX_ACTIVITY: usize = 200;
+/// The longest masked hint, in characters.
+pub const HINT_MAX: usize = 4;
+
+/// Why an index was refused. It never quotes the body: a refused body may hold the very secret it was refused for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not JSON, or not an index.
+    NotAnIndex,
+    /// A key the index does not know.
+    UnknownField,
+    /// A secret's shape: a key named like one, or a run of twelve digits.
+    HoldsSecret,
+    /// Too many logins or lines, or a duplicate id.
+    TooMany,
+}
+
+fn only(fields: &Map<String, Value>, allowed: &[&str]) -> bool {
+    fields.keys().all(|key| allowed.contains(&key.as_str()))
+}
+
+/// Whether `body` is exactly an index the agent API takes (the kit's `vaultIndexOf`): known fields only, no secret's
+/// shape anywhere, a masked hint of four characters at most, unique ids, and the caps.
+pub fn check_index_body(body: &str) -> Result<(), Refusal> {
+    let value: Value = serde_json::from_str(body).map_err(|_| Refusal::NotAnIndex)?;
+    let fields = value.as_object().ok_or(Refusal::NotAnIndex)?;
+    if holds_secret(&value) {
+        return Err(Refusal::HoldsSecret);
+    }
+    if !only(fields, &["device", "sources", "logins", "activity"]) {
+        return Err(Refusal::UnknownField);
+    }
+    text(fields.get("device"), 120).ok_or(Refusal::NotAnIndex)?;
+    let list = |key: &str, max: usize| -> Result<&Vec<Value>, Refusal> {
+        let items = fields.get(key).and_then(Value::as_array).ok_or(Refusal::NotAnIndex)?;
+        if items.len() > max {
+            Err(Refusal::TooMany)
+        } else {
+            Ok(items)
+        }
+    };
+    for source in list("sources", 4)? {
+        let each = source.as_object().ok_or(Refusal::NotAnIndex)?;
+        if !only(each, &["kind", "vault", "total"]) {
+            return Err(Refusal::UnknownField);
+        }
+        let kind = each.get("kind").and_then(Value::as_str).ok_or(Refusal::NotAnIndex)?;
+        if !["1password", "bitwarden", "nexus"].contains(&kind) || text(each.get("vault"), 120).is_none() {
+            return Err(Refusal::NotAnIndex);
+        }
+        if each.get("total").is_some_and(|total| total.as_u64().is_none()) {
+            return Err(Refusal::NotAnIndex);
+        }
+    }
+    let mut ids = HashSet::new();
+    for login in list("logins", MAX_LOGINS)? {
+        let each = login.as_object().ok_or(Refusal::NotAnIndex)?;
+        if !only(
+            each,
+            &["id", "name", "site", "account", "source", "grant", "lastUsed", "flag"],
+        ) {
+            return Err(Refusal::UnknownField);
+        }
+        let id = id(each.get("id")).ok_or(Refusal::NotAnIndex)?;
+        if !ids.insert(id) {
+            return Err(Refusal::TooMany);
+        }
+        if text(each.get("name"), 120).is_none() || text(each.get("site"), 253).is_none() {
+            return Err(Refusal::NotAnIndex);
+        }
+        if let Some(account) = each.get("account") {
+            let account = text(Some(account), 80).ok_or(Refusal::NotAnIndex)?;
+            if account.chars().count() > HINT_MAX || account.chars().filter(char::is_ascii_digit).count() > 4 {
+                return Err(Refusal::HoldsSecret);
+            }
+        }
+        let source = each.get("source").and_then(Value::as_str).ok_or(Refusal::NotAnIndex)?;
+        if !["1password", "bitwarden", "nexus"].contains(&source) {
+            return Err(Refusal::NotAnIndex);
+        }
+        match each.get("grant") {
+            Some(Value::Null) => {}
+            Some(grant) if grant.get("kind").and_then(Value::as_str) == Some("each_use") => {}
+            Some(grant)
+                if grant.get("kind").and_then(Value::as_str) == Some("until") && time(grant.get("until")).is_some() => {
+            }
+            _ => return Err(Refusal::NotAnIndex),
+        }
+        match each.get("lastUsed") {
+            Some(Value::Null) => {}
+            Some(at) if time(Some(at)).is_some() => {}
+            _ => return Err(Refusal::NotAnIndex),
+        }
+        if each
+            .get("flag")
+            .is_some_and(|flag| !matches!(flag.as_str(), Some("weak" | "reused")))
+        {
+            return Err(Refusal::NotAnIndex);
+        }
+    }
+    for line in list("activity", MAX_ACTIVITY)? {
+        let each = line.as_object().ok_or(Refusal::NotAnIndex)?;
+        if !only(each, &["at", "what", "with", "approved", "result", "outcome"]) {
+            return Err(Refusal::UnknownField);
+        }
+        let outcome = each.get("outcome").and_then(Value::as_str).ok_or(Refusal::NotAnIndex)?;
+        if !["done", "approved", "refused"].contains(&outcome)
+            || time(each.get("at")).is_none()
+            || text(each.get("what"), 200).is_none()
+            || text(each.get("result"), 120).is_none()
+        {
+            return Err(Refusal::NotAnIndex);
+        }
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
