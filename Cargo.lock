@@ -6656,7 +6656,6 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "gpui_platform_apple",
- "image",
  "interprocess",
  "keyring",
  "libc",
@@ -6906,13 +6905,16 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "base64 0.22.1",
  "chrono",
+ "futures",
  "gpui",
  "gpui-kit",
  "gpui_platform_linux",
  "gtk",
  "image",
  "log",
+ "nexus-client-core",
  "nexus-desktop-core",
  "nexus-desktop-values",
  "nexus-remote",
@@ -6926,6 +6928,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "rust-i18n",
+ "serde",
  "serde_json",
  "sha2",
  "smallvec",
@@ -6956,10 +6959,12 @@ dependencies = [
 name = "nexus-desktop-values"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "nexus-client-core",
  "serde",
  "serde_json",
  "url",
+ "web-time",
 ]
 
 [[package]]

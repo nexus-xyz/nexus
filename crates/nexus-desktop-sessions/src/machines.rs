@@ -261,6 +261,8 @@ struct Server {
     /// What changed while the connect's `wb_overview` read was on its way. It is newer than that read, so the read
     /// leaves it as it is.
     since_read: Option<SinceRead>,
+    /// Counts what was told of each session, so a read knows that a session changed since it was asked for.
+    changes: HashMap<String, u64>,
     /// The core protocol to a server's engine, once a call needed it (`machines/core_servers.rs`).
     engine: Option<nexus_protocol_client::Client>,
     /// The sessions' shared commands, as a Commands pane read them from that engine.
@@ -289,6 +291,17 @@ impl Server {
         }
     }
 
+    /// The sessions with a turn under way, each with its count of changes.
+    fn working(&self) -> HashMap<String, u64> {
+        let busy = self.threads.values().filter(|thread| thread.status.busy());
+        busy.map(|thread| (thread.id.clone(), self.changes_of(&thread.id)))
+            .collect()
+    }
+
+    fn changes_of(&self, thread: &str) -> u64 {
+        self.changes.get(thread).copied().unwrap_or_default()
+    }
+
     /// Keep the connect's read of the projects and sessions, under what changed since it was asked for.
     /// Answers what the hooks are told of it.
     fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) -> Vec<Told> {
@@ -313,6 +326,9 @@ impl Server {
             .values()
             .flat_map(|thread| self.told_changed(thread, false))
             .collect();
+        for id in read.keys() {
+            *self.changes.entry(id.clone()).or_default() += 1;
+        }
         self.threads = read;
         self.read = true;
         told.extend(self.told_waiting(since.waiting));
@@ -688,6 +704,7 @@ impl Machines {
             threads: HashMap::new(),
             followed: HashMap::new(),
             since_read: None,
+            changes: HashMap::new(),
             engine: None,
             shells: Arc::default(),
         }
@@ -1276,6 +1293,10 @@ impl Machines {
         let over_core = self.call_over_core(machine, call, &args);
         let tabs_over_core = self.tabs_over_core(machine, call, &args);
         let args = core_queue::for_machine(call, args);
+        let working = match call {
+            "wb_threads" => self.with_server(machine, |server| server.working()).unwrap_or_default(),
+            _ => HashMap::new(),
+        };
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
             if let Some(done) = over_core
@@ -1294,6 +1315,7 @@ impl Machines {
             let result = remote.call(&call, args).await;
             if let (Ok(value), Some(machines)) = (&result, me.upgrade()) {
                 machines.answered(&machine, &call, thread.as_deref(), value);
+                machines.settle_ended(&machine, &working, value);
             }
             let _ = answer.send(result.map_err(error));
         });
@@ -1403,6 +1425,36 @@ impl Machines {
             },
         )
         .await
+    }
+
+    /// A `wb_threads` read of machine `machine` answered `list`. A session of `working` that the list says is done takes
+    /// what the list says: the push that ended its turn was lost on the way. One that changed since the read was asked
+    /// for keeps the change, which is newer.
+    fn settle_ended(&self, machine: &str, working: &HashMap<String, u64>, list: &Value) {
+        if working.is_empty() {
+            return;
+        }
+        let listed: Vec<ThreadSummary> = each_readable(machine, list);
+        let told = self.with_server(machine, |server| {
+            let ended: Vec<ThreadSummary> = listed
+                .into_iter()
+                .filter(|now| !now.status.busy())
+                .filter(|now| working.get(&now.id) == Some(&server.changes_of(&now.id)))
+                .filter_map(|mut now| {
+                    // Where the person just put it can be shown here before the machine has it.
+                    let held = server.threads.get(&now.id)?;
+                    (now.pinned, now.aside) = (held.pinned, held.aside.clone());
+                    Some(now)
+                })
+                .collect();
+            let any = !ended.is_empty();
+            let told: Vec<Told> = ended.into_iter().flat_map(|now| server.keep_thread(now)).collect();
+            any.then_some(told)
+        });
+        if let Some(told) = told.flatten() {
+            self.run_hooks(told);
+            self.changed(machine);
+        }
     }
 
     /// Keeps what a call's answer says about the server's sessions.

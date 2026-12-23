@@ -745,6 +745,9 @@ _version: 2
 "Waking the machine":
   es: "Activando la máquina"
   pt-BR: "Despertando a máquina"
+"Waiting for it to finish going to sleep":
+  es: "Esperando a que termine de dormirse"
+  pt-BR: "Esperando ela terminar de adormecer"
 "Retry {n} of {max}":
   es: "Reintento {n} de {max}"
   pt-BR: "Nova tentativa {n} de {max}"
@@ -1537,6 +1540,15 @@ _version: 2
 "Asleep · a message wakes it":
   es: "Dormida · un mensaje la despierta"
   pt-BR: "Dormindo · uma mensagem a acorda"
+"Going to sleep · a message wakes it":
+  es: "Durmiéndose · un mensaje la despierta"
+  pt-BR: "Adormecendo · uma mensagem a acorda"
+"The machine is going to sleep. This shows once it wakes.":
+  es: "La máquina se está durmiendo. Esto se muestra cuando despierte."
+  pt-BR: "A máquina está adormecendo. Isto aparece quando ela acordar."
+"The machine is going to sleep. Wake it to open a terminal.":
+  es: "La máquina se está durmiendo. Despiértala para abrir una terminal."
+  pt-BR: "A máquina está adormecendo. Acorde-a para abrir um terminal."
 "The machine is asleep. Changes show once it wakes.":
   es: "La máquina está dormida. Los cambios se muestran cuando despierte."
   pt-BR: "A máquina está dormindo. As mudanças aparecem quando ela acordar."
