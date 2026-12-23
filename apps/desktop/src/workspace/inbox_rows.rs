@@ -227,9 +227,14 @@ pub(super) fn stack_agents<T: PartialEq + Copy>(
 }
 
 /// The words before the session's logo and title.
-pub(super) fn row_label(relation: InboxRelation, single: bool, short_notice: bool) -> Option<&'static str> {
+pub(super) fn row_label(
+    relation: InboxRelation,
+    single: bool,
+    notice_group: bool,
+    short_notice: bool,
+) -> Option<&'static str> {
     if relation == InboxRelation::Notice {
-        Some(if short_notice {
+        (!notice_group).then_some(if short_notice {
             "Nexus notice"
         } else {
             "Nexus notice about"

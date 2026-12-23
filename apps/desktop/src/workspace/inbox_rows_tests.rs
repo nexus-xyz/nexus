@@ -212,21 +212,6 @@ fn labels_read_who_what_and_the_fold() {
 }
 
 #[test]
-fn a_notice_keeps_its_label_inside_a_group() {
-    assert_eq!(
-        row_label(InboxRelation::Notice, true, false),
-        Some("Nexus notice about")
-    );
-    assert_eq!(
-        row_label(InboxRelation::Notice, false, false),
-        row_label(InboxRelation::Notice, true, false)
-    );
-    assert_eq!(row_label(InboxRelation::Peer, true, false), Some("Message from"));
-    assert_eq!(row_label(InboxRelation::Peer, false, false), None);
-    assert_eq!(row_label(InboxRelation::Notice, false, true), Some("Nexus notice"));
-}
-
-#[test]
 fn a_group_names_nexus_only_when_every_row_is_a_notice() {
     let peer = msg(1, InboxStatus::Pending, None);
     let mut notice = msg(2, InboxStatus::Pending, None);
