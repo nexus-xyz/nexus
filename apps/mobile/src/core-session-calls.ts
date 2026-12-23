@@ -23,18 +23,18 @@ type Rest<Name extends OperationName, Key extends string> = Omit<Operations[Name
  * Native, so vitest runs it.
  */
 export class SessionCalls {
-  private readonly client: Client;
+  private readonly protocol: Client;
   /** What Gateway offers, or undefined when the first connection failed. */
   private readonly features: Promise<readonly string[] | undefined>;
 
   constructor(readonly session: string, connection: { transport: Transport; token: string; version: string; runtime?: Runtime }) {
-    this.client = new Client(
+    this.protocol = new Client(
       { client: { name: "nexus-mobile", version: connection.version }, tokens: connection.token }, connection.transport, connection.runtime,
     );
     this.features = new Promise((resolve) => {
-      const stop = this.client.statusChanges(({ kind }) => {
+      const stop = this.protocol.statusChanges(({ kind }) => {
         if (kind === "connecting") return;
-        resolve(kind === "up" ? this.client.hello()?.features : undefined);
+        resolve(kind === "up" ? this.protocol.hello()?.features : undefined);
         queueMicrotask(() => stop());
       });
     });
@@ -65,14 +65,14 @@ export class SessionCalls {
   }
 
   close(): void {
-    this.client.close();
+    this.protocol.close();
   }
 
   private async ask<Name extends OperationName>(name: Name, args: Record<string, unknown>): Promise<Operations[Name]["answer"] | undefined> {
     if (!await this.features) return undefined;
     for (let tries = 1; ; tries++) {
       try {
-        return await this.client.request(name, args) as Operations[Name]["answer"];
+        return await this.protocol.request(name, args) as Operations[Name]["answer"];
       } catch (error) {
         if (!(error instanceof CallError)) throw error;
         if (error.code && ELSEWHERE.has(error.code)) return undefined;
