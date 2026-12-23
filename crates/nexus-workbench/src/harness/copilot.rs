@@ -176,20 +176,36 @@ fn known_tool(server: &str, tool: &str) -> bool {
 }
 
 fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
+    let permission = update.get("sessionUpdate").is_none();
     let kind = update["kind"].as_str();
-    if update.get("sessionUpdate").is_none()
-        && (kind == Some("execute") || (kind.is_none() && update["rawInput"]["command"].is_string()))
-    {
+    if permission && (kind == Some("execute") || (kind.is_none() && update["rawInput"]["command"].is_string())) {
         // The permission frame identifies the shell request. Its title is only display text.
         return Some(McpTool {
             name: "Bash".into(),
             input: None,
         });
     }
-    let title = update["title"].as_str()?;
-    let (server, tool) = split_mcp_title(title, servers)?;
-    known_tool(server, tool).then(|| McpTool {
-        name: format!("mcp__{server}__{tool}"),
+    if let Some((server, tool)) = update["title"]
+        .as_str()
+        .and_then(|title| split_mcp_title(title, servers))
+        && known_tool(server, tool)
+    {
+        return Some(McpTool {
+            name: format!("mcp__{server}__{tool}"),
+            input: None,
+        });
+    }
+    // A permission request keeps its title as display text beside the arguments.
+    (permission
+        && ["title", "name"]
+            .iter()
+            .filter_map(|key| update[*key].as_str())
+            .any(|name| {
+                crate::work_folds::kind(name) != crate::work_folds::Kind::Other
+                    || matches!(name, crate::event::QUESTION_TOOL | "exec_command" | "do_app_action")
+            }))
+    .then(|| McpTool {
+        name: "Copilot tool".into(),
         input: None,
     })
 }

@@ -112,7 +112,7 @@ fn qualified_mcp_updates_and_native_calls_keep_their_display_names() {
 }
 
 #[test]
-fn native_shell_approval_keeps_the_full_command_with_no_shared_terminal() {
+fn native_shell_approval_event_keeps_the_input_with_no_shared_terminal() {
     let mut driver = approval_driver(PermissionMode::Default, &["nexus"]);
     for (id, raw) in [
         (
@@ -145,7 +145,7 @@ fn native_shell_approval_keeps_the_full_command_with_no_shared_terminal() {
 }
 
 #[test]
-fn execute_approvals_use_a_command_card_regardless_of_the_title() {
+fn execute_approval_events_keep_the_command_identity_and_input() {
     let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
     let raw = json!({"args":["--version"],"cwd":"/work/fixture"});
     for title in ["AskUserQuestion", "ExitPlanMode", "nexus_app-request_user"] {
@@ -158,6 +158,37 @@ fn execute_approvals_use_a_command_card_regardless_of_the_title() {
             |out| matches!(out, Out::Event(WbEvent::Approval { tool, input, description: Some(text), .. })
                 if tool == "Bash" && input == &raw && text == title)
         ));
+    }
+}
+
+#[test]
+fn title_only_tool_names_keep_the_generic_copilot_approval_event() {
+    let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
+    let raw = json!({"command":"printf","args":["fixture"],"path":"/work/fixture"});
+    for title in [
+        "AskUserQuestion",
+        "ExitPlanMode",
+        "do_app_action",
+        "mcp__nexus_app__do_app_action",
+        "Bash",
+        "exec_command",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "Read",
+    ] {
+        let result = ask(
+            &mut driver,
+            title,
+            json!({"toolCallId":title,"title":title,"kind":"other","rawInput":raw}),
+        );
+        assert!(
+            result.iter().any(
+                |out| matches!(out, Out::Event(WbEvent::Approval { tool, input, description: Some(text), .. })
+                if tool == "Copilot tool" && input == &raw && text == title)
+            ),
+            "{title}"
+        );
     }
 }
 
