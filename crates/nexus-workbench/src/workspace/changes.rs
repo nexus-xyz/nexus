@@ -1,6 +1,6 @@
 //! What changed in a session's folder: against its last commit, against the base of its branch, in one turn, in the
-//! whole session or in one commit. Git compares two trees, and a tree of the files as they are now is a snapshot ([`git::snapshot`]), as for a checkpoint:
-//! new files are in it, and what git ignores is not.
+//! whole session or in one commit. Git compares two trees, and a tree of the files as they are now is a snapshot
+//! ([`git::snapshot`]), as for a checkpoint: new files are in it, and what git ignores is not.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

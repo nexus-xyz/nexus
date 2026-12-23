@@ -176,7 +176,8 @@ impl Shells {
         mine.map(|(id, pty)| terminal(&id, &pty)).collect()
     }
 
-    /// Opens a shell of `session` in `folder`, or runs `command` in one, when fewer than `most` of its shells run and the host has room.
+    /// Opens a shell of `session` in `folder`, or runs `command` in one, when fewer than `most` of its shells run and
+    /// the host has room.
     pub fn open_terminal(
         &self,
         session: &str,
