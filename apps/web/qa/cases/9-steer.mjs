@@ -13,26 +13,41 @@ async function open(t, { events = [...FIRST, ...SECOND, ENDED], row, ...options 
   return app;
 }
 
-/** The window's middle column: its right edge, where the person's messages end. */
-const right = (app) => {
-  const { width } = app.page.viewportSize();
-  return width < 640 ? width - 16 : 256 + (width - 256 + Math.min(width - 256 - 64, 720)) / 2;
-};
-
-/** The middle of the last message's bubble: it is the last one with a ground of its own at the right edge. */
-async function bubble(app) {
-  const { height } = app.page.viewportSize();
-  const lines = await app.lines({ x: right(app) - 150, y: 60, width: 130, height: height - 200, ink: 60 });
-  return lines;
-}
+/** The second message, in the middle of its bubble. */
+const MESSAGE = [1060, 489];
 
 const rewinds = Object.fromEntries(["light", "dark"].map((scheme) => [scheme, async (t) => {
   const app = await open(t, { context: { colorScheme: scheme } });
-  await t.shot("before");
-  console.log(JSON.stringify(await bubble(app)));
+  await app.page.mouse.move(...MESSAGE, { steps: 3 }); await app.wait(500); await t.shot("over");
 }]));
+
+const row = [120, 399];
+async function menu(app) {
+  await app.click(...row, { button: "right" }); await app.wait(400); await app.quiet();
+}
 
 export default {
   "rewind a Code session, light": rewinds.light,
   "rewind a Code session, dark": rewinds.dark,
+
+  async "end a Code session"(t) {
+    const app = await open(t);
+    await menu(app); await t.shot("menu");
+  },
+
+  async "a Code session that ended"(t) {
+    await open(t, { row: { state: "stopped" } });
+    await t.shot("ended");
+  },
+
+  async "wake a snoozed Code session"(t) {
+    const app = await open(t, { row: { listing: { pinned: false, settled: false, snoozedUntil: "2999-01-01T09:00:00Z" } } });
+    await t.shot("open");
+    await menu(app); await t.shot("menu");
+  },
+
+  async "a settled Code session comes back"(t) {
+    await open(t, { row: { listing: { pinned: false, settled: true } } });
+    await t.shot("settled");
+  },
 };
