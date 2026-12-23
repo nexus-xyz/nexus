@@ -163,6 +163,7 @@ fn reads_a_frames_branch_changes_and_tests_line() {
             seq: 12,
         }),
         tests: Some("Tests: cargo test -p checkout, 41 passed".into()),
+        started_by_person: false,
         seq: 12,
     };
     let report = SessionResult {
