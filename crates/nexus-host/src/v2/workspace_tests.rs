@@ -153,3 +153,22 @@ fn a_watch_of_changes_ends_with_its_session() {
         assert_eq!(end["payload"]["error"]["code"], "session_deleted");
     });
 }
+
+/// A file system takes 255 bytes in a name. A longer one is the caller's mistake, not a fault of this computer.
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_too_long_is_refused() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        make(host.folder(), &SetupWorkspace::default());
+        let path = "x".repeat(300);
+        let read = json!({"session": "a", "path": path});
+        let write = json!({"session": "a", "path": path, "content": "", "encoding": "utf8", "baseSha256": null,
+            "idempotencyKey": "k"});
+        for (name, args) in [("readSessionFile", read), ("writeSessionFile", write)] {
+            let answer = call(&mut host, name, args).await;
+            assert_eq!(answer["error"]["code"], "invalid_request", "{answer}");
+            assert_eq!(answer["error"]["param"], "path", "{answer}");
+        }
+    });
+}
