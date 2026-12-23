@@ -48,6 +48,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   note to type on it, drag it to move it, drag its bottom right corner to resize it, pick a colour from the strip above
   it, and ⌫ or its right-click menu deletes it. Escape ends typing, then puts the tool down, then lets the note go.
   Notes are kept on this computer for each PDF, and stay their colour on every page theme.
+  Pen and Eraser: the toolbar's buttons, P and E on the page, or the strip over a note being typed on. The pen draws on
+  the page (or on that note), smoothed, and stays where it was drawn at any zoom, layout and page theme; the eraser
+  rubs out each stroke it touches. ⌘Z takes back the last stroke drawn or rubbed out; Escape first cancels a stroke
+  being drawn.
 - Searches projects from the magnifier in the Projects row. The input replaces the label beside its button.
   It matches project names, branches, and session titles. Chats stay unchanged; Escape clears, then closes search.
 - Sends a message and streams the answer as Markdown, with code highlighting.
