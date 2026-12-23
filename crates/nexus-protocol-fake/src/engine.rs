@@ -29,6 +29,11 @@ pub struct Session {
     pub workspace: Workspace,
     pub terminals: Vec<Terminal>,
     pub tools: Vec<SetupTool>,
+    /// The messages that Gateway holds while the session's computer is offline: each turn and its text. Their turns are
+    /// in `queue` too.
+    pub held: Vec<(String, String)>,
+    /// Remote control does not include it: it stays on its computer.
+    pub not_included: bool,
 }
 
 impl Session {
@@ -45,7 +50,14 @@ impl Session {
             workspace,
             terminals: Vec::new(),
             tools: Vec::new(),
+            held: Vec::new(),
+            not_included: false,
         }
+    }
+
+    /// The session's computer is not connected to Gateway.
+    pub fn offline(&self) -> bool {
+        self.row["where"]["online"] == false
     }
 
     pub fn head(&self) -> u64 {
@@ -59,6 +71,18 @@ impl Session {
         row.insert("openPrompts".into(), self.prompts.len().into());
         row.insert("queued".into(), self.queue.len().into());
         Value::Object(row)
+    }
+
+    /// Where people put the session, when its row says it.
+    pub fn listing(&mut self) -> Option<&mut Map<String, Value>> {
+        self.row.get_mut("listing").and_then(Value::as_object_mut)
+    }
+
+    /// Back in the active list, when it was settled.
+    pub fn unsettle(&mut self) {
+        if let Some(listing) = self.listing() {
+            listing.insert("settled".into(), false.into());
+        }
     }
 
     pub fn prompts(&self) -> Value {
@@ -96,6 +120,9 @@ impl Session {
         if let Some(turn) = &turn {
             stored["turn"] = turn.clone().into();
         }
+        if matches!(kind.as_str(), "turnEnd" | "approval") {
+            self.row.insert("attentionAt".into(), at.into());
+        }
         match kind.as_str() {
             "turnStart" => {
                 let id = field("turnId");
@@ -103,6 +130,8 @@ impl Session {
                     .insert(id.clone(), json!({"id": id, "state": "running", "startedAt": at}));
                 self.queue.retain(|queued| *queued != id);
                 self.running = Some(id);
+                self.row.remove("background");
+                self.unsettle();
             }
             "turnEnd" => self.end_turn(&field("turnId"), &event, at),
             "text" => {
@@ -132,6 +161,12 @@ impl Session {
                     prompt["options"] = json!([{"decision": "deny", "label": "Deny"}]);
                 }
                 self.prompts.push((field("requestId"), prompt));
+                if let Some(listing) = self.listing() {
+                    listing.remove("snoozedUntil");
+                }
+            }
+            "modeChanged" => {
+                self.row.insert("mode".into(), field("mode").into());
             }
             "approvalResolved" => {
                 let id = field("requestId");

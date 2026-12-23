@@ -104,6 +104,8 @@ pub(super) struct CloudUi {
     pub github_all: bool,
     /// All Connect buttons in this window share the active attempt and its cancellation handle.
     pub github_wait: Option<(CloudRevision, Task<()>)>,
+    /// How the last GitHub sign-in ended without a connection, until the next one starts (`project_menu_github.rs`).
+    pub github_ended: Option<SharedString>,
     /// The person's cloud setup on this computer (`cloud_account`).
     pub account: Option<Result<CloudAccount, SharedString>>,
     /// The cloud approval a held start waits for (`cloud_start_account.rs`).
@@ -199,6 +201,7 @@ impl CloudUi {
         self.account_revision = CloudRevision::next();
         self.repos_revision = CloudRevision::next();
         self.github_wait = None;
+        self.github_ended = None;
         self.account = None;
         self.missing = None;
         self.project = None;
@@ -247,6 +250,7 @@ impl CloudUi {
             scope: Default::default(),
             github_all: false,
             github_wait: None,
+            github_ended: None,
             account: None,
             approval: None,
             account_asked: false,
@@ -779,6 +783,15 @@ impl Workspace {
                                     palette,
                                 )
                                 .debug_selector(|| format!("cloud-setup-steps-{}", names.join("-"))),
+                            )
+                            .children(
+                                self.cloud_ui
+                                    .github_ended
+                                    .clone()
+                                    .filter(|_| missing.contains(&Check::Github) && self.cloud_ui.github_wait.is_none())
+                                    .map(|ended| {
+                                        note_line(ended, palette).debug_selector(|| "github-sign-in-ended".into())
+                                    }),
                             ),
                     ),
             )
@@ -1267,8 +1280,13 @@ impl Workspace {
             self.edit_pending(window, cx);
         } else if let Some(start) = &start {
             if !matches!(self.view, View::NewCode) {
-                self.composer
-                    .set_note(Some(format!("{line} Your messages are in New session.").into()), cx);
+                let note: SharedString = format!("{line} Your messages are in New session.").into();
+                // Marked as the refusal, so another failure in the same moment gives a notice and keeps this note.
+                self.cloud_ui.refusal_note = Some(RefusalNote {
+                    text: note.clone(),
+                    github: false,
+                });
+                self.composer.set_note(Some(note), cx);
             }
             self.keep_failed_start(start, Some(line), window, cx);
             return;
@@ -1276,7 +1294,10 @@ impl Workspace {
         self.show_start_refusal(line, window, cx);
     }
 
+    /// The note says the message runs here only when a folder here took it. With no copy here, the missing-folder
+    /// dialog asks where it goes, and nothing runs yet: the note gives the reason alone.
     fn show_start_refusal(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut here = false;
         // The message follows the session here: drafts are kept per place.
         self.carry_draft(
             |this, window, cx| {
@@ -1287,6 +1308,7 @@ impl Workspace {
                 let missing = this
                     .cloud_ui
                     .run_here_after_refusal(&mut this.code_form, &this.projects, own);
+                here = missing.is_none();
                 if missing.is_some() {
                     this.set_missing(missing, None, window, cx);
                 }
@@ -1294,7 +1316,11 @@ impl Workspace {
             window,
             cx,
         );
-        let note: SharedString = format!("{line} It runs here now.").into();
+        let note: SharedString = if here {
+            format!("{line} It runs here now.").into()
+        } else {
+            line.clone().into()
+        };
         self.cloud_ui.refusal_note = Some(RefusalNote {
             text: note.clone(),
             github: github_setup_refusal(&line),
@@ -1998,6 +2024,12 @@ impl Workspace {
     /// The cloud machine holding session `session` (`machineForSession`), when one does.
     pub(super) fn cloud_machine_for(&self, session: &str) -> Option<String> {
         self.cloud_machine_of_session(session).map(|machine| machine.id.clone())
+    }
+
+    /// Whether session `session` is a cloud child whose machine is gone: Gateway's id, and no machine holds it. Its
+    /// row is only this computer's record of it (`code::cloud_children::adopt`): Delete and Archive forget that record.
+    pub(super) fn lost_cloud_child(&self, session: &str) -> bool {
+        nexus_client::sessions::valid_id(session) && self.cloud_machine_for(session).is_none()
     }
 
     /// The question about machines that may hold work on no remote, with its "anyway" action. The ones that end the

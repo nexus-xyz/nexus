@@ -1,8 +1,9 @@
-//! How often a call tries a cloud machine again by itself after a failure only a person can fix: a spent budget, a
-//! refused role, a lost disk. Each call that needs the machine (a read the screen makes as it shows, a send) would wake
+//! How often a call tries a cloud machine again by itself after a failure only a person can fix: a refused role, a
+//! lost disk. Each call that needs the machine (a read the screen makes as it shows, a send) would wake
 //! it again, so the line over the composer flipped between "Waking the machine" and the failure for as long as the
 //! session stayed open. Now a call tries again at most [`AUTO_RETRIES`] times, each after a longer wait
-//! ([`WAITS`]), and then only "Try again" or Wake does.
+//! ([`WAITS`]), and then only "Try again" or Wake does. A refusal that stands until the person acts or the month
+//! resets (a spent budget, a used-up trial) takes no retry at all ([`AutoRetry::spend`]).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -58,6 +59,11 @@ impl AutoRetry {
         self.state().used
     }
 
+    /// The failure stands until a person acts (a spent budget): no retry goes until [`AutoRetry::reset`].
+    pub(super) fn spend(&self) {
+        self.state().used = AUTO_RETRIES;
+    }
+
     /// A person asked for a try (Try again, Wake), or the machine connected: the count starts over.
     pub(super) fn reset(&self) {
         *self.state() = State::default();
@@ -98,5 +104,19 @@ mod tests {
         assert_eq!(retry.used(), 0);
         retry.failed(now);
         assert!(retry.take(now + WAITS[0]));
+    }
+
+    #[test]
+    fn a_lasting_refusal_takes_no_retry_until_a_person_asks() {
+        let retry = AutoRetry::default();
+        let now = Instant::now();
+        retry.failed(now);
+        retry.spend();
+        assert!(
+            !retry.take(now + Duration::from_secs(3600)),
+            "a spent budget was retried"
+        );
+        retry.reset();
+        assert!(retry.take(now), "a person's try was refused");
     }
 }

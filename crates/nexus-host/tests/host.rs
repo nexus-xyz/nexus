@@ -256,7 +256,7 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
     let wrong = connect(stream, "not-the-token").await.err();
     assert_eq!(wrong.as_deref(), Some("Wrong token."));
 
-    // Another protocol: refused, but told which host this is.
+    // An older protocol: refused, but told which host this is.
     let stream = UnixStream::connect(&host.socket)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
@@ -264,7 +264,7 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     use futures::SinkExt as _;
-    let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL + 1 } });
+    let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL - 1 } });
     let _ = ws
         .send(tokio_tungstenite::tungstenite::Message::text(hello.to_string()))
         .await;
@@ -308,6 +308,57 @@ async fn refuses_a_wrong_token_another_protocol_and_browsers() {
     let answer = nexus_host::client::next_json(&mut ws).await.unwrap_or_default();
     assert!(answer.get("error").is_some(), "{answer}");
 
+    let _ = host.stop.send(true);
+    let _ = std::fs::remove_dir_all(&host.root);
+}
+
+/// A client that asks for `raw-deltas` gets the text before the "Show replies" filter and no filtered text. Every other
+/// client gets the filtered text only. Both hear that a draft was taken back.
+#[tokio::test]
+async fn sends_raw_text_only_to_the_client_that_asks() {
+    use futures::SinkExt as _;
+    use nexus_workbench::Emit;
+    use nexus_workbench::event::Delta;
+    let host = start("raw");
+    let mut clients = Vec::new();
+    for features in [json!(["raw-deltas"]), json!([])] {
+        assert_eq!(host.hub.wants_raw_deltas(), !clients.is_empty());
+        let stream = UnixStream::connect(&host.socket)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let hello = json!({ "hello": { "token": TOKEN, "protocol": PROTOCOL, "clientFeatures": features } });
+        let _ = ws
+            .send(tokio_tungstenite::tungstenite::Message::text(hello.to_string()))
+            .await;
+        let answer = nexus_host::client::next_json(&mut ws).await.unwrap_or_default();
+        assert!(answer.get("hello").is_some(), "{answer}");
+        clients.push(ws);
+    }
+    let delta = |text: &str| Delta {
+        thread_id: "t".into(),
+        id: "m".into(),
+        text: text.into(),
+        parent: None,
+        offset: None,
+    };
+    host.hub.publish_raw_delta(delta("raw"));
+    host.hub.publish(&Emit::Delta(delta("filtered")));
+    host.hub.publish(&Emit::Delta(Delta::withdraw("t", "m", None)));
+    for (ws, text) in clients.iter_mut().zip(["raw", "filtered"]) {
+        for text in [text, ""] {
+            let push = tokio::time::timeout(Duration::from_secs(10), nexus_host::client::next_json(ws))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_default();
+            assert_eq!(
+                (&push["event"], &push["payload"]["text"]),
+                (&json!("wb:delta"), &json!(text))
+            );
+        }
+    }
     let _ = host.stop.send(true);
     let _ = std::fs::remove_dir_all(&host.root);
 }
