@@ -21,7 +21,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 #[cfg(feature = "copilot")]
-mod copilot;
+pub(crate) mod copilot;
 pub(crate) mod grok;
 mod launch;
 pub(crate) mod local_acp;
@@ -663,7 +663,7 @@ mod tests {
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => false,
                 #[cfg(feature = "copilot")]
-                SessionAgent::Copilot => false,
+                SessionAgent::Copilot => true,
                 #[cfg(feature = "vibe")]
                 SessionAgent::Vibe => false,
                 #[cfg(feature = "muse")]

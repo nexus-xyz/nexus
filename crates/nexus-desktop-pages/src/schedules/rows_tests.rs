@@ -22,6 +22,8 @@ fn schedule(id: &str, project: &str, enabled: bool, by: Option<&str>) -> Schedul
         enabled,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     };
     Schedule::build(input, id.into(), None, by.map(String::from), THURSDAY, &Utc).expect("valid")
 }

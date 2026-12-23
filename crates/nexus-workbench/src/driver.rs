@@ -143,7 +143,7 @@ fn qualify_app_tool_names(text: &str, prefix: &str) -> String {
     qualify_tool_names(spans, &format!("{prefix}{}", crate::orchestra::SERVER))
 }
 
-fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
     use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME};
     use nexus_client::mcp_catalog::{ASK_TOOL_NAME, DOCS_TOOL_NAMES, tool_names};
 

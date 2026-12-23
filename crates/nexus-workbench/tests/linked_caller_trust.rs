@@ -21,6 +21,8 @@ fn schedule() -> AgentSchedule {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
     }
 }
 

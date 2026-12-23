@@ -298,35 +298,39 @@ fn budgets_target_opens_limits_without_an_outline_and_its_cards_fit_a_narrow_col
         cx.notify();
     });
     let mut visual = gpui_kit::VisualTestContext::from_window(window, cx);
-    // Settings owns the gutters; exercise the resulting content widths and a wide pane.
-    for width in [1400., 624., 464.] {
+    // Resize across the cap with the space available in the main pane and inside Settings' existing gutters.
+    for width in [1408., 588., 540., 1008., 896., 921., 624., 464.] {
         visual.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(1400.)));
         for _ in 0..3 {
             visual.run_until_parked();
             visual.update(|window, cx| window.draw(cx).clear(cx));
         }
         let column = visual.debug_bounds("usage-column").unwrap();
-        assert_eq!(
-            column.left(),
-            gpui_kit::px(0.),
-            "Usage must stay at Settings’ left gutter"
+        let left = column.left();
+        let right = gpui_kit::px(width) - column.right();
+        assert!(
+            (left - right).abs() <= gpui_kit::px(1.),
+            "at {width}px, Usage has unequal gutters: {left:?} and {right:?}"
         );
-        assert!(column.size.width <= gpui_kit::px(crate::ui::PLACE_WIDTH - 2. * crate::ui::PAGE_GUTTER));
+        assert_eq!(column.size.width, gpui_kit::px(width.min(920.)));
         let edge = column.right();
         for selector in [
             "usage-limits-org-card",
             "usage-limits-default-card",
             "usage-limits-search",
-            "usage-limits-table",
             "usage-limits-resets",
         ] {
             let bounds = visual.debug_bounds(selector).expect(selector);
             assert!(
-                bounds.right() <= edge,
-                "at {width}px, {selector} ends at {:?}, past the column's edge {edge:?}",
-                bounds.right()
+                bounds.left() >= left && bounds.right() <= edge,
+                "at {width}px, {selector} leaves the Usage column: {bounds:?} in {column:?}"
             );
         }
+        // The scroll wrapper bleeds into the gutter. Its inner padding restores the text alignment.
+        let table = visual.debug_bounds("usage-limits-table").unwrap();
+        let bleed = gpui_kit::px(crate::ui::ROW_BLEED);
+        assert_eq!(table.left() + bleed, left);
+        assert!(table.right() - bleed <= edge);
     }
     let name = visual.debug_bounds("usage-limits-name-0").unwrap();
     assert!(

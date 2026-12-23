@@ -7,7 +7,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py"]
+    paths: ["crates/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
 
 permissions:
   contents: read
@@ -22,6 +22,12 @@ env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the job's first step.
   CI_PATHS: >-
     crates/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
+    .github/scripts/queue_proof.py
+  # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
+  # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
+  # A step proves the checks ran: the job concludes success when its decision skipped them. Every check step has
+  # the same `if:`, so a failed one skips the rest, and the job's success covers the steps after it.
+  CI_QUEUE_PROOF: "crates :: cargo nextest"
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -39,11 +45,15 @@ jobs:
   # skipped, in one runner start. A decision that fails or times out runs the checks: only an explicit run=false skips
   # them. rust-cache's step is skipped with the rest, so its post step never saves a cache over the good one.
   crates:
-    # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
-    # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
-    # ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    # Boat (RUNNER_OPEN_M, 4 vCPU and 8 GB; RUNNER_OPEN_L while that variable is unset) for a push to main or a merge
+    # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
+    # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
+    # it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # the merge queue's run on this commit, read by the decision on a push
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -54,7 +64,10 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         env:
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          # A push's `before` is all zeros when it creates the branch: git cannot diff it, so the checks run.
+          BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
+          # Only a push asks the API whether the merge queue ran these checks (queue_proof.py).
+          CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
       - name: Install Rust
         if: ${{ steps.paths.outputs.run != 'false' }}
@@ -137,8 +150,12 @@ jobs:
             fi
           fi
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
+      # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
+      # step's tests take almost twice as long on RUNNER_OPEN_M.
       - name: cargo nextest
         if: ${{ steps.paths.outputs.run != 'false' }}
+        env:
+          NEXTEST_TEST_THREADS: "8"
         run: cargo nextest run --locked $CRATES --all-features
       - name: cargo deny (licenses and sources)
         if: ${{ steps.paths.outputs.run != 'false' }}

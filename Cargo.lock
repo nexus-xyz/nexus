@@ -7206,6 +7206,7 @@ dependencies = [
  "nexus-task",
  "nexus-workbench",
  "nix 0.31.3",
+ "rusqlite",
  "rustls",
  "rustls-platform-verifier",
  "semver",
