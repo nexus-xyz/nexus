@@ -402,6 +402,8 @@ pub mod web_icons {
         SquareArrowOutUpRight, Strikethrough, Users,
         // The mode a session runs in, on its model chip.
         Shield, ShieldX,
+        // The Inbox.
+        CreditCard, Hand,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
@@ -459,7 +461,7 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app, the shared Code session views and Channels name: a missing
+    /// The browser build has every icon the browser app, the shared Code session views, Channels and the Inbox name: a missing
     /// one draws nothing there.
     #[test]
     fn the_browser_has_the_code_session_icons() {
@@ -477,6 +479,7 @@ mod tests {
         for (path, text) in sources(&[
             "../nexus-desktop-transcript/src",
             "../nexus-desktop-channels/src",
+            "../nexus-desktop-inbox/src",
             "../../apps/web/src",
         ]) {
             for part in text.split("Lucide::").skip(1) {

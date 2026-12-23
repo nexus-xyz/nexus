@@ -187,6 +187,7 @@ impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewSession => self.new_chat(window, cx),
+            SidebarEvent::OpenInbox => self.open_inbox(cx),
             SidebarEvent::OpenChannels => self.open_channels(cx),
             _ => {}
         }
@@ -324,7 +325,8 @@ impl NexusWeb {
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
         let heading = self.channels.heading().filter(|_| !covers);
-        let chat = !covers && !self.channels.active();
+        let chat = !covers && !self.covered();
+        let inbox = !covers && self.inbox.open;
         let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
@@ -332,14 +334,18 @@ impl NexusWeb {
                 .text_color(palette.foreground)
                 .child(head)
                 .children(heading)
-                .when(titled, |content| {
+                .when(titled || inbox, |content| {
                     content.child(
                         window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
                             div()
                                 .min_w(px(0.))
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(self.open().title.clone()),
+                                .child(if inbox {
+                                    tr("Inbox")
+                                } else {
+                                    SharedString::from(self.open().title.clone())
+                                }),
                         ),
                     )
                 })
@@ -360,7 +366,7 @@ impl NexusWeb {
 
     /// The side pane of the open session, while it is open.
     fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
-        let code = self.code.as_ref().filter(|_| !self.channels.active())?;
+        let code = self.code.as_ref().filter(|_| !self.covered())?;
         code.read(cx).side()
     }
 
@@ -450,7 +456,7 @@ impl NexusWeb {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let new_selected = self.open().id.is_none() && !self.channels.active();
+        let new_selected = self.open().id.is_none() && !self.covered();
         let new_session = place_row(
             "new-session",
             Lucide::SquarePen,
@@ -463,7 +469,9 @@ impl NexusWeb {
             .on_click(sb.ask(SidebarEvent::NewSession))
             .into_any_element();
         let board = self.channels.row(sb, narrow(window), palette);
-        let places = std::iter::once(new_session).chain(board).collect();
+        let inbox = self.inbox.row(palette);
+        let inbox = inbox.map(|row| row.on_click(sb.ask(SidebarEvent::OpenInbox)).into_any_element());
+        let places = std::iter::once(new_session).chain(inbox).chain(board).collect();
         let Names {
             person,
             organization,

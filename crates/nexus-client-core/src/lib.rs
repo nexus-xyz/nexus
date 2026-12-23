@@ -15,6 +15,7 @@ pub mod account;
 pub mod chat;
 pub mod error;
 pub mod http;
+pub mod notifications;
 pub mod org;
 pub mod skills;
 pub mod sse;

@@ -7269,6 +7269,7 @@ dependencies = [
  "nexus-client-core",
  "nexus-desktop-channels",
  "nexus-desktop-command-tray",
+ "nexus-desktop-inbox",
  "nexus-desktop-new-session",
  "nexus-desktop-protocol",
  "nexus-desktop-sidebar",

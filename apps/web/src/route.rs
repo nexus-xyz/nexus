@@ -6,6 +6,7 @@
 //! - `<base>/<org>`: the workspace, with a new chat open.
 //! - `<base>/<org>/sessions/<id>`: chat `<id>`.
 //! - `<base>/<org>/board`: Channels, as they were last open.
+//! - `<base>/<org>/notifications`: the Inbox.
 //!
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
@@ -19,6 +20,8 @@ pub const PREVIEW_ORG: &str = "preview";
 
 /// The page of Channels, at nexus.inc's own address for them.
 const BOARD: &str = "board";
+/// The page of the Inbox, at nexus.inc's own address for it.
+const INBOX: &str = "notifications";
 
 /// Where the app is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -29,6 +32,8 @@ pub struct Route {
     pub chat: Option<String>,
     /// Channels are open, over whatever chat.
     pub board: bool,
+    /// The Inbox is open, over whatever chat.
+    pub inbox: bool,
 }
 
 impl Route {
@@ -51,12 +56,13 @@ impl Route {
             [org, sessions, id, ..] if sessions == "sessions" => Route {
                 org: Some(org.clone()),
                 chat: Some(id.clone()),
-                board: false,
+                ..Route::default()
             },
             [org, rest @ ..] => Route {
                 org: Some(org.clone()),
                 chat: None,
                 board: rest.first().is_some_and(|page| page == BOARD),
+                inbox: rest.first().is_some_and(|page| page == INBOX),
             },
         }
     }
@@ -67,6 +73,7 @@ impl Route {
         match (&self.org, &self.chat) {
             (None, _) => format!("{base}/"),
             (Some(org), _) if self.board => format!("{base}/{}/{BOARD}", encode(org)),
+            (Some(org), _) if self.inbox => format!("{base}/{}/{INBOX}", encode(org)),
             (Some(org), None) => format!("{base}/{}", encode(org)),
             (Some(org), Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),
         }
@@ -226,7 +233,7 @@ impl Links {
     }
 
     /// nexus.inc's page at `path`: on this origin when nexus.inc serves the page, else on [`NEXUS_ORIGIN`].
-    fn page(&self, path: &str) -> String {
+    pub(crate) fn page(&self, path: &str) -> String {
         if self.on_nexus {
             path.to_string()
         } else {
@@ -342,7 +349,7 @@ mod tests {
         Route {
             org: org.map(String::from),
             chat: chat.map(String::from),
-            board: false,
+            ..Route::default()
         }
     }
 
@@ -360,6 +367,21 @@ mod tests {
         );
         // A workspace area GPUI does not have yet still names the org.
         assert_eq!(Route::parse("", "/acme/settings"), route(Some("acme"), None));
+    }
+
+    #[test]
+    fn the_inbox_has_the_address_nexus_inc_gives_it() {
+        let inbox = Route {
+            inbox: true,
+            ..route(Some("acme"), None)
+        };
+        assert_eq!(Route::parse("", "/acme/notifications"), inbox);
+        assert_eq!(inbox.path(""), "/acme/notifications");
+        let over = Route {
+            chat: Some("cs_1".into()),
+            ..inbox
+        };
+        assert_eq!(over.path("/app/gpui"), "/app/gpui/acme/notifications");
     }
 
     #[test]

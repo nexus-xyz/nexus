@@ -48,7 +48,7 @@
 
 pub mod account;
 // The portable core (`nexus-client-core`): the same modules at the same paths as before it moved.
-pub use nexus_client_core::{chat, sse, url};
+pub use nexus_client_core::{chat, notifications, sse, url};
 pub mod agent_entries;
 pub mod agent_instructions;
 pub mod agent_routes;
@@ -90,7 +90,6 @@ pub use nexus_local_agents as local_agents;
 pub mod local_sessions;
 pub mod machine_key;
 pub mod models;
-pub mod notifications;
 pub mod ops;
 pub mod org_teams;
 pub mod page_comments;

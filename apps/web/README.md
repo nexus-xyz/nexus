@@ -53,6 +53,8 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   Single-threaded builds on the repo's pinned Rust and needs neither.
 - **One account per address.** The switcher at the top of the sidebar reads the person's accounts (`GET /v1/orgs`). A
   pick goes to the other account's address, and the page loads for it (`src/accounts.rs`).
+- **The app asks for notifications.** Gateway pushes none to an open browser. The app reads the unread count each minute
+  and an open Inbox each five seconds, and nothing while the tab is out of sight (`src/inbox.rs`).
 - **No code highlighting.** gpui-kit's `tree-sitter-languages` feature does not build for WebAssembly yet, so this
   crate depends on gpui-kit without it.
 
@@ -80,7 +82,7 @@ nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and 
 ## Addresses
 
 Each chat has its own address, in nexus.inc's scheme: `<base>/<org>` for a new chat, `<base>/<org>/sessions/<id>` for
-a chat, `<base>/<org>/board` for Channels as they were last open (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
+a chat, `<base>/<org>/board` for Channels as they were last open, `<base>/<org>/notifications` for the Inbox (`src/route.rs`). Opening a chat adds its address to the tab's history; Back, Forward and reload reopen it, and
 the tab's title is the chat's. The sample chats use the org `preview`.
 
 The page names the base: `<meta name="nexus-base" content="">` serves the app from the root (nexus.inc's scheme), a path
@@ -225,6 +227,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |
 | `src/session_rows.rs` | A project in the sidebar with its Code sessions. |
+| `src/inbox.rs` | The Inbox: its row and count, when it reads, marks, and the page a row opens. |
 | `src/channels.rs` | Channels: when they are offered, how they open and close, and who is signed in to them. |
 | `src/start.rs` | Starting a Code session: the project and the machine under a new chat's composer. |
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |

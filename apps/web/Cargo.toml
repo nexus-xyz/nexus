@@ -42,6 +42,8 @@ nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" 
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", default-features = false }
 # Desktop's Channels and its client for the Board they are on (`channels.rs`). Without `native`, as the sidebar.
 nexus-desktop-channels = { path = "../../crates/nexus-desktop-channels", default-features = false }
+# The Inbox's page and the rules for its rows (`inbox.rs`).
+nexus-desktop-inbox = { path = "../../crates/nexus-desktop-inbox" }
 nexus-board-client = { path = "../../crates/nexus-board-client" }
 # New session's where line, its chips and the project menu's rows (`start.rs`). Without `native`, as the sidebar.
 nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session", default-features = false }

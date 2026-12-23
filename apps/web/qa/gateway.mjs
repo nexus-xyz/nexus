@@ -54,6 +54,9 @@ export class Gateway {
       { id: "t_sam", slug: "sam", name: "Sam Rivera", kind: "personal", role: "owner" },
     ];
     this.org = "acme";
+    /** The person's notifications (`/v1/notifications`), newest first. None: Gateway keeps no inbox for them. */
+    this.notices = undefined;
+    this.marks = [];
     this.orgReads = 0;
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
@@ -155,6 +158,18 @@ export class Gateway {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };
       this.core.add({ ...chat, row: { model: body?.model ?? null } });
       return json(200, chat);
+    }
+    if (route === "/v1/notifications" && this.notices) {
+      const unread = url.searchParams.get("unread") === "true";
+      return json(200, { items: this.notices.filter((one) => !unread || !one.readAt) });
+    }
+    const mark = this.notices && /^\/v1\/notifications\/([^/]+)\/(read|done)$/.exec(route);
+    if (mark && req.method === "POST") {
+      const one = this.notices.find((each) => each.id === mark[1]);
+      this.marks.push(`${mark[1]} ${mark[2]}`);
+      one.readAt = new Date().toISOString();
+      if (mark[2] === "done") this.notices = this.notices.filter((each) => each !== one);
+      return json(200, one);
     }
     if (route === "/v1/orgs") {
       this.orgReads += 1;

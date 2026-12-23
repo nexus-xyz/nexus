@@ -27,6 +27,7 @@ pub mod fonts;
 pub mod gateway;
 pub mod health;
 pub mod images;
+mod inbox;
 pub mod lines;
 mod mac_keys;
 pub mod model_menu;

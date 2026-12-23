@@ -99,6 +99,12 @@ pub fn origin() -> String {
         .unwrap_or_default()
 }
 
+/// Whether the person looks at another tab, or at another app that covers this one.
+pub fn hidden() -> bool {
+    let document = web_sys::window().and_then(|window| window.document());
+    document.is_some_and(|document| document.hidden())
+}
+
 /// Calls `changed` when the network comes or goes, and when the person looks at the tab again. For the life of the page.
 pub fn on_network(changed: impl FnMut() + 'static) {
     let Some(window) = web_sys::window() else { return };

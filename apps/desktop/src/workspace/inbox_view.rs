@@ -340,6 +340,7 @@ impl Workspace {
             any_unread,
             unavailable: "This Gateway doesn't keep an inbox for you. Your Code sessions that need you still show here.",
             now: chrono_lite::now(),
+            narrow: false,
         };
         view::inbox(page, palette, cx)
     }
