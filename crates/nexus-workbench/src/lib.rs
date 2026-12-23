@@ -1103,6 +1103,8 @@ struct Turn {
     notice: bool,
     /// A terminal watch opened the turn or supplied its first input.
     watch_turn: bool,
+    /// Records who started the turn. Confirming input clears `spontaneous` but keeps this ownership.
+    started_by_agent: bool,
     /// An agent opened the turn without an explicit prompt.
     spontaneous: bool,
     /// This input waits while a steered notice can still open a turn.
@@ -1585,8 +1587,11 @@ impl Live {
 
     /// Records the result before releasing the protocol lock, so a late cancel cannot reach the next turn.
     fn mark_result(&self, outs: &[Out]) {
-        if outs.iter().any(|out| matches!(out, Out::Result { .. }))
+        let result = outs.iter().any(|out| matches!(out, Out::Result { .. }));
+        let own = outs.iter().any(|out| matches!(out, Out::OwnTurnResult { .. }));
+        if (result || own)
             && let Some(turn) = self.state().turns.front_mut()
+            && (result || turn.started_by_agent)
         {
             turn.phase = TurnPhase::ResultReady;
         }
@@ -6150,6 +6155,7 @@ impl Workbench {
                         setup_authority,
                         notice,
                         watch_turn,
+                        started_by_agent: matches!(cause, TurnCause::Own),
                         spontaneous: matches!(cause, TurnCause::Own),
                         parked_for_notice: park_message,
                         waited,
@@ -8166,6 +8172,29 @@ impl Workbench {
             Out::TurnQueued(queued) => self.reserve_turn(thread_id, live, queued)?,
             Out::NoticeInjected { text } => self.notice_injected(thread_id, live, &text),
             Out::Busy(busy) => live.state().busy = Some(busy),
+            Out::OwnTurnStarted => self.begin_own_turn(thread_id, live)?,
+            Out::OwnTurnResult {
+                duration_ms,
+                error,
+                interrupted,
+            } => {
+                if live.state().turns.front().is_some_and(|turn| turn.started_by_agent) {
+                    return self.handle(
+                        thread_id,
+                        live,
+                        Out::Result {
+                            duration_ms,
+                            error,
+                            interrupted,
+                            total_cost_usd: None,
+                            context_window: None,
+                        },
+                    );
+                }
+                if let Some(error) = error {
+                    self.append_from(thread_id, live, WbEvent::notice(error))?;
+                }
+            }
             Out::Result {
                 total_cost_usd,
                 duration_ms: _,

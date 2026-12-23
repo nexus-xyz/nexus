@@ -24,7 +24,7 @@ mod copilot;
 pub(crate) mod grok;
 pub(crate) mod local_acp;
 #[cfg(feature = "muse")]
-mod muse;
+pub(crate) mod muse;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 #[cfg(feature = "opencode")]
@@ -672,7 +672,7 @@ mod tests {
                 #[cfg(feature = "vibe")]
                 SessionAgent::Vibe => false,
                 #[cfg(feature = "muse")]
-                SessionAgent::Muse => false,
+                SessionAgent::Muse => true,
                 SessionAgent::Antigravity | SessionAgent::Nexus | SessionAgent::Acp => false,
             };
             assert_eq!(harness(agent).session_features().steers_mid_turn, expected, "{agent:?}");
