@@ -567,9 +567,9 @@ impl NexusWeb {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Names {
     pub(crate) person: SharedString,
-    organization: SharedString,
+    pub(crate) organization: SharedString,
     /// The person's own account, which wears a person's mark for a company's initials.
-    personal: bool,
+    pub(crate) personal: bool,
 }
 
 /// Who is signed in, and where. Until Gateway has said who this is, and when that read failed, the person is "You" and

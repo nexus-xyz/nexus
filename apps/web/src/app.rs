@@ -130,7 +130,7 @@ pub struct NexusWeb {
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) links: Links,
     /// The org slug in the address. None until nexus.inc names it.
-    org: Option<String>,
+    pub(crate) org: Option<String>,
     /// Reads the person's accounts for the switcher (`accounts.rs`). None: nobody signed in here.
     pub(crate) read_orgs: Option<crate::gateway::ReadOrgs>,
     /// The switcher's list on its way. A new read drops the one before.
