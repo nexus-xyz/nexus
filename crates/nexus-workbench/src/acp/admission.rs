@@ -61,6 +61,10 @@ struct Pending {
 }
 
 impl Admission {
+    pub(super) fn checks_first_prompt(&self) -> bool {
+        self.first_prompt.is_some()
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         let pending = self.pending.as_ref();
         if self.interruption_pending() || pending.is_some_and(|pending| pending.awaiting.is_empty()) {

@@ -403,6 +403,8 @@ pub struct Driver {
     version: Option<String>,
     /// The conversation, once the agent opened it.
     session: Option<String>,
+    /// A new conversation is resumable only after its first prompt passes admission.
+    pending_init: bool,
     /// A load replays the conversation before its answer.
     loading: bool,
     /// The client asked the agent to sign in, after it said it needs a sign-in.
@@ -496,6 +498,7 @@ impl Driver {
             last_model_reply: 0,
             version: None,
             session: None,
+            pending_init: false,
             loading: false,
             signed_in: false,
             settling: 0,
@@ -802,11 +805,11 @@ impl Driver {
         {
             return self.fail_mode_option(&reason);
         }
-        let mut out = vec![Out::Init {
-            native_id: session,
-            model: self.model.clone(),
-            version: self.version.clone(),
-        }];
+        self.pending_init = !self.resume && self.deferred.is_some() && self.admission.checks_first_prompt();
+        let mut out = Vec::new();
+        if !self.pending_init {
+            out.push(self.init_output(session));
+        }
         out.extend(levels);
         if let Some(context) = self
             .opening_context
@@ -904,6 +907,21 @@ impl Driver {
         ))
     }
 
+    fn init_output(&self, native_id: String) -> Out {
+        Out::Init {
+            native_id,
+            model: self.model.clone(),
+            version: self.version.clone(),
+        }
+    }
+
+    fn release_init(&mut self) -> Option<Out> {
+        if !std::mem::take(&mut self.pending_init) {
+            return None;
+        }
+        self.session.clone().map(|session| self.init_output(session))
+    }
+
     fn fail_opening(&mut self, reason: String) -> Vec<Out> {
         self.closed = true;
         self.session = None;
@@ -943,7 +961,7 @@ impl Driver {
         let Some(mut prompt) = self.deferred.take() else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out: Vec<_> = self.release_init().into_iter().collect();
         loop {
             let (text, images) = prompt;
             if images.is_empty() || self.accepts_images {
@@ -2380,6 +2398,7 @@ impl Protocol for Driver {
                     self.echo = None;
                     self.running = false;
                     self.started = None;
+                    out.extend(self.release_init());
                     out.push(Out::Result {
                         total_cost_usd: None,
                         duration_ms: 0,

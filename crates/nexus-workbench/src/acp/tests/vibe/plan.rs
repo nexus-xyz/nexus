@@ -25,6 +25,7 @@ fn checking(resume: bool) -> (Box<dyn Protocol>, Value) {
     }
     let out = reply(driver.as_mut(), &sent(&open)[0], state);
     assert_eq!(methods(&out), ["_account/read"]);
+    assert_eq!(out.iter().any(|out| matches!(out, Out::Init { .. })), resume);
     let check = request(&out, "_account/read");
     assert_eq!(check["params"], json!({"sessionId": SESSION}));
     (driver, check)
@@ -62,6 +63,10 @@ fn plans_and_unknown_kinds_allow_the_first_prompt() {
             json!({"plan": {"kind": kind}})
         };
         let out = reply(driver.as_mut(), &check, account);
+        assert!(matches!(
+            out.as_slice(),
+            [Out::Init { native_id, .. }, Out::Reply(_)] if native_id == SESSION
+        ));
         assert_eq!(methods(&out), ["session/prompt"]);
         reply(driver.as_mut(), &sent(&out)[0], json!({"stopReason": "end_turn"}));
         assert_eq!(methods(&say(driver.as_mut(), "next prompt")), ["session/prompt"]);
@@ -135,15 +140,38 @@ fn stop_during_the_account_read_sends_only_the_replacement_prompt() {
     ));
     assert!(reply(driver.as_mut(), &check, json!({"plan": {"kind": "chat"}})).is_empty());
     let stopped = driver.quiet();
-    assert!(
-        stopped
-            .iter()
-            .any(|out| matches!(out, Out::Result { interrupted: true, .. }))
-    );
+    assert!(stopped.windows(2).any(|pair| matches!(
+        pair,
+        [Out::Init { native_id, .. }, Out::Result { interrupted: true, .. }] if native_id == SESSION
+    )));
     assert!(!methods(&stopped).iter().any(|method| method == "session/prompt"));
     let replacement = request(&stopped, "_account/read");
     assert_ne!(check["id"], replacement["id"]);
     let out = reply(driver.as_mut(), &replacement, json!({"plan": {"kind": "chat"}}));
     assert_eq!(methods(&out), ["session/prompt"]);
+    assert!(matches!(out.as_slice(), [Out::Reply(_)]));
     assert_eq!(sent(&out)[0]["params"]["prompt"][0]["text"], "replacement");
+}
+
+#[test]
+fn stop_during_open_reports_init_without_an_account_read() {
+    let mut driver = crate::driver::protocol(SessionAgent::Vibe, &start());
+    assert!(say(driver.as_mut(), "first prompt").is_empty());
+    let opening = request(&begin(driver.as_mut(), true), "session/new");
+    let stopped = driver.say(Say::Interrupt { request: "stop".into() });
+    assert!(
+        stopped
+            .iter()
+            .any(|out| matches!(out, Out::Result { interrupted: true, .. }))
+    );
+    assert!(!stopped.iter().any(|out| matches!(out, Out::Init { .. })));
+    let mut state = config("ask", "fake", "off", &["off"]);
+    state["sessionId"] = json!(SESSION);
+    let out = reply(driver.as_mut(), &opening, state);
+    assert!(
+        out.iter()
+            .any(|out| matches!(out, Out::Init { native_id, .. } if native_id == SESSION))
+    );
+    assert!(methods(&out).is_empty());
+    assert_eq!(methods(&say(driver.as_mut(), "replacement")), ["_account/read"]);
 }

@@ -194,6 +194,7 @@ fn project_settings_added_during_the_account_read_still_block_the_prompt() {
     assert!(say(driver.as_mut()).is_empty());
     let open = begin(driver.as_mut(), true);
     let account = reply(driver.as_mut(), &request(&open, "session/new"), opened_result());
+    assert!(!account.iter().any(|out| matches!(out, Out::Init { .. })));
     let file = cwd.join(".vibe/config.toml");
     create(&file, "active_model = 'test'\n");
     let out = allow_account(driver.as_mut(), &account);
@@ -225,13 +226,14 @@ fn finished_interrupt(driver: &mut dyn Protocol) {
     assert!(methods(&out).iter().all(|method| method == "session/cancel"));
 }
 
-fn replacement_prompt(driver: &mut dyn Protocol, checking: &[Out]) {
+fn replacement_prompt(driver: &mut dyn Protocol, checking: &[Out]) -> Vec<Out> {
     let out = trust(driver, &request(checking, "_trust/status"), "untrusted");
     assert_eq!(methods(&out), ["session/prompt"]);
     let outgoing = sent(&out);
     let content = outgoing[0]["params"]["prompt"].as_array().expect("prompt content");
     assert!(content.iter().any(|part| part["text"] == "replacement message"));
     assert!(driver.quiet().is_empty());
+    out
 }
 
 #[test]
@@ -264,9 +266,10 @@ fn replacing_stopped_input_keeps_the_opening_and_sends_only_the_replacement() {
         } else {
             continued
         };
-        assert!(account.iter().any(|out| matches!(out, Out::Init { .. })));
+        assert!(!account.iter().any(|out| matches!(out, Out::Init { .. })));
         let checking_prompt = allow_account(driver.as_mut(), &account);
-        replacement_prompt(driver.as_mut(), &checking_prompt);
+        let out = replacement_prompt(driver.as_mut(), &checking_prompt);
+        assert!(matches!(out.as_slice(), [Out::Init { .. }, Out::Reply(_)]));
         fs::remove_file(&path).expect("clear fixture settings");
     }
 }
