@@ -641,3 +641,31 @@ async fn a_start_gateway_never_answered_stops_and_keeps_its_key() {
     assert_eq!(stopped.err().as_deref(), Some(STOPPED));
     assert_eq!(ask(&start, &start.run).key, "req-1");
 }
+
+/// Nexus closed while the start's files were on their way: the restored start sends them with the id they had, so a
+/// host that keeps message ids tells the agent once (#2339). Files that never went out are not in doubt.
+#[test]
+fn the_starts_files_keep_their_id_across_a_restart() {
+    let draft = Draft {
+        images: Vec::new(),
+        files: vec![file("notes.txt")],
+        upload: None,
+    };
+    let reread = |run: &ProjectRun| {
+        let saved = serde_json::to_value(run.saved()).expect("saved start");
+        ProjectRun::restored(serde_json::from_value(saved).expect("read start"))
+    };
+
+    let run = ProjectRun::new("prj_abcdefabcdef");
+    let out = run.files(&draft).next().expect("the files go out");
+    let restored = reread(&run);
+    let again = restored.files(&draft).next().expect("they wait again");
+    assert_eq!(again.send_id, out.send_id, "the same id");
+    assert!(restored.with(|state| state.files_unsure), "the machine may have them");
+
+    let waiting = ProjectRun::new("prj_abcdefabcdef");
+    let queued = waiting.files(&draft).messages()[0].send_id.clone();
+    let restored = reread(&waiting);
+    assert_eq!(restored.files(&draft).messages()[0].send_id, queued);
+    assert!(!restored.with(|state| state.files_unsure), "they never went out");
+}

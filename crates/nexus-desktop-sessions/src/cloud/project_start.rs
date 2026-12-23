@@ -606,8 +606,7 @@ async fn start_run(
 }
 
 /// Why the start's files do not go again by themselves after a restart, to a host that does not keep message ids.
-const FILES_UNSURE: &str =
-    "Nexus closed while these files were on their way. They may have reached the session: check it before you send them again.";
+const FILES_UNSURE: &str = "Nexus closed while these files were on their way. They may have reached the session: check it before you send them again.";
 
 /// The start's files as its session's first message: its text is empty, because Gateway's start carries the text.
 /// None when the person attached nothing.
