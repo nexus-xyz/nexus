@@ -68,64 +68,65 @@ pub(super) fn refusal(
     }
 }
 
-impl Workspace {
-    /// `project.link_folder` for an agent (`windows/agent.rs`). The window reads the Gateway's projects every few
-    /// minutes, so a project made since the last read is not listed yet: before it refuses a project it does not list,
-    /// the window reads the list once more, then links or refuses.
-    pub(crate) fn agent_link_folder(
-        &mut self,
-        command: WindowCommand,
-        reply: AgentReply,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let WindowCommand::LinkFolder {
-            project_id,
-            gateway_project_id,
-            restore,
-            if_rev,
-        } = command.clone()
-        else {
-            return reply(self.on_window_command(&command, window, cx));
-        };
-        if !self.unlisted(&gateway_project_id, restore, cx) || self.projects_gateway().is_none() {
-            return reply(self.on_window_command(&command, window, cx));
-        }
-        let (sender, listed) = oneshot::channel();
-        let mut sender = Some(sender);
-        let subscription = cx.subscribe(&self.org_scope.projects_mode, move |_, _, event: &ProjectsEvent, _| {
+/// `project.link_folder` for an agent (`windows/agent.rs`). The window reads the Gateway's projects every few minutes,
+/// so a project made since the last read is not listed yet: before it refuses a project it does not list, the window
+/// reads the list once more, then links or refuses.
+pub(crate) fn for_agent(
+    workspace: &mut Workspace,
+    command: WindowCommand,
+    reply: AgentReply,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let WindowCommand::LinkFolder {
+        project_id,
+        gateway_project_id,
+        restore,
+        if_rev,
+    } = command.clone()
+    else {
+        return reply(workspace.on_window_command(&command, window, cx));
+    };
+    if !unlisted(workspace, &gateway_project_id, restore, cx) || workspace.projects_gateway().is_none() {
+        return reply(workspace.on_window_command(&command, window, cx));
+    }
+    let (sender, listed) = oneshot::channel();
+    let mut sender = Some(sender);
+    let subscription = cx.subscribe(
+        &workspace.org_scope.projects_mode,
+        move |_, _, event: &ProjectsEvent, _| {
             if matches!(event, ProjectsEvent::Listed)
                 && let Some(sender) = sender.take()
             {
                 let _ = sender.send(());
             }
-        });
-        self.projects_reread(cx);
-        // A read that never answers, or one dropped for another account, ends at the read's own deadline.
-        let deadline = cx.background_executor().timer(PROBE_DEADLINE);
-        cx.spawn(async move |this, cx| {
-            futures::future::select(listed, Box::pin(deadline)).await;
-            drop(subscription);
-            let answer = this
-                .update(cx, |workspace, cx| {
-                    link(workspace, &project_id, Some(&gateway_project_id), restore, if_rev, cx)
-                })
-                .unwrap_or_else(|_| Err(window::unavailable()));
-            reply(answer);
-        })
-        .detach();
-    }
+        },
+    );
+    workspace.projects_reread(cx);
+    // A read that never answers, or one dropped for another account, ends at the read's own deadline.
+    let deadline = cx.background_executor().timer(PROBE_DEADLINE);
+    cx.spawn(async move |this, cx| {
+        futures::future::select(listed, Box::pin(deadline)).await;
+        drop(subscription);
+        let answer = this
+            .update(cx, |workspace, cx| {
+                link(workspace, &project_id, Some(&gateway_project_id), restore, if_rev, cx)
+            })
+            .unwrap_or_else(|_| Err(window::unavailable()));
+        reply(answer);
+    })
+    .detach();
+}
 
-    /// Whether a link to `gateway` would be refused only because the window's Gateway list lacks it. An undo's restore
-    /// needs no listing, and before the first list the link waits for nothing: it is refused as not loaded.
-    fn unlisted(&self, gateway: &str, restore: bool, cx: &App) -> bool {
-        let mode = self.org_scope.projects_mode.read(cx);
-        !restore
-            && mode.mode().gateway()
-            && mode
-                .gateway_projects()
-                .is_some_and(|listed| !listed.projects.iter().any(|project| project.id == gateway))
-    }
+/// Whether a link to `gateway` would be refused only because the window's Gateway list lacks it. An undo's restore
+/// needs no listing, and before the first list the link waits for nothing: it is refused as not loaded.
+fn unlisted(workspace: &Workspace, gateway: &str, restore: bool, cx: &App) -> bool {
+    let mode = workspace.org_scope.projects_mode.read(cx);
+    !restore
+        && mode.mode().gateway()
+        && mode
+            .gateway_projects()
+            .is_some_and(|listed| !listed.projects.iter().any(|project| project.id == gateway))
 }
 
 /// Link `local` to `gateway`, or unlink it with None. `restore` is an undo's: it puts back a pick whose project is no

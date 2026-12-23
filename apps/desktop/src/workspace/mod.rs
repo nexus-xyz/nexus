@@ -102,6 +102,7 @@ mod local_mode_tests;
 mod missing_dialog;
 mod missing_view;
 mod new_project;
+pub(crate) use agent_folder_link::for_agent as agent_link_folder;
 pub(crate) use agent_project_create::Reply as AgentReply;
 mod new_project_clone;
 #[cfg(test)]

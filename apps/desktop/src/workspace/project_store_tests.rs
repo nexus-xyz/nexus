@@ -814,7 +814,8 @@ fn an_agents_link_to_an_unlisted_project_reads_the_list_again_first(cx: &mut Tes
             if_rev: None,
         };
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.agent_link_folder(
+            crate::workspace::agent_link_folder(
+                workspace,
                 command,
                 Box::new(move |result| *slot.borrow_mut() = Some(result)),
                 window,

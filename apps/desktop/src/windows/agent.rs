@@ -83,7 +83,9 @@ fn answer(call: WindowCall, reply: Reply, cx: &mut App) {
             WindowCommand::CreateProject { name, repos, personal } => {
                 workspace.agent_create_project(name, repos, personal, reply, window, cx)
             }
-            command @ WindowCommand::LinkFolder { .. } => workspace.agent_link_folder(command, reply, window, cx),
+            command @ WindowCommand::LinkFolder { .. } => {
+                crate::workspace::agent_link_folder(workspace, command, reply, window, cx)
+            }
             command => reply(workspace.on_window_command(&command, window, cx)),
         })
     });
