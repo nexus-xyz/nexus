@@ -522,6 +522,14 @@ impl CodeSession {
             return;
         };
         let tool = self.asks.blocks.iter().any(|ask| tool_request(ask) == Some(&request));
+        if tool {
+            let choices = self.asks.choices(&request);
+            match answer.decision {
+                Decision::Allow if !choices.allow => return,
+                Decision::AllowSession if !choices.session => return,
+                _ => {}
+            }
+        }
         let begins = if tool {
             self.dock.permissions.begin(&self.asks.blocks, &request)
         } else {

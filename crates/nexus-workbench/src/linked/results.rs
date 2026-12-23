@@ -45,6 +45,10 @@ use crate::{Emit, Live, Sending, StartTurn, UpdateActivity, Workbench, short_id}
 pub use nexus_session_types::session_lines::RESULTS_HEADER;
 /// Why a prompt or message that starts with [`RESULTS_HEADER`] is refused: its row would read as its children's results.
 pub(crate) const FORGED: &str = "A prompt or message can't start with the line that opens a batch of results.";
+/// `started_by` on the result of a session the person started from this one. The agent sees no click of theirs, so with
+/// fewer words it took the result for a stranger's and warned the person about it.
+pub const STARTED_BY_PERSON: &str = "the person. They pressed Run in a subsession on a message here, which you cannot \
+                                     see. They wanted this run; just tell them how it ended.";
 /// The most a result's last message takes in its frame, escaped; then it is cut with [`CUT_MARK`].
 pub const MAX_MESSAGE: usize = 8 * 1024;
 /// The most a wait's answer, or a batch of results in a message, holds: under the 64 KiB a tool's output is logged at.
@@ -140,6 +144,9 @@ pub struct SessionResult {
     /// even when the message was cut. None: no such line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<String>,
+    /// The person started the session ([`super::SPAWNED_BY_PERSON`]), not the agent that reads this result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started_by_person: bool,
     /// The turn-end sequence, or the negated queue ID of an explicit report.
     pub seq: i64,
 }
@@ -160,7 +167,8 @@ impl SessionResult {
     ///
     /// The first five attributes and the message right after the opening tag are as they always were; what follows
     /// was added after them, each only when known: `branch`, `base`, the totals `files`, `added` and `removed` (with
-    /// `uncommitted="true"` when some of it was not committed), and `tests`. A report's `report="true"` stays last,
+    /// `uncommitted="true"` when some of it was not committed), `tests`, `availability`, and `started_by` when the person
+    /// started the session: [`RESULTS_HEADER`] says the agent did. A report's `report="true"` stays last,
     /// right before the message, as it always was. After the message, a [`FILES_TAG`] block lists the changed files,
     /// one per line (`M +30 -10 src/a.rs`), at most [`MAX_FILES_BLOCK`] bytes of them, then how many more. The message
     /// keeps its [`MAX_MESSAGE`] cap.
@@ -186,6 +194,9 @@ impl SessionResult {
         }
         if let Some(availability) = self.availability.attribute() {
             attribute("availability", availability);
+        }
+        if self.started_by_person {
+            attribute("started_by", STARTED_BY_PERSON);
         }
         if self.report_id().is_some() {
             attributes.push_str(" report=\"true\"");
@@ -698,6 +709,10 @@ pub(super) fn join_held(earlier: Vec<String>, last: String) -> String {
     parts.join("\n\n")
 }
 
+fn started_by_person(summary: &ThreadSummary) -> bool {
+    summary.spawned_by.as_deref() == Some(super::SPAWNED_BY_PERSON)
+}
+
 /// A batch of results as one message's text.
 fn batch_text(results: &[SessionResult]) -> String {
     let mut lines = vec![RESULTS_HEADER.to_string()];
@@ -1038,8 +1053,13 @@ impl Workbench {
                 let state = live.state();
                 let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
                 Snapshot {
+                    // A run is registered before its first turn. Empty queues then do not mean it finished.
                     // Until TurnEnd is recorded, the previous end can still be a partial answer.
-                    idle: !state.done && !state.settling_turn && state.turns.is_empty() && state.unsent.is_empty(),
+                    idle: state.spawned
+                        && !state.done
+                        && !state.settling_turn
+                        && state.turns.is_empty()
+                        && state.unsent.is_empty(),
                     held: state.agents_running() || owed || state.steered_notices.holds(),
                     approval: !state.pending.is_empty(),
                 }
@@ -1200,6 +1220,7 @@ impl Workbench {
                             branch,
                             base,
                             changes,
+                            started_by_person: started_by_person(summary),
                             seq: -report.id,
                         },
                     },
@@ -1293,6 +1314,7 @@ impl Workbench {
                 base,
                 changes,
                 tests,
+                started_by_person: started_by_person(summary),
                 seq: end.seq,
             },
         })
@@ -2882,6 +2904,7 @@ mod tests {
             base: None,
             changes: None,
             tests: None,
+            started_by_person: false,
             seq: 42,
         }
     }

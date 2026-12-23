@@ -11,11 +11,13 @@ use nexus_desktop_ui::buttons::{focusable, ghost_button, permission_button};
 use nexus_desktop_ui::card_buttons::{reason_field, text_button};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::permission_cards::{
-    allow_button, card_actions, card_footer, exact_request, needs_header, request_error, request_folder, request_head,
-    request_reason,
+    RequestHeading, allow_button, card_actions, card_footer, exact_request, needs_header, request_error,
+    request_folder, request_head, request_reason,
 };
+use nexus_session_types::tool_rows::shows_whole_line;
 use serde_json::Value;
 
+use super::preview::complete_action;
 use super::queue::PermissionQueue;
 use super::words::{ALLOW, ALLOW_ALWAYS, ALLOW_SESSION, DENY, DENY_WITH_REASON, payload};
 
@@ -31,12 +33,13 @@ pub struct Choices {
 /// A request's row, and its card when it is the open one.
 pub struct Request<'a> {
     pub id: &'a str,
+    pub agent: Option<nexus_session_types::event::SessionAgent>,
     pub tool: &'a str,
     pub summary: &'a str,
     pub description: Option<&'a str>,
     pub input: &'a Value,
     /// The folder it runs in.
-    pub cwd: String,
+    pub cwd: Option<String>,
     /// Its answer is on its way.
     pub busy: bool,
     pub choices: Choices,
@@ -89,8 +92,8 @@ fn click(on: &OnRequest, id: &str, act: RequestAct) -> impl Fn(&ClickEvent, &mut
     move |_, window, cx| on(&id, act, window, cx)
 }
 
-/// Allow and Deny on a closed request's row, so it is answered without opening it. The row shows what it runs.
-fn quick_actions(id: &str, busy: bool, choices: Choices, on: &OnRequest, palette: Palette) -> Div {
+/// A closed request offers Review when its row cannot show everything needed to allow it.
+fn quick_actions(id: &str, busy: bool, choices: Choices, complete: bool, on: &OnRequest, palette: Palette) -> Div {
     let quick = |name: &str, label: &'static str, primary: bool, act: RequestAct| {
         let id_ = SharedString::from(format!("permission-quick-{name}-{id}"));
         let selector = id_.to_string();
@@ -109,7 +112,11 @@ fn quick_actions(id: &str, busy: bool, choices: Choices, on: &OnRequest, palette
         .flex_none()
         .gap(px(6.))
         .when(choices.allow, |row| {
-            row.child(quick("allow", ALLOW, true, RequestAct::QuickAllow))
+            if complete {
+                row.child(quick("allow", ALLOW, true, RequestAct::QuickAllow))
+            } else {
+                row.child(quick("review", "Review", true, RequestAct::Toggle))
+            }
         })
         .when(choices.deny, |row| {
             row.child(quick("deny", DENY, false, RequestAct::QuickDeny))
@@ -120,6 +127,7 @@ fn quick_actions(id: &str, busy: bool, choices: Choices, on: &OnRequest, palette
 pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (AnyElement, Option<AnyElement>) {
     let Request {
         id,
+        agent,
         tool,
         summary,
         description,
@@ -129,15 +137,30 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
         choices,
         open,
     } = request;
+    let complete = choices.allow
+        && open.is_none()
+        && complete_action(agent, tool, input, cwd.as_deref())
+            .is_some_and(|command| shows_whole_line(command, summary));
     let head = |title: Option<(AnyElement, String)>| {
         let open = title.is_some();
-        request_head(id, tool, summary, title, open, busy, palette)
+        let heading = if open {
+            RequestHeading::Open
+        } else if complete {
+            RequestHeading::Complete
+        } else {
+            RequestHeading::Preview
+        };
+        request_head(id, tool, summary, title, heading, busy, palette)
             .on_click(click(on, id, RequestAct::Toggle))
-            .when(!open, |head| head.child(quick_actions(id, busy, choices, on, palette)))
+            .when(!open, |head| {
+                head.child(quick_actions(id, busy, choices, complete, on, palette))
+            })
     };
     let row = v_flex().w_full().gap(px(6.));
     let Some(open) = open else {
-        let row = row.child(head(None)).child(request_folder(id, cwd, palette));
+        let row = row
+            .child(head(None))
+            .children(cwd.map(|cwd| request_folder(id, cwd, palette)));
         return (row.into_any_element(), None);
     };
     let link = |name: &str, label: &'static str, act: RequestAct| {
@@ -150,8 +173,8 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
     let row = row
         .child(head(Some((open.mark, open.title))))
         .children(description.map(|reason| request_reason(id, reason.to_owned(), palette)))
-        .child(exact_request(id, payload(input), palette))
-        .child(request_folder(id, cwd, palette).pl(px(6.)).mt(px(0.)))
+        .child(exact_request(id, payload(agent, tool, input), palette))
+        .children(cwd.map(|cwd| request_folder(id, cwd, palette).pl(px(6.)).mt(px(0.))))
         .children(open.error.map(|error| request_error(id, error.to_owned(), palette)))
         .children(open.reason.map(|reason| reason_field(reason, palette)))
         // The rules menu and the reason are second steps, on one quiet line under the request.

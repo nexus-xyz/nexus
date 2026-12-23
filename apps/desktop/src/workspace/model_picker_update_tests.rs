@@ -169,6 +169,40 @@ fn saving_a_model_before_discovery_keeps_the_usual_level(cx: &mut TestAppContext
     );
 }
 
+/// A slow agent lists its models after the menu opened. The menu must not say that a search found nothing.
+#[gpui_kit::test]
+fn a_menu_says_when_the_agent_has_not_listed_its_models(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let updates = Updates::default();
+    workspace.update_in(cx, |workspace, window, cx| {
+        open(workspace, window, cx, &updates, None, None);
+        let listed = std::mem::take(&mut workspace.code_agents);
+        let search = |workspace: &mut Workspace, query: &str, cx: &mut Context<Workspace>| {
+            workspace
+                .composer
+                .edit(cx, |composer, _| composer.picker.query = query.into());
+            workspace.launch_list(cx).unread
+        };
+        // Still read: its place in the list has no program and no models.
+        let mut reading = codex_effort_catalog();
+        (reading.path, reading.models) = (None, None);
+        workspace.code_agents = vec![reading.clone()];
+        assert_eq!(search(workspace, "narrow", cx), Some("Codex"));
+        assert_eq!(search(workspace, "", cx), Some("Codex"));
+        // It did not answer in time.
+        reading.path = Some("/fixture/codex".into());
+        workspace.code_agents = vec![reading];
+        assert_eq!(search(workspace, "narrow", cx), Some("Codex"));
+        // Its models land while the menu is open.
+        workspace.code_agents = listed;
+        assert_eq!(search(workspace, "narrow", cx), None);
+        assert_eq!(workspace.launch_rows(cx), [row("narrow")]);
+        assert_eq!(search(workspace, "no such model", cx), None);
+    });
+}
+
 #[gpui_kit::test]
 fn the_model_switch_repeats_pending_and_explicit_levels(cx: &mut TestAppContext) {
     let _settings = crate::paths::IsolatedAppSettings::new();

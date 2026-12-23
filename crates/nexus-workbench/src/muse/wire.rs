@@ -129,7 +129,16 @@ pub(super) fn command_params(mut params: Value, command_id: &str) -> Value {
 }
 
 pub(super) fn decode(line: &[u8]) -> Option<Message> {
+    decode_with(line, |_| {})
+}
+
+pub(super) fn decode_with(line: &[u8], clean: impl Fn(&mut Value)) -> Option<Message> {
     let mut frame: Map<String, Value> = serde_json::from_slice(line).ok()?;
+    for key in ["params", "result", "error"] {
+        if let Some(value) = frame.get_mut(key) {
+            clean(value);
+        }
+    }
     if frame.get("jsonrpc")?.as_str()? != "2.0" {
         return None;
     }

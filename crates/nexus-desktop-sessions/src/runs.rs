@@ -14,6 +14,7 @@ use nexus_workbench::event::{Decision, Effort, PermissionMode, ThreadSummary};
 use nexus_workbench::{GitState, draft};
 use serde_json::{Map, Value, json};
 
+use crate::code_run::engine_start::{Engine, For, Start};
 use crate::code_run::{CodeEvent, CodeRunner, NewSession};
 use crate::machines::{CallError, Machines};
 
@@ -64,6 +65,11 @@ enum Settled {
     Lost,
     /// Past the wait's limit.
     TimedOut,
+}
+
+/// What call `name` changes about a session. None: it is another call, or its arguments are wrong.
+fn session_changes(name: &str, args: &Value) -> Option<UpdateArgs> {
+    (name == "wb_thread_update").then(|| serde_json::from_value(args.clone()).ok())?
 }
 
 /// What `then` makes of `read`'s answer. An answer already in (an unknown machine, a refused call) goes to `then` here,
@@ -350,7 +356,10 @@ impl Runs {
             return calls(name, args);
         }
         let read = match self {
-            Runs::Here(runner) => runner.git(move |api| async move { api.call(name, args).await }),
+            Runs::Here(runner) => match session_changes(name, &args) {
+                Some(changes) => runner.change_session(changes),
+                None => runner.call(name, args),
+            },
             Runs::There(relay) => relay.machines.call(&relay.machine, name, args),
         };
         settle(read, limit, |answer| match answer {
@@ -444,6 +453,19 @@ impl Runs {
         }
     }
 
+    /// Sends `text` in place of a message that was just taken back, when the server has the session and takes it: that
+    /// server went back, and wakes the machine for the rest. False: it goes to the machine (`wb_send`).
+    pub async fn send_again(&self, thread: &str, text: &str) -> Result<bool, String> {
+        let Runs::There(relay) = self else {
+            return Ok(false);
+        };
+        let id = crate::send_once::new_id();
+        let sent = relay.machines.send_over_core(&relay.machine, thread, &id, text, false);
+        // The server may have it by now, so it does not go out a second time by itself.
+        sent.await
+            .map_err(|_| "Nexus didn't answer. Look at the session before you send it again.".into())
+    }
+
     /// Commit everything that changed in the session's folder as `message`: here, or on its server (`wb_commit`, the
     /// server's own git identity).
     pub fn commit(
@@ -477,8 +499,14 @@ impl Runs {
     ) -> oneshot::Receiver<Result<draft::Context, String>> {
         let relay = match self {
             Runs::Here(runner) => {
-                return runner
-                    .git(move |api| async move { api.draft_context(&thread_id, repo.as_deref(), kind).await });
+                let workspace = runner.workspace(&thread_id);
+                return runner.git(move |api| async move {
+                    let args = json!({ "repo": repo, "kind": kind });
+                    if let Some(context) = workspace.read("wb_draft_context", args).await {
+                        return Ok(context);
+                    }
+                    api.draft_context(&thread_id, repo.as_deref(), kind).await
+                });
             }
             Runs::There(relay) => relay,
         };
@@ -745,7 +773,7 @@ impl Runs {
         if let Self::Here(runner) = self
             && nexus_workbench::local_acp::is_custom_thread_id(&args.thread_id)
         {
-            return runner.update_custom_session(args);
+            return runner.change_session(args);
         }
         self.call("wb_thread_update", json!(args))
     }
@@ -880,6 +908,18 @@ impl Runs {
         let prefix = crate::desktop_settings::load().branch_prefix;
         crate::code_run::runtime().spawn_boxed(async move {
             let created = async {
+                if let Some(engine) = machines.server_engine(&machine).await {
+                    let whose = For::Server {
+                        branch_prefix: prefix.clone(),
+                    };
+                    match Engine::Service(engine).start(&new, whose).await? {
+                        Start::Session(id) => {
+                            machines.listed(&machine, &id).await;
+                            return Ok(id);
+                        }
+                        Start::Older(_) | Start::OlderThere => {}
+                    }
+                }
                 if new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = machines
                         .call(&machine, "wb_worktree_bases", json!({ "projectId": new.project_id }))
@@ -923,10 +963,11 @@ impl Runs {
                     .call(&machine, call, json!(args))
                     .await
                     .map_err(|_| "The server's answer was lost.".to_string())??;
-                serde_json::from_value::<ThreadSummary>(value).map_err(|error| error.to_string())
+                let thread = serde_json::from_value::<ThreadSummary>(value);
+                thread.map(|thread| thread.id).map_err(|error| error.to_string())
             };
             let event = match created.await {
-                Ok(thread) => CodeEvent::Created { draft, id: thread.id },
+                Ok(id) => CodeEvent::Created { draft, id },
                 Err(error) => CodeEvent::StartFailed {
                     draft,
                     error: crate::machine_view::plain_error(&error),

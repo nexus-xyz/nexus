@@ -7,6 +7,7 @@
 //! It also offers the workspace and terminal operations, over files and output it keeps in memory.
 //! It plays Gateway for a session on a person's computer, and an engine that connected to Gateway itself.
 //! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
+//! It plays the engine of a person's computer too: an app signs it in, and adds its one folder as a project.
 //! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
 //! app of the owner. Any other token is the owner's Nexus app.
 //! Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
@@ -19,12 +20,17 @@
     reason = "a test fake that answers errors as often as values"
 )]
 
+mod agent_work;
 mod calls;
 mod clock;
 mod computer;
 mod engine;
+mod extras;
 mod lists;
+mod own_computer;
+mod project_settings;
 mod queue;
+mod related;
 #[cfg(not(target_family = "wasm"))]
 pub mod serve;
 mod start;
@@ -38,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use nexus_protocol::args::WatchSessionsArgs;
 use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, Target};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::extras::ProjectCommand;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
 use nexus_protocol::rows::{Org, Project};
 use nexus_protocol::wire::Time;
@@ -131,9 +138,16 @@ pub struct FakeServer {
     session_counter: u64,
     attachment_counter: u64,
     attachments: BTreeSet<String>,
+    /// The bytes of the uploads that are not done, by session and the app's name for each.
+    chunks: BTreeMap<(Option<String>, String), Vec<u8>>,
+    /// The session of each finished upload, and its bytes.
+    uploads: BTreeMap<String, (String, Vec<u8>)>,
+    project_commands: BTreeMap<String, Vec<ProjectCommand>>,
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
+    /// By the project's id.
+    kept_projects: BTreeMap<String, project_settings::Kept>,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -190,6 +204,16 @@ impl FakeServer {
                 Feature::ChatSettings,
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
+                Feature::CommandHistory,
+                Feature::SessionLifecycle,
+                Feature::RelatedSessions,
+                Feature::SessionCards,
+                Feature::SessionRequests,
+                Feature::WorkspaceExtras,
+                Feature::AgentWork,
+                Feature::SessionDetails,
+                Feature::ProjectSettings,
+                Feature::Folders,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -360,6 +384,7 @@ impl Target for FakeServer {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
                 terminal.runs(open.command.as_deref());
+                terminal.agent_inputs.clone_from(&open.agent_inputs);
                 terminal.print(
                     open.output.as_bytes(),
                     workspace_calls::most(self.limits.terminal_kept_bytes),

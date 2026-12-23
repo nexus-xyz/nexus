@@ -1,0 +1,18 @@
+[
+  {"name": "Claude command", "agent": "claude", "tool": "Bash", "input": {"command": "make check", "description": "Run the checks", "timeout": 2000, "run_in_background": false}, "command": "make check", "folder": null},
+  {"name": "Codex command on this computer", "agent": "codex", "tool": "Bash", "input": {"command": "cargo test", "cwd": "/work", "environmentId": "local", "timeout_ms": 1000, "yield_time_ms": 100, "max_output_tokens": 500, "justification": "Run tests"}, "command": "cargo test", "folder": "/work"},
+  {"name": "Agent-specific field without a compact display rule", "agent": "antigravity", "tool": "Bash", "input": {"CommandLine": "git status", "toolSummary": "Check files"}, "command": null, "folder": null},
+  {"name": "Command alias and matching folder aliases", "agent": null, "tool": "exec_command", "input": {"cmd": "git diff", "cwd": "/work", "workdir": "/work"}, "command": "git diff", "folder": "/work"},
+  {"name": "Claude sandbox override", "agent": "claude", "tool": "Bash", "input": {"command": "make check", "dangerouslyDisableSandbox": true}, "command": null, "folder": null},
+  {"name": "Codex additional permissions", "agent": "codex", "tool": "Bash", "input": {"command": "make check", "additionalPermissions": {"fileSystem": {"write": ["/work"]}}}, "command": null, "folder": null},
+  {"name": "Codex different execution environment", "agent": "codex", "tool": "Bash", "input": {"command": "make check", "environmentId": "container"}, "command": null, "folder": null},
+  {"name": "Another agent names its environment", "agent": "claude", "tool": "Bash", "input": {"command": "make check", "environmentId": "local"}, "command": null, "folder": null},
+  {"name": "Arguments alongside a command", "agent": null, "tool": "Bash", "input": {"command": "make", "args": ["check"]}, "command": null, "folder": null},
+  {"name": "Command as a list", "agent": null, "tool": "Bash", "input": {"command": ["make", "check"]}, "command": null, "folder": null},
+  {"name": "Two command fields", "agent": null, "tool": "Bash", "input": {"command": "make check", "CommandLine": "just check"}, "command": null, "folder": null},
+  {"name": "Two different folders", "agent": null, "tool": "Bash", "input": {"command": "make check", "cwd": "/work", "workdir": "/elsewhere"}, "command": null, "folder": null},
+  {"name": "Three folder aliases", "agent": null, "tool": "Bash", "input": {"command": "make check", "cwd": "/work", "workdir": "/work", "working_directory": "/work"}, "command": null, "folder": null},
+  {"name": "Folder as an object", "agent": null, "tool": "Bash", "input": {"command": "make check", "cwd": {"path": "/work"}}, "command": null, "folder": null},
+  {"name": "Different reports", "agent": null, "tool": "Bash", "input": {"command": "just", "currentReport": 2, "reportedInputs": [{"command": "make"}, {"command": "just", "args": ["check"]}]}, "command": null, "folder": null},
+  {"name": "Unknown field", "agent": null, "tool": "Bash", "input": {"command": "make check", "executionPolicy": "special"}, "command": null, "folder": null}
+]

@@ -5,10 +5,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+#[cfg(feature = "native")]
 use nexus_desktop_models::effort::EFFORTS;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::{self, Tip as _};
+#[cfg(feature = "native")]
 use nexus_workbench::event::Effort;
 
 /// A chip of the where line: an icon and a value. One that opens a menu is a plain button, with no chevron. The label
@@ -198,6 +200,7 @@ pub fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Pale
 }
 
 /// An effort's word in the chip and the picker ("XHigh" reads "Extra high", no thinking reads "Off").
+#[cfg(feature = "native")]
 pub fn effort_name(effort: Effort) -> &'static str {
     match effort {
         Effort::Disabled => "Off",
@@ -215,6 +218,7 @@ pub const CLOUD_HINT: &str = "A machine of its own. Keeps running when you close
 /// Why Cloud is greyed in "Runs on": the line Settings › Cloud shows (`words::unavailable_line`) when the cloud account
 /// says cloud machines are unavailable. None while the account is not read or its read failed: Cloud stays enabled, and
 /// picking it shows the setup card with its fix (Try again, Sign in).
+#[cfg(feature = "native")]
 pub fn cloud_closed(
     account: Option<&Result<nexus_desktop_sessions::cloud::CloudAccount, SharedString>>,
 ) -> Option<&'static str> {

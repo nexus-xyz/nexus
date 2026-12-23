@@ -31,7 +31,8 @@ export default {
     t.check(app.url === "/acme", `the home address, got ${app.url}`);
     await app.page.keyboard.type("first words");
     await app.page.keyboard.press("Enter");
-    const text = await app.until(answered(2), 15_000);
+    // Gateway names the chat on its own time, so its title can come after the answer.
+    const text = await app.until((text) => answered(2)(text) && text.title !== "New chat", 15_000);
     t.check(text.messages[0]?.text === "first words", "the composer has focus: typing goes in without a click");
     t.check(text.messages[1]?.text.startsWith("Here is an answer"), "the answer arrives");
     t.check(/sessions\/cs_new/.test(app.url), `the new chat's address, got ${app.url}`);
@@ -105,9 +106,9 @@ export default {
     t.check(text.messages[14]?.text === "second" && text.messages[15]?.text.startsWith("Here is"), "the second message goes when the first answer ends");
   },
 
-  async "a message that waits keeps its words after a reload"(t) {
+  "a message that waits keeps its words after a reload": { seconds: 120, async run(t) {
     // Where the first waiting message's words are, over the composer.
-    const row = { x: 455, y: 695, width: 300, height: 22 };
+    const row = { x: 455, y: 663, width: 300, height: 22 };
     const app = await t.open("/acme/sessions/cs_1");
     t.check((await app.lines(row)).length === 0, "nothing waits at first");
     // The answer outlasts a reload on a slow computer. Once it ends, the waiting message goes, as it should.
@@ -124,10 +125,10 @@ export default {
     t.check((await app.text()).messages.length === 14, "nothing goes by itself after Stop");
     t.check((await app.lines(row)).length === 1, "it still waits over the composer");
     // Resume, at the end of the line over the messages.
-    await app.page.mouse.click(1048, 668);
+    await app.page.mouse.click(1088, 642);
     const text = await app.until(answered(16), 10_000); await t.shot("resumed");
     t.check(text.messages[14]?.text === "second", "Resume lets it go");
-  },
+  } },
 
   async "an answer goes on after switching away and back"(t) {
     const app = await t.open("/acme/sessions/cs_1");

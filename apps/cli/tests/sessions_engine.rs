@@ -71,6 +71,29 @@ impl Home {
         serde_json::from_slice(&output.stdout).expect("JSON")
     }
 
+    /// What the engine offers, as it says on connect.
+    async fn features(&self) -> Vec<String> {
+        let token = std::fs::read_to_string(self.engine().join("token")).expect("the engine's token");
+        let socket = tokio::net::UnixStream::connect(self.engine().join("run/engine.sock")).await;
+        let opened = nexus_remote::client::open(Box::new(socket.expect("the engine")), token.trim(), None).await;
+        let (connection, info, _pushes) = opened.expect("a connection");
+        connection.close();
+        info.features
+    }
+
+    /// Attaches a pull request to a session, as its agent does.
+    async fn attach(&self, session: &str, pull: &str) {
+        let token = std::fs::read_to_string(self.engine().join("token")).expect("the engine's token");
+        let socket = tokio::net::UnixStream::connect(self.engine().join("run/engine.sock")).await;
+        let opened = nexus_remote::client::open(Box::new(socket.expect("the engine")), token.trim(), None).await;
+        // The connection ends when nothing takes its pushes.
+        let (connection, _, _pushes) = opened.expect("a connection");
+        let args = json!({"threadId": session, "urls": [pull]});
+        let attached = connection.call("wb_attach_pull_requests", args).await;
+        attached.expect("attached");
+        connection.close();
+    }
+
     fn engine(&self) -> PathBuf {
         self.0.join("nexus/engine")
     }
@@ -160,6 +183,81 @@ fn a_session_runs_with_no_desktop_app() {
         "write again"
     );
     assert_eq!(home.pid(), Some(engine));
+
+    // With no app, nobody could press Run in a Terminal tab: the agent keeps its own shell, and the CLI answers it.
+    let features = runtime.block_on(home.features());
+    assert!(
+        !features
+            .iter()
+            .any(|feature| feature == nexus_workbench::terminal::FEATURE),
+        "{features:?}"
+    );
+    for (word, says) in [("yes", "Allowed:"), ("no", "Refused:")] {
+        assert!(home.nexus(&["sessions", "send", &id, "use a tool"]).status.success());
+        let asks = home.nexus(&["sessions", "wait", &id, "--timeout", "60"]);
+        assert_eq!(asks.status.code(), Some(3), "{asks:?}");
+        assert!(text(&asks).contains(&format!("nexus sessions answer {id}")), "{asks:?}");
+        let shown = home.answer(&["sessions", "show", &id, "--json"]);
+        assert_eq!(shown["asks"][0]["kind"], "approval", "{shown}");
+        let summary = shown["asks"][0]["summary"].as_str().expect("what it asks");
+        // The summary is the agent's own words. The person sees the command itself.
+        assert_eq!(summary, "Print hi");
+        let printed = text(&home.nexus(&["sessions", "show", &id]));
+        assert!(
+            printed.contains("Asks: Print hi\nBash: echo hi\nnexus sessions answer"),
+            "{printed}"
+        );
+        let other = home.nexus(&["sessions", "answer", &id, word, "--request", "other"]);
+        assert!(text(&other).contains("does not ask that now"), "{other:?}");
+        assert_eq!(
+            text(&home.nexus(&["sessions", "answer", &id, word])),
+            format!("{says} {summary}\n")
+        );
+        let ended = home.nexus(&["sessions", "wait", &id, "--timeout", "60"]);
+        assert_eq!(text(&ended), format!("session {id} finished\n"));
+        let shown = home.answer(&["sessions", "show", &id, "--json"]);
+        assert!(shown["asks"].is_null(), "{shown}");
+    }
+    let nothing = home.nexus(&["sessions", "answer", &id, "yes"]);
+    assert_eq!(nothing.status.code(), Some(1), "{nothing:?}");
+
+    // Names, as in the app: unique in any case, and a word for the session.
+    assert_eq!(
+        home.answer(&["sessions", "name", &id, "Lead", "--json"])["name"],
+        "Lead"
+    );
+    assert_eq!(home.answer(&["sessions", "show", "lead", "--json"])["id"], json!(id));
+    let taken = home.nexus(&["sessions", "start", "more", "--name", "LEAD"]);
+    assert!(text(&taken).contains(&format!("LEAD is taken by {id}.")), "{taken:?}");
+    let second = home.answer(&[
+        "sessions", "start", "more", "--agent", "claude", "--folder", "--name", "helper", "--json",
+    ]);
+    assert_eq!(second["name"], "helper");
+    let second = second["id"].as_str().expect("an id").to_owned();
+    let cleared = home.nexus(&["sessions", "name", "helper", "--clear"]);
+    assert_eq!(text(&cleared), format!("{second} has no name now.\n"));
+
+    // The filters. A pull request's owner is found by its link, too.
+    let ids = |args: &[&str]| -> Vec<Value> {
+        let listed = home.answer(&[&["sessions", "list", "--json"], args].concat());
+        let sessions = listed["sessions"].as_array().expect("sessions").iter();
+        sessions.map(|session| session["id"].clone()).collect()
+    };
+    assert_eq!(ids(&["--project", "."]).len(), 2);
+    assert_eq!(ids(&["--project", "repo", "--limit", "1"]).len(), 1);
+    let unknown = home.nexus(&["sessions", "list", "--project", "other"]);
+    assert!(text(&unknown).contains("No open project is named other"), "{unknown:?}");
+    let pull = "https://github.com/acme/repo/pull/7";
+    let none = home.nexus(&["sessions", "list", "--pr", "acme/repo#7"]);
+    assert_eq!(text(&none), "No session holds acme/repo#7.\n");
+    runtime.block_on(home.attach(&id, pull));
+    let held = home.answer(&["sessions", "list", "--pr", "acme/repo#7", "--json"]);
+    assert_eq!(held["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(held["sessions"][0]["id"], json!(id));
+    assert_eq!(held["sessions"][0]["pullRole"], "attacher");
+    assert_eq!(held["sessions"][0]["pullRequests"], json!([pull]));
+    assert_eq!(held["sessions"][0]["project"]["name"], "repo");
+    assert_eq!(home.answer(&["sessions", "show", pull, "--json"])["id"], json!(id));
 
     assert!(home.nexus(&["auth", "logout"]).status.success());
     assert_eq!(home.pid(), None, "signing out stops the engine");

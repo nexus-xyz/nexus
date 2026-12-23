@@ -5,6 +5,9 @@
 //! `POST /app/api/session` from their nexus.inc sign-in. Gateway sends no CORS headers, so the app must be served from
 //! that origin (README.md). Paths, answer types and errors are Desktop's own (`nexus_client_core`).
 
+use std::rc::Rc;
+
+use futures::future::LocalBoxFuture;
 use nexus_client_core::Error;
 pub use nexus_client_core::account::Account;
 use serde::Deserialize;
@@ -29,6 +32,9 @@ pub struct Tenant {
     #[serde(default)]
     pub slug: Option<String>,
 }
+
+/// Reads the person's accounts (`GET /v1/orgs`).
+pub type ReadOrgs = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<serde_json::Value, Failure>>>;
 
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,14 +122,15 @@ pub use browser::*;
 
 #[cfg(target_family = "wasm")]
 mod browser {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
     use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
     use js_sys::Uint8Array;
-    use nexus_client_core::http::Bytes;
+    use nexus_assistant::agent as rules;
+    use nexus_assistant::pane::{Asks, Call, Chunk, Stream};
+    use nexus_assistant::web;
+    use nexus_client_core::http::{Bytes, call};
     use nexus_client_core::{Exchange, Http, Method, Result, Streamed, Transport, chat};
     use nexus_protocol_client::{BoxFuture, Tokens};
+    use std::cell::RefCell;
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{Headers, Request, RequestCredentials, RequestInit, Response};
@@ -165,6 +172,18 @@ mod browser {
             extra: &[(String, String)],
             body: Option<Bytes>,
         ) -> Result<Response> {
+            self.send_until(method, path, extra, body, None).await
+        }
+
+        /// [`Fetch::send`], which `signal` stops.
+        async fn send_until(
+            &self,
+            method: Method,
+            path: &str,
+            extra: &[(String, String)],
+            body: Option<Bytes>,
+            signal: Option<&web_sys::AbortSignal>,
+        ) -> Result<Response> {
             let headers = Headers::new().map_err(js_error)?;
             headers.set("x-nexus-client", CLIENT).map_err(js_error)?;
             if let Some(token) = &self.token {
@@ -172,11 +191,18 @@ mod browser {
                     .set("authorization", &format!("Bearer {token}"))
                     .map_err(js_error)?;
             }
+            // Gateway refuses a write that carries no key of its own. A caller that may send one again gives its key.
+            if method != Method::GET {
+                headers
+                    .set("idempotency-key", &uuid::Uuid::new_v4().to_string())
+                    .map_err(js_error)?;
+            }
             for (name, value) in extra {
                 headers.set(name, value).map_err(js_error)?;
             }
             let init = RequestInit::new();
             init.set_method(method.as_str());
+            init.set_signal(signal);
             init.set_credentials(RequestCredentials::SameOrigin);
             if let Some(body) = body {
                 if !extra.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
@@ -266,6 +292,33 @@ mod browser {
         Ok(nexus_client_core::account::read(&Fetch::signed_in(token)).await?)
     }
 
+    /// The people of the person's organization, as Desktop's sidebar reads them.
+    pub async fn people(token: &str) -> std::result::Result<Vec<nexus_desktop_values::presence::Member>, Failure> {
+        let answer = call(&Fetch::signed_in(token), Method::GET, "/v1/presence", None).await?;
+        serde_json::from_value::<nexus_desktop_values::presence::Snapshot>(answer)
+            .map(|answer| answer.members)
+            .map_err(|error| Failure::Other(format!("unreadable answer ({error})")))
+    }
+
+    /// Whether the organization of `token` lets its chats search the web.
+    pub async fn web_search(token: &str) -> std::result::Result<bool, Failure> {
+        let settings = nexus_client_core::org::settings(&Fetch::signed_in(token)).await?;
+        Ok(nexus_client_core::org::web_search_offered(&settings))
+    }
+
+    /// What the person signed in with `token` can see that matches `query`.
+    pub async fn search(
+        token: &str,
+        query: &str,
+    ) -> std::result::Result<Vec<nexus_client_core::search::SearchHit>, Failure> {
+        Ok(nexus_client_core::search::find(&Fetch::signed_in(token), query).await?)
+    }
+
+    /// The skills that a chat of the person signed in with `token` can use.
+    pub async fn skills(token: &str) -> std::result::Result<Vec<nexus_client_core::skills::Skill>, Failure> {
+        Ok(nexus_client_core::skills::read(&Fetch::signed_in(token)).await?)
+    }
+
     /// Whether this page's Gateway has no core protocol. A browser does not say why a WebSocket did not open, so this asks
     /// with a plain GET. It goes to the page's own address, as every other request does, also when the socket is
     /// elsewhere: a browser hides what another address answers. A server that does not answer tells nothing.
@@ -322,18 +375,40 @@ mod browser {
             answer.map(|session| session.token)
         }
 
-        /// Makes a chat, with a new token when the last one ended.
-        pub fn make_chat(&self) -> MakeChat {
+        /// Reads the person's accounts, with a new token when the last one ended.
+        pub fn read_orgs(&self) -> ReadOrgs {
             let sign_in = self.clone();
             Rc::new(move || {
                 let sign_in = sign_in.clone();
                 Box::pin(async move {
-                    match new_chat(&sign_in.token(false).await?).await {
-                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?).await,
+                    match orgs(&sign_in.token(false).await?).await {
+                        Err(Failure::SignedOut) => orgs(&sign_in.token(true).await?).await,
+                        read => read,
+                    }
+                })
+            })
+        }
+
+        /// Makes a chat, with a new token when the last one ended.
+        pub fn make_chat(&self) -> MakeChat {
+            let sign_in = self.clone();
+            Rc::new(move |model| {
+                let sign_in = sign_in.clone();
+                Box::pin(async move {
+                    match new_chat(&sign_in.token(false).await?, model.as_deref()).await {
+                        Err(Failure::SignedOut) => new_chat(&sign_in.token(true).await?, model.as_deref()).await,
                         made => made,
                     }
                 })
             })
+        }
+    }
+
+    impl SignIn {
+        /// The same tokens for the Board's client (`channels.rs`).
+        pub fn ask(&self) -> nexus_board_client::Shared<nexus_board_client::Ask> {
+            let sign_in = self.clone();
+            Rc::new(move |fresh| Tokens::token(&sign_in, fresh))
         }
     }
 
@@ -344,8 +419,110 @@ mod browser {
         }
     }
 
-    async fn new_chat(token: &str) -> std::result::Result<String, Failure> {
-        Ok(chat::start(&Fetch::signed_in(token)).await?.id)
+    /// The person's Assistant, which nexus.inc serves below `base` for each organization. The page's own sign-in goes
+    /// with each call, and no token.
+    pub fn assistant(base: &str) -> crate::assistant_place::Server {
+        let base = base.to_string();
+        Rc::new(move |org| {
+            Rc::new(Assistant {
+                base: base.clone(),
+                org: org.to_string(),
+            })
+        })
+    }
+
+    struct Assistant {
+        base: String,
+        org: String,
+    }
+
+    impl Asks for Assistant {
+        fn ask(&self, call: Call) -> Stream {
+            let (told, chunks) = unbounded();
+            let (stop, stopped) = futures::channel::oneshot::channel::<()>();
+            let request = web::request(&self.base, &self.org, &call);
+            wasm_bindgen_futures::spawn_local(async move {
+                let Some(request) = request else {
+                    log::warn!("the browser does not make this call to the Assistant");
+                    return fail(&told);
+                };
+                let Ok(abort) = web_sys::AbortController::new() else {
+                    return fail(&told);
+                };
+                let signal = abort.signal();
+                let answer = std::pin::pin!(answer(request, &signal, &told));
+                // The page let the call go: the server hears it too, and stops the answer.
+                if let futures::future::Either::Right(_) = futures::future::select(answer, stopped).await {
+                    abort.abort();
+                }
+            });
+            Stream {
+                chunks,
+                _stop: Some(Box::new(stop)),
+            }
+        }
+    }
+
+    /// The answer Desktop's shell gives when nothing answers: the page then says that it is offline.
+    fn fail(told: &UnboundedSender<Chunk>) {
+        let (status, error, detail) = rules::UNREACHABLE;
+        let body = serde_json::json!({ "error": error, "detail": detail }).to_string();
+        let head = Chunk::Head {
+            status,
+            content_type: "application/json".into(),
+        };
+        for chunk in [head, Chunk::Data(body.into_bytes()), Chunk::End] {
+            told.unbounded_send(chunk).ok();
+        }
+    }
+
+    async fn answer(
+        (method, address, body): web::Request,
+        signal: &web_sys::AbortSignal,
+        told: &UnboundedSender<Chunk>,
+    ) {
+        let sent = Fetch::default()
+            .send_until(method, &address, &[], body.map(Bytes::from), Some(signal))
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                log::warn!("assistant: {error}");
+                return fail(told);
+            }
+        };
+        let kind = response.headers().get("content-type").ok().flatten();
+        told.unbounded_send(Chunk::Head {
+            status: response.status(),
+            content_type: kind.unwrap_or_default(),
+        })
+        .ok();
+        let reader = response.body().and_then(|body| {
+            body.get_reader()
+                .dyn_into::<web_sys::ReadableStreamDefaultReader>()
+                .ok()
+        });
+        while let Some(reader) = &reader {
+            let Ok(piece) = JsFuture::from(reader.read()).await else {
+                told.unbounded_send(Chunk::Broken).ok();
+                return;
+            };
+            // `{ done: true }` has no value.
+            let value = js_sys::Reflect::get(&piece, &"value".into()).unwrap_or(JsValue::UNDEFINED);
+            let Ok(bytes) = value.dyn_into::<Uint8Array>() else {
+                break;
+            };
+            told.unbounded_send(Chunk::Data(bytes.to_vec())).ok();
+        }
+        told.unbounded_send(Chunk::End).ok();
+    }
+
+    async fn orgs(token: &str) -> std::result::Result<serde_json::Value, Failure> {
+        Ok(nexus_client_core::org::list(&Fetch::signed_in(token)).await?)
+    }
+
+    async fn new_chat(token: &str, model: Option<&str>) -> std::result::Result<String, Failure> {
+        Ok(chat::start(&Fetch::signed_in(token), model).await?.id)
     }
 
     /// The query parameter `name` of this page's address.

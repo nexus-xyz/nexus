@@ -1,9 +1,12 @@
 //! A Code session in the browser, on the protocol's fake server: what shows, what the agent asks, and what the app
 //! sends for each answer.
 
-use gpui_kit::{Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    ClipboardItem, EntityInputHandler, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size,
+};
 
 use super::*;
+use crate::code::{Side, Terminal};
 
 /// One cloud Code session, `cs_c`, whose first turn ended and whose second one runs.
 fn code_setup() -> Setup {
@@ -137,8 +140,8 @@ fn a_session_sits_under_its_project_with_its_subsessions(cx: &mut TestAppContext
     assert!(drawn("projects-head", cx), "Projects is over them");
     assert!(drawn("session-agent-cs_c", cx), "the row has its agent's logo");
     assert!(
-        !drawn("project-pr_2", cx),
-        "a project with no session has nothing to do here"
+        drawn("project-pr_2", cx) && !drawn("project-count-pr_2", cx),
+        "an empty project is here to start in, with no count"
     );
     let bounds = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).expect(selector);
     let (parent, child) = (bounds("code-cs_c-title", cx), bounds("code-cs_d-title", cx));
@@ -190,6 +193,149 @@ fn a_permission_goes_out_once_and_its_card_goes(cx: &mut TestAppContext) {
         json!({"session": "cs_c", "requestId": "rq_1", "decision": "allowSession"})
     );
     assert!(cx.debug_bounds("permission-allow-rq_1").is_none());
+}
+
+#[gpui_kit::test]
+fn a_collapsed_browser_approval_needs_review_only_if_details_are_hidden(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    asks(&mut server, "rq_open", "Bash", json!({"command": "git status"}), cx);
+    asks(&mut server, "rq_ready", "Bash", json!({"command": "git diff"}), cx);
+    asks(
+        &mut server,
+        "rq_hidden",
+        "Bash",
+        json!({"command": "make", "args": ["check"]}),
+        cx,
+    );
+
+    assert!(!drawn("permission-quick-allow-rq_hidden", cx));
+    assert!(!drawn("permission-allow-rq_hidden", cx));
+    press("permission-quick-allow-rq_ready", &mut server, cx);
+    let first = json!({"session": "cs_c", "requestId": "rq_ready", "decision": "allow"});
+    assert_eq!(answer(&server), first);
+
+    press("permission-quick-review-rq_hidden", &mut server, cx);
+    assert!(drawn("permission-allow-rq_hidden", cx));
+    assert_eq!(answer(&server), first, "opening the full request sends no answer");
+}
+
+/// The server knows the prompt before this browser sees its full event.
+fn summary_only(server: &mut Server, omit: bool, cx: &mut VisualTestContext) -> Value {
+    let event = json!({
+        "kind": "approval", "requestId": "rq_waiting", "toolUseId": null,
+        "tool": "Bash", "input": {"command": "make check"},
+        "description": "Run the checks", "suggestions": []
+    });
+    server.fake.emit(&json!({"session": "cs_c", "event": event}));
+    let side = server.side.as_mut().expect("a connection");
+    let mut approval = None;
+    while let Received::Frame(frame) = server.fake.receive() {
+        if frame["event"] == "sessionEvents" {
+            approval = Some(frame);
+        } else {
+            side.send(Incoming::Text(frame.to_string()));
+        }
+    }
+    let approval = approval.expect("the stored approval frame");
+    let stored = &approval["payload"]["events"][0];
+    assert_eq!(stored["event"]["requestId"], "rq_waiting");
+    if omit {
+        let mut missing = approval.clone();
+        missing["payload"]["events"][0]["event"] = json!({
+            "kind": "omitted", "bytes": 33_554_433, "reason": "This event is too large to send."
+        });
+        side.send(Incoming::Text(missing.to_string()));
+    }
+    let live = json!({
+        "event": "sessionLive", "sub": approval["sub"], "payload": {
+            "session": "cs_c", "head": stored["seq"], "partials": [], "turn": null,
+            "prompts": [{"requestId": "rq_waiting", "kind": "approval", "summary": "Run the checks", "options": [
+                {"decision": "allow", "label": "Allow"},
+                {"decision": "allowSession", "label": "Allow for this session"},
+                {"decision": "deny", "label": "Deny"}
+            ]}]
+        }
+    });
+    side.send(Incoming::Text(live.to_string()));
+    server.settle(cx);
+    draw(cx);
+    draw(cx);
+    approval
+}
+
+fn assert_summary_only(server: &mut Server, cx: &mut VisualTestContext) {
+    assert!(drawn("permission-deny-rq_waiting", cx));
+    assert!(!drawn("permission-allow-rq_waiting", cx));
+    assert!(!drawn("permission-session-rq_waiting", cx));
+    assert!(!drawn("permission-quick-allow-rq_waiting", cx));
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    assert!(server.calls("answerSessionPrompt").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_pending_browser_approval_can_be_allowed_when_its_event_arrives(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    let approval = summary_only(&mut server, false, cx);
+    assert_summary_only(&mut server, cx);
+    server
+        .side
+        .as_mut()
+        .expect("a connection")
+        .send(Incoming::Text(approval.to_string()));
+    server.settle(cx);
+    draw(cx);
+    press("permission-allow-rq_waiting", &mut server, cx);
+    assert_eq!(
+        answer(&server),
+        json!({"session": "cs_c", "requestId": "rq_waiting", "decision": "allow"})
+    );
+}
+
+#[gpui_kit::test]
+fn a_browser_approval_whose_event_was_omitted_can_only_be_denied(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    summary_only(&mut server, true, cx);
+    assert_summary_only(&mut server, cx);
+    press("permission-deny-rq_waiting", &mut server, cx);
+    assert_eq!(answer(&server)["decision"], "deny");
+}
+
+#[gpui_kit::test]
+fn an_older_pending_approval_loads_on_open_and_reconnect(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    let session = setup
+        .sessions
+        .iter_mut()
+        .find(|session| session.row["id"] == "cs_c")
+        .expect("Code session");
+    let notices = (0..101).map(|index| json!({"kind": "notice", "text": format!("Log item {index}")}));
+    session.events.extend(notices.clone());
+    session.events.push(json!({
+        "kind": "approval", "requestId": "rq_older", "toolUseId": null,
+        "tool": "Bash", "input": {"command": "make check"},
+        "description": null, "suggestions": []
+    }));
+    session.events.extend(notices);
+    let head = session.events.len();
+    let (_, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    assert!(
+        drawn("permission-allow-rq_older", cx),
+        "the full event loads between history pages"
+    );
+    assert_eq!(server.calls("watchSession").last().expect("fresh watch")["after"], 0);
+
+    server.drop_connection(cx);
+    cx.executor().advance_clock(Duration::from_secs(30));
+    server.settle(cx);
+    assert_eq!(
+        server.calls("watchSession").last().expect("reopened watch")["after"],
+        head
+    );
+    assert!(
+        drawn("permission-allow-rq_older", cx),
+        "the full event stays available after reconnect"
+    );
 }
 
 #[gpui_kit::test]
@@ -274,6 +420,38 @@ fn a_question_takes_the_composers_place_and_its_answers_go_by_question(cx: &mut 
     draw(cx);
 }
 
+/// The dock scrolled the whole card, so what sends the answer was out of sight in a short window.
+#[gpui_kit::test]
+fn a_long_question_and_a_plan_keep_their_answers_in_view(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    let options: Vec<Value> = (1..=6)
+        .map(|n| json!({"label": format!("Library {n}"), "description": "What it is good for"}))
+        .collect();
+    let questions = json!({"questions": [{"question": "Which library?", "header": "Library", "options": options}]});
+    asks(&mut server, "rq_1", "AskUserQuestion", questions, cx);
+    let in_view = |selector: &'static str, height: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(1000.), px(height)));
+        // The card takes the room of the frame before.
+        draw(cx);
+        draw(cx);
+        let button = cx.debug_bounds(selector).expect("the card has its answers");
+        assert!(button.bottom() < px(height - 28.), "{selector} at {height}: {button:?}");
+    };
+    in_view("question-submit", 800., cx);
+    in_view("question-submit", 420., cx);
+    press("question-skip", &mut server, cx);
+    let steps: String = (1..=30).map(|n| format!("{n}. Do step {n}.\n")).collect();
+    asks(
+        &mut server,
+        "rq_2",
+        "ExitPlanMode",
+        json!({"plan": format!("# Test it\n\n{steps}")}),
+        cx,
+    );
+    in_view("plan-implement", 800., cx);
+    in_view("plan-implement", 420., cx);
+}
+
 #[gpui_kit::test]
 fn a_plans_yes_starts_it_with_edits_allowed(cx: &mut TestAppContext) {
     let (_, mut server, cx) = open(cx);
@@ -336,4 +514,415 @@ fn a_session_whose_machine_starts_says_so(cx: &mut TestAppContext) {
     let (_app, _server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
     draw(cx);
     assert!(cx.debug_bounds("machine-starting").is_some());
+}
+
+/// `cs_c` with a folder: one file changed, one new, and one git ignores.
+fn with_folder(cx: &mut TestAppContext, folder: Value) -> (Entity<NexusWeb>, Server, &mut VisualTestContext) {
+    let mut setup = code_setup();
+    let session = setup.sessions.last_mut().expect("cs_c");
+    session.workspace = Some(serde_json::from_value(folder).expect("a folder"));
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    assert!(
+        server.calls("watchSessionChanges").is_empty(),
+        "closed, the pane follows nothing"
+    );
+    press("toggle-side-pane", &mut server, cx);
+    (app, server, cx)
+}
+
+fn folder() -> Value {
+    json!({"files": {
+        "src/login page.ts": {"text": "one\nthree\n", "was": "one\ntwo\n", "git": "tracked"},
+        "src/new.ts": {"text": "new\n", "git": "untracked"},
+        "notes.txt": {"text": "mine", "git": "ignored"},
+    }})
+}
+
+fn changed(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Vec<String> {
+    app.read_with(cx, |app, cx| {
+        let code = app.code.as_ref().expect("a Code session").read(cx);
+        match code.side().expect("the pane is open") {
+            Side::Changes(changes) => changes.read(cx).paths(cx),
+            _ => panic!("Changes does not show"),
+        }
+    })
+}
+
+/// The agent writes a file, and its step ends.
+fn agent_writes(path: &str, text: &str, server: &mut Server, cx: &mut VisualTestContext) {
+    let step = json!({"kind": "toolResult", "id": "t_2", "output": "", "isError": false, "truncated": false});
+    server
+        .fake
+        .emit(&json!({"session": "cs_c", "file": {"path": path, "text": text}}));
+    server.fake.emit(&json!({"session": "cs_c", "event": step}));
+    server.settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    draw(cx);
+}
+
+#[gpui_kit::test]
+fn the_side_pane_shows_what_the_session_changed(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_folder(cx, folder());
+    assert!(drawn("side-tab-Changes", cx) && drawn("changes-diff", cx));
+    assert_eq!(changed(&app, cx), ["src/login page.ts", "src/new.ts"]);
+
+    // The agent writes another file: the list and its diff come by themselves, after the pause between two readings.
+    server
+        .fake
+        .emit(&json!({"session": "cs_c", "file": {"path": "src/later.ts", "text": "later\n"}}));
+    server.settle(cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    draw(cx);
+    assert_eq!(changed(&app, cx), ["src/later.ts", "src/login page.ts", "src/new.ts"]);
+
+    // The same number of lines: the server's list stays the same, and says nothing.
+    let lists = server.calls("getSessionDiff").len();
+    agent_writes("src/later.ts", "newer\n", &mut server, cx);
+    assert_eq!(
+        server.calls("getSessionDiff").len(),
+        lists + 3,
+        "each file's diff is read again"
+    );
+
+    press("close-side-pane", &mut server, cx);
+    assert!(!drawn("changes", cx) && drawn("toggle-side-pane", cx));
+    assert!(app.read_with(cx, |app, cx| {
+        app.code.as_ref().is_some_and(|code| code.read(cx).side().is_none())
+    }));
+}
+
+/// Where the pane and the conversation do not fit side by side, the pane covers it, and a press closes it again.
+#[gpui_kit::test]
+fn the_side_pane_closes_at_every_width(cx: &mut TestAppContext) {
+    let (_app, mut server, cx) = with_folder(cx, folder());
+    for (width, beside) in [
+        (1000., true),
+        (980., false),
+        (800., false),
+        (640., false),
+        (390., false),
+        (320., false),
+    ] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        assert_eq!(drawn("transcript", cx), beside, "the conversation at {width}");
+        let close = cx.debug_bounds("close-side-pane").expect("the pane is open");
+        assert!(
+            close.left() >= px(0.) && close.right() <= px(width),
+            "{close:?} at {width}"
+        );
+        press("close-side-pane", &mut server, cx);
+        assert!(!drawn("changes", cx) && drawn("transcript", cx), "closed at {width}");
+        press("toggle-side-pane", &mut server, cx);
+        assert!(drawn("changes", cx), "open again at {width}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_pick_asks_for_its_own_changes(cx: &mut TestAppContext) {
+    let (_app, mut server, cx) = with_folder(cx, folder());
+    press("changes-source", &mut server, cx);
+    press("changes-pick-1", &mut server, cx);
+    let against: Vec<Value> = server
+        .calls("watchSessionChanges")
+        .into_iter()
+        .map(|call| call["against"]["kind"].clone())
+        .collect();
+    assert_eq!(against, ["base", "head"]);
+    let diffs = server.calls("getSessionDiff");
+    assert_eq!(
+        diffs.last().map(|call| call["against"]["kind"].clone()),
+        Some("head".into())
+    );
+    assert!(
+        drawn("changes-diff", cx) && !drawn("changes-pick-1", cx),
+        "the menu is closed"
+    );
+}
+
+#[gpui_kit::test]
+fn a_file_too_large_to_show_keeps_its_name(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    setup.limits.insert("diffBytes".into(), 20.into());
+    let big = "a line that is long\n".repeat(3);
+    let files = json!({"files": {
+        "big.txt": {"text": big, "git": "untracked"},
+        "small.txt": {"text": "x\n", "git": "untracked"},
+    }});
+    setup.sessions.last_mut().expect("cs_c").workspace = Some(serde_json::from_value(files).expect("a folder"));
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    assert_eq!(changed(&app, cx), ["big.txt", "small.txt"]);
+    assert!(drawn("changes-cut", cx), "the pane says that it is cut short");
+}
+
+#[gpui_kit::test]
+fn a_folder_with_nothing_to_show_says_why(cx: &mut TestAppContext) {
+    let (_app, _server, cx) = with_folder(cx, json!({"files": {}}));
+    assert!(drawn("changes-empty", cx) && drawn("changes-source", cx));
+}
+
+#[gpui_kit::test]
+fn a_folder_with_no_repository_offers_no_picks(cx: &mut TestAppContext) {
+    let (_app, _server, cx) = with_folder(cx, json!({"repository": false, "files": {"a.txt": {"text": "a"}}}));
+    assert!(drawn("changes", cx) && !drawn("changes-source", cx));
+}
+
+fn files<T>(app: &Entity<NexusWeb>, cx: &mut VisualTestContext, read: impl Fn(&crate::code::Files) -> T) -> T {
+    app.read_with(cx, |app, cx| {
+        match app.code.as_ref().expect("a Code session").read(cx).side() {
+            Some(Side::Files(files)) => read(files.read(cx)),
+            _ => panic!("Files does not show"),
+        }
+    })
+}
+
+#[gpui_kit::test]
+fn the_tree_reads_a_folder_when_it_opens(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_folder(cx, folder());
+    press("side-tab-Files", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.tree()), ["src •", "notes.txt"]);
+    assert_eq!(
+        server.calls("listSessionFiles").len(),
+        1,
+        "the folder inside waits for its press"
+    );
+
+    press("file-src", &mut server, cx);
+    assert_eq!(
+        files(&app, cx, |files| files.tree()),
+        ["src •", "  login page.ts M", "  new.ts A", "notes.txt"]
+    );
+    press("file-src/new.ts", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.text()).as_deref(), Some("new\n"));
+
+    // The agent writes to the file that is open, with as many lines as before.
+    agent_writes("src/new.ts", "newer\n", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.text()).as_deref(), Some("newer\n"));
+
+    press("file-back", &mut server, cx);
+    press("file-src", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.tree()), ["src •", "notes.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_filter_finds_files_in_folders_that_are_closed(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_folder(cx, folder());
+    press("side-tab-Files", &mut server, cx);
+    press("files-filter", &mut server, cx);
+    cx.simulate_input("LOGIN");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    assert_eq!(files(&app, cx, |files| files.tree()), ["src/login page.ts M"]);
+}
+
+#[gpui_kit::test]
+fn a_long_file_is_read_in_ranges(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    setup.limits.insert("fileBytes".into(), 10.into());
+    let long = "one line of text\n".repeat(4);
+    let folder = json!({"files": {"long.txt": {"text": long}, "picture.png": {"base64": "/9j/AA=="}}});
+    setup.sessions.last_mut().expect("cs_c").workspace = Some(serde_json::from_value(folder).expect("a folder"));
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    press("side-tab-Files", &mut server, cx);
+    press("file-long.txt", &mut server, cx);
+    assert_eq!(files(&app, cx, |files| files.text()), Some(long));
+    press("file-back", &mut server, cx);
+    press("file-picture.png", &mut server, cx);
+    assert_eq!(
+        files(&app, cx, |files| files.text()),
+        None,
+        "bytes that are not text do not show as text"
+    );
+}
+
+/// `cs_c` with a shell that has printed `output`, and the Terminal tab open on it.
+fn with_shell<'a>(cx: &'a mut TestAppContext, output: &str) -> (Entity<NexusWeb>, Server, &'a mut VisualTestContext) {
+    let mut setup = code_setup();
+    if !output.is_empty() {
+        let shell = json!({"id": "tm_1", "kind": "shell", "output": output});
+        let session = setup.sessions.last_mut().expect("cs_c");
+        session.terminals = vec![serde_json::from_value(shell).expect("a shell")];
+    }
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    press("side-tab-Terminal", &mut server, cx);
+    settle(&mut server, cx);
+    (app, server, cx)
+}
+
+/// Draws, so the terminal learns its size, and lets the server answer.
+fn settle(server: &mut Server, cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        draw(cx);
+        server.settle(cx);
+    }
+    cx.executor().advance_clock(Duration::from_secs(1));
+    server.settle(cx);
+    draw(cx);
+}
+
+fn shell(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Entity<Terminal> {
+    app.read_with(cx, |app, cx| {
+        match app.code.as_ref().expect("a Code session").read(cx).side() {
+            Some(Side::Terminal(terminal)) => terminal.clone(),
+            _ => panic!("Terminal does not show"),
+        }
+    })
+}
+
+fn shell_text(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> (String, Option<String>) {
+    let terminal = shell(app, cx);
+    terminal.read_with(cx, |terminal, _| {
+        (terminal.text(), terminal.says().map(|note| note.to_string()))
+    })
+}
+
+/// What was written to the shell, in order.
+fn written(server: &Server) -> String {
+    use base64::Engine as _;
+    let bytes = server.calls("writeTerminal").into_iter().flat_map(|call| {
+        let data = call["data"].as_str().expect("base64").to_owned();
+        base64::engine::general_purpose::STANDARD.decode(data).expect("base64")
+    });
+    String::from_utf8(bytes.collect()).expect("text")
+}
+
+#[gpui_kit::test]
+fn a_shell_opens_at_the_panes_size_and_takes_the_keys_in_order(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_shell(cx, "");
+    let opened = server.calls("openTerminal");
+    assert_eq!(opened.len(), 1);
+    assert_ne!(
+        (&opened[0]["cols"], &opened[0]["rows"]),
+        (&json!(80), &json!(24)),
+        "the pane's own size"
+    );
+    // The fake shell prints what it reads. Tab is the shell's, not the page's.
+    cx.simulate_keystrokes("l s space - a tab shift-tab up ctrl-c");
+    settle(&mut server, cx);
+    assert_eq!(written(&server), "ls -a\t\u{1b}[Z\u{1b}[A\u{3}");
+    assert_eq!(shell_text(&app, cx).0, "ls -a");
+}
+
+#[gpui_kit::test]
+fn the_tab_comes_back_to_the_shell_that_runs(cx: &mut TestAppContext) {
+    // The program asked for the cursor's place before this page came: nobody waits for that answer now.
+    let (app, mut server, cx) = with_shell(cx, "$ make\r\nready\r\n\u{1b}[6n$ ");
+    assert!(server.calls("openTerminal").is_empty());
+    assert_eq!(shell_text(&app, cx).0, "$ make\nready\n$");
+    assert_eq!(server.calls("resizeTerminal").len(), 1, "it takes this pane's size");
+    assert_eq!(written(&server), "");
+
+    // Asked now, the terminal answers.
+    let print = |text: &str| json!({"session": "cs_c", "print": {"terminal": "tm_1", "text": text}});
+    server.fake.emit(&print("\u{1b}[6n"));
+    settle(&mut server, cx);
+    assert_eq!(written(&server), "\u{1b}[3;3R");
+
+    // Another tab and back: the same shell, with what it printed.
+    press("side-tab-Files", &mut server, cx);
+    server.fake.emit(&print("done"));
+    press("side-tab-Terminal", &mut server, cx);
+    settle(&mut server, cx);
+    assert_eq!(shell_text(&app, cx).0, "$ make\nready\n$ done");
+    assert!(server.calls("openTerminal").is_empty() && server.calls("closeTerminal").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_shell_that_ended_starts_again_with_enter(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = with_shell(cx, "$ exit\r\n");
+    server
+        .fake
+        .emit(&json!({"session": "cs_c", "exit": {"terminal": "tm_1", "exitCode": 0}}));
+    settle(&mut server, cx);
+    let (text, says) = shell_text(&app, cx);
+    assert_eq!(text, "$ exit", "what it printed stays");
+    assert_eq!(
+        says.as_deref(),
+        Some("The shell ended. Press Enter to start a new one.")
+    );
+    cx.simulate_keystrokes("x");
+    settle(&mut server, cx);
+    assert_eq!(written(&server), "", "a shell that ended takes no keys");
+    cx.simulate_keystrokes("enter");
+    settle(&mut server, cx);
+    assert_eq!(server.calls("openTerminal").len(), 1);
+    assert_eq!(shell_text(&app, cx), (String::new(), None));
+}
+
+#[gpui_kit::test]
+fn a_paste_is_marked_for_a_program_that_asks_and_sent_in_parts(cx: &mut TestAppContext) {
+    let mut setup = code_setup();
+    setup.limits.insert("terminalWriteBytes".into(), 8.into());
+    let running = json!({"id": "tm_1", "kind": "shell", "output": "\u{1b}[?2004h$ "});
+    setup.sessions.last_mut().expect("cs_c").terminals = vec![serde_json::from_value(running).expect("a shell")];
+    let (app, mut server, _, cx) = signed_in_with(&setup, Some("cs_c"), cx);
+    draw(cx);
+    press("toggle-side-pane", &mut server, cx);
+    press("side-tab-Terminal", &mut server, cx);
+    settle(&mut server, cx);
+    // The browser's paste, as its `paste` event brings it.
+    let terminal = shell(&app, cx);
+    terminal.update_in(cx, |terminal, window, cx| {
+        EntityInputHandler::paste(terminal, ClipboardItem::new_string("one\ntwo\n".into()), window, cx);
+    });
+    settle(&mut server, cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("three\nfour".into()));
+    let at = cx.debug_bounds("terminal-grid").expect("the grid").center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    press("terminal-paste", &mut server, cx);
+    settle(&mut server, cx);
+    let marked = |text: &str| format!("\u{1b}[200~{text}\u{1b}[201~");
+    assert_eq!(written(&server), marked("one\rtwo\r") + &marked("three\rfour"));
+    assert!(
+        server.calls("writeTerminal").len() > 3,
+        "no write is over the server's limit"
+    );
+}
+
+#[gpui_kit::test]
+fn learning_the_agent_refolds_the_answered_approval(cx: &mut TestAppContext) {
+    use nexus_desktop_transcript::code_blocks::Block;
+    use nexus_desktop_transcript::transcript::TranscriptHost;
+
+    let (app, mut server, cx) = open(cx);
+    let input = json!({"command":"make check","cwd":"/fixtures","environmentId":"local"});
+    asks(&mut server, "rq_agent", "Bash", input.clone(), cx);
+    server.emit_in(
+        "cs_c",
+        json!({"kind":"approvalResolved","requestId":"rq_agent","decision":"allow"}),
+        cx,
+    );
+
+    let approval_summary = |code: &crate::code::CodeSession| {
+        code.blocks()
+            .iter()
+            .find_map(|block| match block.inner() {
+                Block::Approval {
+                    request_id,
+                    summary,
+                    answer: Some(_),
+                    ..
+                } if request_id == "rq_agent" => Some(summary.clone()),
+                _ => None,
+            })
+            .expect("answered approval")
+    };
+    let code = app.read_with(cx, |app, _| app.code.clone().expect("Code session"));
+    assert_eq!(code.read_with(cx, |code, _| approval_summary(code)), input.to_string());
+    let mut listed = row("cs_c", "Fix the login", "code", "cloud", 6);
+    listed["agent"] = json!("codex");
+    let codex = serde_json::from_value(listed).expect("listed Codex session");
+    code.update(cx, |code, cx| {
+        code.listed_as(Some(&codex), std::iter::empty(), cx);
+        assert_eq!(approval_summary(code), "make check");
+    });
 }

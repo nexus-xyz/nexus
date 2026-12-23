@@ -4,7 +4,7 @@
 //! note: a session here never ends for good, because its next message starts its agent again. So a row's `state` is
 //! `starting` or `running`, also after the person stopped the agent. `busy` says whether a turn runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use nexus_protocol::args::{GetSessionAnswer, ListSessionEventsAnswer, ListSessionsArgs, WatchSessionsArgs};
 use nexus_protocol::rows::{
@@ -22,6 +22,11 @@ use crate::session_scope::SessionScope;
 use crate::store::{Reader, ThreadRecord};
 use crate::turn_results::wire_time;
 use crate::{Result, Workbench, driver, open_prompts};
+
+mod details;
+mod facts;
+
+pub use facts::SessionFacts;
 
 /// The most rows in one page of `listSessions`, and the page when the app names none.
 const ROWS: (usize, usize) = (200, 100);
@@ -76,9 +81,19 @@ struct Around {
     wake: Option<event::Wake>,
 }
 
+fn count(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn limited(stop: event::LimitStop) -> Limited {
+    Limited {
+        resets_at: stop.resets_at.map(wire_time),
+        scheduled: stop.scheduled,
+    }
+}
+
 /// What the agent left running past its turn. None while a turn runs, and when nothing does.
 fn background(busy: bool, work: RunningWork, sessions: Vec<String>) -> Option<Background> {
-    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     let waiting = work.waiting + sessions.len();
     let waits = work.agent_holds || waiting > 0;
     if busy || (!waits && work.total == 0) {
@@ -117,8 +132,8 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
             _ => SessionState::Running,
         },
         busy,
-        open_prompts: u32::try_from(around.open_prompts).unwrap_or(u32::MAX),
-        queued: u32::try_from(around.queued).unwrap_or(u32::MAX),
+        open_prompts: count(around.open_prompts),
+        queued: count(around.queued),
         place: place.clone(),
         org: org(&record.scope),
         project: (!summary.project_id.is_empty()).then_some(summary.project_id),
@@ -139,10 +154,7 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
         effort: summary.effort.map(|effort| effort.as_str().to_owned()),
         mode: Some(summary.permission_mode.as_str().to_owned()),
         name: Some(summary.name.unwrap_or_default()),
-        limited: summary.limited.map(|stop| Limited {
-            resets_at: stop.resets_at.map(wire_time),
-            scheduled: stop.scheduled,
-        }),
+        limited: summary.limited.map(limited),
         background: background(busy, around.work, around.sessions),
         wake: around.wake.map(|wake| Wake {
             at: wire_time(wake.at),
@@ -154,6 +166,7 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
             title: from.title,
             agent: from.agent.as_str().to_owned(),
         }),
+        details: None,
     }
 }
 
@@ -322,15 +335,26 @@ impl Workbench {
     ) -> Result<Vec<(i64, SessionRow)>> {
         let queued: HashMap<String, usize> = self.reader().owed_counts()?;
         let mut rows = Vec::new();
-        for record in records.into_iter().filter(|record| !record.summary.side_chat) {
+        for record in records {
+            // It is part of the session it is beside.
+            if record.summary.side_chat {
+                continue;
+            }
+            let summary = filter.details.then(|| record.summary.clone());
             let prompts = self.answerable_prompts(&record)?.len();
             let waiting = queued.get(&record.summary.id).copied().unwrap_or_default();
             let at = record.summary.updated_at;
             let around = self.around(&record.summary.id, prompts, waiting);
-            let row = row(record, around, place);
-            if shows(filter, &row) {
-                rows.push((at, row));
+            let mut row = row(record, around, place);
+            if !shows(filter, &row) {
+                continue;
             }
+            if let Some(summary) = summary {
+                let sides = self.reader().side_chats(&row.id)?;
+                let sides = sides.into_iter().map(|side| side.summary).filter(|side| !side.archived);
+                row.details = Some(Box::new(self.details_of(summary, sides.collect())));
+            }
+            rows.push((at, row));
         }
         Ok(rows)
     }
@@ -349,11 +373,22 @@ impl Workbench {
         filter: &WatchSessionsArgs,
         place: &Place,
     ) -> Result<Vec<SessionRow>> {
-        let mut records = Vec::new();
+        let mut records: BTreeMap<String, ThreadRecord> = BTreeMap::new();
         for id in ids {
-            records.extend(self.held_session(id)?);
+            let mut record = self.held_session(id)?;
+            // A change of a side chat is a change of the session it is beside.
+            if let Some(side) = record
+                .as_ref()
+                .filter(|record| filter.details && record.summary.side_chat)
+            {
+                record = match &side.summary.source_thread_id {
+                    Some(source) => self.held_session(source)?,
+                    None => None,
+                };
+            }
+            records.extend(record.map(|record| (record.summary.id.clone(), record)));
         }
-        let rows = self.rows_of(records, filter, place)?;
+        let rows = self.rows_of(records.into_values().collect(), filter, place)?;
         Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
 

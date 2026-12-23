@@ -3,57 +3,66 @@
 mod account;
 mod driver;
 mod initialize;
+mod launch;
+mod redact;
+mod session;
+mod trust;
 mod wire;
 
 pub use account::{Account, ApiKey, read_account};
 pub(crate) use driver::Driver;
 pub use initialize::initialize;
+pub(crate) use launch::{check_payer, launching};
+use redact::Redactor;
+pub(crate) use trust::{LIMITER, limit_project_settings, scan};
+use trust::{ProjectCheck, ProjectTrust};
 pub use wire::{Connection, Id, Message, RpcError};
 
-use std::collections::HashMap;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nexus_agents::Agent;
 use tokio::io::BufReader;
 
-use crate::agent_sandbox::{ProbeChild, ProbeEnd, spawn_probe};
-use crate::event::SessionAgent;
+use crate::agent_sandbox::{ProbeChild, ProbeEnd, spawn_prepared_probe};
 use crate::process::Spawn;
 
-/// Run a model-free account check with the same billing environment as a subscription session.
-pub async fn check_account(program: &Path, cwd: &Path, env: HashMap<String, String>) -> Account {
-    check_within(program, cwd, env, Duration::from_secs(10)).await
+fn native_history_refusal(start: &crate::driver::Start<'_>) -> Option<&'static str> {
+    (start.fork || start.rewind.is_some())
+        .then_some("Muse Code cannot fork or rewind its own conversation. Start a new session.")
 }
 
-async fn check_within(program: &Path, cwd: &Path, mut env: HashMap<String, String>, timeout: Duration) -> Account {
+/// Verify billing without opening a session. Use the spawn prepared for the actual run, including its sandbox.
+pub async fn check_account(spawn: &Spawn) -> Account {
+    check_within(spawn, Duration::from_secs(10)).await
+}
+
+async fn check_within(spawn: &Spawn, timeout: Duration) -> Account {
     let deadline = Instant::now() + timeout;
-    let overrides = Agent::Muse.entry().billing.plan_overrides;
-    env.retain(|name, _| {
-        !overrides
-            .iter()
-            .any(|&key| name == key || cfg!(windows) && name.eq_ignore_ascii_case(key))
-    });
-    // The probe stops the whole process group, which would also kill the launcher's background update.
-    env.insert("MUSE_NO_AUTO_UPDATE".into(), "1".into());
-    let spawn = Spawn {
-        program: program.into(),
-        args: vec!["serve".into()],
-        cwd: cwd.into(),
-        env,
-    };
+    let mut spawn = spawn.clone();
+    crate::agent_launch::remove_mcp_grants(&mut spawn.env);
+    for name in [
+        crate::orchestra::TOKEN_VAR,
+        crate::orchestra::SEND_TOKEN_VAR,
+        "NEXUS_SESSION_ID",
+        crate::run_mark::RUN_VAR,
+    ] {
+        nexus_local_agents::remove_env_var(&mut spawn.env, name);
+    }
+    // Ending this short probe would also interrupt the launcher's background update.
+    const NO_UPDATE: &str = "MUSE_NO_AUTO_UPDATE";
+    nexus_local_agents::remove_env_var(&mut spawn.env, NO_UPDATE);
+    spawn.env.insert(NO_UPDATE.into(), "1".into());
     #[cfg(windows)]
     crate::agent_sandbox::install_windows_probe_jobs();
-    let mut child = match spawn_probe(&spawn, SessionAgent::Muse, deadline, ProbeEnd::Immediate).await {
+    let mut child = match spawn_prepared_probe(&spawn, deadline, ProbeEnd::Immediate) {
         Ok(child) => child,
-        Err(error) => return Account::NotChecked(format!("Nexus could not start Muse Code. {error}")),
+        Err(error) => return Account::NotChecked(format!("The account process did not start. {error}")),
     };
     let result = tokio::time::timeout_at(deadline.into(), exchange(&mut child))
         .await
-        .unwrap_or_else(|_| Account::NotChecked("The Muse Code account check timed out.".into()));
+        .unwrap_or_else(|_| Account::NotChecked("The account process timed out.".into()));
     // End the group before reaping its leader, even if the leader closed its pipes first.
     if let Err(error) = child.kill().await {
-        return Account::NotChecked(format!("Nexus could not stop the Muse Code account check. {error}"));
+        return Account::NotChecked(format!("The account process could not stop. {error}"));
     }
     result
 }
@@ -61,7 +70,7 @@ async fn check_within(program: &Path, cwd: &Path, mut env: HashMap<String, Strin
 async fn exchange(child: &mut ProbeChild) -> Account {
     let (Some(stdin), Some(stdout), Some(mut stderr)) = (child.take_stdin(), child.take_stdout(), child.take_stderr())
     else {
-        return Account::NotChecked("Nexus could not open the Muse Code connection pipes.".into());
+        return Account::NotChecked("The account process has no connection pipes.".into());
     };
     let mut connection = Connection::new(BufReader::new(stdout), stdin);
     let check = async {
@@ -81,3 +90,6 @@ async fn exchange(child: &mut ProbeChild) -> Account {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, unix))]
+pub(crate) mod launch_tests;

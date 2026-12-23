@@ -347,6 +347,11 @@ impl Engine {
         self.service.as_ref()
     }
 
+    /// The app's own commands, while the app holds the store. None: the service does.
+    pub fn own(&self) -> Option<&Arc<Api>> {
+        self.service.is_none().then_some(&self.api)
+    }
+
     /// The app's workbench: the store's when the app holds it, else one in memory.
     pub fn workbench(&self) -> &Workbench {
         self.api.workbench()

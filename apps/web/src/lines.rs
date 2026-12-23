@@ -23,6 +23,8 @@ pub enum Kind {
 pub struct Line {
     pub kind: Kind,
     pub text: SharedString,
+    /// What came with the person's message, in a sentence ("Attached: Pasted image.png").
+    pub files: Option<SharedString>,
 }
 
 impl Line {
@@ -30,7 +32,23 @@ impl Line {
         Line {
             kind,
             text: text.into(),
+            files: None,
         }
+    }
+
+    /// A message of the person's, with its files.
+    pub fn question(text: impl Into<SharedString>, files: Option<SharedString>) -> Line {
+        Line {
+            files,
+            ..Line::new(Kind::Question, text)
+        }
+    }
+
+    /// Its text and its files, for a screen reader.
+    pub fn words(&self) -> String {
+        let parts = [Some(&self.text).filter(|text| !text.is_empty()), self.files.as_ref()];
+        let parts: Vec<&str> = parts.into_iter().flatten().map(SharedString::as_ref).collect();
+        parts.join("\n")
     }
 
     /// Whether the person wrote it.
@@ -71,7 +89,18 @@ impl Lines {
 
     fn add(&mut self, stored: &StoredEvent) {
         let line = match Row::of(stored) {
-            Row::Event(WbEvent::User { text, .. }) => Line::new(Kind::Question, text.clone()),
+            // Never empty: one without words has files, which the next event names.
+            Row::Event(WbEvent::User { text, .. }) => {
+                let question = Line::new(Kind::Question, text.clone());
+                return self.lines.push((stored.seq, question));
+            }
+            // Gateway says after a message what came with it. A chat has no other notice.
+            Row::Event(WbEvent::Notice { text, .. }) => {
+                if let Some((_, line)) = self.lines.last_mut().filter(|(_, line)| line.mine()) {
+                    line.files = Some(text.clone().into());
+                }
+                return;
+            }
             // A sub-agent's text belongs to its tool call, which a chat does not show.
             Row::Event(WbEvent::Text { text, parent: None, .. }) => Line::new(Kind::Answer, text.clone()),
             Row::Event(WbEvent::Rewind { before, .. }) => {

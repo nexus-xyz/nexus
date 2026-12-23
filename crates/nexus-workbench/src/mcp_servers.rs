@@ -46,8 +46,7 @@ pub struct McpServer {
     /// keychain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
-    /// How long Codex waits for one of a local server's tools, in seconds (its `tool_timeout_sec`, 60 by default).
-    /// Not in Settings: only the built-in server sets it, for `request_secret`, which waits for the person.
+    /// How long an agent waits for a tool call, in seconds. App servers can set it for tools that wait for the person.
     #[serde(skip)]
     pub tool_timeout_sec: Option<u64>,
     /// A plugin's folder (plugin API v0, [`crate::plugins`]). A local plugin runs there, and only through the launcher
@@ -141,11 +140,32 @@ pub enum InheritedEnv {
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
     pub remote: Vec<String>,
+    pub(crate) http: BTreeMap<String, HttpEntry>,
+    pub(crate) tool_timeouts: BTreeMap<String, u64>,
     pub invalid_names: Vec<String>,
     pub strip_inherited_fence: bool,
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct HttpEntry {
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for HttpEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpEntry").finish_non_exhaustive()
+    }
+}
+
 impl SessionServers {
+    fn with_tool_timeout(&self, mut entry: serde_json::Value) -> serde_json::Value {
+        if let Some(seconds) = entry["name"].as_str().and_then(|name| self.tool_timeouts.get(name)) {
+            entry["toolTimeoutSec"] = serde_json::json!((*seconds).min(86_400));
+        }
+        entry
+    }
+
     /// Adds `key=value` to the built-in server's environment ([`builtin`]: named nexus, started with [`SERVE_ARG`]
     /// alone), if it is one of them. Custom servers cannot use this name.
     pub(crate) fn builtin_env(&mut self, key: &str, value: &str) {
@@ -252,6 +272,9 @@ impl SessionMcp {
             remote: servers.remote.clone(),
             invalid_names: servers.invalid_names.clone(),
             left_out: servers.launchable.keys().cloned().collect(),
+            servers: http_entries(servers)
+                .map(|entry| servers.with_tool_timeout(entry))
+                .collect(),
             ..Self::default()
         }
     }
@@ -296,11 +319,22 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .launchable
             .keys()
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
+            .chain(http_entries(servers))
+            .map(|entry| servers.with_tool_timeout(entry))
             .collect(),
         remote: servers.remote.clone(),
         invalid_names: servers.invalid_names.clone(),
         ..SessionMcp::default()
     }
+}
+
+fn http_entries(servers: &SessionServers) -> impl Iterator<Item = serde_json::Value> + '_ {
+    servers.http.iter().map(|(name, entry)| {
+        serde_json::json!({
+            "type": "http", "name": name, "url": entry.url,
+            "headers": entry.headers.iter().map(|(name, value)| serde_json::json!({"name": name, "value": value})).collect::<Vec<_>>(),
+        })
+    })
 }
 
 /// What an agent that starts its local servers through the launcher gets ([`Harness::mcp_launcher`]): its arguments

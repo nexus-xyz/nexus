@@ -88,6 +88,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     levels: Some(ThinkingLevels {
         listed_only: false,
         option: "effort",
+        observed: None,
         value: |effort| match effort {
             Effort::Ultra | Effort::Persistent => None,
             effort => Some(effort.as_str()),
@@ -99,6 +100,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     mcp_tool_output: Some(opencode_mcp::tool_output),
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
 };
