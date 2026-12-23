@@ -105,7 +105,7 @@ pub fn base(meta: Option<&str>, path: &str) -> String {
 /// What nexus.inc's page tells the app, as JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
 /// only ever adds fields). The app reads the fields it uses; a page without the block (the preview host) has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Boot {
     /// Where `POST` trades the nexus.inc sign-in for a Gateway token.
     pub session: Option<String>,
@@ -117,6 +117,14 @@ pub struct Boot {
     /// Where the Board of the organization in the address answers, a path on this page's origin that ends with the
     /// organization's id. None: the organization has no Channels.
     pub board: Option<String>,
+    /// The workspace pages this app draws at nexus.inc's root, below the organization. The others are nexus.inc's own.
+    pub owns: Vec<Owned>,
+}
+
+/// One page of [`Boot::owns`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Owned {
+    pub pattern: String,
 }
 
 impl Boot {
@@ -211,6 +219,12 @@ impl Links {
         let path = self.boot.board.as_deref()?;
         let plain = !path.contains(['?', '#', '\\']);
         (path.starts_with('/') && !path.starts_with("//") && plain).then(|| format!("{origin}{path}"))
+    }
+
+    /// Whether Settings open in this app. At nexus.inc's root they are nexus.inc's own page until it hands them over.
+    pub fn settings_here(&self) -> bool {
+        let ours = |page: &Owned| page.pattern == format!("/{SETTINGS}/{PREFERENCES}");
+        !self.on_nexus || !self.base.is_empty() || self.boot.owns.iter().any(ours)
     }
 
     /// nexus.inc's sign-in, coming back to `here` (path, query and fragment of this page). From the bundle's own host
@@ -385,6 +399,30 @@ mod tests {
         };
         assert_eq!(over.path("/app/gpui"), "/app/gpui/acme/board");
         assert_eq!(Route::parse("", "/board"), route(Some("board"), None));
+    }
+
+    #[test]
+    fn settings_have_the_address_nexus_inc_gives_them() {
+        let settings = Route {
+            settings: true,
+            ..route(Some("acme"), None)
+        };
+        assert_eq!(settings.path("/app/gpui"), "/app/gpui/acme/settings/preferences");
+        assert_eq!(Route::parse("", "/acme/settings/preferences"), settings);
+        assert_eq!(Route::parse("", "/acme/settings"), settings);
+    }
+
+    #[test]
+    fn settings_stay_nexus_incs_page_until_it_hands_them_over() {
+        let at = |base: &str, owns: &str| {
+            let boot = Boot::read(&format!(r#"{{"v":1,"owns":{owns}}}"#)).expect("boot data");
+            Links::new(Some(boot), base, true).settings_here()
+        };
+        let chats = r#"[{"pattern":""},{"pattern":"/sessions/:id","not":["cloud"]}]"#;
+        assert!(!at("", chats), "at the root the React page has every setting");
+        assert!(at("", r#"[{"pattern":"/settings/preferences"}]"#));
+        assert!(at("/app/gpui", chats), "the app's own page");
+        assert!(Links::new(None, "", false).settings_here(), "the bundle's own host");
     }
 
     #[test]

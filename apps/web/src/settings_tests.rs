@@ -31,7 +31,10 @@ fn settings_open_over_the_chat_and_give_it_back(cx: &mut TestAppContext) {
     click("open-settings", cx);
     assert_eq!(address(&app, cx), SETTINGS);
     assert!(drawn("settings", cx) && drawn("settings-list", cx));
-    assert!(!drawn("composer-surface", cx) && !drawn("person", cx), "the chat and its list are behind");
+    assert!(
+        !drawn("composer-surface", cx) && !drawn("person", cx),
+        "the chat and its list are behind"
+    );
 
     // Escape is Desktop's way back too. The chat kept its place.
     cx.simulate_keystrokes("escape");
@@ -47,7 +50,10 @@ fn an_address_of_settings_opens_them_and_a_chat_leaves_them(cx: &mut TestAppCont
     let settings = Route::parse("", "/acme/settings/members");
     app.update(cx, |app, cx| app.show(settings, cx));
     draw(cx);
-    assert!(drawn("settings", cx), "a page that is not here yet opens the one that is");
+    assert!(
+        drawn("settings", cx),
+        "a page that is not here yet opens the one that is"
+    );
     app.update(cx, |app, cx| app.show(Route::parse("", "/acme/sessions/cs_1"), cx));
     draw(cx);
     assert!(!drawn("settings", cx) && drawn("composer-surface", cx));

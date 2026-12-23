@@ -76,8 +76,23 @@ impl NexusWeb {
         self.settings.open || self.channels.active()
     }
 
-    /// Opens Settings, and gives them the address.
+    /// The address of Settings. None while nexus.inc has not named the organization.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn settings_path(&self) -> Option<String> {
+        self.route_to(crate::route::Route {
+            settings: true,
+            ..Default::default()
+        })
+    }
+
+    /// Opens Settings, and gives them the address. Where they are nexus.inc's own page, the browser goes there.
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        if !self.links.settings_here()
+            && let Some(path) = self.settings_path()
+        {
+            return crate::gateway::go(&path);
+        }
         self.want_settings(cx);
         self.set_address(true);
     }

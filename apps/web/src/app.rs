@@ -124,7 +124,7 @@ pub struct NexusWeb {
     base: String,
     /// nexus.inc's sign-in, sign-out and session route for this page. Native builds sign in nowhere.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    links: Links,
+    pub(crate) links: Links,
     /// The org slug in the address. None until nexus.inc names it.
     org: Option<String>,
     /// The tab's title as last set.
@@ -484,12 +484,8 @@ impl NexusWeb {
                 ("Sign out", self.links.sign_out()),
             ],
             Phase::Ready => {
-                let settings = Route {
-                    settings: true,
-                    ..Route::default()
-                };
                 vec![
-                    ("Settings", self.route_to(settings).unwrap_or_default()),
+                    ("Settings", self.settings_path().unwrap_or_default()),
                     ("Sign out", self.links.sign_out()),
                 ]
             }
@@ -516,7 +512,7 @@ impl NexusWeb {
     }
 
     /// The address of `route` in the person's organization.
-    fn route_to(&self, route: Route) -> Option<String> {
+    pub(crate) fn route_to(&self, route: Route) -> Option<String> {
         let org = if self.preview {
             PREVIEW_ORG.to_string()
         } else {
