@@ -7,8 +7,6 @@ use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, KeyBinding, Window, actions, div};
 
-use crate::images::{Attached, Message};
-
 actions!(composer, [NextControl, PreviousControl, PageUp, PageDown, Stop]);
 
 const KEYS: &str = "Composer";
@@ -39,15 +37,13 @@ pub fn keys() -> Div {
 /// A chat's id. None: the new chat.
 type Chat = Option<String>;
 
-/// The unsent text and images of each chat. The field holds the open one's text.
+/// The unsent text of each chat. The field holds the open one's.
 #[derive(Default)]
 pub struct Drafts {
     open: Chat,
     kept: HashMap<Chat, String>,
     /// Text for the open chat's field, from a message that did not go out.
     returned: String,
-    /// Not kept over a page load: a tab's storage is too small for them.
-    images: HashMap<Chat, Vec<Attached>>,
 }
 
 impl Drafts {
@@ -79,40 +75,17 @@ impl Drafts {
     pub fn started(&mut self, id: &str) {
         if self.open.is_none() {
             self.open = Some(id.to_string());
-            let images = self.images.remove(&None).unwrap_or_default();
-            self.images.insert(self.open.clone(), images);
         }
     }
 
-    pub fn images(&self, chat: &Chat) -> &[Attached] {
-        self.images.get(chat).map_or(&[], Vec::as_slice)
-    }
-
-    pub fn attach(&mut self, chat: Chat, image: Attached) {
-        self.images.entry(chat).or_default().push(image);
-    }
-
-    /// The person took image `id` out.
-    pub fn detach(&mut self, chat: &Chat, id: u64) {
-        if let Some(images) = self.images.get_mut(chat) {
-            images.retain(|image| image.id() != id);
-        }
-    }
-
-    /// The images of `chat`, which go out now.
-    pub fn take_images(&mut self, chat: &Chat) -> Vec<Attached> {
-        self.images.remove(chat).unwrap_or_default()
-    }
-
-    /// `message` did not go out: `chat`'s composer gets it back.
-    pub fn give_back(&mut self, chat: Chat, Message { text, images }: Message) {
-        self.images.entry(chat.clone()).or_default().splice(0..0, images);
+    /// `text` did not go out: `chat`'s composer gets it back.
+    pub fn give_back(&mut self, chat: Chat, text: &str) {
         let kept = if chat == self.open {
             &mut self.returned
         } else {
             self.kept.entry(chat).or_default()
         };
-        *kept = join(text, kept);
+        *kept = join(text.to_string(), kept);
     }
 
     /// Every chat's unsent text as JSON, for the page's storage. `typed` is what the field holds. None: there is none.
@@ -139,7 +112,6 @@ impl Drafts {
             returned: kept.remove(&None).unwrap_or_default(),
             open: None,
             kept,
-            images: HashMap::new(),
         }
     }
 }
@@ -177,9 +149,9 @@ mod tests {
     #[test]
     fn unsent_text_survives_a_page_load() {
         let mut drafts = Drafts::default();
-        drafts.give_back(Some("cs_1".into()), "Second".to_owned().into());
-        drafts.give_back(Some("cs_1".into()), "First".to_owned().into());
-        drafts.give_back(None, "Did not go out".to_owned().into());
+        drafts.give_back(Some("cs_1".into()), "Second");
+        drafts.give_back(Some("cs_1".into()), "First");
+        drafts.give_back(None, "Did not go out");
         let kept = drafts.save("typed since").expect("some text");
         let restored = Drafts::restore(&kept);
         assert_eq!(restored.returned, "Did not go out\n\ntyped since");

@@ -64,7 +64,7 @@ pub fn prepare(name: &str, media_type: Option<&str>, bytes: &[u8]) -> Result<Pre
     let mut media_type: &'static str = media_type;
     let decoded = ::image::load_from_memory_with_format(bytes, format_of(media_type))
         .or_else(|_| ::image::load_from_memory(bytes))
-        .map_err(|_| format!("{name} is not an image Nexus can read."))?;
+        .map_err(|_| "not an image this browser can read".to_string())?;
     let (width, height) = (decoded.width(), decoded.height());
     let mut sent = bytes.to_vec();
     let too_large = bytes.len() > IMAGE_BYTES || width.max(height) > SEND_SIDE;

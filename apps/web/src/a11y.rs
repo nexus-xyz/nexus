@@ -18,8 +18,6 @@ pub struct Snapshot {
     /// The open chat's id. None: a new chat.
     pub chat: Option<String>,
     pub messages: Vec<Line>,
-    /// What goes with the message the person writes.
-    pub attached: Option<String>,
     pub error: Option<String>,
 }
 
@@ -122,8 +120,6 @@ mod dom {
         pages: Element,
         heading: Element,
         log: Element,
-        /// Says what is attached.
-        attached: Element,
         alert: Element,
         last: Snapshot,
     }
@@ -162,8 +158,7 @@ mod dom {
                 &[("role", "log"), ("aria-live", "polite"), ("aria-label", "Messages")],
             )?;
             let alert = element(&document, "div", &[("role", "alert")])?;
-            let attached = element(&document, "div", &[("role", "status")])?;
-            for child in [&heading, &log, &attached, &alert] {
+            for child in [&heading, &log, &alert] {
                 main.append_child(child).ok()?;
             }
             root.append_child(&nav).ok()?;
@@ -178,7 +173,6 @@ mod dom {
                 pages,
                 heading,
                 log,
-                attached,
                 alert,
                 last: Snapshot::default(),
             })
@@ -217,9 +211,6 @@ mod dom {
                     self.append(&next.messages);
                     self.log.remove_attribute("aria-busy").ok();
                 }
-            }
-            if next.attached != self.last.attached {
-                self.attached.set_text_content(next.attached.as_deref());
             }
             if next.error != self.last.error {
                 self.alert.set_text_content(next.error.as_deref());

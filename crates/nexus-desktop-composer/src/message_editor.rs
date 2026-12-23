@@ -183,14 +183,10 @@ fn pick<V: 'static>(view: gpui_kit::WeakEntity<V>, slot: Slot<V>, cx: &mut App) 
 
 /// Send an edited message to a Code session or a side chat once its rewind is done, as their composers send: images
 /// whole, files through `nexus_workbench` (a large one in pieces first, `attachments::sendable_files`). Without files it
-/// is the plain `wb_send`, so an older host takes it. Words alone go to the server that has a cloud session, as a message
-/// from the composer does.
+/// is the plain `wb_send`, so an older host takes it.
 pub async fn send_edited(runs: Runs, thread: String, text: String, draft: Draft) -> Result<Value, String> {
     let images = attachments::session_images(&draft);
     if draft.files.is_empty() {
-        if images.is_empty() && runs.send_again(&thread, &text).await? {
-            return Ok(Value::Null);
-        }
         return runs
             .call("wb_send", json!({"threadId": thread, "text": text, "images": images}))
             .await

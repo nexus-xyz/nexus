@@ -5,7 +5,6 @@ use nexus_protocol::session::{EventBody, QueuedMessage, StoredEvent};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
 
-use crate::images::{Attached, Message};
 use crate::notice;
 
 /// One message, until its own event arrives.
@@ -14,25 +13,12 @@ pub struct Sent {
     /// The `idempotencyKey` it goes with, each time it goes.
     pub key: String,
     pub text: SharedString,
-    pub images: Vec<Attached>,
-    /// Its images still go up, so no event is this message.
-    uploading: bool,
     /// Its turn, once the server took it.
     pub turn: Option<String>,
     /// It waits for the turn that runs.
     pub waits: bool,
     /// The last event before it: an older message with the same words is another one.
     after: Seq,
-}
-
-impl Sent {
-    /// What the person wrote, for the composer to have it back.
-    pub fn message(self) -> Message {
-        Message {
-            text: self.text.to_string(),
-            images: self.images,
-        }
-    }
 }
 
 /// A message that waits for the answer before it.
@@ -64,23 +50,14 @@ pub struct Outbox {
 
 impl Outbox {
     /// Adds a message. `waits`: a turn runs, so the server will put it in the queue.
-    pub fn push(&mut self, key: String, message: Message, waits: bool) {
+    pub fn push(&mut self, key: String, text: SharedString, waits: bool) {
         self.sent.push(Sent {
             key,
-            text: message.text.into(),
-            uploading: !message.images.is_empty(),
-            images: message.images,
+            text,
             turn: None,
             waits,
             after: self.read,
         });
-    }
-
-    /// The server has its images, and the message goes out now.
-    pub fn uploaded(&mut self, key: &str) {
-        if let Some(sent) = self.sent.iter_mut().find(|sent| sent.key == key) {
-            sent.uploading = false;
-        }
     }
 
     /// The server took it: `turn` is its turn, and `queued` says that it waits.
@@ -138,8 +115,7 @@ impl Outbox {
             };
             let told = match &**event {
                 WbEvent::User { text, .. } => {
-                    let same =
-                        |sent: &Sent| !sent.uploading && sent.after < stored.seq && sent.text.trim() == text.trim();
+                    let same = |sent: &Sent| sent.after < stored.seq && sent.text.trim() == text.trim();
                     self.sent.iter().position(same)
                 }
                 WbEvent::TurnStart { turn_id } => {
@@ -177,7 +153,7 @@ impl Outbox {
                 // The list can come before the answer that names the turn: then its words name it.
                 let same = |sent: &Sent| match &sent.turn {
                     Some(turn) => *turn == message.turn,
-                    None => !sent.uploading && sent.text.trim() == message.text.trim(),
+                    None => sent.text.trim() == message.text.trim(),
                 };
                 if let Some(at) = self.sent.iter().position(same) {
                     self.sent.remove(at);
@@ -253,8 +229,8 @@ mod tests {
         let mut outbox = Outbox::default();
         let mut events = vec![event(1, json!({"kind": "user", "text": "Go on"}))];
         outbox.settle(&events);
-        outbox.push("k1".into(), "Go on".to_owned().into(), false);
-        outbox.push("k2".into(), "Go on".to_owned().into(), true);
+        outbox.push("k1".into(), "Go on".into(), false);
+        outbox.push("k2".into(), "Go on".into(), true);
         outbox.settle(&events);
         assert_eq!(
             texts(&outbox),
@@ -274,7 +250,7 @@ mod tests {
     #[test]
     fn a_message_logged_while_it_waits_can_still_change_until_its_turn() {
         let mut outbox = Outbox::default();
-        outbox.push("k1".into(), "Then the docs".to_owned().into(), true);
+        outbox.push("k1".into(), "Then the docs".into(), true);
         let mut events = vec![event(1, json!({"kind": "user", "text": "Then the docs"}))];
         outbox.settle(&events);
         assert_eq!(outbox.waiting().len(), 0, "the log shows it now");
@@ -295,7 +271,7 @@ mod tests {
             .map(|seq| event(seq, json!({"kind": "user", "text": "Go on"})))
             .collect();
         outbox.settle(&events);
-        outbox.push("k1".into(), "Go on".to_owned().into(), false);
+        outbox.push("k1".into(), "Go on".into(), false);
         outbox.settle(&[]);
         outbox.settle(&events);
         assert_eq!(texts(&outbox), ["Go on"]);
@@ -332,8 +308,8 @@ mod tests {
         outbox.queued(Some(std::slice::from_ref(&a)));
         assert_eq!(waits(&outbox), ["One"]);
         // Two with the same words: the list can say the first before its answer comes.
-        outbox.push("k1".into(), "Two".to_owned().into(), true);
-        outbox.push("k2".into(), "Two".to_owned().into(), true);
+        outbox.push("k1".into(), "Two".into(), true);
+        outbox.push("k2".into(), "Two".into(), true);
         outbox.queued(Some(&[a.clone(), b.clone()]));
         assert_eq!(waits(&outbox), ["One", "Two", "Two"]);
         outbox.accepted("k1", "tu_b".into(), true);

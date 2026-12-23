@@ -62,6 +62,8 @@ impl Workbench {
         let own_shell = match harness.app_tools() {
             crate::harness::AppTools::NotOffered => true,
             crate::harness::AppTools::AcpHttp(profile) => !injected || !profile.shell_disabled_at_launch,
+            #[cfg(feature = "muse")]
+            crate::harness::AppTools::SessionHttp => !injected,
             _ => false,
         };
         let code = if own_shell {
