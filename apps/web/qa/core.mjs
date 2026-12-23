@@ -150,8 +150,9 @@ export class Core {
       return this.steer(frame);
     }
     // The protocol's fake has no models to tell.
-    if (frame.call === "listModels" && this.gateway.models.length) {
-      return tab.socket.send(JSON.stringify({ id: frame.id, ok: { agents: [{ agent: "nexus", name: "Nexus", models: this.gateway.models }] } }));
+    const { models, agents = models.length ? [{ agent: "nexus", name: "Nexus", models }] : [] } = this.gateway;
+    if (frame.call === "listModels" && agents.length) {
+      return tab.socket.send(JSON.stringify({ id: frame.id, ok: { agents } }));
     }
     this.fake.as(tab.app, () => this.fake.send(frame));
     this.flush();
