@@ -1,4 +1,4 @@
-// A person's projects in the fake server, with the `projectSettings` operations, as the Rust fake's
+// A person's projects in the fake server, with the `projectSettings` operations and `listFolders`, as the Rust fake's
 // (crates/nexus-protocol-fake/src/project_settings.rs and own_computer.rs).
 import type { JsonObject } from "./conformance";
 import { Refusal } from "./fake-refusal";
@@ -45,6 +45,14 @@ export class FakeProjects {
     if (!known) this.all.push(kept);
     kept.archived = false;
     return { project: kept.project };
+  }
+
+  /** The computer's one folder is in the person's home folder, and has no folder in it. */
+  folders({ path }: JsonObject): JsonObject {
+    const added = this.all.some(({ project }) => project.id === "pr_folder") && { project: "pr_folder" };
+    if (path === FOLDER) return { path, ...added, folders: [] };
+    if (path === "" || path === "~") return { path: "/home/person", folders: [{ name: "folder", ...added }] };
+    throw refused(`No folder at ${String(path)}.`, "path");
   }
 
   settings(id: unknown): JsonObject {

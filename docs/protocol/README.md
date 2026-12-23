@@ -124,6 +124,7 @@ The server answers:
 - A server lists `sessionCards` when it offers `addSessionCard`.
 - A server lists `workspaceExtras` when it offers those operations. An app that finds it missing uses what it used before.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `folders` when it offers `listFolders`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -163,6 +164,8 @@ Local engine:
 - With `projectSettings`, that app also reads a project with `getProjectSettings`, changes it with `updateProject` and
   takes it off the list with `removeProject`. An update keeps every field it leaves out, and a refused one changes
   nothing. The `setup` script runs in each new worktree of the project, as the person. The folder itself stays as it is.
+- With `folders`, that app also shows the folders of the engine's computer with `listFolders`, for the person who looks
+  for one to add. It reads names, branches and projects, and no file's content.
 - An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
   It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.

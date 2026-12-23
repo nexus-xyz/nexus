@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 
 use crate::args::*;
 use crate::extras::*;
+use crate::folders::*;
 use crate::project_settings::*;
 use crate::related::*;
 use crate::start::*;
@@ -136,6 +137,7 @@ const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
+const FOLDERS: Option<&str> = Some("folders");
 const TERMINALS: Option<&str> = Some("terminals");
 const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
@@ -168,6 +170,10 @@ operations! {
     /// Adds a folder on the engine's computer as a project. A folder that is one already gives that project.
     AddProject = "addProject" (AddProjectArgs => ProjectAnswer) {
         scope: None, level: Internal, servers: Engine, feature: None, changes_state: true, pushes: []
+    }
+    /// The folders in a folder of the engine's computer, for the person who looks for one to add as a project.
+    ListFolders = "listFolders" (ListFoldersArgs => ListFoldersAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: FOLDERS, changes_state: false, pushes: []
     }
     /// A project's name, whether it is pinned or archived, and its setup script.
     GetProjectSettings = "getProjectSettings" (GetProjectSettingsArgs => ProjectSettings) {

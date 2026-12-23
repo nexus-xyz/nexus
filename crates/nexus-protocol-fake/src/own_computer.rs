@@ -2,6 +2,7 @@
 
 use nexus_protocol::args::{AddProjectArgs, ListProjectsArgs, SignInEngineArgs};
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::folders::ListFoldersArgs;
 use nexus_protocol::rows::Project;
 use serde_json::{Value, json};
 
@@ -37,6 +38,24 @@ impl FakeServer {
         let listed = self.projects.iter().filter(of).filter(|project| !archived(project));
         let projects: Vec<&Project> = listed.collect();
         Ok(json!({"projects": projects}))
+    }
+
+    /// The computer's one folder is in the person's home folder, and has no folder in it.
+    pub(crate) fn list_folders(&self, args: &Value) -> Answer {
+        let args: ListFoldersArgs = parse(args)?;
+        let new = project();
+        let added = self.projects.iter().any(|known| known.id == new.id);
+        let mark = |mut folder: Value| {
+            if added {
+                folder["project"] = new.id.as_str().into();
+            }
+            folder
+        };
+        match args.path.as_str() {
+            FOLDER => Ok(mark(json!({"path": FOLDER, "folders": []}))),
+            "" | "~" => Ok(json!({"path": "/home/person", "folders": [mark(json!({"name": new.name}))]})),
+            path => Err(ErrorObject::new("invalid_request", format!("No folder at {path}.")).with_param("path")),
+        }
     }
 
     pub(crate) fn add_project(&mut self, args: &Value) -> Answer {

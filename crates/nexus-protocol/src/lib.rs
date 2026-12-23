@@ -14,6 +14,7 @@
 //! - [`start`]: a new session's intent, the start it resolves to, and the values the caller may pick.
 //! - [`workspace`] and [`terminals`]: a session's files, changes and git state, and its terminals.
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
+//! - [`folders`]: the folders of the engine's computer.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
@@ -27,6 +28,7 @@ pub mod conformance;
 pub mod envelope;
 pub mod error;
 pub mod extras;
+pub mod folders;
 pub mod fuzz;
 pub mod hello;
 pub mod lint;

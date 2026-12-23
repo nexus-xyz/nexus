@@ -96,6 +96,7 @@ open_enum! {
         SessionCards = "sessionCards",
         WorkspaceExtras = "workspaceExtras",
         ProjectSettings = "projectSettings",
+        Folders = "folders",
     }
 }
 
