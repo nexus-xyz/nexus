@@ -165,7 +165,11 @@ impl ConnectorsPage {
                 palette,
             )),
             (false, Access::Usable) => details.child(ui::note(
-                "Agents use your organization's setup for this. You have nothing to connect.",
+                if card.org.is_empty() {
+                    "Agents use your organization's setup for this. You have nothing to connect."
+                } else {
+                    "Agents use your organization's account for this. You have nothing to connect."
+                },
                 palette,
             )),
         };
@@ -175,6 +179,15 @@ impl ConnectorsPage {
                 heading,
                 None,
                 self.render_holder(card, "user", &card.mine, true, false, palette, cx),
+                palette,
+            ));
+        }
+        // The organization's accounts are read-only here: owners and admins change them in Integrations.
+        if !card.org.is_empty() {
+            details = details.child(block(
+                &format!("Shared by {}", self.org_words()),
+                Some("Agents use it when you have no account of your own."),
+                self.render_holder(card, "org", &card.org, false, false, palette, cx),
                 palette,
             ));
         }

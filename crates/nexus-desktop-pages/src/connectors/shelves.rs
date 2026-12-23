@@ -6,7 +6,7 @@ use super::*;
 /// A group of Settings › Connections, in the page's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shelf {
-    /// The person holds an account: a row to reconnect sorts first.
+    /// The person holds an account or the organization shares one: a row to reconnect sorts first.
     Connected,
     /// They may connect one and have not.
     Ready,
@@ -84,7 +84,7 @@ pub(super) fn shelf(card: &Card, rights: Rights) -> Option<Shelf> {
         Access::Unavailable => Shelf::Unavailable,
         Access::Unknown => Shelf::Unknown,
         Access::Usable if personal && !rights.own => Shelf::Restricted,
-        Access::Usable if !card.mine.is_empty() => Shelf::Connected,
+        Access::Usable if !card.mine.is_empty() || !card.org.is_empty() => Shelf::Connected,
         Access::Usable if personal => Shelf::Ready,
         Access::Usable => Shelf::Shared,
     })
@@ -97,14 +97,10 @@ pub(super) fn mine_shelves(
     connections: &[Connection],
     rights: Rights,
 ) -> Vec<(Shelf, Vec<Card>)> {
-    let mine: Vec<Connection> = connections
-        .iter()
-        .filter(|item| rights.own && item.scope == "user")
-        .cloned()
-        .collect();
+    let held = if rights.own { connections } else { &[] };
     let placed: Vec<(Shelf, Card)> = connectors
         .iter()
-        .map(|connector| card(connector, &mine, None, rights))
+        .map(|connector| card(connector, held, None, rights))
         .filter_map(|card| Some((shelf(&card, rights)?, card)))
         .collect();
     SHELVES
@@ -123,6 +119,19 @@ pub(super) fn mine_shelves(
             (!members.is_empty()).then_some((*shelf, members))
         })
         .collect()
+}
+
+/// Whose accounts a connected tile holds. A person's account and the organization's can have the same name, so the
+/// tile says the owner, not the name. The web gallery uses the same words.
+pub(super) fn owners_label(card: &Card, org: &str) -> String {
+    let count = card.mine.len() + card.org.len();
+    match (card.mine.is_empty(), card.org.is_empty()) {
+        (false, false) => format!("{count} accounts · yours and shared"),
+        (true, _) if count > 1 => format!("{count} accounts · shared by {org}"),
+        (true, _) => format!("Shared by {org}"),
+        (false, true) if count > 1 => format!("{count} accounts · only you"),
+        (false, true) => "Only you".to_string(),
+    }
 }
 
 /// A row's one status on the organization's page: who can use it, or the organization's account to reconnect. None
