@@ -11,7 +11,7 @@
 //! kind, and a note on the desk has none. They are elements, never painted alone: each has a role and a label.
 
 use super::super::pdf_layout::Spot;
-use super::super::pdf_notes::{Kind, Note, NoteId, Notes};
+use super::super::pdf_notes::{Kind, Note, NoteId, Notes, PagePoint};
 use super::pdf_toolbar::TOOLBAR;
 use super::*;
 
@@ -178,22 +178,24 @@ pub(super) struct Placed {
     pub(super) notes: Vec<NoteId>,
 }
 
-/// The flags for a view `view` big (the toolbar included): none on the PDF one page at a time, which shows no
-/// canvas, or while its pages are not laid out.
-pub(super) fn plan(pdf: &PdfPages, view: (f32, f32)) -> Vec<Placed> {
-    let (Some(notes), Some(canvas)) = (
-        pdf.notes.notes.as_ref(),
-        pdf.canvas.as_ref().filter(|_| pdf.mode != ReadMode::OnePage),
-    ) else {
-        return Vec::new();
-    };
-    let Some(layout) = canvas.layout.as_ref().filter(|layout| !layout.pages.is_empty()) else {
-        return Vec::new();
-    };
+/// What flags stand against: the pages shown (from 0, as a range), the rail their heights map onto, how a flag stands
+/// at the left and right edges (`side_place`'s answer), and a note's height on its page as a share of it.
+struct Stage<'a> {
+    visible: std::ops::Range<usize>,
+    rail: Rail,
+    left: Option<(f32, f32)>,
+    right: Option<(f32, f32)>,
+    share: Box<dyn Fn(PagePoint) -> Option<f32> + 'a>,
+}
+
+/// The stage of the canvas's layouts (Continuous and Book), once its pages are laid out.
+fn canvas_stage(pdf: &PdfPages, view: (f32, f32)) -> Option<Stage<'_>> {
+    let canvas = pdf.canvas.as_ref()?;
+    let layout = canvas.layout.as_ref().filter(|layout| !layout.pages.is_empty())?;
     let (scroll_x, scroll_y) = canvas.scrolled();
     let visible = layout.visible(scroll_y + layout.inset, scroll_y + view.1);
     if visible.is_empty() {
-        return Vec::new();
+        return None;
     }
     let reference = layout.most_visible(scroll_y + layout.inset, scroll_y + view.1, visible.start);
     let [_, top, _, bottom] = layout.pages[reference];
@@ -215,17 +217,78 @@ pub(super) fn plan(pdf: &PdfPages, view: (f32, f32)) -> Vec<Placed> {
             .texts
             .get(&page)
             .and_then(|text| margins(&text.glyphs, width))
-            .unwrap_or((DEFAULT_MARGIN, DEFAULT_MARGIN));
+            .map(|(left, right)| (left * layout.scale, right * layout.scale))
+            .unwrap_or((DEFAULT_MARGIN * layout.scale, DEFAULT_MARGIN * layout.scale));
         let (edge, margin) = if left {
             (page_left - scroll_x, margin_left)
         } else {
             (view.0 - (page_right - scroll_x), margin_right)
         };
-        Some(side_place(edge, edge + margin * layout.scale))
+        Some(side_place(edge, edge + margin))
+    };
+    Some(Stage {
+        rail,
+        left: geometry(true),
+        right: geometry(false),
+        share: Box::new(move |at| {
+            let box_ = layout.pages.get(at.page.checked_sub(1)?)?;
+            Some(at.spot((box_[3] - box_[1]) / layout.scale).down)
+        }),
+        visible,
+    })
+}
+
+/// The stage of one page at a time: the page drawn, centred in the view's width below the toolbar (as the pane paints
+/// it), which shows whole or runs past the view's foot (then the rail is the view's). Other pages' heights are the
+/// canvas's when it has opened, else this page's own.
+fn one_page_stage(pdf: &PdfPages, view: (f32, f32)) -> Option<Stage<'_>> {
+    let (sheets, (width, height)) = pdf.drawn.as_ref().filter(|(sheets, _)| !sheets.is_empty())?;
+    let first = sheets.iter().map(|sheet| sheet.page).min()?.saturating_sub(1);
+    let last = sheets.iter().map(|sheet| sheet.page).max()?;
+    let scale = sheets[0].scale.max(f32::EPSILON);
+    let group_left = INSET + ((view.0 - 2. * INSET - width) / 2.).max(0.);
+    let (page_left, page_right) = (group_left, group_left + width);
+    let top = TOOLBAR + INSET;
+    let (margin_left, margin_right) =
+        margins(&pdf.glyphs, *width).unwrap_or((DEFAULT_MARGIN * scale, DEFAULT_MARGIN * scale));
+    let own = height / scale;
+    Some(Stage {
+        visible: first..last,
+        rail: Rail::of((top, top + height), view.1),
+        left: Some(side_place(page_left, page_left + margin_left)),
+        right: Some(side_place(view.0 - page_right, view.0 - page_right + margin_right)),
+        share: Box::new(move |at| {
+            let known = pdf.pages.is_none_or(|pages| at.page >= 1 && at.page <= pages);
+            let tall = pdf.canvas.as_ref().and_then(|canvas| canvas.page_height(at.page));
+            known.then(|| at.spot(tall.unwrap_or(own)).down)
+        }),
+    })
+}
+
+/// The flags for a view `view` big (the toolbar included), none while the pages are not laid out or drawn.
+pub(super) fn plan(pdf: &PdfPages, view: (f32, f32)) -> Vec<Placed> {
+    let Some(notes) = pdf.notes.notes.as_ref() else {
+        return Vec::new();
+    };
+    let stage = if pdf.mode == ReadMode::OnePage {
+        one_page_stage(pdf, view)
+    } else {
+        canvas_stage(pdf, view)
+    };
+    let Some(Stage {
+        visible,
+        rail,
+        left: left_place,
+        right: right_place,
+        share,
+    }) = stage
+    else {
+        return Vec::new();
     };
     let mut placed = Vec::new();
     for (side, left) in [(Side::Behind, true), (Side::Ahead, false)] {
-        let Some((out, reach)) = geometry(left) else {
+        let place = if left { left_place } else { right_place };
+        let Some((out, reach)) = place else {
             continue;
         };
         let mut flags: Vec<(&Note, f32)> = Vec::new();
@@ -233,17 +296,16 @@ pub(super) fn plan(pdf: &PdfPages, view: (f32, f32)) -> Vec<Placed> {
             let Some(at) = note.point() else {
                 continue;
             };
-            let Some(box_) = at.page.checked_sub(1).and_then(|n| layout.pages.get(n)) else {
-                continue;
-            };
             let on_side = match side {
-                Side::Behind => at.page - 1 < visible.start,
+                Side::Behind => at.page.saturating_sub(1) < visible.start,
                 Side::Ahead => at.page > visible.end,
             };
             if !on_side {
                 continue;
             }
-            let share = at.spot((box_[3] - box_[1]) / layout.scale).down;
+            let Some(share) = share(at) else {
+                continue;
+            };
             flags.push((note, rail.top_of(share)));
         }
         let wanted: Vec<(usize, f32)> = flags.iter().enumerate().map(|(n, (_, top))| (n, *top)).collect();
@@ -514,8 +576,15 @@ fn preview(
 }
 
 /// The height in points of page `page` (from 1), as the Notes list reads it (`Canvas::page_height`).
+/// One page at a time, before the canvas has opened, the page shown stands for every page.
 fn page_height(pdf: &PdfPages, page: usize) -> Option<f32> {
-    pdf.canvas.as_ref()?.page_height(page)
+    pdf.canvas
+        .as_ref()
+        .and_then(|canvas| canvas.page_height(page))
+        .or_else(|| {
+            let (sheets, (_, height)) = pdf.drawn.as_ref().filter(|_| pdf.mode == ReadMode::OnePage)?;
+            Some(height / sheets.first()?.scale.max(f32::EPSILON))
+        })
 }
 
 /// The title of the chapter of the outline being read at `at`, if the PDF has an outline.
