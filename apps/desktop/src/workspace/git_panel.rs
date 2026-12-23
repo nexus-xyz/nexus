@@ -68,19 +68,29 @@ pub(super) enum GitAnswer {
 
 impl GitCall {
     /// Whether it changes the folder: the panel waits for it, and takes no other write meanwhile.
-    fn writes(&self) -> bool {
+    pub(super) fn writes(&self) -> bool {
         !matches!(self, GitCall::State | GitCall::Fetch)
     }
 
-    /// Ask the core about session `thread`'s folder, or `repo`, a repository directly inside it.
+    /// Ask the core about session `thread`'s folder, or `repo`, a repository directly inside it: its engine first
+    /// ([`crate::code_run::local_workspace`]), but for a fetch, which only this app's workbench skips when it would be
+    /// in the way.
     pub(super) fn send(
         self,
         runner: &CodeRunner,
         thread: String,
         repo: Option<String>,
     ) -> futures::channel::oneshot::Receiver<Result<GitAnswer, String>> {
+        let workspace = runner.workspace(&thread);
         runner.git(move |api| async move {
             let repo = repo.as_deref();
+            let told = match self {
+                GitCall::Fetch => None,
+                _ => self.told(&workspace, &thread, repo).await,
+            };
+            if let Some(told) = told {
+                return told;
+            }
             match self {
                 GitCall::State => api.git_state(&thread, repo).await.map(GitAnswer::Git),
                 GitCall::Fetch => api.git_fetch(&thread, repo).await.map(GitAnswer::Git),

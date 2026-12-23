@@ -47,7 +47,8 @@ fn place(root: &std::path::Path) -> Place {
     Place::Here(Ok(crate::code::SessionFolder {
         path: root.into(),
         base: None,
-    }))
+    }
+    .into()))
 }
 fn preview(root: &std::path::Path, path: &str) -> Result<(Preview, bool), String> {
     output_files::read(root, path).map(|read| (read, true))
