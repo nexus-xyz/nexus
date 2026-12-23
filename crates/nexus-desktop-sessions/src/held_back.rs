@@ -36,6 +36,15 @@ impl HeldBack {
             .is_some_and(|held| !held.messages().is_empty())
     }
 
+    /// The sessions with messages held here.
+    pub fn sessions(&self) -> Vec<String> {
+        self.by_session
+            .iter()
+            .filter(|(_, held)| !held.messages().is_empty())
+            .map(|(session, _)| session.clone())
+            .collect()
+    }
+
     /// The messages to `session` held here.
     pub fn held(&self, session: &str) -> Option<&Waiting> {
         self.by_session.get(session)

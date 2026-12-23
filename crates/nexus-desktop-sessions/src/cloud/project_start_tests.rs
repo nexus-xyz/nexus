@@ -662,6 +662,11 @@ fn the_starts_files_keep_their_id_across_a_restart() {
     let again = restored.files(&draft).next().expect("they wait again");
     assert_eq!(again.send_id, out.send_id, "the same id");
     assert!(restored.with(|state| state.files_unsure), "the machine may have them");
+    // Nexus closed again before the restored start reached the machine: they are still in doubt, with the same id.
+    let twice = reread(&restored);
+    assert!(twice.with(|state| state.files_unsure), "still in doubt");
+    let third = twice.files(&draft).next().expect("they wait again");
+    assert_eq!(third.send_id, out.send_id, "the same id again");
 
     let waiting = ProjectRun::new("prj_abcdefabcdef");
     let queued = waiting.files(&draft).messages()[0].send_id.clone();

@@ -186,7 +186,8 @@ impl ProjectRun {
                 attempt: self.attempt.load(Ordering::SeqCst),
                 local_host_error: state.local_host_error,
                 files_sent: files.as_ref().is_some_and(|files| files.messages.is_empty()),
-                files_out: files.as_ref().is_some_and(|files| files.out),
+                // Still unsure after a restart that did not reach the machine: the next restart is unsure too.
+                files_out: files.as_ref().is_some_and(|files| files.out) || state.files_unsure,
                 files_id: state.files_id.clone(),
             }
         })
@@ -571,7 +572,8 @@ async fn start_run(
         let _ = files.next();
     }
     // The files were on their way when Nexus closed. A host that keeps message ids drops a repeat of their id; an older
-    // host may have them already, so they do not go again by themselves.
+    // host may have them already, so they do not go again by themselves. A host whose features are not read yet counts
+    // as an older one: a doubt asks the person once, and a second send could tell the agent twice.
     if run.with(|state| std::mem::take(&mut state.files_unsure))
         && !machines.offers(&machine, nexus_workbench::send_once::FEATURE)
         && let Some(message) = files.next()

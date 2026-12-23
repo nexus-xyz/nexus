@@ -424,6 +424,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// [`Self::flush_held_outgoing`] for every session with messages held here. A session its machine could not reach
+    /// yet holds them until a change to the cloud sessions routes it ([`Self::cloud_event`]).
+    pub(super) fn flush_all_held(&mut self, cx: &mut Context<Self>) {
+        for session in self.cloud_ui.held.sessions() {
+            self.flush_held_outgoing(&session, cx);
+        }
+    }
+
     /// What this build's Code sessions report: read the store again, open a new session, or show a problem.
     pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::on_code_events");

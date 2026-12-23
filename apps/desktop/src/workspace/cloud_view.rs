@@ -1063,7 +1063,8 @@ impl Workspace {
             let machines = crate::machines::get();
             let made =
                 crate::cloud::project_start::start(&machines, &cloud, &crate::desktop_settings::load, &start).await;
-            // Every message went: a copy left on disk would send them again.
+            // The session runs. The messages that did not go yet wait for it on this computer (`cloud_unsent.rs`), in
+            // memory, as any message held behind one on its way. A copy left on disk would send again those that went.
             if made.is_ok()
                 && let Some(folder) = folder
             {
@@ -1597,6 +1598,8 @@ impl Workspace {
         cloud_ending::Ending::follow(self, cx);
         // The working line follows what is on its way.
         self.sync_working();
+        // A session may be routed now: the messages held for it go, one at a time (`held_back.rs`).
+        self.flush_all_held(cx);
         cx.notify();
     }
 
