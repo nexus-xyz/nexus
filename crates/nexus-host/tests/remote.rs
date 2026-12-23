@@ -645,13 +645,7 @@ async fn the_bootstrap_installs_starts_reaches_and_updates_the_host() {
 
     // Through `nexus-host proxy`, as over ssh.
     let (tx, mut heard) = mpsc::unbounded_channel();
-    let remote = Remote::start(
-        Arc::new(SshLink {
-            installer: installer.clone(),
-        }),
-        Arc::new(Channel(tx)),
-        fast(),
-    );
+    let remote = Remote::start(Arc::new(SshLink::new(installer.clone())), Arc::new(Channel(tx)), fast());
     let mut view = View::default();
     until(&mut heard, &mut view, |v| v.connections() == 1).await;
     let status = remote.status();
@@ -768,7 +762,7 @@ async fn an_unpublished_version_connects_to_the_running_host_and_keeps_it() {
     assert!(!ready.exact);
 
     let (tx, mut heard) = mpsc::unbounded_channel();
-    let remote = Remote::start(Arc::new(SshLink { installer }), Arc::new(Channel(tx)), fast());
+    let remote = Remote::start(Arc::new(SshLink::new(installer)), Arc::new(Channel(tx)), fast());
     let mut view = View::default();
     until(&mut heard, &mut view, |v| v.connections() == 1).await;
     let status = remote.status();
@@ -805,7 +799,7 @@ async fn an_unreachable_machine_says_why() {
         fetch: None,
     };
     let (tx, mut heard) = mpsc::unbounded_channel();
-    let remote = Remote::start(Arc::new(SshLink { installer }), Arc::new(Channel(tx)), fast());
+    let remote = Remote::start(Arc::new(SshLink::new(installer)), Arc::new(Channel(tx)), fast());
     let mut view = View::default();
     until(&mut heard, &mut view, |v| {
         v.statuses

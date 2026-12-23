@@ -81,7 +81,7 @@ pub fn engine_command(
         ("start", _) if ours(ctx, true) => start(words, ctx, config, args, json, style).map(Some),
         ("list", _) if ours(ctx, false) => list(ctx, config, args, json, style).map(Some),
         ("name", Some(word)) if ours(ctx, false) => name(words, word, ctx, config, args, json).map(Some),
-        ("show" | "wait" | "send" | "stop", Some(word)) if ours(ctx, false) => {
+        ("show" | "wait" | "send" | "answer" | "stop", Some(word)) if ours(ctx, false) => {
             on_one(words, ctx, args, json, style, || open_one(ctx, config, word))
         }
         _ => Ok(None),
@@ -474,6 +474,7 @@ fn start(words: &[String], ctx: &Context, config: &Config, args: &Args, json: bo
         worktree: (args.has("worktree") || args.has("folder")).then(|| args.has("worktree")),
         base: None,
         branch: None,
+        branch_prefix: None,
         review: None,
         attachments: Vec::new(),
     };
