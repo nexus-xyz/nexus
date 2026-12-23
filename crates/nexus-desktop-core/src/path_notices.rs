@@ -30,6 +30,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use nexus_client::Client;
+use nexus_client_core::notifications;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -264,10 +265,7 @@ impl Gateway for Live<'_> {
     async fn register(&self, token: &str) -> Result<String, Fail> {
         let answer = self
             .0
-            .post(
-                "/v1/notifications/devices",
-                json!({ "platform": "desktop", "token": token }),
-            )
+            .post(notifications::DEVICES, json!({ "platform": "desktop", "token": token }))
             .await
             .map_err(|error| fail_of(&error))?;
         answer
@@ -415,10 +413,7 @@ impl PathNotices {
         };
         let revoke = async {
             let device = self.settled_device(key, SIGN_OUT_LIMIT).await?;
-            let path = format!(
-                "/v1/notifications/devices/{}?reason=signed_out",
-                nexus_client::url::enc(&device)
-            );
+            let path = notifications::device(&device, true);
             client.delete(&path).await.ok()
         };
         let _ = tokio::time::timeout(SIGN_OUT_LIMIT, revoke).await;

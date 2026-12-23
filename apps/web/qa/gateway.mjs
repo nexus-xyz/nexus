@@ -59,6 +59,10 @@ export class Gateway {
     /** The person's notifications (`/v1/notifications`), newest first. None: Gateway keeps no inbox for them. */
     this.notices = undefined;
     this.marks = [];
+    /** Gateway's key for Web Push. None: it sends no push. */
+    this.pushKey = undefined;
+    /** The live devices that take push, as `{ id, token }`. */
+    this.devices = [];
     this.orgReads = 0;
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
@@ -165,6 +169,19 @@ export class Gateway {
       this.core.add({ ...chat, row: { model: body?.model ?? null } });
       return json(200, chat);
     }
+    if (route === "/v1/notifications/push-key" && this.pushKey) return json(200, { publicKey: this.pushKey });
+    if (route === "/v1/notifications/push-key") return json(503, { error: { message: "No push keys", code: "not_configured" } });
+    if (route === "/v1/notifications/devices" && req.method === "POST") {
+      let device = this.devices.find((one) => one.token === body.token);
+      if (!device) this.devices.push(device = { id: `ndv_${this.made += 1}`, token: body.token });
+      return json(200, { id: device.id, platform: body.platform });
+    }
+    const device = /^\/v1\/notifications\/devices\/([^/]+)$/.exec(route);
+    if (device && req.method === "DELETE") {
+      const held = this.devices.some((one) => one.id === device[1]);
+      this.devices = this.devices.filter((one) => one.id !== device[1]);
+      return held ? json(200, { id: device[1] }) : json(404, { error: { message: "No such device", code: "not_found" } });
+    }
     if (route === "/v1/notifications" && this.notices) {
       const unread = url.searchParams.get("unread") === "true";
       return json(200, { items: this.notices.filter((one) => !unread || !one.readAt) });
@@ -199,6 +216,11 @@ export class Gateway {
 
   file(req, res, route) {
     this.files.push(route);
+    // nexus.inc's push worker. What it shows is nexus.inc's.
+    if (route === "/push-worker.js") {
+      res.writeHead(200, { "content-type": "text/javascript" });
+      return res.end('addEventListener("install", () => skipWaiting()); addEventListener("activate", (event) => event.waitUntil(clients.claim()));');
+    }
     if (route === "/favicon.ico") { res.writeHead(204); return res.end(); }
     let file = path.join(this.dist, route);
     const page = !path.extname(route);

@@ -123,6 +123,7 @@ impl NexusWeb {
             };
             self.settings.open = true;
             self.settings.wants_keys = true;
+            self.read_push(cx);
         }
         cx.notify();
     }
@@ -204,7 +205,8 @@ impl NexusWeb {
                     .child(frame::page_title(tr("Preferences"), palette))
                     .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
                     .child(motion)
-                    .child(replies),
+                    .child(replies)
+                    .children(self.render_push(palette, cx)),
             )
             .into_any_element()
     }

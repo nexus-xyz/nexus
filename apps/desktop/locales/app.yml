@@ -443,6 +443,27 @@ _version: 2
 "Kept in this browser.":
   es: "Se guarda en este navegador."
   pt-BR: "Fica salvo neste navegador."
+"Notifications":
+  es: "Notificaciones"
+  pt-BR: "Notificações"
+"Push notifications on this browser":
+  es: "Notificaciones push en este navegador"
+  pt-BR: "Notificações push neste navegador"
+"This browser shows what you turned Push on for, even when Nexus is closed.":
+  es: "Este navegador muestra aquello para lo que activaste Push, incluso con Nexus cerrado."
+  pt-BR: "Este navegador mostra aquilo para que você ativou o Push, mesmo com o Nexus fechado."
+"Shows what you turned Push on for, even when Nexus is closed. Your browser asks first.":
+  es: "Muestra aquello para lo que activaste Push, incluso con Nexus cerrado. Tu navegador pregunta primero."
+  pt-BR: "Mostra aquilo para que você ativou o Push, mesmo com o Nexus fechado. Seu navegador pergunta antes."
+"Your browser blocks notifications from this site. Allow them in its site settings, then turn this on.":
+  es: "Tu navegador bloquea las notificaciones de este sitio. Permítelas en los ajustes del sitio y luego activa esto."
+  pt-BR: "Seu navegador bloqueia as notificações deste site. Permita nas configurações do site e depois ative isto."
+"This browser cannot take push notifications.":
+  es: "Este navegador no admite notificaciones push."
+  pt-BR: "Este navegador não aceita notificações push."
+"Push notifications are not set up on this Gateway.":
+  es: "Las notificaciones push no están configuradas en este Gateway."
+  pt-BR: "As notificações push não estão configuradas neste Gateway."
 "Settings":
   es: "Configuración"
   pt-BR: "Configurações"

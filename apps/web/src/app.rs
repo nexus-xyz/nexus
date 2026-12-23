@@ -35,6 +35,7 @@ use crate::images::Message;
 use crate::inbox::Inbox;
 use crate::lines::{Kind, Line};
 use crate::model_menu::{self, ModelMenu};
+use crate::push::PushHere;
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
 use crate::search;
 use crate::settings::SettingsOpen;
@@ -189,6 +190,8 @@ pub struct NexusWeb {
     pub(crate) shell: crate::shell::Shell,
     /// The Inbox, over the open chat (`inbox.rs`).
     pub(crate) inbox: Inbox,
+    /// Push notifications on this browser (`push.rs`).
+    pub(crate) push: PushHere,
     /// Channels, over the open chat (`channels.rs`).
     pub(crate) channels: ChannelsOpen,
     /// Settings, over the open chat or channel (`settings.rs`).
@@ -294,6 +297,7 @@ impl NexusWeb {
             _copied_reset: None,
             shell,
             inbox: Inbox::default(),
+            push: PushHere::default(),
             channels: ChannelsOpen::default(),
             settings: SettingsOpen::new(cx),
             start: crate::start::Start::default(),
@@ -650,6 +654,9 @@ impl NexusWeb {
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
         self.read_orgs = Some(sign_in.read_orgs());
         self.inbox = Inbox::served_by(sign_in.caller());
+        let browser = crate::push_browser::this_browser();
+        let browser = browser.map(|browser| std::rc::Rc::new(browser) as std::rc::Rc<dyn crate::push::Browser>);
+        self.push = PushHere::served_by(sign_in.caller(), browser);
         self.look_for_protocol(client, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {
@@ -757,6 +764,7 @@ impl NexusWeb {
         self.org = slug.or_else(|| route.org.clone());
         self.phase = Phase::Ready;
         self.watch_inbox(cx);
+        self.sync_push(cx);
         #[cfg(target_family = "wasm")]
         if let Some(kept) = self.org.as_deref().and_then(browser::drafts) {
             self.start_from(Kept::read(&kept), cx);
@@ -1236,7 +1244,13 @@ impl NexusWeb {
                 if let Some(org) = &self.org {
                     browser::keep_drafts(org, None);
                 }
-                gateway::go(&self.links.sign_out());
+                let stopped = self.stop_push(cx);
+                let page = self.links.sign_out();
+                cx.spawn(async move |_, _| {
+                    stopped.await;
+                    gateway::go(&page);
+                })
+                .detach();
             }
         }
     }

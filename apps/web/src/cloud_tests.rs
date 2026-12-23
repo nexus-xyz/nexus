@@ -34,6 +34,9 @@ mod channels;
 #[path = "inbox_tests.rs"]
 mod inbox;
 
+#[path = "push_tests.rs"]
+mod push;
+
 #[path = "model_tests.rs"]
 mod model;
 

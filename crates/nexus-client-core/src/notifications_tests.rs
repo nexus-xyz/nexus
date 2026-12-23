@@ -3,6 +3,8 @@ use super::*;
 #[test]
 fn paths_name_each_route_once_and_encode_segments() {
     assert_eq!(mark("n/1", "read"), "/v1/notifications/n%2F1/read");
+    assert_eq!(device("ndv_1", false), "/v1/notifications/devices/ndv_1");
+    assert_eq!(device("d/1", true), "/v1/notifications/devices/d%2F1?reason=signed_out");
 }
 
 #[test]

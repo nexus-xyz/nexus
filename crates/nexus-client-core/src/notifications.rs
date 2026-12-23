@@ -23,6 +23,10 @@ pub const SETTINGS: &str = "/v1/notifications/settings";
 pub const MONTH_REPORT: &str = "/v1/notifications/settings/month-report";
 /// `POST`: ask the organization's owner to fix a blocked setup (`block`).
 pub const ASK_OWNER: &str = "/v1/notifications/ask-owner";
+/// `GET`: the public key a browser subscribes to Web Push with (`publicKey`). A 503 means this Gateway sends no push.
+pub const PUSH_KEY: &str = "/v1/notifications/push-key";
+/// `POST`: register a device for push, or refresh it (`platform`, `token`). The same token answers the same device.
+pub const DEVICES: &str = "/v1/notifications/devices";
 /// `PUT`: whether the person is at this computer (`computerId`, `active`). Gateway holds an `active: true` for two
 /// minutes and sends no phone push while one holds.
 pub const PHONE_PUSH_PRESENCE: &str = "/v1/notifications/phone-push/presence";
@@ -54,6 +58,12 @@ pub fn unread_after(cursor: &str) -> String {
 /// `POST`: mark one item (`action` is `read` or `done`). Gateway answers with the item.
 pub fn mark(id: &str, action: &str) -> String {
     format!("{INBOX}/{}/{action}", enc(id))
+}
+
+/// `DELETE`: stop push to one of the person's devices, `signed_out` when they sign out on it. 404: it is gone.
+pub fn device(id: &str, signed_out: bool) -> String {
+    let reason = if signed_out { "?reason=signed_out" } else { "" };
+    format!("{DEVICES}/{}{reason}", enc(id))
 }
 
 /// The unread pages [`mark_all_read`] reads for ids: 50 a page, so up to 1,000 notifications.
