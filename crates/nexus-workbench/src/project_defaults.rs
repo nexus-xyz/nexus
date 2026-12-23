@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_refuses_unreadable_modes_but_other_readers_keep_the_valid_choices() {
+    fn a_phone_start_checks_each_saved_mode() {
         for raw in [
             r#"{"agent":"codex","mode":"future","workspace":"folder"}"#,
             r#"{"agent":"codex","mode":12,"workspace":"folder"}"#,
