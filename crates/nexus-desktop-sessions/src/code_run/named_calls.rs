@@ -1,7 +1,8 @@
 //! Calls that a view names itself ([`CodeRunner::call`]) and that another part of the runner already does over the
 //! core protocol: the session menu's switches, the turns on Fork's page, and the session that a page's comments start.
 
-use nexus_workbench::api::{CreateArgs, UpdateArgs};
+use nexus_workbench::Host as _;
+use nexus_workbench::api::{CreateArgs, StartAuthority, UpdateArgs};
 use nexus_workbench::event::{Effort, SessionAgent, Via};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,7 +33,7 @@ impl CodeRunner {
 
     /// Starts `new` and answers with its session. `older`: the same start, for the older way.
     fn start_named(&self, new: NewSession, mut older: Value) -> Answer<Value> {
-        let account = nexus_workbench::api::StartAuthority {
+        let account = StartAuthority {
             scope: self.host.scope(),
             identity: self.host.session_choice_identity(),
         };
