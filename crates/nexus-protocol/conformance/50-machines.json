@@ -1,0 +1,41 @@
+{
+  "name": "machines",
+  "about": "watchMachines answers, then sends the person's cloud machines with reset. Each change of one is a push with that machine. A machine that sleeps takes no hold, and a hold never ends an earlier one sooner. The same call again changes nothing more.",
+  "covers": ["lists", "machines", "idempotency", "errors"],
+  "needs": ["engine", "clock"],
+  "setup": {"machines": [
+    {"id": "cm_1", "name": "calm-otter", "kind": "cloud", "state": "sleeping", "online": false, "session": "cs_1", "sleepingSince": "2026-12-21T06:00:00Z", "sleepReason": "idle", "work": [{"kind": "command", "label": "npm run dev", "ignored": "off"}]},
+    {"id": "cm_2", "name": "red-fox", "kind": "cloud", "state": "failed", "online": false, "session": "cs_2", "start": [{"kind": "machine", "startedAt": "2026-12-21T06:58:00Z", "finishedAt": "2026-12-21T06:58:20Z"}, {"kind": "code", "startedAt": "2026-12-21T06:58:25Z"}], "failure": {"message": "GitHub did not answer.", "code": "clone_failed", "step": "code", "retry": true}}
+  ]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchMachines", "args": {}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub"}}},
+    {"expect": {"event": "machinesChanged", "sub": "$var:sub", "payload": {"reset": true, "more": false, "rows": [{"id": "cm_1", "state": "sleeping", "sleepReason": "idle"}, {"id": "cm_2", "state": "failed", "failure": {"step": "code", "retry": true}}], "removed": []}}},
+    {"send": {"id": 2, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "hold"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "machine"}}},
+    {"send": {"id": 3, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "wake"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"machine": {"id": "cm_1", "state": "ready", "online": true, "sleepingSince": "$absent", "sleepReason": "$absent"}}}},
+    {"expect": {"event": "machinesChanged", "sub": "$var:sub", "payload": {"reset": false, "more": false, "rows": [{"id": "cm_1", "state": "ready"}], "removed": []}}},
+    {"send": {"id": 4, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "hold", "minutes": 60}, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 4, "ok": {"machine": {"id": "cm_1", "hold": {"until": "$save:until"}}}}},
+    {"expect": {"event": "machinesChanged", "sub": "$var:sub", "payload": {"rows": [{"id": "cm_1", "hold": {"until": "$var:until"}}]}}},
+    {"send": {"id": 5, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "hold", "minutes": 5}, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 5, "ok": {"machine": {"id": "cm_1", "hold": {"until": "$var:until"}}}}},
+    {"send": {"id": 9, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "hold"}, "idempotencyKey": "k-7"}}},
+    {"expect": {"id": 9, "ok": {"machine": {"id": "cm_1", "hold": {"until": "$absent"}}}}},
+    {"expect": {"event": "machinesChanged", "sub": "$var:sub", "payload": {"rows": [{"id": "cm_1", "hold": {"until": "$absent"}}]}}},
+    {"send": {"id": 10, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "release"}, "idempotencyKey": "k-8"}}},
+    {"expect": {"id": 10, "ok": {"machine": {"id": "cm_1", "hold": "$absent"}}}},
+    {"expect": {"event": "machinesChanged", "sub": "$var:sub", "payload": {"rows": [{"id": "cm_1", "hold": "$absent"}]}}},
+    {"send": {"id": 6, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "sleep"}, "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 6, "ok": {"machine": {"id": "cm_1", "state": "sleeping", "online": false, "hold": "$absent"}}}},
+    {"expect": {"event": "machinesChanged", "sub": "$var:sub", "payload": {"rows": [{"id": "cm_1", "state": "sleeping"}]}}},
+    {"send": {"id": 7, "call": "changeMachine", "args": {"machine": "cm_1", "change": {"kind": "wake"}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 7, "ok": {"machine": {"id": "cm_1", "state": "ready"}}}},
+    {"send": {"id": 8, "call": "changeMachine", "args": {"machine": "cm_9", "change": {"kind": "wake"}, "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 8, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "machine"}}},
+    {"expectQuiet": null}
+  ]
+}
