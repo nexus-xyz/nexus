@@ -1535,12 +1535,33 @@ impl Workbench {
             return Ok(());
         }
         if let Some(live) = live {
-            if !self.in_scope(&live.scope) || !Self::idle_run(&live) || self.must_move(&parent.summary, &live) {
+            if !self.in_scope(&live.scope) || self.must_move(&parent.summary, &live) {
+                return Ok(());
+            }
+            let (inbox_first, settling) = {
+                let state = live.state();
+                if !state.idle() {
+                    return Ok(());
+                }
+                (
+                    !state.results_next && !state.steered_notices.holds(),
+                    state.settling_turn,
+                )
+            };
+            if inbox_first
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                && self.reader().inbox_waiting(id).unwrap_or(false)
+            {
+                // The pump cannot go while the turn settles. The turn's end offers both again.
+                // If recording the end fails, the next sweep offers the results.
+                if !settling {
+                    self.spawn_inbox_pump(runtime, id, Some(live));
+                }
                 return Ok(());
             }
             if let Some(mut batch) = self.reserve_result_turn(parent, results)? {
                 let say = batch.log()?;
-                let turn = crate::StartTurn::LINKED.with_setup(batch.setup_authority.take());
+                let turn = StartTurn::CHILD_RESULT.with_setup(batch.setup_authority.take());
                 batch.begun = match self.begin_idle_turn(id, &live, say, batch.row, &turn) {
                     Err(error) if super::halts::is_refusal(&error) => false,
                     begun => begun?,
@@ -1635,11 +1656,6 @@ impl Workbench {
             self.arm_tree_result_resumes(root);
             self.emit_tree(root);
         }
-    }
-
-    /// A run that has started, is not ending, and has no turn, queued message or open approval.
-    fn idle_run(live: &Live) -> bool {
-        live.state().idle()
     }
 
     fn set_message_row(&self, parent_id: &str, results: &[SessionResult], row: i64) {
@@ -1888,7 +1904,8 @@ impl Workbench {
 
     /// The session's turn ended (its `TurnEnd` is logged). A result message it started is confirmed when it ended
     /// complete; with no turn and no background sub-agent left, nothing on its way can still be read; then it is a
-    /// child that may be finished, and a parent that may take a message.
+    /// child that may be finished, and a parent that may take a message. Pending inbox messages and child results
+    /// take turns after the person's queue.
     pub(crate) fn turn_ended(&self, thread_id: &str, live: &Live, row: Option<i64>, status: TurnStatus) {
         if let Some(row) = row {
             if status == TurnStatus::Completed {

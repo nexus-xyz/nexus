@@ -186,6 +186,10 @@ TestFlight ("TestFlight" below).
     (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
   - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
     while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+    - Where Gateway serves the core protocol, the new events come over it as they happen, with the answer the agent
+      writes (`src/core-session.ts`). Send, an answer to a request and Stop go the same way, with no stream to the
+      machine. Files, and the answers to an agent's questions, still go to the machine.
+    - A Gateway without it closes the connection. After three tries the screen reads the history as before.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
     - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
@@ -814,13 +818,6 @@ Security answers declare encryption in transit, password and OAuth account creat
 its SDKs, enabled server features and the live policy. Change the form when those change.
 
 ## Computer sessions
-
-The phone shows no computer sessions now. It lists, opens and steers cloud sessions and chats only.
-One switch turns the rest off: `COMPUTER_SESSIONS_ON_PHONE` in `src/phone-sessions.ts`.
-With it off, the phone does not use Gateway's session server and never asks to enable Remote control.
-Pairing, approval, device recovery and the sealed reader are not reachable.
-Cloud sessions use their own list and screen, as described above.
-The rest of this section describes the code behind the switch until a later change removes it.
 
 The sidebar, Sessions history and new-session suggestions mix Chat with encrypted computer sessions. A session row,
 header and composer retain its origin. Search queries Chat messages through Gateway and matches computer titles

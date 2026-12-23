@@ -47,8 +47,11 @@ mod routines;
 mod runner;
 mod service_accounts;
 #[cfg(unix)]
+mod session_sync_e2e;
+#[cfg(unix)]
 mod sessions;
 mod sessions_cloud;
+mod sessions_cloud_core;
 mod shared_memory;
 mod sign_in;
 mod skill_promotions;

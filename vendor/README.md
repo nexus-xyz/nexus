@@ -16,6 +16,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `gpui/Cargo.toml`: in WebAssembly, `image` builds the PNG, JPEG, GIF and WebP decoders only. The others are
   native only. They took 0.7 MB of the web app's bundle (`apps/web`), and a browser page has no use for them.
 - `gpui/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui/src/style.rs`: `TextStyle::highlight` draws a range that asks for 700 at 600. GPUI Kit's Markdown marks bold
+  text with 700, which looks heavy beside 400, and has no setting for it. The terminal sets its own weight.
 - `gpui/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
 - `gpui_platform_apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
@@ -208,9 +210,13 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   exactly 0.1.3; the copy takes any 0.1 from 0.1.3, so the workspace resolves with `nexus-theme-rules`, which needs
   0.1.5. `apps/web` turns off GPUI Kit's `web-threads` feature, so this crate builds without
   `wasm_thread` (nightly Rust only) and the page needs no cross-origin isolation headers.
+- `gpui_platform_web/src/events.rs`: with a field in focus, Ctrl+V (Cmd+V on a Mac) is left to the browser, whose `paste`
+  event carries the text. Upstream sends the key to the field, which reads the clipboard itself: the browser asks the
+  person's permission, and a letter typed before the answer drops the paste.
 - `gpui_platform_web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
   `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
   Reload button in place of the raw error text.
+  A link opens in a new tab with `noopener`, so the page it opens cannot reach the app through `window.opener`.
 - `gpui_platform_web/src/events.rs`: Ctrl + wheel, and a trackpad pinch (browsers send it as one), go to the browser, so
   page zoom works. Page zoom changes `devicePixelRatio`, and the window redraws at the new scale.
 - `gpui_platform_web/src/window.rs`: the scale is the canvas's device pixels per CSS pixel, not `devicePixelRatio`. They

@@ -27,6 +27,7 @@ pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
+mod environment;
 pub mod grok;
 mod grok_models;
 pub mod install_method;
@@ -38,9 +39,12 @@ pub mod opencode_models;
 mod output;
 pub mod probe;
 mod status_group;
+pub use environment::remove_env_var;
 pub use output::{stdout_before, stdout_within};
 mod shell;
 pub mod update;
+#[cfg(feature = "copilot")]
+pub use agents::copilot::{prepare_copilot_probe, prepare_copilot_run};
 pub use agents::{
     CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, ClaudeAuth, ClaudeLogin, LocalAgentT, antigravity_config, antigravity_login,
     antigravity_settings, claude_auth, claude_login_with, claude_plan, read_claude_account, read_claude_status,
@@ -836,7 +840,7 @@ fn status_output_with_skip(
     entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     if browser == BrowserPolicy::NoLookup {
         block_browser_lookup(bin, &mut clean)?;
@@ -972,7 +976,7 @@ fn try_antigravity_models(
     let entry = Agent::Antigravity.entry();
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     let path = clean
         .get("PATH")
@@ -1354,8 +1358,10 @@ mod tests {
         let ran = dir.join("ran");
         let bin = dir.join("agy");
         crate::output::write_fake_script(&bin, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
-        assert_eq!(status_output(Agent::Grok, &bin, &HashMap::new(), &dir), None);
-        assert!(!ran.exists(), "the agent ran for a sign-in check");
+        for agent in [Agent::Grok, Agent::Copilot, Agent::Vibe] {
+            assert_eq!(status_output(agent, &bin, &HashMap::new(), &dir), None, "{agent}");
+            assert!(!ran.exists(), "{agent} ran for a sign-in check");
+        }
         // The same program behind an entry with a check does run.
         assert!(status_output(Agent::Claude, &bin, &HashMap::new(), &dir).is_some());
         assert!(ran.exists());

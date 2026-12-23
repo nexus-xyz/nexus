@@ -89,6 +89,12 @@ export interface LimitStop {
   scheduled: boolean;
 }
 
+/** A folder the person took out of a Gateway project, at its revision in the desktop's groups file. */
+export interface LinkDrop {
+  localProjectId: string;
+  rev: number;
+}
+
 /** A Gateway project's repository in a local project (project_links.rs): where its sessions show in the sidebar. */
 export interface ProjectLink {
   gatewayProjectId: string;
@@ -1095,6 +1101,8 @@ export type WbEvent =
       suggestions: PermissionSuggestion[];
       /** The sub-agent that asks: its Agent call's id, or its task id when its call is not known. Absent: the session's own agent, or not said. */
       parent?: string | null;
+      /** A tool that waits for an app with this feature: only that app answers it, and anyone else can only say no. */
+      feature?: string | null;
     }
   /** `expired`: the agent stopped before the person answered. */
   | { kind: "approvalResolved"; requestId: string; decision: Decision | "expired"; message: string | null }
@@ -1415,6 +1423,8 @@ export interface Commands {
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer, on this computer, about one of their devices: `allow` lets it control this computer, `decline` stops its request for a day, `remove` takes its control away. Gateway never sets this. */
   wb_controller_answer: { args: { deviceId: string; answer: "allow" | "decline" | "remove" }; result: Commands["wb_code_control"]["result"] };
+  /** "Not now" on a phone's ask to turn Remote control on: that phone's asks show nothing for an hour. */
+  wb_remote_control_ask_dismiss: { args: { deviceId: string }; result: Commands["wb_code_control"]["result"] };
   /** Before sign-out, while the token works: Gateway forgets this device's yes, and the answer here goes, so the next sign-in asks again. */
   wb_remote_control_sign_out: { args: Record<string, never>; result: null };
   /** The device whose command this computer last ran in the session, in the last 10 minutes; null otherwise. `at`: Unix ms. */
@@ -1484,7 +1494,7 @@ export interface Commands {
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
   wb_project_rename: { args: { projectId: string; name: string }; result: Project };
   /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
-  wb_project_links_set: { args: { gateway: string; links: ProjectLink[] }; result: null };
+  wb_project_links_set: { args: { gateway: string; links: ProjectLink[]; drops?: LinkDrop[] }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */
@@ -1520,6 +1530,8 @@ export interface Commands {
   /** Adds a schedule (no `scheduleId`) or replaces one, and answers with what was saved. Refused with a reason Settings shows. */
   wb_schedule_save: { args: { scheduleId?: string | null; schedule: ScheduleInput }; result: Schedule };
   wb_schedule_delete: { args: { scheduleId: string }; result: null };
+  /** Turns it off, whatever its project's state, and answers with it. Only `enabled` changes; it never turns one on. */
+  wb_schedule_pause: { args: { scheduleId: string }; result: Schedule };
   /** Run now: its session starts at once, even while it is off, counted against its daily cap. */
   wb_schedule_run: { args: { scheduleId: string }; result: ThreadSummary };
   /** Turns its webhook on with a new token, shown only in this answer, or off (null). Refused where webhooks are not available (a remote host). */
@@ -1687,6 +1699,22 @@ export interface Commands {
   wb_pull_requests: { args: { projectId: string }; result: PullRequestInfo[] };
   /** What a new worktree in the project can start from: the default base (`origin/main`) first, then the checked-out branch, then the other branches, most recent first. */
   wb_worktree_bases: { args: { projectId: string }; result: string[] };
+  /**
+   * How a new session starts, with where each value came from and what the person may pick instead. It starts nothing.
+   * `intent`, `start` and `choices` are nexus-protocol's `StartIntent` and `ResolveSessionStartAnswer`. `person` is what
+   * the app keeps of their own: the last picks (the desktop's `newSession` settings), the place they keep for this
+   * project, and `cloud: false` when they can start no cloud machine now. A value asked for that cannot run is `refused`,
+   * and `param` names it.
+   */
+  wb_start_resolve: {
+    args: {
+      intent: { project: string; text: string } & Record<string, unknown>;
+      person?: { picks?: Record<string, unknown>; where?: { kind: string; machine?: string } | null; cloud?: boolean };
+    };
+    result:
+      | { start: Record<string, { value: unknown; from: string }>; choices: Record<string, unknown> }
+      | { refused: { type: string; code: string; message: string; param?: string } };
+  };
   wb_open_in: { args: { threadId: string; repo?: string; editor: string }; result: null };
   /**
    * Opens one file of the session in `editor` (an id from `wb_editors`), at `line` and `col` (1-based) when the editor

@@ -43,9 +43,14 @@ test = false
 opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok", "nexus-session-types/grok"]
+copilot = ["nexus-agents/copilot", "nexus-session-types/copilot"]
+vibe = ["nexus-agents/vibe", "nexus-session-types/vibe"]
+muse = ["nexus-agents/muse", "nexus-session-types/muse"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.
-local-acp-test-support = ["dep:tempfile", "tokio/test-util"]
+local-acp-test-support = ["tokio/test-util"]
+# Let the host play the core protocol's scenarios on a session with no agent process (src/core_test.rs).
+core-test-support = []
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -103,14 +108,13 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 # This computer's IANA time zone, for a schedule moved to a bot's `time` trigger (`schedules::to_bots`).
 iana-time-zone = "=0.1.65"
 
-# Used by ACP fixtures when Desktop runs the tests from another crate.
-tempfile = { version = "=3.27.0", optional = true }
+# Private folders for browser requests and ACP fixtures.
+tempfile = "=3.27.0"
 
 [build-dependencies]
 serde_json = "=1.0.157"
 
 [dev-dependencies]
-tempfile = "=3.27.0"
 # RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
 aes-gcm = "=0.11.1"
 tokio = { version = "=1.53.3", features = ["test-util"] }

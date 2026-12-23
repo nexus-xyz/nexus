@@ -126,6 +126,7 @@ fn a_turn_that_waited_long_for_an_approval_resumes_after_the_stop() {
                 description: None,
                 suggestions: Vec::new(),
                 parent: None,
+                feature: None,
             },
         )
     };

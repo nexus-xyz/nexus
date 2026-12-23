@@ -22,6 +22,9 @@ const ALLOWED: &[&str] = &[
     "nexus-process-tree",
     // The core protocol's wire types, which the workbench's turn results answer in: client code, MIT, no I/O.
     "nexus-protocol",
+    // The core protocol's client and, for tests, its fake server: client code, MIT.
+    "nexus-protocol-client",
+    "nexus-protocol-fake",
     "nexus-providers",
     // Reads this computer's processes and disk use (the workbench's Resources actions): client code, MIT.
     "nexus-resources",

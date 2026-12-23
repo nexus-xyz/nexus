@@ -99,7 +99,8 @@ pub fn key_without_session(agent: crate::agent_entries::Agent, route: crate::age
         // Gateway's answer says the key reaches that route ([`CHAT_COMPLETIONS`], [`mint_result_for`]).
         (Agent::Opencode, Route::Gateway) => None,
         // On their own login they take no Nexus key.
-        (Agent::Opencode, Route::Subscription) | (Agent::Antigravity | Agent::Grok, _) => Some(AgentKey::None),
+        (Agent::Opencode, Route::Subscription)
+        | (Agent::Antigravity | Agent::Grok | Agent::Copilot | Agent::Vibe | Agent::Muse, _) => Some(AgentKey::None),
     }
 }
 
@@ -377,6 +378,9 @@ pub fn mint_result_for(
         read => read,
     }
 }
+
+/// The core protocol's WebSocket (`docs/protocol`). A Gateway without it answers 404, or 503 `core_socket_off`.
+pub const CORE: &str = "/v1/core";
 
 /// `POST`: starts a cloud session. `GET`: the person's cloud sessions.
 pub const CLOUD_SESSIONS: &str = "/v1/sessions";

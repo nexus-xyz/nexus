@@ -80,6 +80,9 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         opening_notice: |_| None,
     }),
     auto: None,
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
         option: "effort",

@@ -62,6 +62,9 @@ pub(super) enum Dest {
     /// is not part of This computer.
     CloudMachines,
     KeepAwake,
+    /// This build's own: every scheduled session, on this computer, its servers and cloud machines, under This
+    /// computer. The Nexus app keeps them on its Projects page, so the parity tests leave this row out.
+    Schedules,
     LocalProviders,
     Privacy,
     Subscriptions,
@@ -243,11 +246,12 @@ const SKILLS_SECTIONS: &[SettingsSection] = &[
 
 impl Dest {
     /// Every destination, in the nav's order.
-    pub const ALL: [Dest; 31] = [
+    pub const ALL: [Dest; 32] = [
         Dest::Preferences,
         Dest::Computer,
         Dest::CloudMachines,
         Dest::KeepAwake,
+        Dest::Schedules,
         Dest::LocalProviders,
         Dest::Privacy,
         Dest::Subscriptions,
@@ -286,6 +290,7 @@ impl Dest {
             Dest::CloudPolicy => "cloud-policy",
             Dest::Installed => "installed",
             Dest::KeepAwake => "keep-awake",
+            Dest::Schedules => "schedules",
             Dest::Privacy => "privacy",
             Dest::Subscriptions => "subscriptions",
             Dest::ApiKeys => "api-keys",
@@ -336,6 +341,7 @@ impl Dest {
             Dest::CloudPolicy => "Cloud policy",
             Dest::Installed => "Installed",
             Dest::KeepAwake => "Keep awake",
+            Dest::Schedules => "Schedules",
             Dest::Privacy => "Privacy",
             Dest::Subscriptions => "Subscriptions",
             Dest::ApiKeys => "Keys",
@@ -366,9 +372,12 @@ impl Dest {
 
     pub fn group(self) -> Group {
         match self {
-            Dest::Preferences | Dest::Computer | Dest::KeepAwake | Dest::Privacy | Dest::LocalProviders => {
-                Group::Global
-            }
+            Dest::Preferences
+            | Dest::Computer
+            | Dest::KeepAwake
+            | Dest::Schedules
+            | Dest::Privacy
+            | Dest::LocalProviders => Group::Global,
             Dest::Assistant
             | Dest::Subscriptions
             | Dest::ApiKeys
@@ -397,13 +406,14 @@ impl Dest {
             }
             Dest::Installed => "Bots, setups and themes you added from the catalog. Update or remove them.",
             Dest::KeepAwake => "Which agent work keeps this computer awake, and for how long.",
+            Dest::Schedules => "Every scheduled session, who added it, and when it runs next. Turn any one off here.",
             Dest::Privacy => "Local conversation discovery, outside access and account privacy controls.",
             Dest::Subscriptions => {
                 "Choose how each coding agent pays, and manage the Claude and ChatGPT accounts on this computer."
             }
             Dest::ApiKeys => "API keys that authenticate your tools and scripts against Gateway.",
             Dest::Developer => "Register a fork of a Nexus app and get its client ID.",
-            Dest::Devices => "The computers and phones signed in to your account.",
+            Dest::Devices => "The devices that can read your synced sessions, and pairing a new one.",
             Dest::Referrals => "Earn credit for your Personal account and track referral rewards.",
             Dest::Members => "People and their roles.",
             Dest::Teams => "Team membership and organization units.",
@@ -441,6 +451,14 @@ impl Dest {
             Dest::CloudPolicy => &["cloud", "idle", "egress", "placement", "own cloud", "cloud machine"],
             Dest::Installed => &["catalog", "plugins", "installed", "update", "remove", "uninstall"],
             Dest::KeepAwake => &["sleep", "awake", "display", "screen", "idle", "wake-up"],
+            Dest::Schedules => &[
+                "schedule",
+                "cron",
+                "recurring",
+                "every",
+                "webhook",
+                "scheduled sessions",
+            ],
             Dest::Privacy => &["private", "isolation", "separate", "permissions"],
             Dest::Subscriptions => &[
                 "plan usage",
@@ -462,7 +480,16 @@ impl Dest {
                 "scopes",
                 "revoke",
             ],
-            Dest::Devices => &["phone", "computer", "trusted", "revoke", "sign in"],
+            Dest::Devices => &[
+                "encryption",
+                "end-to-end",
+                "pairing",
+                "trusted",
+                "qr code",
+                "revoke",
+                "browser",
+                "fingerprint",
+            ],
             Dest::Referrals => &["invite", "friend"],
             Dest::Members => &["users", "invite", "permissions", "access"],
             Dest::Teams => &["groups", "departments", "members"],
@@ -569,6 +596,7 @@ impl Dest {
             Dest::Computer => COMPUTER_SECTIONS,
             Dest::CloudMachines => CLOUD_MACHINES_SECTIONS,
             Dest::KeepAwake => &[S::Page(PageId::KeepAwake)],
+            Dest::Schedules => &[S::Page(PageId::Schedules)],
             Dest::Privacy => &[S::Page(PageId::Privacy)],
             Dest::Subscriptions => SUBSCRIPTIONS_SECTIONS,
             Dest::Integrations => INTEGRATIONS_SECTIONS,
@@ -1198,10 +1226,6 @@ impl Dest {
                         ],
                         general,
                     ),
-                ]
-                .into_iter()
-                // Session sync is off in this build (`session_sync::AVAILABLE`): General does not show its rules.
-                .chain(nexus_workbench::session_sync::AVAILABLE.then(|| {
                     field(
                         "Synced coding sessions",
                         "Choose what leaves a person's computer when coding sessions sync.",
@@ -1215,9 +1239,8 @@ impl Dest {
                             "devices",
                         ],
                         general,
-                    )
-                }))
-                .collect()
+                    ),
+                ]
             }
             Dest::Data => {
                 vec![
@@ -1534,7 +1557,7 @@ impl Dest {
     /// Devices, and Integrations and Slack holds Slack.
     pub fn row(self) -> Dest {
         match self {
-            Dest::KeepAwake | Dest::LocalProviders => Dest::Computer,
+            Dest::KeepAwake | Dest::Schedules | Dest::LocalProviders => Dest::Computer,
             Dest::Developer => Dest::ApiKeys,
             Dest::Devices => Dest::Privacy,
             Dest::Slack => Dest::ConnectorRules,
@@ -1550,7 +1573,7 @@ impl Dest {
     /// The destinations whose sections this row holds, in order. Their sections are its sub-rows in the nav.
     pub fn tabs(self, visibility: &Visibility) -> Vec<Dest> {
         let tabs: &[Dest] = match self {
-            Dest::Computer => &[Dest::Computer, Dest::LocalProviders, Dest::KeepAwake],
+            Dest::Computer => &[Dest::Computer, Dest::LocalProviders, Dest::KeepAwake, Dest::Schedules],
             Dest::ApiKeys => &[Dest::ApiKeys, Dest::Developer],
             Dest::Privacy => &[Dest::Privacy, Dest::Devices],
             Dest::ConnectorRules => &[Dest::ConnectorRules, Dest::Slack],
@@ -1658,13 +1681,12 @@ mod tests {
             dest,
             Dest::Account
                 | Dest::Assistant
-                // The device list and revoking a device are desktop settings; the web has no Devices page.
-                | Dest::Devices
                 | Dest::Slack
                 | Dest::ConnectorRules
                 | Dest::LocalProviders
                 | Dest::Developer
                 | Dest::KeepAwake
+                | Dest::Schedules
                 | Dest::CloudMachines
                 | Dest::CloudPolicy
                 | Dest::Installed
@@ -2125,14 +2147,22 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(parts[0].1.len(), 11);
-        // Keep awake is a page inside This computer's fold, its last, not a row of its own.
+        // Keep awake and Schedules are pages inside This computer's fold, its last, not rows of their own.
         assert!(!parts[0].1.contains(&Dest::KeepAwake));
+        assert!(!parts[0].1.contains(&Dest::Schedules));
         assert_eq!(Dest::KeepAwake.row(), Dest::Computer);
-        assert_eq!(Dest::Computer.tabs(&all), vec![Dest::Computer, Dest::KeepAwake]);
+        assert_eq!(Dest::Schedules.row(), Dest::Computer);
+        assert_eq!(
+            Dest::Computer.tabs(&all),
+            vec![Dest::Computer, Dest::KeepAwake, Dest::Schedules]
+        );
         assert_eq!(
             Dest::Computer.nav_sections(&all).last(),
-            Some(&S::Page(PageId::KeepAwake))
+            Some(&S::Page(PageId::Schedules))
         );
+        // `settings.open` takes the page's slug, and a schedule's id after `#`.
+        assert_eq!(resolve("/settings/schedules"), Some(S::Page(PageId::Schedules)));
+        assert_eq!(resolve("/settings/schedules#s_1"), Some(S::Page(PageId::Schedules)));
         let items = nav_items(&all, Dest::KeepAwake);
         assert!(items.contains(&NavItem::Section(S::Page(PageId::KeepAwake))));
         assert_eq!(resolve("/settings/keep-awake"), Some(S::Page(PageId::KeepAwake)));
