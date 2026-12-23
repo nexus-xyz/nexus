@@ -16,7 +16,7 @@ use super::code_view::{CodeView, CodeViewEvent};
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 pub(super) use crate::models::permission_rules::{
-    RunsOn, SuggestionView, ask_title, directory, needs_label, place_line, session_suggestion, tool_request,
+    RunsOn, SuggestionView, ask_title, input_summary, needs_label, place_line, session_suggestion, tool_request,
 };
 use crate::palette::Palette;
 pub(super) use crate::ui::permission_cards::*;
@@ -262,7 +262,6 @@ impl Workspace {
             let Block::Approval {
                 request_id,
                 tool,
-                summary,
                 input,
                 description,
                 suggestions,
@@ -287,15 +286,20 @@ impl Workspace {
                 place: place_line(&self.approval_place(&view.id)),
             });
             let ruling = open.is_some() && !simple && view.dock.menu == Some(Menu::Always);
+            let summary = input_summary(agent, tool, input);
+            let cwd = match nexus_workbench::tool_rows::request_folder(input) {
+                nexus_workbench::tool_rows::RequestFolder::Reported(folder) => Some(folder.to_owned()),
+                nexus_workbench::tool_rows::RequestFolder::Absent => Some(self.agents_folder_label(cx)),
+                nexus_workbench::tool_rows::RequestFolder::Uncertain => None,
+            };
             let request = Request {
                 id: request_id,
+                agent,
                 tool,
-                summary,
+                summary: &summary,
                 description: description.as_deref(),
                 input,
-                cwd: directory(input)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| self.agents_folder_label(cx)),
+                cwd,
                 busy,
                 choices: Choices {
                     allow: true,

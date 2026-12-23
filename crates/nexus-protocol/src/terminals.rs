@@ -58,11 +58,22 @@ pub struct Terminal {
     /// Why the agent ran it with its own tools and not here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bypass: Option<String>,
+    /// The same as a code, such as `agent_own_shell`. Only from a server with the `commandHistory` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass_code: Option<String>,
+    /// How many times the agent typed in it. `listAgentInputs` has the text. Only from a server with the
+    /// `commandHistory` feature.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub agent_inputs: u32,
     /// When its process started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<Time>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<Time>,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 open_enum! {
@@ -100,9 +111,46 @@ open_enum! {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListTerminalsArgs {
+    pub session: String,
+    /// The `next` of the page before. Only for a server with the `commandHistory` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// The most shared commands that ended, at most 200. Only for a server with the `commandHistory` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// The first page has every open terminal, and the shared commands that ended last. Each later page has the commands
+/// that ended and are older. A page starts with its oldest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListTerminalsAnswer {
     pub terminals: Vec<Terminal>,
+    /// The cursor of the next page. Absent on the last page, and from a server without the `commandHistory` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListAgentInputsArgs {
+    pub session: String,
+    pub terminal: String,
+}
+
+/// The last inputs, the oldest first. What the person types is never in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListAgentInputsAnswer {
+    pub inputs: Vec<AgentInput>,
+    /// The agent typed more before these.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// One time that the agent typed. It says what the agent sent, not that a command ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentInput {
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

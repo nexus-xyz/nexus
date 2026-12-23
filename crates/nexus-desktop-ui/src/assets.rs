@@ -391,6 +391,22 @@ pub mod web_icons {
         Trash, Wallet, Wrench, X,
         // A Code session's transcript and dock.
         ArrowUpRight, Circle, CircleDot, CirclePause, Image, ListChecks, SquareCheck,
+        // Its side pane.
+        FileDiff, Files, GitBranch,
+        // A session put aside comes back.
+        AlarmClockOff,
+        // What starts one.
+        Cloud, MessageSquare,
+        // Settings.
+        AlarmClock, Blocks, BotMessageSquare, Brain, ChartColumn, Clock, FolderGit2, Gift, ScrollText, SlidersHorizontal,
+        Smartphone, Sparkles,
+        // Channels.
+        AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
+        SquareArrowOutUpRight, Strikethrough, Users,
+        // What the search finds.
+        Share2, UsersRound,
+        // The mode a session runs in, on its model chip.
+        Shield, ShieldX,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
@@ -448,7 +464,8 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the shared Code session views name: a missing one draws nothing there.
+    /// The browser build has every icon the browser app, the shared Code session views, Channels and Settings name: a missing
+    /// one draws nothing there.
     #[test]
     fn the_browser_has_the_code_session_icons() {
         let listed = include_str!("assets.rs")
@@ -456,9 +473,19 @@ mod tests {
             .nth(1)
             .expect("the browser's icons");
         let listed = listed.split("]);").next().expect("the end of the list");
-        let known: Vec<&str> = listed.split(|c: char| !c.is_alphanumeric()).collect();
+        // Without the comments: their words are no icons.
+        let listed = listed.lines().filter(|line| !line.trim_start().starts_with("//"));
+        let known: Vec<&str> = listed
+            .flat_map(|line| line.split(|c: char| !c.is_alphanumeric()))
+            .collect();
         let mut named = 0;
-        for (path, text) in sources(&["../nexus-desktop-transcript/src"]) {
+        for (path, text) in sources(&[
+            "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
+            "../nexus-desktop-channels/src",
+            "../nexus-desktop-settings/src",
+            "../../apps/web/src",
+        ]) {
             for part in text.split("Lucide::").skip(1) {
                 let icon = part.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
                 named += 1;
@@ -495,6 +522,7 @@ mod tests {
         for (path, text) in sources(&[
             "src",
             "../nexus-desktop-transcript/src",
+            "../nexus-desktop-assistant/src",
             "../nexus-desktop-sidebar/src",
             "../nexus-desktop-rich-text/src",
             "../../apps/web/src",

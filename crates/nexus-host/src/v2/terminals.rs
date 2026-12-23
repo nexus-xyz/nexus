@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use nexus_protocol::args::{Empty, SessionArgs};
+use nexus_protocol::args::Empty;
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::terminals::{
-    ChangeTerminalArgs, CloseTerminalArgs, ListTerminalsAnswer, OpenTerminalArgs, ResizeTerminalArgs, Terminal,
-    TerminalAnswer, TerminalChange, TerminalExit, TerminalOutput, WatchTerminalAnswer, WatchTerminalArgs,
-    WriteTerminalArgs,
+    ChangeTerminalArgs, CloseTerminalArgs, ListAgentInputsArgs, ListTerminalsAnswer, ListTerminalsArgs,
+    OpenTerminalArgs, ResizeTerminalArgs, Terminal, TerminalAnswer, TerminalChange, TerminalExit, TerminalOutput,
+    WatchTerminalAnswer, WatchTerminalArgs, WriteTerminalArgs,
 };
 use nexus_protocol::wire::Bytes;
 use nexus_workbench::session_feed::Moved;
@@ -107,18 +107,38 @@ impl Client {
 
     pub(super) async fn terminals(&self, call: Call) -> Answer {
         self.has_terminals(&call.call)?;
-        let SessionArgs { session } = args::<ops::ListTerminals>(call.args)?;
+        let ListTerminalsArgs { session, cursor, limit } = args::<ops::ListTerminals>(call.args)?;
         self.held(&session).await?;
         let shells = self.server.shells.clone();
-        let terminals = self.on(move |workbench| {
-            let mut all = shells.map_or_else(Vec::new, |shells| shells.terminals(&session));
-            all.extend(workbench.session_commands(&session)?);
-            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-            Ok(all)
+        let page = read(self.workbench(), move |workbench| {
+            let commands = workbench.session_commands(&session, cursor.as_deref(), limit);
+            let (commands, next) = commands.map_err(|refusal| match refusal {
+                Refusal::Gone => {
+                    ErrorObject::new("invalid_request", "cursor is not the next of a page.").with_param("cursor")
+                }
+                refusal => refused(refusal),
+            })?;
+            let shells = shells.filter(|_| cursor.is_none());
+            let mut terminals = shells.map_or_else(Vec::new, |shells| shells.terminals(&session));
+            terminals.extend(commands);
+            terminals.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            Ok(ListTerminalsAnswer { terminals, next })
         });
-        ok::<ops::ListTerminals>(&ListTerminalsAnswer {
-            terminals: terminals.await?,
-        })
+        ok::<ops::ListTerminals>(&page.await?)
+    }
+
+    pub(super) async fn agent_inputs(&self, call: Call) -> Answer {
+        self.has_terminals(&call.call)?;
+        let ListAgentInputsArgs { session, terminal } = args::<ops::ListAgentInputs>(call.args)?;
+        self.held(&session).await?;
+        let place = self.place(&session, &terminal);
+        let inputs = self.on(move |workbench| match place {
+            Place::Shell(_) => Err(Refusal::State(
+                "The agent cannot type in the person's own shell.".to_owned(),
+            )),
+            Place::Command => workbench.agent_inputs(&session, &terminal),
+        });
+        ok::<ops::ListAgentInputs>(&inputs.await?)
     }
 
     async fn open(&self, args: OpenTerminalArgs) -> Answer<Terminal> {

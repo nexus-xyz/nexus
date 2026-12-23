@@ -3317,7 +3317,7 @@ export interface RunVersions {
 }
 
 /** Coding agents this kit supports, by their API id. */
-export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok";
+export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok" | "muse" | "vibe";
 
 /** an internal decision's agent policy (deprecated alias of the agent's an internal decision rule): its allow list and its default. */
 export interface AgentModelPolicy {

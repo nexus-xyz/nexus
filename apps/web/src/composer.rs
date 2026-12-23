@@ -6,6 +6,10 @@ use std::collections::HashMap;
 use gpui_kit::component::input::{Position, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, Entity, KeyBinding, Window, actions, div};
+use serde::{Deserialize, Serialize};
+
+use crate::cloud::settings::Next;
+use crate::images::{Attached, Message};
 
 actions!(composer, [NextControl, PreviousControl, PageUp, PageDown, Stop]);
 
@@ -37,13 +41,41 @@ pub fn keys() -> Div {
 /// A chat's id. None: the new chat.
 type Chat = Option<String>;
 
-/// The unsent text of each chat. The field holds the open one's.
+/// What the page's storage has while the page loads again.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    /// The unsent text of each chat. The new chat's is under the empty name.
+    pub texts: HashMap<String, String>,
+    /// The project the next new session starts in.
+    pub project: Option<String>,
+    /// The model of the next chat, and the settings of the next Code session.
+    pub next: Next,
+}
+
+impl Kept {
+    /// As JSON. None: there is nothing to keep.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub fn json(&self) -> Option<String> {
+        (*self != Kept::default()).then(|| serde_json::json!(self).to_string())
+    }
+
+    /// Text that is not one of these (an older page's) keeps nothing.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub fn read(json: &str) -> Kept {
+        serde_json::from_str(json).unwrap_or_default()
+    }
+}
+
+/// The unsent text and images of each chat. The field holds the open one's text.
 #[derive(Default)]
 pub struct Drafts {
     open: Chat,
     kept: HashMap<Chat, String>,
     /// Text for the open chat's field, from a message that did not go out.
     returned: String,
+    /// Not kept over a page load: a tab's storage is too small for them.
+    images: HashMap<Chat, Vec<Attached>>,
 }
 
 impl Drafts {
@@ -75,36 +107,63 @@ impl Drafts {
     pub fn started(&mut self, id: &str) {
         if self.open.is_none() {
             self.open = Some(id.to_string());
+            let images = self.images.remove(&None).unwrap_or_default();
+            self.images.insert(self.open.clone(), images);
         }
     }
 
-    /// `text` did not go out: `chat`'s composer gets it back.
-    pub fn give_back(&mut self, chat: Chat, text: &str) {
+    pub fn images(&self, chat: &Chat) -> &[Attached] {
+        self.images.get(chat).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn attach(&mut self, chat: Chat, image: Attached) {
+        self.images.entry(chat).or_default().push(image);
+    }
+
+    /// The person took image `id` out.
+    pub fn detach(&mut self, chat: &Chat, id: u64) {
+        if let Some(images) = self.images.get_mut(chat) {
+            images.retain(|image| image.id() != id);
+        }
+    }
+
+    /// The images of `chat`, which go out now.
+    pub fn take_images(&mut self, chat: &Chat) -> Vec<Attached> {
+        self.images.remove(chat).unwrap_or_default()
+    }
+
+    /// `message` did not go out: `chat`'s composer gets it back.
+    pub fn give_back(&mut self, chat: Chat, Message { text, images }: Message) {
+        self.images.entry(chat.clone()).or_default().splice(0..0, images);
         let kept = if chat == self.open {
             &mut self.returned
         } else {
             self.kept.entry(chat).or_default()
         };
-        *kept = join(text.to_string(), kept);
+        *kept = join(text, kept);
     }
 
-    /// Every chat's unsent text as JSON, for the page's storage. `typed` is what the field holds. None: there is none.
-    pub fn save(&self, typed: &str) -> Option<String> {
-        let mut texts: HashMap<&str, String> = HashMap::new();
+    /// Every chat's unsent text, for the page's storage. `typed` is what the field holds, and `sending` the messages
+    /// that the server does not have yet: a page that loads again does not send them, so the composer gets them back.
+    pub fn save(&self, typed: &str, sending: Vec<(Chat, String)>) -> HashMap<String, String> {
+        let mut texts: HashMap<String, String> = HashMap::new();
         for (chat, text) in &self.kept {
             texts.insert(name(chat), text.clone());
         }
         if let Some(open) = filled(join(self.returned.clone(), typed)) {
             texts.insert(name(&self.open), open);
         }
-        (!texts.is_empty()).then(|| serde_json::json!(texts).to_string())
+        for (chat, text) in sending.into_iter().rev() {
+            let kept = texts.entry(name(&chat)).or_default();
+            *kept = join(text, kept);
+        }
+        texts
     }
 
     /// The unsent text a page kept before, such as the one that lost its sign-in. The new chat is open.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    pub fn restore(json: &str) -> Drafts {
-        let mut kept: HashMap<Chat, String> = serde_json::from_str::<HashMap<String, String>>(json)
-            .unwrap_or_default()
+    pub fn restore(texts: HashMap<String, String>) -> Drafts {
+        let mut kept: HashMap<Chat, String> = texts
             .into_iter()
             .map(|(chat, text)| ((!chat.is_empty()).then_some(chat), text))
             .collect();
@@ -112,12 +171,13 @@ impl Drafts {
             returned: kept.remove(&None).unwrap_or_default(),
             open: None,
             kept,
+            images: HashMap::new(),
         }
     }
 }
 
 /// The position after the last character of `text`, where the person goes on.
-fn end_of(text: &str) -> Position {
+pub fn end_of(text: &str) -> Position {
     Position {
         line: text.matches('\n').count() as u32,
         character: text.rsplit('\n').next().unwrap_or("").chars().count() as u32,
@@ -125,8 +185,8 @@ fn end_of(text: &str) -> Position {
 }
 
 /// The new chat's text is under the empty name.
-fn name(chat: &Chat) -> &str {
-    chat.as_deref().unwrap_or_default()
+fn name(chat: &Chat) -> String {
+    chat.clone().unwrap_or_default()
 }
 
 fn filled(text: String) -> Option<String> {
@@ -149,14 +209,30 @@ mod tests {
     #[test]
     fn unsent_text_survives_a_page_load() {
         let mut drafts = Drafts::default();
-        drafts.give_back(Some("cs_1".into()), "Second");
-        drafts.give_back(Some("cs_1".into()), "First");
-        drafts.give_back(None, "Did not go out");
-        let kept = drafts.save("typed since").expect("some text");
-        let restored = Drafts::restore(&kept);
-        assert_eq!(restored.returned, "Did not go out\n\ntyped since");
+        drafts.give_back(Some("cs_1".into()), "Second".to_owned().into());
+        drafts.give_back(Some("cs_1".into()), "First".to_owned().into());
+        drafts.give_back(None, "Did not go out".to_owned().into());
+        let sending = vec![
+            (None, "Sent first".to_owned()),
+            (None, "Sent next".to_owned()),
+            (Some("cs_2".to_owned()), "On its way".to_owned()),
+        ];
+        let kept = Kept {
+            texts: drafts.save("typed since", sending),
+            project: Some("pr_1".into()),
+            next: Next::default(),
+        };
+        let read = Kept::read(&kept.json().expect("some text"));
+        assert_eq!(read, kept);
+        let restored = Drafts::restore(read.texts);
+        assert_eq!(
+            restored.returned,
+            "Sent first\n\nSent next\n\nDid not go out\n\ntyped since"
+        );
         assert_eq!(restored.kept[&Some("cs_1".into())], "First\n\nSecond");
-        assert_eq!(Drafts::default().save("  "), None);
-        assert!(Drafts::restore("not json").kept.is_empty());
+        assert_eq!(restored.kept[&Some("cs_2".into())], "On its way");
+        assert!(Drafts::default().save("  ", Vec::new()).is_empty());
+        assert_eq!(Kept::default().json(), None);
+        assert_eq!(Kept::read("not json"), Kept::default());
     }
 }

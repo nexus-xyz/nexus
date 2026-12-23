@@ -64,6 +64,7 @@ pub mod setup_check;
 mod subsession_settings;
 #[cfg(test)]
 mod test_http;
+pub mod typed_input;
 mod v2;
 
 use nexus_task::SpawnBoxed;
@@ -354,6 +355,8 @@ pub async fn serve_locked(
     paths.create()?;
     let _lock = Lock::take(&paths.lock())?;
     locked();
+    // The port of a host that was killed. The held lock says that this one runs, and an app would take that port for ours.
+    let _ = std::fs::remove_file(paths.port());
     let _ownership = nexus_workbench::owner::StoreOwner::take(&paths.dir)?;
     let secret_location = secret_file_location(&mode, &paths.dir, local::desktop_secrets);
     // End what the agent runs of a host that crashed, or was killed, left running. Runs of a host that still runs stay.
@@ -430,8 +433,9 @@ pub async fn serve_locked(
         shell: shell.clone(),
         // Every host offers its sessions the shared terminal, as the app does when it runs them: the app's window shows
         // the commands and sends the person's actions (`host_terminal`). On a cloud machine they come through Gateway's
-        // relay, which joins only the machine owner's app.
-        terminal: true,
+        // relay, which joins only the machine owner's app. An engine on this computer with no app (`nexus sessions`) has
+        // nobody to press Run: its agents keep their own shell, and ask as for any other tool.
+        terminal: local.as_ref().is_none_or(|local| local.app_program.is_some()),
         // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
         // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
         control_records: local
@@ -482,6 +486,7 @@ pub async fn serve_locked(
     // Every host reserves its machine for a stop (`host_reserve`): the app asks before it replaces the host.
     features.push(nexus_workbench::lease::RESERVE_FEATURE.into());
     features.push(nexus_workbench::reply_stream::RAW_FEATURE.into());
+    features.push(nexus_remote::machine::CORE_FEATURE.into());
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
         features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());

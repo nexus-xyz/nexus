@@ -2,24 +2,32 @@
 //! `nexus_desktop_transcript::transcript`), and under it what the agent asks, or the composer (`cards.rs`, `asks.rs`).
 //!
 //! It follows the session's [`Conversation`], which owns the connection, the messages on their way and the text that
-//! streams. What needs the machine's files, such as Changes and Terminal, is not here: README.md lists it.
+//! streams. Beside it, once the person opens the side pane, are the session's changes, its files and a shell
+//! (`changes.rs`, `files.rs`, `terminal.rs`). README.md lists what of Desktop's side pane is not here.
 
 mod asks;
 mod cards;
+mod changes;
+mod files;
 mod log;
+mod rewind;
 mod rows;
+mod terminal;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_transcript::code_blocks::Block;
 use nexus_desktop_transcript::read::now_ms;
+use nexus_desktop_transcript::rewind_card::Rewinding;
 use nexus_desktop_transcript::transcript::{RowState, TranscriptList};
 use nexus_desktop_ui::short_links::short_links;
+use nexus_protocol::hello::Feature;
 use nexus_protocol::rows::{SessionRow, SessionState};
 use nexus_protocol::wire::Seq;
 use nexus_session_types::event::SessionAgent;
@@ -30,7 +38,10 @@ use crate::conversation::{Conversation, State, Waiting};
 use crate::lines::{Kind, Line};
 use crate::transcript::Move;
 use asks::Dock;
+pub use changes::Changes;
+pub use files::Files;
 use log::{Asks, Log};
+pub use terminal::{Terminal, bind_keys};
 
 /// What the session asks of the app around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +50,68 @@ pub enum Asked {
     Open(String),
     /// Open this one again: it did not load.
     TryAgain,
+}
+
+/// A tab of the side pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Changes,
+    Files,
+    Terminal,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 3] = [Tab::Changes, Tab::Files, Tab::Terminal];
+
+    /// What the server must offer for the tab.
+    pub fn needs(self) -> Feature {
+        match self {
+            Tab::Changes | Tab::Files => Feature::Workspace,
+            Tab::Terminal => Feature::Terminals,
+        }
+    }
+
+    /// Desktop's names and icons.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Changes => "Changes",
+            Tab::Files => "Files",
+            Tab::Terminal => "Terminal",
+        }
+    }
+
+    pub fn icon(self) -> Lucide {
+        match self {
+            Tab::Changes => Lucide::FileDiff,
+            Tab::Files => Lucide::Files,
+            Tab::Terminal => Lucide::SquareTerminal,
+        }
+    }
+}
+
+/// The tab that shows.
+pub enum Side {
+    Changes(Entity<Changes>),
+    Files(Entity<Files>),
+    Terminal(Entity<Terminal>),
+}
+
+impl Side {
+    pub fn tab(&self) -> Tab {
+        match self {
+            Side::Changes(_) => Tab::Changes,
+            Side::Files(_) => Tab::Files,
+            Side::Terminal(_) => Tab::Terminal,
+        }
+    }
+
+    pub fn element(&self) -> AnyElement {
+        match self {
+            Side::Changes(changes) => changes.clone().into_any_element(),
+            Side::Files(files) => files.clone().into_any_element(),
+            Side::Terminal(terminal) => terminal.clone().into_any_element(),
+        }
+    }
 }
 
 /// An answer's text view, and the Markdown it was made from.
@@ -62,6 +135,10 @@ pub struct CodeSession {
     agent: SessionAgent,
     /// Its machine is on its way.
     starting: bool,
+    /// It takes no message any more.
+    ended: bool,
+    /// The message that Rewind asks about.
+    rewinding: Option<Rewinding>,
     /// The sessions of the list, which a linked session's message can open.
     listed: HashSet<String>,
     /// What is wrong, and whether Try again opens the session again.
@@ -71,6 +148,8 @@ pub struct CodeSession {
     fonts: usize,
     asks: Asks,
     dock: Dock,
+    /// The side pane's tab that shows, while the pane is open. Another tab follows nothing.
+    side: Option<Side>,
     /// The transcript's focus: a press between its rows takes the keys off the composer.
     pub focus: FocusHandle,
     lines: Vec<Line>,
@@ -96,12 +175,15 @@ impl CodeSession {
             runs_from: None,
             agent: SessionAgent::Claude,
             starting: false,
+            ended: false,
+            rewinding: None,
             listed: HashSet::new(),
             trouble: None,
             again: false,
             fonts: 0,
             asks: Asks::default(),
             dock: Dock::new(cx),
+            side: None,
             focus: cx.focus_handle(),
             lines: Vec::new(),
             wants_caret: false,
@@ -111,13 +193,41 @@ impl CodeSession {
     }
 
     /// What the session list says of it.
-    pub fn listed_as(&mut self, row: Option<&SessionRow>, listed: impl Iterator<Item = String>) {
+    pub fn listed_as(
+        &mut self,
+        row: Option<&SessionRow>,
+        listed: impl Iterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
         self.listed = listed.collect();
         let Some(row) = row else { return };
         self.starting = row.state == SessionState::Starting;
-        if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse) {
+        self.ended = has_ended(row);
+        if let Some(agent) = row.agent.as_deref().and_then(SessionAgent::parse)
+            && agent != self.agent
+        {
             self.agent = agent;
+            self.read = None;
+            self.follow(cx);
         }
+    }
+
+    /// Opens the side pane at `tab`, or closes it. Closed, it follows nothing.
+    pub fn show_side(&mut self, tab: Option<Tab>, cx: &mut Context<Self>) {
+        if tab == self.side.as_ref().map(Side::tab) {
+            return;
+        }
+        let place = self.chat.read(cx).client(cx);
+        self.side = tab.zip(place).map(|(tab, (client, session))| match tab {
+            Tab::Changes => Side::Changes(cx.new(|cx| Changes::new(client, session, cx))),
+            Tab::Files => Side::Files(cx.new(|cx| Files::new(client, session, cx))),
+            Tab::Terminal => Side::Terminal(cx.new(|cx| Terminal::new(client, session, cx))),
+        });
+    }
+
+    /// What the side pane shows. None: it is closed.
+    pub fn side(&self) -> Option<&Side> {
+        self.side.as_ref()
     }
 
     /// What to say at the transcript's foot, and whether Try again helps.
@@ -130,9 +240,11 @@ impl CodeSession {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let chat = self.chat.read(cx);
         let Some(store) = chat.store(cx) else { return };
+        let mut worked = false;
         if self.read != Some(store.after()) {
+            worked = self.read.is_some_and(|seq| Log::worked(store.events(), seq));
             self.read = Some(store.after());
-            self.log = Log::read(store.events());
+            self.log = Log::read(store.events(), Some(self.agent));
             self.lines = self.log.lines();
         }
         let asks = Asks::of(&self.log.blocks, store.prompts());
@@ -154,6 +266,13 @@ impl CodeSession {
         self.keep_texts();
         self.stream(text.map(|text| text.to_string()), cx);
         self.ask(asks, cx);
+        // The server's list of changed files counts lines: it says nothing of an edit that keeps the counts, nor of a
+        // file git ignores.
+        match &self.side {
+            Some(Side::Changes(changes)) if worked => changes.update(cx, |changes, cx| changes.read(cx)),
+            Some(Side::Files(files)) if worked => files.update(cx, |files, cx| files.read_again(cx)),
+            _ => {}
+        }
         cx.notify();
     }
 
@@ -256,6 +375,11 @@ impl CodeSession {
     pub fn take_caret(&mut self) -> bool {
         std::mem::take(&mut self.wants_caret)
     }
+}
+
+/// Whether the session is over: it can be read, and takes no message.
+pub fn has_ended(row: &SessionRow) -> bool {
+    matches!(row.state, SessionState::Stopped | SessionState::Failed)
 }
 
 fn new_text(markdown: String, cx: &mut Context<CodeSession>) -> Text {

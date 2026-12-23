@@ -15,7 +15,7 @@ use crate::harness::harness;
 
 const AUTO: &str = "auto";
 /// Asks for the agent's own model, or the model's own effort, over what the project or the person saved.
-pub(super) const DEFAULT: &str = "default";
+pub const DEFAULT: &str = "default";
 
 /// The models of a start's agent, on the route that pays for it.
 pub(super) struct Catalog {

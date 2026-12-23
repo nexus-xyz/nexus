@@ -38,8 +38,7 @@ use crate::palette::Palette;
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
-pub const CLAUDE_ROUTING: crate::settings_fields::AccountField = crate::settings_fields::AccountField("agent-claude");
-pub const CODEX_ROUTING: crate::settings_fields::AccountField = crate::settings_fields::AccountField("agent-codex");
+pub use nexus_desktop_settings::map::{CLAUDE_ROUTING, CODEX_ROUTING};
 
 thread_local! {
     /// The agent whose selected profile signs in as this page opens next (`start_blockers.rs`).

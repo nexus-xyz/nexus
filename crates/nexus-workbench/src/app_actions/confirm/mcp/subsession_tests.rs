@@ -403,6 +403,7 @@ async fn a_cloud_result_in_a_wait_answer_removes_setup_rights() {
             base: None,
             changes: None,
             tests: None,
+            started_by_person: false,
             seq: 42,
         }],
     );
@@ -551,10 +552,17 @@ async fn resolving_a_halted_childs_card_releases_its_result_to_an_idle_parent() 
     assert!(parent.state().turns.is_empty(), "the card still holds the result");
     t.wb.change(&id, |record| record.halt = Some("person".into()))
         .expect("halt the child");
+    let mut turn_starts = t.store.turn_starts.subscribe();
     assert_eq!(
         t.wb.answer_mcp_setup(consent, false).expect("decline")["status"],
         "declined"
     );
+    // The checkpoint can offer the result as the card is cleared.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while turn_starts.recv().await.expect("fixture turn start") != parent_id {}
+    })
+    .await
+    .expect("clearing the card starts the parent's result turn");
     assert!(
         !parent.state().turns.is_empty(),
         "clearing the card delivers the held result"

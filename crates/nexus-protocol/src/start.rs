@@ -40,6 +40,10 @@ pub struct StartIntent {
     /// The name of the worktree's new branch. Only with a worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// How the branch's name starts when `branch` does not name it, such as `ada/`. An engine that keeps the person's
+    /// own needs none.
+    #[serde(rename = "branchPrefix", default, skip_serializing_if = "Option::is_none")]
+    pub branch_prefix: Option<String>,
     /// The pull request to review: its URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
