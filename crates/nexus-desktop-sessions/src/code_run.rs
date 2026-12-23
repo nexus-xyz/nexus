@@ -3858,7 +3858,27 @@ pub fn shell() -> Shell {
 
 /// The agent's profile, whose settings extra accounts share, resolved with the launch environment.
 fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> Option<PathBuf> {
-    accounts::profile_dir(agent, &home(), &|name| env.get(name).cloned())
+    agent_home_in(agent, &home(), env, cfg!(windows))
+}
+
+fn agent_home_in(
+    agent: SessionAgent,
+    home: &Path,
+    env: &HashMap<String, String>,
+    ignore_case: bool,
+) -> Option<PathBuf> {
+    accounts::profile_dir(agent, home, &|name| {
+        env.get(name)
+            .or_else(|| {
+                if ignore_case {
+                    env.iter()
+                        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
+                } else {
+                    None
+                }
+            })
+            .cloned()
+    })
 }
 
 pub fn find(agent: SessionAgent) -> Option<PathBuf> {
