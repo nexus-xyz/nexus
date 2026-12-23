@@ -45,6 +45,7 @@ env:
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
 
 jobs:
   # The required check `cli`. The required checks must report on every pull request and merge group, so those events
@@ -55,7 +56,7 @@ jobs:
     # Boat (RUNNER_OPEN_M, or RUNNER_OPEN_L while it is unset) for a push to main or a merge group (reviewed code, as on
     # main), or a pull request whose author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else,
     # and no such variable: ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (contains(fromJSON('["1","3","5"]'), format('{0}', github.run_attempt)) && 'boat-small' || 'boat') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && 'boat-small' || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
