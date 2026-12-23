@@ -19,7 +19,7 @@ impl ConnectorsPage {
         if !self.may_edit_chat()
             || self.chat_editor.review.is_some()
             || self.open.as_deref() != Some(name)
-            || !matches!(&self.catalog, Load::Ready(items) if items.iter().any(|item| item.name == name && item.offered))
+            || !matches!(&self.catalog, Load::Ready(items) if items.iter().any(|item| item.name == name && (!allow || item.offered)))
         {
             return;
         }
@@ -29,8 +29,15 @@ impl ConnectorsPage {
         if draft.owner(saved).is_some_and(|owner| owner != name) {
             return;
         }
-        if let Some(detail) = editor.details.get(name) {
-            draft.select(name, ids, allow, detail);
+        let listed = editor
+            .details
+            .get(name)
+            .is_some_and(|detail| draft.select(name, ids, allow, detail));
+        if !allow
+            && !listed
+            && let [id] = ids
+        {
+            draft.remove_saved(saved, name, id);
         }
         if !draft.changed(saved) {
             editor.draft = None;
@@ -157,11 +164,37 @@ impl ConnectorsPage {
         if !writes.is_empty() {
             panel = panel.child(list);
         }
-        for (_, id) in retained {
-            panel = panel.child(ui::note(
-                format!("{id} · Saved permission. This write is not in the current list."),
-                palette,
-            ));
+        for (ix, (_, id)) in retained.into_iter().enumerate() {
+            let target = name.clone();
+            let one = [id.clone()];
+            let remove = if busy || !draft.allows(name, id) {
+                ui::disabled_button(
+                    ("remove-saved", ix),
+                    if draft.allows(name, id) {
+                        "Remove"
+                    } else {
+                        "Pending removal"
+                    },
+                    palette,
+                )
+            } else {
+                ui::button(("remove-saved", ix), "Remove", palette)
+                    .on_click(cx.listener(move |page, _, _, cx| page.select_writes(&target, &one, false, cx)))
+            };
+            panel = panel.child(
+                h_flex()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(
+                        ui::note(
+                            format!("{id} · Saved permission. This write is not in the current list."),
+                            palette,
+                        )
+                        .max_w_full()
+                        .debug_selector(|| "saved-write-caption".into()),
+                    )
+                    .child(remove),
+            );
         }
         let target = name.clone();
         let clear = if busy || count == 0 {

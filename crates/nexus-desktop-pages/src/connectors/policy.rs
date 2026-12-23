@@ -119,6 +119,13 @@ impl Draft {
         changes.all(|(owner, _)| owner == name).then_some(name.as_str())
     }
 
+    pub(super) fn remove_saved(&mut self, saved: &ChatPolicy, connector: &str, id: &str) {
+        let key = (connector.to_owned(), id.to_owned());
+        if saved.operations.contains(&key) {
+            self.operations.remove(&key);
+        }
+    }
+
     pub(super) fn changed(&self, saved: &ChatPolicy) -> bool {
         self.operations != saved.operations || self.enabled != saved.enabled
     }
