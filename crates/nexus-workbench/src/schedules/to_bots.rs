@@ -46,7 +46,7 @@ pub struct MoveReport {
 }
 
 #[cfg(feature = "muse")]
-pub(super) const MUSE_BOT_REFUSAL: &str = "Muse Code cannot run bots until it offers Ask mode.";
+pub(crate) const MUSE_BOT_REFUSAL: &str = "Muse Code cannot run bots in this version of Nexus.";
 
 /// The agent id Gateway names `agent` by.
 pub fn agent_id(agent: SessionAgent) -> Option<&'static str> {
@@ -83,6 +83,14 @@ pub fn bot_body(schedule: &Schedule) -> Option<Value> {
         body["model"] = json!(model);
     }
     Some(body)
+}
+
+fn body_to_move(schedule: &Schedule) -> Result<Value, &'static str> {
+    bot_body(schedule).ok_or(match schedule.agent {
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => MUSE_BOT_REFUSAL,
+        _ => crate::local_acp::LOCAL_ONLY,
+    })
 }
 
 /// The trigger's body, in time zone `timezone` (an IANA name).
@@ -178,14 +186,12 @@ impl Workbench {
                     .push((schedule.id.clone(), "its webhook listens on this computer only".into()));
                 continue;
             }
-            let Some(body) = bot_body(&schedule) else {
-                let reason = match schedule.agent {
-                    #[cfg(feature = "muse")]
-                    SessionAgent::Muse => MUSE_BOT_REFUSAL,
-                    _ => crate::local_acp::LOCAL_ONLY,
-                };
-                report.kept.push((schedule.id, reason.into()));
-                continue;
+            let body = match body_to_move(&schedule) {
+                Ok(body) => body,
+                Err(reason) => {
+                    report.kept.push((schedule.id, reason.into()));
+                    continue;
+                }
             };
             let bot = match gateway.post(nexus_client::bots::BOTS, body).await {
                 Ok(answer) => id_of(&answer),
@@ -376,6 +382,9 @@ mod tests {
         let mut schedule = schedule(When::Manual);
         schedule.agent = SessionAgent::Muse;
         schedule.permission_mode = PermissionMode::Auto;
-        assert!(bot_body(&schedule).is_none());
+        assert_eq!(
+            body_to_move(&schedule),
+            Err("Muse Code cannot run bots in this version of Nexus.")
+        );
     }
 }

@@ -78,9 +78,15 @@ pub fn read(json: Option<String>) -> ProjectDefaults {
 }
 
 fn stored_choices(json: Option<String>) -> (ProjectDefaults, bool) {
-    let Some(value) = json.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else {
+    let Some(raw) = json else {
         return (ProjectDefaults::default(), false);
     };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (ProjectDefaults::default(), true);
+    };
+    if !value.is_object() {
+        return (ProjectDefaults::default(), true);
+    }
     let agent = value["agent"].as_str().and_then(SessionAgent::parse);
     let mode = serde_json::from_value(value["mode"].clone()).ok();
     let unknown = (!value["agent"].is_null() && agent.is_none()) || (!value["mode"].is_null() && mode.is_none());
@@ -157,6 +163,15 @@ mod tests {
         for raw in [r#"{"agent":"codex"}"#, r#"{"agent":"codex","mode":null}"#] {
             assert_eq!(phone_defaults(Some(raw.into())).expect("phone defaults").mode, None);
         }
+    }
+
+    #[test]
+    fn a_phone_refuses_unreadable_default_rows_but_accepts_an_absent_row() {
+        for raw in ["{", "null", "[]"] {
+            assert!(phone_defaults(Some(raw.into())).is_none());
+            assert_eq!(read(Some(raw.into())), ProjectDefaults::default());
+        }
+        assert_eq!(phone_defaults(None), Some(ProjectDefaults::default()));
     }
 
     #[test]

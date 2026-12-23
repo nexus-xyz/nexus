@@ -130,7 +130,7 @@ fn desktop_offered(local: &[Project], consent: &Snapshot) -> Vec<Offered> {
 }
 
 /// The phone's choice for `project`, from `prior`, its last session here. None when a phone may not start there: its
-/// launch agent is unknown, or not installed here.
+/// launch agent is unknown or missing here, or it has no safe implicit mode.
 fn choice(
     here: &Here,
     project: Offered,
@@ -159,7 +159,9 @@ fn choice(
         .map(|p| p.summary.via)
         .filter(|v| *v != Via::Subscription || here.subscriptions)
         .unwrap_or(Via::Nexus);
-    let mode = start_mode(agent, defaults.mode)?;
+    let Ok(mode) = start_mode(agent, defaults.mode) else {
+        return Ok(None);
+    };
     let start = StartSettings {
         agent: agent.as_str().into(),
         model: model.clone(),

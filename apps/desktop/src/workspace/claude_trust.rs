@@ -1,7 +1,6 @@
-//! The New session question about a project's own Claude settings or OpenCode config (`nexus_workbench::claude_trust`).
-//! Until the person trusts the project, its Claude and OpenCode sessions load only the person's own settings. The
-//! question shows once, as the first item of the setup strip (`start_blockers.rs`), only for Claude and OpenCode and
-//! only when the chosen agent's project settings would turn something on.
+//! The New session question about a project's own agent settings (`nexus_workbench::claude_trust`).
+//! Claude, OpenCode and Muse Code use only the person's settings until the person trusts the project.
+//! The setup strip asks once when the chosen agent's project settings would turn something on.
 //! Choose Trust or Don't trust. Use the sidebar project menu to change the answer later.
 //!
 //! The answer is read from the project's own runner (this computer's, or its server's) when New session opens or the
@@ -59,8 +58,7 @@ pub(super) fn question(trust: &ClaudeTrust, agent: SessionAgent) -> Option<(Stri
 }
 
 impl Workspace {
-    /// The New session form's local project, when its own settings matter: a Claude or OpenCode session that does not
-    /// run on Cloud.
+    /// The New session form's local project, when the agent limits project settings.
     fn claude_trust_project(&self) -> Option<&str> {
         let limited = ClaudeTrust::default().found_for(self.code_form.agent).is_some();
         (matches!(self.view, View::NewCode) && !self.cloud_ui.on && limited)

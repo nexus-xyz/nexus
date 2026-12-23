@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::{CreateArgs, WorktreeArgs};
 use crate::device_link::consent_snapshot::{Desktop, Snapshot};
-use crate::event::{SessionAgent, ThreadStatus};
+use crate::event::{PermissionMode, SessionAgent, ThreadStatus};
 use crate::session_sync::Backend;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -516,24 +516,6 @@ impl Api {
                         agents: Some(agents),
                     };
                 }
-                let mode = match super::project_choices::start_mode(agent, saved_mode) {
-                    Ok(mode) => mode,
-                    Err(message) => {
-                        return Outcome::Refused {
-                            code: "permission_mode".into(),
-                            message,
-                        };
-                    }
-                };
-                #[cfg(feature = "muse")]
-                if agent == SessionAgent::Muse
-                    && let Err(message) = crate::driver::check_mode(agent, mode, None)
-                {
-                    return Outcome::Refused {
-                        code: "permission_mode".into(),
-                        message,
-                    };
-                }
                 if request.target.expires_at <= crate::now_ms() {
                     return refused();
                 }
@@ -543,7 +525,6 @@ impl Api {
                 {
                     return refusal;
                 }
-                let s = &choice.settings;
                 let worktree = if handoff.is_some() {
                     match self.phone_branch_bases(&project_id, consent).await {
                         Ok(branches) if !branches.is_empty() => Some(WorktreeArgs::default()),
@@ -565,43 +546,35 @@ impl Api {
                         Err(outcome) => return *outcome,
                     }
                 } else {
-                    (s.workspace == "worktree").then(WorktreeArgs::default)
+                    (choice.settings.workspace == "worktree").then(WorktreeArgs::default)
+                };
+                let mut args = match phone_start_args(
+                    choice,
+                    agent,
+                    saved_mode,
+                    selection.as_ref(),
+                    text,
+                    worktree,
+                    &request.target.id,
+                ) {
+                    Ok(args) => args,
+                    Err(message) => {
+                        return Outcome::Refused {
+                            code: "permission_mode".into(),
+                            message,
+                        };
+                    }
                 };
                 // The desktop's project runs in this computer's project in the same folder.
-                let project_id = match consent.map(|consent| consent.project(&project_id)) {
-                    None => project_id,
-                    Some(Some(project)) => match self.desktop_project(project) {
+                if let Some(consent) = consent {
+                    let Some(project) = consent.project(&project_id) else {
+                        return refused();
+                    };
+                    args.project_id = match self.desktop_project(project) {
                         Ok(local) => local,
                         Err(_) => return refused(),
-                    },
-                    Some(None) => return refused(),
-                };
-                let args = CreateArgs {
-                    provider: None,
-                    request_id: Some(request.target.id.clone()),
-                    project_id,
-                    agent: agent.as_str().into(),
-                    model: selection
-                        .as_ref()
-                        .map(|v| v.model.clone())
-                        .unwrap_or_else(|| s.model.clone()),
-                    permission_mode: mode.as_str().into(),
-                    effort: selection
-                        .as_ref()
-                        .map(|v| v.effort.map(|e| e.as_str().to_string()))
-                        .unwrap_or_else(|| s.effort.clone()),
-                    via: selection
-                        .as_ref()
-                        .map(|v| v.via.as_str().to_string())
-                        .unwrap_or_else(|| s.via.clone()),
-                    text,
-                    images: vec![],
-                    files: vec![],
-                    worktree,
-                    orchestration: None,
-                    name: None,
-                    fast: None,
-                };
+                    };
+                }
                 let local = match crate::creation_thread_id(&request.target.id) {
                     Ok(id) => id,
                     Err(_) => return refused(),
@@ -845,6 +818,43 @@ fn branch_worktree(branches: &[String], base: String) -> Option<WorktreeArgs> {
     })
 }
 
+fn phone_start_args(
+    choice: &ProjectChoice,
+    agent: SessionAgent,
+    saved_mode: Option<PermissionMode>,
+    selection: Option<&Selection>,
+    text: String,
+    worktree: Option<WorktreeArgs>,
+    request_id: &str,
+) -> Result<CreateArgs> {
+    let mode = super::project_choices::start_mode(agent, saved_mode)?;
+    crate::driver::check_mode(agent, mode, None)?;
+    let settings = &choice.settings;
+    Ok(CreateArgs {
+        provider: None,
+        request_id: Some(request_id.into()),
+        project_id: choice.id.clone(),
+        agent: agent.as_str().into(),
+        model: selection
+            .map(|v| v.model.clone())
+            .unwrap_or_else(|| settings.model.clone()),
+        permission_mode: mode.as_str().into(),
+        effort: selection
+            .map(|v| v.effort.map(|e| e.as_str().to_string()))
+            .unwrap_or_else(|| settings.effort.clone()),
+        via: selection
+            .map(|v| v.via.as_str().to_string())
+            .unwrap_or_else(|| settings.via.clone()),
+        text,
+        images: vec![],
+        files: vec![],
+        worktree,
+        orchestration: None,
+        name: None,
+        fast: None,
+    })
+}
+
 fn creation_hash(args: &CreateArgs) -> String {
     hash(
         &serde_json::to_vec(&(
@@ -889,6 +899,42 @@ fn observed_creation(wb: &crate::Workbench, r: &crate::store::ThreadRecord) -> O
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn phone_handoff_uses_the_target_agents_mode_and_refuses_an_unsupported_saved_mode() {
+        let mut project = ProjectChoice {
+            id: "project".into(),
+            name: "Project".into(),
+            location_hint: "project".into(),
+            revision: "revision".into(),
+            settings: StartSettings {
+                agent: "muse".into(),
+                model: None,
+                via: "subscription".into(),
+                permission_mode: "plan".into(),
+                effort: None,
+                workspace: "folder".into(),
+            },
+            payer: None,
+        };
+        let start = |project: &ProjectChoice, agent, saved| {
+            phone_start_args(project, agent, saved, None, "Continue.".into(), None, "request")
+        };
+        let claude = start(&project, SessionAgent::Claude, None).expect("handoff to Claude");
+        assert_eq!(claude.permission_mode, "default");
+
+        project.settings.agent = "claude".into();
+        project.settings.permission_mode = "default".into();
+        let muse = start(&project, SessionAgent::Muse, None).expect("handoff to Muse");
+        assert_eq!(muse.permission_mode, "plan");
+        assert_eq!(
+            start(&project, SessionAgent::Muse, Some(PermissionMode::Default))
+                .err()
+                .as_deref(),
+            Some("Muse Code does not offer Manual. Choose Plan, Accept edits, Auto, Bypass permissions.")
+        );
+    }
 
     fn code(outcome: Option<Outcome>) -> Option<String> {
         outcome.map(|outcome| match outcome {

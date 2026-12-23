@@ -410,16 +410,6 @@ mod tests {
     }
 
     #[cfg(feature = "muse")]
-    #[test]
-    fn the_claim_mode_for_muse_would_be_plan_if_no_mode_was_chosen() {
-        assert_eq!(claim_mode(SessionAgent::Muse, &Value::Null), Ok(PermissionMode::Plan));
-        assert_eq!(
-            claim_mode(SessionAgent::Muse, &json!("default")),
-            Ok(PermissionMode::Default)
-        );
-    }
-
-    #[cfg(feature = "muse")]
     #[tokio::test]
     async fn a_muse_claim_finishes_without_beginning_or_creating_a_session() {
         use std::convert::Infallible;
@@ -489,7 +479,7 @@ mod tests {
                 assert_eq!(
                     body,
                     json!({
-                        "token": "tok", "done": false, "outcome": "Muse Code cannot run bots until it offers Ask mode.",
+                        "token": "tok", "done": false, "outcome": "Muse Code cannot run bots in this version of Nexus.",
                     })
                 );
                 Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(b"{}"))))

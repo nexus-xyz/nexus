@@ -96,64 +96,74 @@ fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
     Ok(vec![cwd])
 }
 
-fn inspect(folder: &Path) -> Option<(BTreeSet<String>, Found)> {
+fn inspect_file(
+    folder: &Path,
+    level: usize,
+    file: &str,
+    key: &str,
+    items: &mut BTreeSet<String>,
+    found: &mut Found,
+) -> Option<()> {
+    let path = folder.join(file);
+    if !exists(&path).ok()? {
+        return Some(());
+    }
+    let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    for (section, entries) in value.as_object()? {
+        if section != key {
+            items.insert(format!("{level} {file} {section:?} {entries}"));
+            if file != HOOKS || section != "schema_version" || entries.as_u64() != Some(1) {
+                found.other = true;
+            }
+            continue;
+        }
+        for (name, entry) in entries.as_object()? {
+            let values = if file == HOOKS {
+                let groups = entry.as_array()?;
+                for group in groups {
+                    if let Some(hooks) = group["hooks"].as_array() {
+                        found.hooks += hooks.len() as u32;
+                    } else {
+                        found.other = true;
+                    }
+                }
+                groups.as_slice()
+            } else {
+                found.mcp_servers += 1;
+                std::slice::from_ref(entry)
+            };
+            items.extend(
+                values
+                    .iter()
+                    .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
+            );
+        }
+    }
+    Some(())
+}
+
+fn inspect(folder: &Path, found: &mut Found) -> Option<BTreeSet<String>> {
     let mut items = BTreeSet::new();
-    let mut found = Found::default();
+    let mut complete = true;
     let folder = folder.canonicalize().ok()?;
     for (level, folder) in folders(&folder).ok()?.into_iter().rev().enumerate() {
         for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
-            let path = folder.join(file);
-            if !exists(&path).ok()? {
-                continue;
-            }
-            let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-            for (section, entries) in value.as_object()? {
-                if section != key {
-                    items.insert(format!("{level} {file} {section:?} {entries}"));
-                    if file != HOOKS || section != "schema_version" || entries.as_u64() != Some(1) {
-                        found.other = true;
-                    }
-                    continue;
-                }
-                for (name, entry) in entries.as_object()? {
-                    let values = if file == HOOKS {
-                        let groups = entry.as_array()?;
-                        for group in groups {
-                            if let Some(hooks) = group["hooks"].as_array() {
-                                found.hooks += hooks.len() as u32;
-                            } else {
-                                found.other = true;
-                            }
-                        }
-                        groups.as_slice()
-                    } else {
-                        found.mcp_servers += 1;
-                        std::slice::from_ref(entry)
-                    };
-                    items.extend(
-                        values
-                            .iter()
-                            .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
-                    );
-                }
-            }
+            complete &= inspect_file(folder, level, file, key, &mut items, found).is_some();
         }
     }
-    Some((items, found))
+    complete.then_some(items)
 }
 
 pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
-    inspect(folder).map(|(items, _)| items)
+    inspect(folder, &mut Found::default())
 }
 
 pub(crate) fn scan(folder: &Path) -> Found {
-    inspect(folder).map_or_else(
-        || Found {
-            other: true,
-            ..Found::default()
-        },
-        |(_, found)| found,
-    )
+    let mut found = Found::default();
+    if inspect(folder, &mut found).is_none() {
+        found.other = true;
+    }
+    found
 }
 
 fn exists(path: &Path) -> io::Result<bool> {

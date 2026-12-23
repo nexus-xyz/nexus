@@ -63,7 +63,8 @@ async fn the_trust_answer_counts_muse_project_settings_and_still_reads_old_answe
     fs::write(hooks, "invalid JSON").expect("unreadable hooks");
     let trust = fixture.wb.claude_trust(&fixture.project).expect("trust answer");
     assert!(trust.asks_for(SessionAgent::Muse));
-    assert!(trust.muse.other);
+    assert_eq!(trust.muse.summary(), "1 MCP server, other settings");
+    assert!(crate::muse::turned_on(&folder).is_none());
 }
 
 struct LocalHost {

@@ -51,8 +51,9 @@ pub fn mode_preference_agent(agent: SessionAgent) -> Option<SessionAgent> {
 pub(crate) fn unchosen_mode(agent: SessionAgent) -> Result<PermissionMode, String> {
     let behavior = harness(agent);
     implicit_mode(behavior.offered_modes(), behavior.default_mode()).ok_or_else(|| {
+        let (manual, _) = nexus_session_types::mode_words::mode_words(agent, PermissionMode::Default);
         format!(
-            "Choose a permission mode for {}. Its default mode is more permissive than Ask first.",
+            "Choose a permission mode for {}. Its default mode is more permissive than {manual}.",
             behavior.label()
         )
     })
@@ -222,16 +223,22 @@ mod implicit_mode_tests {
     use super::*;
 
     #[test]
-    fn the_start_keeps_ask_first_when_the_agent_offers_it() {
+    fn the_start_keeps_manual_when_the_agent_offers_it() {
         assert_eq!(harness(SessionAgent::Claude).default_mode(), PermissionMode::Auto);
         assert_eq!(unchosen_mode(SessionAgent::Claude), Ok(PermissionMode::Default));
     }
 
     #[test]
-    fn the_agent_default_cannot_grant_more_than_ask_first() {
+    fn the_agent_default_cannot_grant_more_than_manual() {
         assert_eq!(
             implicit_mode(&[PermissionMode::Plan, PermissionMode::Auto], PermissionMode::Auto),
             None
         );
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn muse_starts_in_plan_when_nobody_chose_a_mode() {
+        assert_eq!(unchosen_mode(SessionAgent::Muse), Ok(PermissionMode::Plan));
     }
 }
