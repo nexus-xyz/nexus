@@ -279,6 +279,29 @@ fn a_missing_team_scope_cannot_confirm_an_organization_wide_change(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_preview_explains_the_saved_access_in_narrow_settings(cx: &mut TestAppContext) {
+    use gpui_kit::{VisualTestContext, px, size};
+    let (page, gateway, window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        let Load::Ready(items) = &mut page.catalog else {
+            panic!("catalog")
+        };
+        items[0].offered = false;
+        items[0].display_name = "Monitoring and project management".into();
+        page.open = Some(items[0].name.clone());
+        page.unfolded.push("In preview");
+        cx.notify();
+    });
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_resize(size(px(320.), px(2400.)));
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let note = visual.debug_bounds("preview-access").expect("preview scope");
+    assert!(note.right() <= px(320.), "{note:?}");
+    assert!(note.size.height > px(40.), "{note:?}");
+}
+
+#[gpui_kit::test]
 fn a_refresh_cancels_an_access_review(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);
     settle_refresh(&gateway, "available", true, cx);

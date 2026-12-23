@@ -119,14 +119,17 @@ impl ConnectorsPage {
                     details = details.child(self.render_access(card, availability, palette, cx));
                 }
                 (Some(availability), false) => {
-                    let mut row = h_flex().flex_wrap().gap(px(10.)).child(ui::note(
-                        format!(
-                            "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
-                            card.name,
-                            level_label(&availability.level)
-                        ),
-                        palette,
-                    ));
+                    let mut row = h_flex().flex_wrap().gap(px(10.)).child(
+                        ui::note(
+                            format!(
+                                "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
+                                card.name,
+                                level_label(&availability.level)
+                            ),
+                            palette,
+                        )
+                        .debug_selector(|| "preview-access".into()),
+                    );
                     if availability.level != "disabled" {
                         let busy = !self.may_review_access();
                         let target = name.clone();
