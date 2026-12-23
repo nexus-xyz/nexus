@@ -45,7 +45,7 @@ struct Topic {
 }
 
 /// The places in a topic's text that the catalog fills, and what fills each. `staff` adds the staff-only text.
-fn places(staff: bool) -> [(&'static str, String); 8] {
+fn places(staff: bool) -> [(&'static str, String); 9] {
     use crate::agent_routes::launchers;
     [
         // Every agent's name: `Claude Code, Codex, Antigravity and OpenCode`.
@@ -96,6 +96,20 @@ fn places(staff: bool) -> [(&'static str, String); 8] {
                 Agent::Copilot.entry().session.has_cli_launcher(),
             )
             .into(),
+        ),
+        (
+            "{{muse_plan}}\n",
+            if cfg!(feature = "muse") {
+                format!(
+                    "\n## Muse Code\n\nMeta's Muse Code runs locally on your subscription only.\n\
+                     Install with `{}`. Run `muse login`.\n\
+                     Start in Plan with `nexus sessions start \"<prompt>\" --agent muse`.\n\
+                     For standalone runs, use `muse`.\n",
+                    Agent::Muse.entry().install.command
+                )
+            } else {
+                String::new()
+            },
         ),
     ]
 }
@@ -322,6 +336,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("grok", "plan-agents"),
     #[cfg(feature = "copilot")]
     ("copilot", "plan-agents"),
+    #[cfg(feature = "muse")]
+    ("muse", "plan-agents"),
     ("agents", "coding-agents"),
     ("mcp", "coding-agents"),
     ("memory", "shared-memory"),

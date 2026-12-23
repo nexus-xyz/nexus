@@ -1398,6 +1398,30 @@ _version: 2
 "The update's answer was lost.":
   es: "Se perdió la respuesta de la actualización."
   pt-BR: "A resposta da atualização foi perdida."
+"The agent gets the subsession tools when it restarts.":
+  es: "El agente recibe las herramientas de subsesiones cuando se reinicia."
+  pt-BR: "O agente recebe as ferramentas de subsessões quando reinicia."
+"A turn runs now. When it ends, type /restart.":
+  es: "Hay un turno en curso. Cuando termine, escribe /restart."
+  pt-BR: "Há um turno em andamento. Quando ele terminar, digite /restart."
+"Restart the agent to add the subsession tools?":
+  es: "¿Reiniciar el agente para agregar las herramientas de subsesiones?"
+  pt-BR: "Reiniciar o agente para adicionar as ferramentas de subsessões?"
+"Your next message resumes the conversation in the new process.":
+  es: "Tu próximo mensaje reanuda la conversación en el nuevo proceso."
+  pt-BR: "Sua próxima mensagem retoma a conversa no novo processo."
+"The commands it left running stop.":
+  es: "Los comandos que dejó en ejecución se detienen."
+  pt-BR: "Os comandos que ele deixou em execução param."
+"Restart agent":
+  es: "Reiniciar el agente"
+  pt-BR: "Reiniciar o agente"
+"Later":
+  es: "Más tarde"
+  pt-BR: "Mais tarde"
+"OK":
+  es: "Aceptar"
+  pt-BR: "OK"
 "Couldn't turn subsessions on or off: {error}":
   es: "No se pudieron activar o desactivar las subsesiones: {error}"
   pt-BR: "Não foi possível ativar ou desativar as subsessões: {error}"

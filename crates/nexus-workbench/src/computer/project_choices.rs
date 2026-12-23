@@ -242,44 +242,63 @@ pub(super) fn start_mode(agent: SessionAgent, saved: Option<PermissionMode>) -> 
     }
 }
 
-#[cfg(all(test, feature = "muse"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_phone_project_offers_muse_plan_without_a_mode_and_keeps_an_explicit_mode() {
+    fn phone_choice(defaults: &str, installed: Vec<SessionAgent>) -> Option<(ProjectChoice, Option<PermissionMode>)> {
         let native = settings::NativeChoices {
             agents: vec![],
             logins: vec![],
-            installed: vec![SessionAgent::Muse],
+            installed,
         };
         let here = Here {
             subscriptions: true,
             native: &native,
             subsessions: false,
         };
-        let phone_choice = |defaults: &str| {
-            choice(
-                &here,
-                Offered {
-                    id: "project".into(),
-                    name: "Project".into(),
-                    path: "/project".into(),
-                    branch: None,
-                    defaults: Some(defaults.into()),
-                    local: None,
-                },
-                None,
-            )
-            .expect("project choices")
-        };
-        let (implicit, unset) = phone_choice(r#"{"agent":"muse"}"#).expect("project choice");
+        choice(
+            &here,
+            Offered {
+                id: "project".into(),
+                name: "Project".into(),
+                path: "/project".into(),
+                branch: None,
+                defaults: Some(defaults.into()),
+                local: None,
+            },
+            None,
+        )
+        .expect("project choices")
+    }
+
+    #[test]
+    fn a_phone_project_uses_a_safe_implicit_mode_and_keeps_an_explicit_mode() {
+        let choice = |defaults| phone_choice(defaults, vec![SessionAgent::Codex]);
+        let (implicit, unset) = choice(r#"{"agent":"codex"}"#).expect("project choice");
         assert_eq!(unset, None);
-        assert_eq!(implicit.settings.agent, "muse");
-        assert_eq!(implicit.settings.permission_mode, "plan");
-        let (explicit, saved) = phone_choice(r#"{"agent":"muse","mode":"default"}"#).expect("project choice");
-        assert_eq!(saved, Some(PermissionMode::Default));
-        assert_eq!(explicit.settings.permission_mode, "default");
-        assert!(phone_choice(r#"{"agent":"muse","mode":"future"}"#).is_none());
+        assert_eq!(implicit.settings.agent, "codex");
+        assert_eq!(implicit.settings.permission_mode, "default");
+        let (explicit, saved) = choice(r#"{"agent":"codex","mode":"plan"}"#).expect("project choice");
+        assert_eq!(saved, Some(PermissionMode::Plan));
+        assert_eq!(explicit.settings.permission_mode, "plan");
+        assert!(choice(r#"{"agent":"codex","mode":"future"}"#).is_none());
+    }
+
+    #[cfg(any(feature = "copilot", feature = "muse", feature = "vibe"))]
+    #[test]
+    fn a_saved_agent_without_session_sync_falls_back_on_the_phone() {
+        let agents: Vec<_> = SessionAgent::ALL
+            .into_iter()
+            .filter(|&agent| !crate::session_sync::syncs(agent))
+            .collect();
+        assert!(!agents.is_empty());
+        for agent in agents {
+            assert!(!settings::phone_offers(agent), "{agent:?}");
+            let defaults = serde_json::json!({"agent": agent, "model": "saved-model"}).to_string();
+            let (fallback, _) = phone_choice(&defaults, vec![SessionAgent::Claude, agent]).expect("fallback choice");
+            assert_eq!(fallback.settings.agent, "claude");
+            assert_eq!(fallback.settings.model, None);
+        }
     }
 }

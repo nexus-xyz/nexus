@@ -1,6 +1,6 @@
 //! The Assistant's rules, for every desktop shell: the person's own agent, the one
 //! `@nexus` is in Slack, through the agent API. Nexus
-//! GPUI draws it natively (`crates/nexus-desktop-models/src/agent.rs`).
+//! GPUI draws it natively (`crates/nexus-assistant/src/pane.rs`).
 //!
 //! The agent API is its own service, not Gateway. Its base URL is `NEXUS_AGENTS_API_URL`, else the `agentsApiUrl`
 //! setting. Without one, the shells hide the Assistant. With `NEXUS_AGENT_VIA_GATEWAY=on` the calls go through
@@ -89,10 +89,10 @@ pub fn agents_url(env: Option<&str>, setting: Option<&str>) -> Option<String> {
 pub const PRODUCTION_AGENTS_URL: &str = "https://agents.nexus.inc";
 
 /// The agent API for `gateway` when nothing names one: Nexus's own for the production Gateway
-/// ([`crate::settings::DEFAULT_GATEWAY`]), else none. A person's token for another Gateway never goes to Nexus's agent
+/// ([`nexus_client_core::DEFAULT_GATEWAY`]), else none. A person's token for another Gateway never goes to Nexus's agent
 /// API, so on a self-hosted or a dev Gateway the Assistant shows only once `NEXUS_AGENTS_API_URL` or the setting names one.
 pub fn default_agents_url(gateway: &str) -> Option<&'static str> {
-    (gateway.trim().trim_end_matches('/') == crate::settings::DEFAULT_GATEWAY).then_some(PRODUCTION_AGENTS_URL)
+    (gateway.trim().trim_end_matches('/') == nexus_client_core::DEFAULT_GATEWAY).then_some(PRODUCTION_AGENTS_URL)
 }
 
 /// [`agents_url`] with this process's `NEXUS_AGENTS_API_URL`, else [`default_agents_url`] for the app's `gateway`.
@@ -413,7 +413,7 @@ pub fn named_notice(kind: &str, assistant: &str) -> Option<(String, &'static str
 
 /// The pane's page, to open on a click: `/app/<org>/agent`, with the conversation when there is one.
 pub fn pane_path(org: &str, conversation: Option<&str>) -> String {
-    let enc = nexus_client::url::enc;
+    let enc = nexus_client_core::url::enc;
     match conversation.filter(|id| conversation_id(id)) {
         Some(id) => format!("/app/{}/agent?c={}", enc(org), enc(id)),
         None => format!("/app/{}/agent", enc(org)),

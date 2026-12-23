@@ -8,6 +8,8 @@ use std::process::Command;
 /// which holds model prices and stays closed.
 const ALLOWED: &[&str] = &[
     "nexus-agents",
+    // The Assistant's rules, which nexus-desktop-core held before and still links: client code, MIT, no I/O.
+    "nexus-assistant",
     "nexus-cli",
     "nexus-client",
     // The transport-free half of nexus-client (URLs, chat calls, SSE, errors), shared with the browser app: client code.
