@@ -108,6 +108,7 @@ fn bash(request_id: &str, command: &str) -> Block {
         input: json!({ "command": command }),
         suggestions: Vec::new(),
         answer: None,
+        review: Default::default(),
         moved: false,
         message: None,
     }
@@ -224,6 +225,7 @@ fn a_question_is_answered_with_the_option_the_words_name(cx: &mut TestAppContext
         input: json!({ "questions": [{ "question": "Which database?", "options": [{ "label": "Postgres" }, { "label": "SQLite" }] }] }),
         suggestions: Vec::new(),
         answer: None,
+        review: Default::default(),
         moved: false,
         message: None,
     };
