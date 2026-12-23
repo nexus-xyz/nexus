@@ -109,6 +109,8 @@ The server answers:
 - `features` names optional parts. A server sends a feature's messages only to an app that listed it.
   An app uses a server feature only when the server listed it.
 - A server lists `workspace` and `terminals` when it offers those operations.
+- `fullWorkspace` and `sharedCommands` name later additions to the two. A server without one ignores its arguments,
+  so an app sends them only to a server that lists it.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -208,11 +210,23 @@ Workspace operations, under the `workspace` feature:
 | `searchSessionFiles` | Finds files by name, or lines by text. | `workspace.read` | beta |
 | `readSessionFile` | Reads a file or a range, with its `sha256`. | `workspace.read` | beta |
 | `writeSessionFile` | Writes a file, if it still has the `sha256` the app read. | none | internal |
-| `getSessionChanges` | The changed files against a turn, the base or `HEAD`. | `workspace.read` | beta |
+| `getSessionChanges` | The changed files against a turn, a commit, the session's start, the base or `HEAD`. | `workspace.read` | beta |
 | `getSessionDiff` | One file's changes, as hunks. | `workspace.read` | beta |
 | `watchSessionChanges` | The changed files, then the list again on each change. | `workspace.read` | beta |
 | `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests. | `workspace.read` | beta |
-| `runSessionGit` | Commits, fetches, pulls, creates a branch or switches branch. | none | internal |
+| `runSessionGit` | Commits, fetches, pulls, pushes, creates a branch or switches branch. | none | internal |
+
+<!-- /protocol.json -->
+
+More workspace operations, under the `fullWorkspace` feature:
+
+<!-- protocol.json: fullWorkspace -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `readSessionOutput` | Reads a file that an answer names, also one outside the session's folder. | none | internal |
+| `listSessionDiffs` | A page of the changed files with their hunks: the whole patch in few calls. | `workspace.read` | beta |
+| `openSessionPullRequest` | Commits, pushes and opens the pull request of the session's own branch, or updates the open one. | none | internal |
 
 <!-- /protocol.json -->
 
@@ -527,31 +541,77 @@ For a session on a person's computer, Gateway forwards in the same way and answe
 - Folders, searches and changed files come in pages, like the session rows: call again with `cursor` set to `next`.
 - `readSessionFile` answers a range: `content`, `encoding`, the file's `size` and `sha256`, and `nextOffset`.
   Call again with `offset` until `nextOffset` is `null`. If the `sha256` differs between two ranges, start again.
+  `mediaType` is what the file is by its name, such as `image/png`. Check `size` before you read all of a picture.
+- `readSessionOutput` reads in the same way a file that an answer names, also outside the session's folder.
+  Its `path` can be absolute, or start with `~/`.
+- `listSessionFiles` with `recursive` gives every file below the folder, by path, with no sizes.
+  An ignored folder such as `node_modules`, or another repository, is one entry. List it by its own path.
+  In a folder with no repository, the list leaves out hidden folders and build output.
+- `searchSessionFiles` by text gives one match for each line: the first. `column` is its place in the whole line,
+  from 1, and `mark` is its place in `text`. Both count UTF-16 units.
 - `writeSessionFile` takes `baseSha256`: the hash the app read, or `null` for a new file.
   If the file changed since, the answer is `file_changed`.
 - `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
+  With `fullWorkspace` also `session`, for all that the session's turns changed, and `commit` with an `id` from
+  `getSessionGit`, for that commit against its first parent.
+- `listSessionDiffs` gives the changed files with their hunks, in pages: a whole patch in few calls.
+  A page ends when its lines reach `limits.diffBytes`. A file that is over the limit alone has `tooLarge: true` and no
+  hunks.
+- When the session's folder has no repository, `getSessionGit` names the ones right inside it in `repositories`.
+  The changes and git operations take one of them as `repo`. Paths stay relative to the session's folder.
 - `watchSessionChanges` sends `sessionChanges` pushes: the whole list in pages, `reset: true` on the first and
   `more: true` until the last. After a change, the whole list comes again.
 - `runSessionGit` takes an `action` with a `kind`: `commit`, `fetch`, `pull`, `createBranch` or `switchBranch`.
   Git's own failures answer `git_failed`.
-- A terminal's `kind` is `shell` or `command`.
+  - With `fullWorkspace` also `push`. To commit and push, send two actions: a push that fails leaves the commit.
+  - A `pull` with `rebase: true` works when both sides changed. On a conflict nothing changes, and
+    `nexus.conflicts` names the files.
+- `openSessionPullRequest` commits every change, pushes the session's own branch and opens its pull request.
+  It answers the `url`. An open pull request gets the new commits, and keeps its title and text.
+- A terminal's `kind` is `shell` or `command`. A `shell` is the person's own. The agent and the person share a
+  `command`, under the `sharedCommands` feature.
 - `watchTerminal` takes `after`, a byte cursor, and sends `terminalOutput` pushes: `{terminal, at, data, truncated}`.
   `data` is base64. `at` is the cursor of its first byte. After a drop, watch again from your cursor.
   `truncated` is true when the server no longer keeps some bytes after your cursor.
   A cursor past the last byte gets `invalid_request`.
 - `terminalExit` carries the exit code, then the subscription ends.
+- A server whose hello has no `limits.terminals` opens no shells. It can have shared commands.
+
+Shared commands:
+
+- The agent starts a command, or asks the person to run it. One that waits for the person is `awaitingUser`.
+  `changeTerminal` with `run` starts it. Send `expected`, the text on the person's screen: with another text by now,
+  it does not run.
+- `driver` says whose keys it takes. `take` and `return` pass them between the person and the agent.
+- `hide` keeps a terminal from the agent, and the server forgets what it printed. `run` with `private: true` hides it
+  from the start.
+  - `share` with `result` gives the agent that text only. The terminal stays private, with `shared: true`.
+  - `share` with no `result` ends the hiding. The agent reads what comes from then on, never what came before.
+- `background` moves a running command to where the agent does not wait for it, or back.
+- `askAgain` asks about a declined command again. The answer is a new terminal.
+- `closeTerminal` ends a command that runs or waits. One that ended leaves the list, and `restore` brings it back.
+- `openTerminal` with `command` runs it once in the person's shell. With `shared: true` the agent can read it.
+- With `record: true` the terminal is only a record: the agent's own tools ran the command, or the engine restarted.
+  It takes only `rename`, `restore` and `closeTerminal`.
+- An engine lists every open command, and the last 200 that ended.
+- No push says that the list changed. List again when the session's events move, and after your own calls.
 
 Access:
 
 - A file write, a git action or a terminal can run code.
   A write can change a build script, an `.envrc`, a hooks file or `.gitmodules`, which the next command runs.
-- So `writeSessionFile`, `runSessionGit` and every terminal operation are internal, and owner-only, in this version.
+- `readSessionOutput` reads any file that the engine's own user can read. An agent can name such a file in an answer.
+  Read one only when the person asks to see it.
+- So `writeSessionFile`, `runSessionGit`, `openSessionPullRequest`, `readSessionOutput` and every terminal operation are
+  internal, and owner-only, in this version.
   Anyone else gets `owner_only`, before any other check.
   Nothing under `.git` is readable for anyone else either: a read gets `path_private`.
 - A person the owner shares the session with may read files, changes and git state.
 - For that person, the workspace operations skip git-ignored files.
   In a folder without a git repository, they skip every file.
   Lists and searches leave them out. A read gets `path_private`. The owner sees every file.
+- That person gets no `folder` and no `repositories` from `getSessionGit`. A call that names a `repo` gets
+  `path_private`.
 - Untracked files that git does not ignore stay readable for that person.
   They are usually the agent's new files, and they show in the session's changes.
 
@@ -613,12 +673,12 @@ An error is the object that Gateway's REST API returns under `error`:
 | `session_deleted` | The session was deleted. It ends a subscription. |
 | `path_outside_session` | The path leaves the session's folder. |
 | `path_protected` | The path is inside `.git`. |
-| `path_private` | The file is git-ignored, or the folder has no git repository. Only the owner reads such files. |
+| `path_private` | The file is git-ignored, or the folder has no git repository. Only the owner reads such files, or names a `repo`. |
 | `file_changed` | The file changed after the app read it. |
 | `file_not_found` | No such file or folder in the session. |
 | `file_too_large` | The write is over the limit. |
 | `diff_too_large` | The diff is over the limit. The answer still carries its line counts, in `nexus`. |
-| `git_failed` | Git refused the action. `nexus.output` holds its message. |
+| `git_failed` | Git refused the action. `nexus.output` holds its message, and `nexus.conflicts` the files of a conflict. |
 | `terminal_not_found` | No such terminal in the session. |
 | `terminal_limit` | The session has too many open terminals. |
 | `terminal_wrong_state` | The terminal's state does not allow this, such as keys after it ended. |

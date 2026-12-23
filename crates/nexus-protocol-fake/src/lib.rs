@@ -40,7 +40,7 @@ use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, T
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
 use nexus_protocol::wire::Time;
-use nexus_protocol::workspace::ChangedFile;
+use nexus_protocol::workspace::{ChangedFile, WatchSessionChangesArgs};
 use serde_json::{Map, Value, json};
 
 use crate::engine::Session;
@@ -83,7 +83,10 @@ enum Follows {
     /// The events, and the messages that waited when it last said them.
     Events(Value),
     /// The changed files, and the list it sent last.
-    Changes(Vec<ChangedFile>),
+    Changes {
+        args: WatchSessionChangesArgs,
+        sent: Vec<ChangedFile>,
+    },
     Terminal(String),
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
@@ -180,6 +183,8 @@ impl FakeServer {
                 Feature::Workspace,
                 Feature::Terminals,
                 Feature::ChatSettings,
+                Feature::FullWorkspace,
+                Feature::SharedCommands,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -256,7 +261,7 @@ impl FakeServer {
         if let Some(watch) = self.watches.remove(&sub) {
             let payload = match watch.follows {
                 Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
-                Follows::Changes(_) => json!({"session": watch.session}),
+                Follows::Changes { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
                 Follows::Sessions { .. } => json!({}),
             };
@@ -347,6 +352,7 @@ impl Target for FakeServer {
             for open in &start.terminals {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
+                terminal.runs(open.command.as_deref());
                 terminal.print(
                     open.output.as_bytes(),
                     workspace_calls::most(self.limits.terminal_kept_bytes),

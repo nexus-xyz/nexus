@@ -4999,6 +4999,19 @@ impl Workbench {
         path: &str,
         footer: Option<&attribution::PrFooter>,
     ) -> Result<ThreadSummary> {
+        self.pull_request_url(thread_id, title, body, path, footer).await?;
+        Ok(self.record(thread_id)?.summary)
+    }
+
+    /// As [`Self::open_pull_request`]: the pull request's address.
+    pub(crate) async fn pull_request_url(
+        &self,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        path: &str,
+        footer: Option<&attribution::PrFooter>,
+    ) -> Result<String> {
         let record = self.record(thread_id)?;
         let worktree = record
             .summary
@@ -5042,7 +5055,8 @@ impl Workbench {
             if let Some(worktree) = record.summary.worktree.as_mut() {
                 worktree.add_pull(&url);
             }
-        })
+        })?;
+        Ok(url)
     }
 
     /// The folder the session's agent works in: its worktree, else its project's folder.

@@ -25,11 +25,15 @@ pub struct ListSessionFilesArgs {
     /// At most `limits.folderEntries`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Every file below the folder in one list, and no folder. Only a folder the list does not go into is an entry of
+    /// its own: one that git ignores, or another repository. Only for a server with the `fullWorkspace` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recursive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListSessionFilesAnswer {
-    /// By name. The entries inside a folder need their own call.
+    /// By name, or by path in a `recursive` list. The entries inside a folder need their own call.
     pub entries: Vec<FileEntry>,
     /// The cursor of the next page. Absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,7 +47,7 @@ pub struct FileEntry {
     /// Relative to the session's folder.
     pub path: String,
     pub kind: EntryKind,
-    /// A file's size.
+    /// A file's size. A `recursive` list gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Bytes>,
     /// Git ignores it. Only the owner gets such entries.
@@ -62,9 +66,10 @@ open_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchSessionFilesArgs {
     pub session: String,
-    /// Plain text, in any letter case.
+    /// Plain text. It matches in any letter case, or only as written with `caseSensitive`.
     pub query: String,
     pub by: SearchBy,
     /// Only files in this folder. Absent or empty: the whole session's folder.
@@ -76,6 +81,9 @@ pub struct SearchSessionFilesArgs {
     /// At most `limits.searchMatches`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Only for a server with the `fullWorkspace` feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub case_sensitive: bool,
 }
 
 open_enum! {
@@ -106,9 +114,23 @@ pub struct FileMatch {
     /// The line, in a search by text. A server may shorten a long one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Where the line's first match starts in the whole line, from 1, in UTF-16 units: an editor's column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+    /// Where that match is in `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<TextRange>,
     /// Git ignores the file. Only the owner gets such matches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignored: bool,
+}
+
+/// A part of a text, in UTF-16 units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TextRange {
+    /// From 0.
+    pub start: u32,
+    pub length: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -136,6 +158,24 @@ pub struct ReadSessionFileAnswer {
     /// characters, so it can be shorter than `length`.
     #[serde(default)]
     pub next_offset: Option<Bytes>,
+    /// What the file is by its name, such as `image/png`, `video/mp4` or `application/pdf`. Absent for a name that says
+    /// nothing. An app checks `size` before it reads all of a picture or a video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+}
+
+/// A read of a file that an answer of the session names, wherever it is on the session's computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReadSessionOutputArgs {
+    pub session: String,
+    /// Relative to the session's folder, absolute, or from the home folder with `~/`.
+    pub path: String,
+    /// Where the range starts, in bytes. Absent: 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Bytes>,
+    /// The range's length in bytes, at most `limits.fileBytes`. Absent: that limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<u32>,
 }
 
 open_enum! {
@@ -206,6 +246,12 @@ pub enum Against {
     Base,
     /// The files now, against the last commit.
     Head,
+    /// All that the session changed: from where it started, to its last turn. While a turn runs, to the files now.
+    /// Only for a server with the `fullWorkspace` feature.
+    Session,
+    /// What one commit changed, against its first parent. `id` is from `getSessionGit`. Only for a server with the
+    /// `fullWorkspace` feature.
+    Commit { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -218,6 +264,10 @@ pub struct GetSessionChangesArgs {
     /// At most `limits.changedFiles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// A repository inside the session's folder, by its path in `repositories` of `getSessionGit`. Every path in the
+    /// answer stays relative to the session's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -269,6 +319,9 @@ pub struct DiffTotal {
 pub struct WatchSessionChangesArgs {
     pub session: String,
     pub against: Against,
+    /// As in `getSessionChanges`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// `sessionChanges`: the whole list, in pages. The first page carries `reset`, and each page but the last `more`.
@@ -290,6 +343,9 @@ pub struct GetSessionDiffArgs {
     pub session: String,
     pub path: String,
     pub against: Against,
+    /// As in `getSessionChanges`. `path` stays relative to the session's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// One file's changes. Over `limits.diffBytes`, the call gets `diff_too_large`, with `added` and `removed` in `nexus`.
@@ -299,6 +355,43 @@ pub struct GetSessionDiffAnswer {
     pub file: Option<ChangedFile>,
     /// Empty for a binary file.
     pub hunks: Vec<Hunk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionDiffsArgs {
+    pub session: String,
+    pub against: Against,
+    /// The `next` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// The most files, at most `limits.changedFiles`. A page ends earlier when its lines reach `limits.diffBytes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// As in `getSessionChanges`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// The changed files with their hunks. `getSessionChanges` gives the totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListSessionDiffsAnswer {
+    /// By path.
+    pub diffs: Vec<FileDiff>,
+    /// The cursor of the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// One changed file with its hunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    pub file: ChangedFile,
+    /// Empty for a binary file, and with `tooLarge`.
+    pub hunks: Vec<Hunk>,
+    /// Its changes alone are over `limits.diffBytes`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub too_large: bool,
 }
 
 /// One run of changed lines, with the lines around it. Line numbers start at 1.
@@ -314,7 +407,15 @@ pub struct Hunk {
     pub lines: Vec<String>,
 }
 
-/// A session's folder as git sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GetSessionGitArgs {
+    pub session: String,
+    /// A repository inside the session's folder, by its path in `repositories`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// A session's folder as git sees it, or the repository that `repo` names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionGit {
@@ -340,6 +441,25 @@ pub struct SessionGit {
     pub commits: Vec<Commit>,
     #[serde(default)]
     pub pull_requests: Vec<PullRequest>,
+    /// The repositories right inside the folder, when the folder itself has none. The ones with changes come first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<Repository>,
+    /// The folder's full path on the session's computer. Only the owner gets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// A repository inside a session's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Repository {
+    /// Relative to the session's folder: the `repo` of other calls.
+    pub path: String,
+    /// Absent on a detached `HEAD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// What a commit would take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<DiffTotal>,
 }
 
 /// Where the branch stands against another branch.
@@ -384,6 +504,9 @@ open_enum! {
 pub struct RunSessionGitArgs {
     pub session: String,
     pub action: GitAction,
+    /// A repository inside the session's folder, by its path in `repositories` of `getSessionGit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub idempotency_key: String,
 }
 
@@ -396,7 +519,16 @@ pub enum GitAction {
         message: String,
     },
     Fetch,
-    Pull,
+    /// Takes the upstream's new commits. With both sides changed, only a pull with `rebase` works.
+    Pull {
+        /// Puts the branch's own commits on top of the upstream's. On a conflict nothing changes: `git_failed`, with
+        /// the files in `nexus.conflicts`. Only for a server with the `fullWorkspace` feature.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rebase: bool,
+    },
+    /// Pushes the branch, and sets its upstream. To commit and push, send `commit` and then `push`. Only for a server
+    /// with the `fullWorkspace` feature.
+    Push,
     /// Creates a branch here and switches to it.
     CreateBranch {
         name: String,
@@ -404,4 +536,37 @@ pub enum GitAction {
     SwitchBranch {
         name: String,
     },
+}
+
+/// Commits every change with `title`, pushes the branch, and opens its pull request. One that is open already gets the
+/// new commits, and keeps its title and text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenSessionPullRequestArgs {
+    pub session: String,
+    pub title: String,
+    /// Markdown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    /// A line the person chose to put below every description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer: Option<PullRequestFooter>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestFooter {
+    pub text: String,
+    /// Leave it out on a repository that is not the person's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_repos_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenSessionPullRequestAnswer {
+    pub url: String,
+    /// Absent when the URL holds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
 }

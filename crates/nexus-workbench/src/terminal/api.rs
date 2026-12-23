@@ -391,12 +391,12 @@ impl Workbench {
             "resize" if human => {
                 let cols = args["cols"].as_u64().unwrap_or(80).clamp(2, 500) as u16;
                 let rows = args["rows"].as_u64().unwrap_or(24).clamp(1, 300) as u16;
-                if let Some(control) = &state.control {
-                    let _ = control.send(process::Control::Resize(cols, rows));
-                }
+                drop(state);
+                entry.resize(cols, rows);
+                return Ok(json!(entry.info()));
             }
-            "take" | "return" | "private" | "share" | "decline" | "close" | "rename" | "delete" | "restore"
-            | "stop"
+            "take" | "return" | "private" | "share" | "unhide" | "decline" | "close" | "rename" | "delete"
+            | "restore" | "stop"
                 if human =>
             {
                 let ended = matches!(
@@ -407,7 +407,7 @@ impl Workbench {
                     || (op == "restore" && (!state.info.deleted || state.info.closed))
                     || (op == "decline" && state.info.status != "awaitingUser")
                     || (op == "return" && (state.info.private || !mode.allows_unasked()))
-                    || (op == "share" && !state.info.private)
+                    || (matches!(op, "share" | "unhide") && !state.info.private)
                 {
                     return Err("terminal_invalid_state".into());
                 }
@@ -441,6 +441,13 @@ impl Workbench {
                         state.reviewed = Output::default();
                         state.reviewed.push(reviewed.as_bytes());
                         state.info.result_shared = true;
+                    }
+                    // The agent reads what comes from now on, and never what came while it was private.
+                    "unhide" => {
+                        state.info.private = false;
+                        state.info.result_shared = false;
+                        state.reviewed = Output::default();
+                        state.output.bytes.clear();
                     }
                     "decline" if state.info.status == "awaitingUser" => state.info.status = "declined".into(),
                     "close" => {
