@@ -90,6 +90,7 @@ pub(crate) fn for_agent(
     if !unlisted(workspace, &gateway_project_id, restore, cx) || workspace.projects_gateway().is_none() {
         return reply(workspace.on_window_command(&command, window, cx));
     }
+    let before = Seen::of(workspace, &project_id, cx);
     let (sender, listed) = oneshot::channel();
     let mut sender = Some(sender);
     let subscription = cx.subscribe(
@@ -110,12 +111,48 @@ pub(crate) fn for_agent(
         drop(subscription);
         let answer = this
             .update(cx, |workspace, cx| {
-                link(workspace, &project_id, Some(&gateway_project_id), restore, if_rev, cx)
+                match before.after_read(Seen::of(workspace, &project_id, cx)) {
+                    Some(refused) => Err(refused),
+                    None => link(workspace, &project_id, Some(&gateway_project_id), restore, if_rev, cx),
+                }
             })
             .unwrap_or_else(|_| Err(window::unavailable()));
         reply(answer);
     })
     .detach();
+}
+
+/// A link that waited for the list answered that the read failed: the project may exist, so "no such project" would
+/// mislead.
+const READ_FAILED: &str = "This window could not read the Gateway's projects just now, so it can't tell whether that \
+     project exists. Nothing changed. Try again in a moment.";
+/// A link that waited for the list answered that the folder's project changed meanwhile, by a later call.
+const PICK_CHANGED: &str = "The folder's project changed while this window read the Gateway's projects, so this link \
+     would undo a later change. Nothing changed.";
+
+/// What a waiting link checks before and after its read: the list's good reads, and the folder's pick revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub(super) good_reads: u64,
+    pub(super) pick_rev: Option<u64>,
+}
+
+impl Seen {
+    fn of(workspace: &Workspace, local: &str, cx: &App) -> Self {
+        Self {
+            good_reads: workspace.org_scope.projects_mode.read(cx).good_reads(),
+            pick_rev: workspace.groups.groups.gateway_link_rev(local),
+        }
+    }
+
+    /// Why the link refuses after its read (`now`), before it links: no read gave a list (an error, offline, a timeout,
+    /// or the probe dropped for another account), or another call changed the folder's pick while it waited.
+    pub(super) fn after_read(self, now: Self) -> Option<OrchError> {
+        if now.good_reads <= self.good_reads {
+            return Some(OrchError::new(OrchCode::Failed, READ_FAILED));
+        }
+        (now.pick_rev != self.pick_rev).then(|| OrchError::new(OrchCode::Failed, PICK_CHANGED))
+    }
 }
 
 /// Whether a link to `gateway` would be refused only because the window's Gateway list lacks it. An undo's restore

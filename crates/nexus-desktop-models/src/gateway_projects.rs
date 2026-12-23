@@ -68,6 +68,8 @@ pub struct ProjectStore {
     list: Option<Listed>,
     /// The last read could not reach the Gateway: the list shows with the offline line, and writes are off.
     offline: bool,
+    /// How many reads gave a list since the account was read: a caller tells whether a read it asked for answered.
+    good_reads: u64,
     /// Names shown before the Gateway answers.
     renames: HashMap<String, String>,
     /// The one line under a project whose write the Gateway refused, until the next action on the sidebar.
@@ -119,6 +121,7 @@ impl ProjectStore {
                     read_at_ms: at,
                 });
                 self.offline = false;
+                self.good_reads += 1;
                 true
             }
             Err(error) => {
@@ -181,6 +184,11 @@ impl ProjectsMode {
     /// Gateway mode, and the last read could not reach the Gateway: the offline line, and no writes.
     pub fn offline(&self) -> bool {
         self.mode.gateway() && self.store.offline
+    }
+
+    /// How many reads of this account's list answered with a list. A failed, dropped or timed-out read adds none.
+    pub fn good_reads(&self) -> u64 {
+        self.store.good_reads
     }
 
     /// The name a project shows: the one being saved, else the Gateway's.
