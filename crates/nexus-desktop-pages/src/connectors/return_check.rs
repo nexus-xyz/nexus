@@ -1,4 +1,4 @@
-//! Confirm a connection only after a fresh account list shows a new active account in the requested scope.
+//! Verify the selected account for Reconnect, or a new identity for Add account.
 
 use super::*;
 use std::collections::HashSet;
@@ -10,21 +10,23 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 struct ReturnCheck {
     connector: String,
     scope: &'static str,
+    reconnect: Option<String>,
     before: HashSet<String>,
 }
 
 impl ReturnCheck {
-    fn start(connector: String, scope: &'static str, accounts: &[Connection]) -> Self {
+    fn start(connector: String, scope: &'static str, reconnect: Option<String>, accounts: &[Connection]) -> Self {
+        // Add must not count a previously inactive account. Reconnect requires the selected ID to become active.
         let before = accounts
             .iter()
-            .filter(|item| {
-                item.connector == connector && item.scope == scope && !item.needs_reconnect && !item.suspended
-            })
+            .filter(|item| item.connector == connector && item.scope == scope)
+            .filter(|item| reconnect.is_none() || (!item.needs_reconnect && !item.suspended))
             .map(|item| item.account.clone())
             .collect();
         Self {
             connector,
             scope,
+            reconnect,
             before,
         }
     }
@@ -35,6 +37,7 @@ impl ReturnCheck {
                 && item.scope == self.scope
                 && !item.needs_reconnect
                 && !item.suspended
+                && self.reconnect.as_ref().is_none_or(|id| id == &item.account)
                 && !self.before.contains(&item.account)
         })
     }
@@ -66,7 +69,14 @@ pub(super) fn snapshot(answer: &Value) -> Result<Vec<Connection>, String> {
 
 impl ConnectorsPage {
     /// Read immediately before opening the browser. A prior account edit can still be refreshing the gallery.
-    pub(super) fn open_consent(&mut self, url: String, connector: String, scope: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn open_consent(
+        &mut self,
+        url: String,
+        connector: String,
+        scope: &'static str,
+        reconnect: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if !matches!(self.me, Load::Ready(rights) if rights.own) {
             crate::external_link::open(&url, cx);
             self.done(
@@ -91,7 +101,8 @@ impl ConnectorsPage {
             crate::external_link::open(&url, cx);
             let next = match answer.and_then(|answer| snapshot(&answer)) {
                 Ok(accounts) => {
-                    page.watch_oauth(ReturnCheck::start(connector.clone(), scope, &accounts), cx);
+                    let check = ReturnCheck::start(connector.clone(), scope, reconnect, &accounts);
+                    page.watch_oauth(check, cx);
                     page.connections = Load::Ready(accounts);
                     page.update_gallery();
                     "Waiting for an active account."
@@ -199,9 +210,14 @@ mod tests {
             {"connector":"one","scope":"user","account":"a","status":"active"},
             {"connector":"one","scope":"user","account":"b","status":"needs_reconnect"}
         ]});
-        let check = ReturnCheck::start("one".into(), "user", &snapshot(&rows).unwrap());
+        let baseline = snapshot(&rows).unwrap();
+        let check = ReturnCheck::start("one".into(), "user", Some("b".into()), &baseline);
+        let add = ReturnCheck::start("one".into(), "user", None, &baseline);
+        let other = json!({"connections":[{"connector":"one","scope":"user","account":"c","status":"active"}]});
+        assert!(add.confirmed(&snapshot(&other).unwrap()));
+        assert!(!check.confirmed(&snapshot(&other).unwrap()));
         for change in [
-            json!({"connector":"one","scope":"org","account":"c","status":"active"}),
+            json!({"connector":"one","scope":"org","account":"b","status":"active"}),
             json!({"connector":"one","scope":"user","account":"b","status":"active","suspended":true}),
             json!({"connector":"two","scope":"user","account":"b","status":"active"}),
         ] {
@@ -209,7 +225,10 @@ mod tests {
             assert!(!check.confirmed(&snapshot(&rows).unwrap()));
         }
         rows["connections"][1]["connector"] = json!("one");
-        assert!(check.confirmed(&snapshot(&rows).unwrap()));
+        let active = snapshot(&rows).unwrap();
+        assert!(check.confirmed(&active));
+        assert!(!add.confirmed(&active));
+        assert!(!ReturnCheck::start("one".into(), "user", Some("b".into()), &active).confirmed(&active));
         for key in ["scope", "status", "account", "suspended"] {
             let mut invalid = rows.clone();
             invalid["connections"][1][key] = Value::Null;

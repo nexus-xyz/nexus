@@ -383,6 +383,16 @@ impl ConnectorsPage {
 
     /// Connect with OAuth: the vendor's consent page opens in the browser, and Nexus UI finishes it.
     pub(super) fn start_oauth(&mut self, connector: String, scope: &'static str, cx: &mut Context<Self>) {
+        self.begin_oauth(connector, scope, None, cx);
+    }
+
+    pub(super) fn begin_oauth(
+        &mut self,
+        connector: String,
+        scope: &'static str,
+        reconnect: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.may_manage_account(scope) {
             return;
         }
@@ -396,7 +406,7 @@ impl ConnectorsPage {
                 return;
             }
             match super::authorize_url(answer) {
-                Ok(url) => this.open_consent(url, connector, scope, cx),
+                Ok(url) => this.open_consent(url, connector, scope, reconnect, cx),
                 Err(error) => this.done(&connector, Err(error)),
             }
         });

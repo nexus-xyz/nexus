@@ -348,8 +348,10 @@ impl ConnectorsPage {
                     row = row.child(if busy {
                         ui::disabled_button(("reconnect", ix), "Reconnect", palette)
                     } else {
-                        ui::primary_button(("reconnect", ix), "Reconnect", palette)
-                            .on_click(cx.listener(move |this, _, _, cx| this.start_oauth(target.clone(), scope, cx)))
+                        let account = item.account.clone();
+                        ui::primary_button(("reconnect", ix), "Reconnect", palette).on_click(cx.listener(
+                            move |this, _, _, cx| this.begin_oauth(target.clone(), scope, Some(account.clone()), cx),
+                        ))
                     });
                 }
                 if asking {

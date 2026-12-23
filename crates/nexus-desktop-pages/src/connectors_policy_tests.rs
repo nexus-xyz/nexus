@@ -182,7 +182,7 @@ fn connect_github_in_settings(cx: &mut TestAppContext) -> bool {
 }
 
 #[gpui_kit::test]
-fn a_new_org_account_cannot_confirm_a_personal_reconnect(cx: &mut TestAppContext) {
+fn only_the_selected_account_can_confirm_a_personal_reconnect(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
     answer(
         gateway.take("/v1/tenants/me"),
@@ -197,12 +197,12 @@ fn a_new_org_account_cannot_confirm_a_personal_reconnect(cx: &mut TestAppContext
     let mut rows =
         json!({"connections":[{"connector":"github","scope":"user","account":"a","status":"needs_reconnect"}]});
     answer(gateway.take("/v1/connections"), rows.clone(), cx);
-    page.update(cx, |page, cx| page.start_oauth("github".into(), "user", cx));
-    answer(
-        gateway.take(&nexus_client::connectors::oauth("github")),
-        json!({"authorizeUrl":"https://github.example.test/oauth"}),
-        cx,
-    );
+    page.update(cx, |page, cx| {
+        page.begin_oauth("github".into(), "user", Some("a".into()), cx)
+    });
+    let consent = gateway.take(&nexus_client::connectors::oauth("github"));
+    assert_eq!(consent.body, Some(json!({"scope":"user"})));
+    answer(consent, json!({"authorizeUrl":"https://github.example.test/oauth"}), cx);
     // A previous connection completed after this page first loaded. It belongs in the fresh baseline.
     rows["connections"]
         .as_array_mut()
@@ -224,6 +224,19 @@ fn a_new_org_account_cannot_confirm_a_personal_reconnect(cx: &mut TestAppContext
         !cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()),
         "another scope cannot confirm the return"
     );
+    rows["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"connector":"github","scope":"user","account":"different","status":"active"}));
+    answer(gateway.take("/v1/connections"), rows.clone(), cx);
+    assert!(
+        !cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()),
+        "a different personal account cannot confirm a reconnect"
+    );
+    page.read_with(cx, |page, _| {
+        assert!(matches!(&page.notice, Some((_, Ok(line))) if line.contains("Waiting")));
+    });
+    tick(cx);
     let pending = gateway.take("/v1/connections");
     tick(cx);
     assert!(gateway.pending.lock().unwrap().is_empty(), "one request at a time");
