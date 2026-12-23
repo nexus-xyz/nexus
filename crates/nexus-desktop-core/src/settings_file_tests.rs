@@ -1,4 +1,4 @@
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use serde_json::json;
 
@@ -70,7 +70,7 @@ fn the_other_process() {
 }
 
 fn other(role: &str, path: &Path) -> Child {
-    Command::new(std::env::current_exe().expect("this binary"))
+    nexus_workbench::process::command(std::env::current_exe().expect("this binary"))
         .args(["--exact", "settings_file::tests::the_other_process"])
         .env(ROLE, role)
         .env(FILE, path)
