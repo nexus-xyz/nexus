@@ -4372,16 +4372,16 @@
           "examples": []
         },
         {
-          "name": "sessions answer",
-          "usage": "nexus sessions answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]",
-          "description": "Answer what a session asks before a tool runs: a cloud session, or one here when no desktop app is installed. show prints the question; --request names one when several wait. In the app, answer it there",
+          "name": "sessions stop",
+          "usage": "nexus sessions stop <id|name|title>",
+          "description": "Stop a session's current turn. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
           "flags": [],
           "examples": []
         },
         {
-          "name": "sessions stop",
-          "usage": "nexus sessions stop <id|name|title>",
-          "description": "Stop a session's current turn. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
+          "name": "sessions answer",
+          "usage": "nexus sessions answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]",
+          "description": "Answer what a session asks before a tool runs: a cloud session, or one here when no desktop app is installed. show prints the question; --request names one when several wait. In the app, answer it there",
           "flags": [],
           "examples": []
         },
