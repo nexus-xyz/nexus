@@ -39,7 +39,18 @@ fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, mcp: &SessionMc
     let mut excluded = Vec::new();
     if terminal {
         // Task agents inherit the shell exclusions. Workflow management only manages definitions.
-        excluded.extend(["bash", "read_bash", "write_bash", "stop_bash", "list_bash"]);
+        excluded.extend([
+            "bash",
+            "read_bash",
+            "write_bash",
+            "stop_bash",
+            "list_bash",
+            "powershell",
+            "read_powershell",
+            "write_powershell",
+            "stop_powershell",
+            "list_powershell",
+        ]);
     }
     if plan || terminal {
         excluded.push("run_dynamic_workflow");
@@ -84,37 +95,26 @@ mod tests {
             crew: true,
             ..Toolsets::default()
         };
+        let shell = concat!(
+            "bash,read_bash,write_bash,stop_bash,list_bash,",
+            "powershell,read_powershell,write_powershell,stop_powershell,list_powershell,run_dynamic_workflow"
+        );
+        let plan_shell = format!("{shell},task");
         for (mode, tools, excluded) in [
             (PermissionMode::Default, None, None),
-            (
-                PermissionMode::Default,
-                Some(terminal),
-                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
-            ),
+            (PermissionMode::Default, Some(terminal), Some(shell)),
             (
                 PermissionMode::Default,
                 Some(Toolsets {
                     crew: false,
                     ..terminal
                 }),
-                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
+                Some(shell),
             ),
-            (
-                PermissionMode::Auto,
-                Some(terminal),
-                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
-            ),
-            (
-                PermissionMode::BypassPermissions,
-                Some(terminal),
-                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow"),
-            ),
+            (PermissionMode::Auto, Some(terminal), Some(shell)),
+            (PermissionMode::BypassPermissions, Some(terminal), Some(shell)),
             (PermissionMode::Plan, None, Some("run_dynamic_workflow,task")),
-            (
-                PermissionMode::Plan,
-                Some(terminal),
-                Some("bash,read_bash,write_bash,stop_bash,list_bash,run_dynamic_workflow,task"),
-            ),
+            (PermissionMode::Plan, Some(terminal), Some(plan_shell.as_str())),
         ] {
             let mut args = vec!["--acp".into()];
             let mut mcp = SessionMcp::default();

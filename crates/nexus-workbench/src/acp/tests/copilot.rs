@@ -43,10 +43,18 @@ fn approval_driver(mode: PermissionMode, servers: &[&str]) -> Driver {
 
 fn request_permission(driver: &mut Driver, id: &str, wire_name: &str, name: &str, args: &Value) -> Vec<Out> {
     tool_update(driver, id, json!({"title":wire_name,"kind":"other","rawInput":{}}));
+    ask(
+        driver,
+        id,
+        json!({"toolCallId":id,"title":name,"kind":"other","rawInput":args}),
+    )
+}
+
+fn ask(driver: &mut Driver, id: &str, call: Value) -> Vec<Out> {
     driver.read(
         &json!({
             "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
-                "sessionId":SESSION,"toolCall":{"toolCallId":id,"title":name,"kind":"other","rawInput":args},
+                "sessionId":SESSION,"toolCall":call,
                 "options":[
                     {"kind":"allow_once","optionId":"allow","name":"Allow"},
                     {"kind":"reject_once","optionId":"reject","name":"Reject"},
@@ -100,6 +108,40 @@ fn qualified_mcp_updates_and_native_calls_keep_their_display_names() {
                 .any(|out| matches!(out, Out::Event(WbEvent::Tool { name, .. }) if name == expected)),
             "{id}"
         );
+    }
+}
+
+#[test]
+fn native_shell_approval_keeps_the_full_command_with_no_shared_terminal() {
+    let mut driver = approval_driver(PermissionMode::Default, &["nexus"]);
+    for (id, raw, name) in [
+        (
+            "native",
+            json!({"command":"nexus-recall","commands":["nexus-recall"]}),
+            "Bash",
+        ),
+        ("untyped", json!({"command":"nexus-recall"}), "nexus-recall"),
+    ] {
+        tool_update(
+            &mut driver,
+            id,
+            json!({"title":"nexus-recall","kind":"execute","rawInput":{"command":"nexus-recall"}}),
+        );
+        let result = ask(
+            &mut driver,
+            id,
+            json!({
+                "toolCallId":id,"title":"nexus-recall","kind":"execute","rawInput":raw
+            }),
+        );
+        assert!(
+            result
+                .iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::Approval { tool, input, .. })
+            if tool == name && input == &raw)),
+            "{id}"
+        );
+        assert!(!result.iter().any(|out| matches!(out, Out::Reply(_))));
     }
 }
 

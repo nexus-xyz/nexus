@@ -176,7 +176,26 @@ fn known_tool(server: &str, tool: &str) -> bool {
 }
 
 fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
-    let (server, tool) = split_mcp_title(update["title"].as_str()?, servers)?;
+    let title = update["title"].as_str()?;
+    let input = &update["rawInput"];
+    if update.get("sessionUpdate").is_none()
+        && update["kind"].as_str().is_none_or(|kind| kind == "execute")
+        && input["command"].is_string()
+    {
+        // A Copilot shell approval carries the command and its parsed commands.
+        let shell = input["commands"]
+            .as_array()
+            .is_some_and(|commands| !commands.is_empty() && commands.iter().all(Value::is_string));
+        return Some(McpTool {
+            name: if shell {
+                "Bash".into()
+            } else {
+                crate::tool_rows::acp_title_name(title)
+            },
+            input: None,
+        });
+    }
+    let (server, tool) = split_mcp_title(title, servers)?;
     known_tool(server, tool).then(|| McpTool {
         name: format!("mcp__{server}__{tool}"),
         input: None,
