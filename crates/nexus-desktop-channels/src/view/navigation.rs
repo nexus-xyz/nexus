@@ -368,6 +368,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "native")]
     #[gpui_kit::test]
     fn the_chat_tab_says_why_a_section_is_bare_and_never_hides_who_waits(cx: &mut TestAppContext) {
         use super::Bare;

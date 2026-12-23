@@ -156,6 +156,7 @@ mod tests {
         assert_eq!(wide.with_preference(Some(624.)).thread, 624.);
     }
 
+    #[cfg(feature = "native")]
     #[gpui_kit::test]
     fn double_click_restores_auto_width_without_touching_the_workbench(cx: &mut gpui_kit::TestAppContext) {
         let _settings = crate::paths::IsolatedAppSettings::new();

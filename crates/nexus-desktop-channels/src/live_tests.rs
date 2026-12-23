@@ -1,5 +1,6 @@
 //! Explicit loopback test for an empty Board. No saved account or real credential is involved.
-use super::{AccountGateway, Board, Channels, Session, runtime};
+use super::{Board, Channels, Session, runtime};
+use crate::gateway::account::AccountGateway;
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use nexus_board_client::NewMessage;
 use std::sync::Arc;
@@ -45,9 +46,7 @@ fn board_window(cx: &mut TestAppContext) -> (Entity<Channels>, &mut VisualTestCo
         .expect("port");
     let url = format!("http://127.0.0.1:{port}/w/ten_local");
     let session = Session {
-        account: Rc::new(crate::gateway::account::AccountGateway::fixture(Arc::new(
-            crate::gateway::Gateway::start().0,
-        ))),
+        account: Rc::new(AccountGateway::fixture(Arc::new(crate::gateway::Gateway::start().0))),
         board: Board::new(&url, "local-fixture").expect("local board"),
         name: "Test".into(),
         own_name: "Alex".into(),

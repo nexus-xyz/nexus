@@ -7,6 +7,7 @@ mod header;
 mod input;
 mod message;
 mod navigation;
+#[cfg(feature = "native")]
 mod nexus;
 mod parts;
 mod resize;

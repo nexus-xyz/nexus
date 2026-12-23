@@ -1,11 +1,10 @@
 //! A search or a new private conversation belongs to the open Board, never the whole application.
 mod view;
 
-use super::{Channels, Context, Destination, Entity, InputEvent, Keystroke, Subscription, Task, Window, runtime};
+use super::{Channels, Context, Destination, Entity, InputEvent, Keystroke, Subscription, Task, Window, start};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use nexus_board_client::{DirectMessage, SearchResults};
-use nexus_task::SpawnBoxed;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {

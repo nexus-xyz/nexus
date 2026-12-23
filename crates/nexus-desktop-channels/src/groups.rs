@@ -242,6 +242,7 @@ impl Channels {
 mod tests {
     use super::{BTreeSet, Groups};
 
+    #[cfg(feature = "native")]
     #[test]
     fn edits_are_personal_and_never_duplicate_or_remove_channels() {
         let _settings = crate::paths::IsolatedAppSettings::new();
