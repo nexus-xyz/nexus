@@ -20,6 +20,7 @@ pub(crate) fn live_in(protocol: Box<dyn Protocol>, scope: &str) -> (Arc<Live>, m
     let agent = SessionAgent::Claude;
     let live = Arc::new(Live {
         saved_provider: false,
+        context_from_usage_update: protocol.context_from_usage_update(),
         idle_result_seq: None,
         started_mode: event::PermissionMode::Default,
         partial: Mutex::default(),

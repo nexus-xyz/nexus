@@ -42,11 +42,27 @@ fn existing_profiles_keep_their_mode_requests_and_usage() {
             None => opened,
         };
         assert_eq!(methods(&prompt), ["session/prompt"]);
+        assert!(
+            driver
+                .read(
+                    &json!({
+                        "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{
+                            "sessionUpdate":"usage_update","used":40,"size":120,
+                        }}
+                    })
+                    .to_string()
+                )
+                .is_empty()
+        );
         let turn = reply(
             &mut driver,
             &sent(&prompt)[0],
             json!({"stopReason":"end_turn", "usage":{"inputTokens":90,"outputTokens":10,"cachedReadTokens":30}}),
         );
+        let window = opening_mode.map(|_| 120);
+        assert!(turn.iter().any(|out| matches!(out,
+            Out::Result { context_window, .. } if *context_window == window
+        )));
         let calls: Vec<_> = turn
             .iter()
             .filter_map(|out| match out {

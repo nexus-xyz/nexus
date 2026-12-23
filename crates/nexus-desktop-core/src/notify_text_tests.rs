@@ -20,6 +20,7 @@ fn approval(tool: &str, input: Value) -> WbEvent {
         description: None,
         suggestions: vec![],
         parent: None,
+        feature: None,
     }
 }
 

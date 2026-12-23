@@ -253,6 +253,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     mode_option: None,
     usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: true,
     levels: Some(ThinkingLevels {
         option: "thought_level",

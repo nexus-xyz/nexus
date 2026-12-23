@@ -13,6 +13,7 @@ fn approval() -> WbEvent {
         description: None,
         suggestions: vec![],
         parent: None,
+        feature: None,
     }
 }
 

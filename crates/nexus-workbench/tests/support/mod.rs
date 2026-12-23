@@ -132,7 +132,7 @@ impl Host for TestHost {
 
     fn computer_choices(
         &self,
-        _agents: Vec<SessionAgent>,
+        agents: Vec<SessionAgent>,
         _claude_account: Option<PathBuf>,
     ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
         let answers = self.computer_choices.load(Ordering::SeqCst);
@@ -143,6 +143,7 @@ impl Host for TestHost {
             Ok(nexus_workbench::computer::settings::NativeChoices {
                 agents: vec![],
                 logins: vec![],
+                installed: agents,
             })
         })
     }

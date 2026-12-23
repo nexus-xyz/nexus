@@ -61,6 +61,7 @@ fn turn(phase: TurnPhase) -> Turn {
         setup_authority: None,
         notice: false,
         watch_turn: false,
+        started_by_agent: false,
         spontaneous: false,
         parked_for_notice: false,
         waited: false,

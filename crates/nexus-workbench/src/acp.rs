@@ -78,6 +78,8 @@ pub struct Profile {
     pub mode_option: Option<ModeOption>,
     /// How to read token counts from prompt replies.
     pub usage: UsageCounts,
+    /// Use the session context reported by usage updates.
+    pub context_from_usage_update: bool,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
     pub reports_auto_offered: bool,
@@ -338,6 +340,12 @@ enum PromptState {
     Stopping,
 }
 
+struct OpeningContext {
+    session: String,
+    used: Option<u64>,
+    size: Option<u64>,
+}
+
 pub struct Driver {
     profile: Profile,
     opening_commands: Option<(String, Vec<String>)>,
@@ -420,6 +428,7 @@ pub struct Driver {
     waiting: VecDeque<(String, Vec<Image>)>,
     started: Option<Instant>,
     context_window: Option<u64>,
+    opening_context: Option<OpeningContext>,
     usage: usage::Totals,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
@@ -495,6 +504,7 @@ impl Driver {
             waiting: VecDeque::new(),
             started: None,
             context_window: None,
+            opening_context: None,
             usage: usage::Totals::default(),
             mcp: SessionMcp::default(),
             startup_instructions: StartupInstructions::None,
@@ -752,6 +762,16 @@ impl Driver {
             model: self.model.clone(),
             version: self.version.clone(),
         }];
+        if let Some(context) = self
+            .opening_context
+            .take()
+            .filter(|context| self.session.as_deref() == Some(&context.session))
+        {
+            out.push(Out::ContextUsage {
+                used: context.used,
+                size: context.size,
+            });
+        }
         if let Some((id, commands)) = self.opening_commands.take()
             && self.session.as_deref() == Some(&id)
         {
@@ -1731,6 +1751,30 @@ impl Driver {
             .is_some_and(|session| field(params, "sessionId") == Some(session))
     }
 
+    fn context_update(&mut self, params: &Value, update: &Value) -> Vec<Out> {
+        let (used, size) = (update["used"].as_u64(), update["size"].as_u64());
+        if used.is_none() && size.is_none() {
+            return Vec::new();
+        }
+        if self.matches_session(params) {
+            return vec![Out::ContextUsage { used, size }];
+        }
+        if self.session.is_none()
+            && self.asked.values().any(|asked| matches!(asked, Asked::Open))
+            && let Some(session) = field(params, "sessionId").filter(|id| !id.is_empty())
+            && (!self.loading || session == self.native_id)
+        {
+            // Usage updates carry the current context. Text and tool updates can replay history.
+            let previous = self.opening_context.take().filter(|pending| pending.session == session);
+            self.opening_context = Some(OpeningContext {
+                session: session.into(),
+                used: used.or_else(|| previous.as_ref().and_then(|pending| pending.used)),
+                size: size.or_else(|| previous.and_then(|pending| pending.size)),
+            });
+        }
+        Vec::new()
+    }
+
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
         let call = &params["toolCall"];
@@ -1798,6 +1842,7 @@ impl Driver {
             description: call.get("title").and_then(Value::as_str).map(String::from),
             suggestions,
             parent: None,
+            feature: None,
         }));
         out
     }
@@ -1999,6 +2044,9 @@ impl Driver {
                 if !permission_updates.is_empty() {
                     return permission_updates;
                 }
+                if self.profile.context_from_usage_update && kind == Some("usage_update") {
+                    return self.context_update(params, update);
+                }
                 // A load replays the conversation the session's log already holds.
                 if self.loading || (self.profile.is_generic() && self.prompt_state == PromptState::Idle) {
                     return Vec::new();
@@ -2013,6 +2061,10 @@ impl Driver {
 }
 
 impl Protocol for Driver {
+    fn context_from_usage_update(&self) -> bool {
+        self.profile.context_from_usage_update
+    }
+
     fn require_launch_model(&mut self, model: &str) {
         if !self.profile.is_generic() {
             self.wanted_model = Some(model.into());
@@ -2292,4 +2344,4 @@ impl Protocol for Driver {
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::mode_option::ready as test_mode_option_driver;
+pub(crate) use tests::{mode_option::ready as test_mode_option_driver, test_context_usage_driver};
