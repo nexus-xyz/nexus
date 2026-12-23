@@ -13,7 +13,7 @@ const looks = Object.fromEntries(["light", "dark"].map((scheme) => [`the page, $
   await app.quiet(); await t.shot("chat");
   await gear(app);
   t.check(app.url === SETTINGS, `the gear opens Settings, got ${app.url}`);
-  t.check((await app.text()).title === "Settings", "a screen reader hears where it is");
+  t.check((await app.until((now) => now.title === "Settings")).title === "Settings", "a screen reader hears where it is");
   await t.shot("preferences");
 }]));
 
@@ -42,8 +42,9 @@ export default {
   async "a choice is kept, with the keyboard alone"(t) {
     const app = await t.open(SETTINGS);
     await app.quiet();
-    // Reduce motion, then the three ways to show replies.
-    await app.page.keyboard.press("Tab"); await app.page.keyboard.press("Enter"); await app.wait(200);
+    // The three theme cards, Reduce motion, then the three ways to show replies.
+    for (let i = 0; i < 4; i += 1) await app.page.keyboard.press("Tab");
+    await app.page.keyboard.press("Enter"); await app.wait(200);
     t.check((await kept(app)).reduceMotion === true, `Reduce motion is kept, got ${JSON.stringify(await kept(app))}`);
     await t.shot("saved");
     for (let i = 0; i < 3; i += 1) await app.page.keyboard.press("Tab");
@@ -52,6 +53,29 @@ export default {
     await app.page.reload(); await app.ready(); await app.quiet();
     await t.shot("after a reload");
     t.check((await kept(app)).replyStreaming === "word", "a reload keeps both");
+  },
+
+  /** nexus.inc's React pages keep the theme under `nexus.theme`. */
+  async "a theme, picked here and on nexus.inc"(t) {
+    const app = await t.open(SETTINGS, { context: { colorScheme: "light" } });
+    await app.quiet();
+    const theme = (page = app.page) => page.evaluate(() => localStorage.getItem("nexus.theme"));
+    // A place on the page beside the column, with nothing on it.
+    const dark = async () => (await app.pixel(1262, 780))[0] < 100;
+    t.check(!(await dark()), "it starts as the system asks");
+    // System is picked; the key before it goes round to Dark.
+    await app.page.keyboard.press("Tab"); await app.page.keyboard.press("ArrowLeft"); await app.wait(400); await app.quiet();
+    t.check(await dark() && (await theme()) === "dark", `the page is dark at once and the choice is kept, got ${await theme()}`);
+    await t.shot("dark on a light system");
+    await app.page.reload(); await app.drawn(); await app.until((now) => now.title === "Settings"); await app.quiet();
+    t.check(await dark(), "a reload keeps it");
+    // Another tab of nexus.inc picks light.
+    const other = await app.page.context().newPage();
+    await other.goto(`${t.gateway.origin}/boot.js`);
+    await other.evaluate(() => localStorage.setItem("nexus.theme", "light"));
+    await app.wait(500); await app.quiet();
+    t.check(!(await dark()), "a pick on nexus.inc's page in another tab holds here at once");
+    await other.close();
   },
 
   async "where nexus.inc still has them"(t) {

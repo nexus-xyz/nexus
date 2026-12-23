@@ -121,10 +121,10 @@ export const freshToken = (kept: { token: string; at: number } | null, now: numb
 
 /** The sign-in card's words for each refusal that ends guest chat; the others leave the composer with a note. */
 export const END: Partial<Record<GuestRefusal, { title: string; body: string }>> = {
-  rounds_used: { title: "You used your free rounds", body: "Sign in to keep going with this chat. It is free to create an account." },
+  rounds_used: { title: "You used your free rounds", body: "Sign in to keep going with this session. It is free to create an account." },
   address_limit: { title: "This network used its free rounds for today", body: "Sign in to keep going. It is free to create an account." },
-  paused: { title: "Guest chat is resting for today", body: "Sign in to keep going. It is free to create an account." },
-  off: { title: "Sign in to chat with Nexus", body: "It is free to create an account." },
+  paused: { title: "Guest sessions are resting for today", body: "Sign in to keep going. It is free to create an account." },
+  off: { title: "Sign in to talk to Nexus", body: "It is free to create an account." },
 };
 
 /**
@@ -141,9 +141,9 @@ export function endOf(ended: GuestRefusal | null, status: GuestStatus | null | u
 /** The note under the composer, as Nexus UI words it. */
 export function noteOf(rounds: number, status: GuestStatus): string {
   const left = status.limit - status.used;
-  if (rounds === 0) return `You are signed out. You have ${left} ${left === 1 ? "round" : "rounds"} on ${status.model}, and this chat is not saved.`;
-  if (left <= 2) return `${left} ${left === 1 ? "round" : "rounds"} left. Sign in to keep going with this chat.`;
-  return `${status.used} of ${status.limit} rounds used. This chat disappears when you close the app. Sign in to keep it.`;
+  if (rounds === 0) return `You are signed out. You have ${left} ${left === 1 ? "round" : "rounds"} on ${status.model}, and this session is not saved.`;
+  if (left <= 2) return `${left} ${left === 1 ? "round" : "rounds"} left. Sign in to keep going with this session.`;
+  return `${status.used} of ${status.limit} rounds used. This session disappears when you close the app. Sign in to keep it.`;
 }
 
 /** The note after a round that failed but left guest chat open. */

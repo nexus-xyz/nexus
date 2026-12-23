@@ -316,7 +316,7 @@ impl Search {
 
 impl Render for Search {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         let size = window.viewport_size();
         let (whole, height) = (f32::from(size.width), f32::from(size.height));
         let top = TOP.min(height * 0.12).max(MARGIN);

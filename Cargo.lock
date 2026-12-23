@@ -6160,6 +6160,7 @@ dependencies = [
  "gpui-kit",
  "nexus-assistant",
  "nexus-desktop-settings",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "serde_json",
 ]
@@ -7306,8 +7307,10 @@ dependencies = [
  "hex",
  "js-sys",
  "log",
+ "nexus-assistant",
  "nexus-board-client",
  "nexus-client-core",
+ "nexus-desktop-assistant",
  "nexus-desktop-channels",
  "nexus-desktop-command-tray",
  "nexus-desktop-new-session",

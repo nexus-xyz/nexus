@@ -12,16 +12,16 @@
 use nexus_desktop_ui::glass::FloatingGround;
 use std::rc::Rc;
 
-use futures::StreamExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use serde_json::Value;
 
 use super::{Ctx, PageId, ui};
 use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
-use nexus_desktop_models::agent::{Call, Chunk};
+use nexus_desktop_models::agent::Call;
+
+pub use nexus_assistant::gather::{Gather, Reply};
 
 mod approvals;
 mod discover;
@@ -144,49 +144,6 @@ pub fn strip(open: PageId, pick: Pick, palette: Palette) -> Div {
         })))
 }
 
-/// The answer of one call: its status and its JSON body, when it had one.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Reply {
-    pub status: u16,
-    pub body: Option<Value>,
-}
-
-impl Reply {
-    pub fn ok(&self) -> bool {
-        (200..300).contains(&self.status)
-    }
-}
-
-/// The chunks of one answer, gathered into a [`Reply`]. A body that broke off reads as a 502.
-#[derive(Debug, Default)]
-pub struct Gather {
-    status: Option<u16>,
-    bytes: Vec<u8>,
-}
-
-impl Gather {
-    /// The next chunk; the reply once the answer ended.
-    pub fn push(&mut self, chunk: Chunk) -> Option<Reply> {
-        match chunk {
-            Chunk::Head { status, .. } => self.status = Some(status),
-            Chunk::Data(bytes) => self.bytes.extend_from_slice(&bytes),
-            Chunk::Broken => {
-                return Some(Reply {
-                    status: 502,
-                    body: None,
-                });
-            }
-            Chunk::End => {
-                return Some(Reply {
-                    status: self.status.unwrap_or(502),
-                    body: serde_json::from_slice(&self.bytes).ok(),
-                });
-            }
-        }
-        None
-    }
-}
-
 /// Make `call` to the agent API and give its reply to `apply`, then redraw. Keep the task: dropping it stops the call.
 pub fn call<V: 'static>(
     ctx: &Ctx,
@@ -203,17 +160,7 @@ pub fn call<V: 'static>(
     let nexus_desktop_models::agent::Stream { mut chunks, _stop } = ctx.gateway.agent(base, call);
     cx.spawn_in(window, async move |this, cx| {
         let _stop = _stop;
-        let mut gather = Gather::default();
-        let mut reply = Reply {
-            status: 502,
-            body: None,
-        };
-        while let Some(chunk) = chunks.next().await {
-            if let Some(done) = gather.push(chunk) {
-                reply = done;
-                break;
-            }
-        }
+        let reply = nexus_assistant::gather::whole(&mut chunks).await;
         // A view that closed first has no one to show it to.
         this.update_in(cx, |view, window, cx| {
             apply(view, reply, window, cx);
@@ -396,37 +343,8 @@ pub fn confirm(
 
 #[cfg(test)]
 mod tests {
-    use super::{Chunk, Gather, PageId, Reply, STRIP, strip_label};
+    use super::{PageId, STRIP, strip_label};
     use crate::PageExt as _;
-
-    #[test]
-    fn gathers_an_answer_and_reads_a_broken_one_as_a_502() {
-        let mut gather = Gather::default();
-        assert_eq!(
-            gather.push(Chunk::Head {
-                status: 200,
-                content_type: "application/json".into()
-            }),
-            None
-        );
-        assert_eq!(gather.push(Chunk::Data(br#"{"ok":"#.to_vec())), None);
-        assert_eq!(gather.push(Chunk::Data(b"true}".to_vec())), None);
-        assert_eq!(
-            gather.push(Chunk::End),
-            Some(Reply {
-                status: 200,
-                body: Some(serde_json::json!({ "ok": true }))
-            })
-        );
-        assert_eq!(
-            Gather::default().push(Chunk::Broken),
-            Some(Reply {
-                status: 502,
-                body: None
-            })
-        );
-        assert_eq!(Gather::default().push(Chunk::End).map(|reply| reply.status), Some(502));
-    }
 
     /// A view names the Assistant Nexus: the name stays Nexus (A17).
     #[test]
