@@ -14,7 +14,7 @@ use crate::acp::{
     ProfileKind, Steering, ThinkingLevels, UsageCounts,
 };
 use crate::driver::{Protocol, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, Via, WbEvent};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{BROWSER, BUILTIN, McpServer, SessionMcp, Values, session_servers};
 use crate::orchestra::{self, AppToolAccess};
 
