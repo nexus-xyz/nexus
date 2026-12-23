@@ -17,6 +17,9 @@ fn none(count: &u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDetails {
+    /// The id that its cloud machine itself gives it. Only in a list with `within`. `id` is its name in every call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_session: Option<String>,
     pub status: SessionStatus,
     /// Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider.
     pub provider: String,
@@ -142,6 +145,9 @@ pub struct SpendLimit {
 #[serde(rename_all = "camelCase")]
 pub struct SideChat {
     pub id: String,
+    /// The id that its cloud machine itself gives it, as in the details of a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_session: Option<String>,
     pub status: SessionStatus,
     pub updated_at: Time,
     /// As on a row.
