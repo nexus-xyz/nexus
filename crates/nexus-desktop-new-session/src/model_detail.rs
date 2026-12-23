@@ -17,7 +17,7 @@ use nexus_desktop_ui::tooltip;
 use nexus_providers::InstanceId;
 use nexus_session_types::event::{Effort, PermissionMode};
 
-use nexus_desktop_ui::buttons::primary_button;
+use nexus_desktop_ui::buttons::{focusable, primary_button};
 
 use crate::host::ModelPanelHost;
 use crate::model_row::LaunchRow;
@@ -101,6 +101,13 @@ fn pick<H: ModelPanelHost>(
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let row = row.clone();
     cx.listener(move |this: &mut H, _: &ClickEvent, _, cx| this.pick_detail(row.clone(), pick.clone(), cx))
+}
+
+/// A segment that Tab reaches and a screen reader names. A press leaves the caret in the search, so the arrows still
+/// move through the list.
+fn reachable(segment: Stateful<Div>, name: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
+    focusable(segment.role(Role::Button).aria_label(name), palette)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 /// Under the head: "In use", or what is in use and a button that uses the shown model instead.
@@ -224,11 +231,8 @@ pub fn render_model_detail<H: ModelPanelHost>(
         let buttons = reasoning_choices("launch-effort", &look.efforts, Effort::as_str)
             .into_iter()
             .map(|(id, effort, name)| {
-                segment(id, name.into_any_element(), look.effort == effort, palette).on_click(pick(
-                    &row,
-                    DetailPick::Effort { effort, in_session },
-                    cx,
-                ))
+                let level = segment(id, name.into_any_element(), look.effort == effort, palette);
+                reachable(level, name, palette).on_click(pick(&row, DetailPick::Effort { effort, in_session }, cx))
             })
             .collect();
         pane = pane.child(reasoning_section(buttons, palette));
@@ -237,7 +241,7 @@ pub fn render_model_detail<H: ModelPanelHost>(
     // Speed: fast mode, on a model that has one.
     if let Some((fast, hint)) = look.speed {
         let buttons = [(false, "Standard"), (true, "Fast")].map(|(on, name)| {
-            segment(
+            let speed = segment(
                 SharedString::from(if on {
                     "launch-speed-fast"
                 } else {
@@ -250,8 +254,8 @@ pub fn render_model_detail<H: ModelPanelHost>(
                     .into_any_element(),
                 fast == on,
                 palette,
-            )
-            .on_click(pick(&row, DetailPick::Fast(on), cx))
+            );
+            reachable(speed, name, palette).on_click(pick(&row, DetailPick::Fast(on), cx))
         });
         pane = pane.child(
             v_flex()
@@ -272,11 +276,8 @@ pub fn render_model_detail<H: ModelPanelHost>(
         .into_iter()
         .map(|each| {
             let id = format!("launch-mode-{}", each.mode.as_str());
-            mode_segment(id.into(), each.mode, each.hint, each.on, palette).on_click(pick(
-                &row,
-                DetailPick::Mode(each.mode),
-                cx,
-            ))
+            let mode = mode_segment(id.into(), each.mode, each.hint.clone(), each.on, palette);
+            reachable(mode, each.hint, palette).on_click(pick(&row, DetailPick::Mode(each.mode), cx))
         })
         .collect();
     pane.child(permissions_section(buttons, look.mode_words, palette))

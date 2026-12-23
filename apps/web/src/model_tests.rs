@@ -16,6 +16,7 @@ fn picking<'a>(
     chat: Option<&str>,
     cx: &'a mut TestAppContext,
 ) -> (Entity<NexusWeb>, Server, &'a mut VisualTestContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (app, mut server, _, cx) = signed_in(chat, cx);
     server.models = Some(models());
     app.update(cx, |app, cx| app.cloud.update(cx, |cloud, cx| cloud.read_models(cx)));
@@ -46,7 +47,7 @@ fn a_person_picks_a_chats_model(cx: &mut TestAppContext) {
     // One row for a model that two agents run. The search is ready to type in.
     cx.simulate_input("claude");
     draw(cx);
-    assert!(cx.debug_bounds("model-1").is_some() && cx.debug_bounds("model-2").is_none());
+    assert!(cx.debug_bounds("launch-row-1").is_some() && cx.debug_bounds("launch-row-2").is_none());
     cx.simulate_keystrokes("down enter");
     // It shows before the server answers.
     assert_eq!(model(&app, cx).as_deref(), Some("anthropic/claude-haiku-5"));
@@ -63,7 +64,7 @@ fn a_person_picks_a_chats_model(cx: &mut TestAppContext) {
     assert_eq!(draft(&app, cx), "Hi");
     // Back to Auto, with the pointer.
     press("model-chip", cx);
-    press("model-0", cx);
+    press("launch-row-0", cx);
     server.settle(cx);
     assert_eq!(server.calls("configureSession")[1]["model"], "");
     assert_eq!(model(&app, cx), None);
@@ -107,12 +108,35 @@ fn a_new_chat_starts_with_the_picked_model(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn escape_closes_the_menu_and_a_server_with_no_list_has_none(cx: &mut TestAppContext) {
     let (app, server, cx) = picking(Some("cs_1"), cx);
-    assert!(cx.debug_bounds("model-menu").is_some());
+    assert!(cx.debug_bounds("launch-model-menu").is_some());
     cx.simulate_keystrokes("escape");
     draw(cx);
-    assert!(cx.debug_bounds("model-menu").is_none());
+    assert!(cx.debug_bounds("launch-model-menu").is_none());
     assert!(server.calls("configureSession").is_empty());
     app.update(cx, |app, cx| app.start_preview(cx));
     draw(cx);
     assert!(cx.debug_bounds("model-chip").is_none());
+}
+
+#[gpui_kit::test]
+fn the_arrows_only_show_a_model_until_the_person_uses_it(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = picking(Some("cs_1"), cx);
+    press("launch-row-1", cx);
+    server.settle(cx);
+    assert_eq!(model(&app, cx).as_deref(), Some("anthropic/claude-opus-5"));
+    assert!(
+        cx.debug_bounds("launch-model-menu").is_some(),
+        "a press keeps the panel open"
+    );
+    cx.simulate_keystrokes("down");
+    server.settle(cx);
+    assert_eq!(server.calls("configureSession").len(), 1, "an arrow uses nothing");
+    // The first Escape goes back to the model in use, and the next one closes.
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("launch-model-menu").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("launch-model-menu").is_none());
+    assert_eq!(server.calls("configureSession").len(), 1);
 }

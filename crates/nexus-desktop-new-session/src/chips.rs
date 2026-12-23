@@ -5,13 +5,11 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-#[cfg(feature = "native")]
-use nexus_desktop_models::effort::EFFORTS;
 use nexus_desktop_ui::buttons::glyph;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::{self, Tip as _};
-#[cfg(feature = "native")]
-use nexus_workbench::event::Effort;
+use nexus_session_types::effort::EFFORTS;
+use nexus_session_types::event::Effort;
 
 /// A chip of the where line: an icon and a value. One that opens a menu is a plain button, with no chevron. The label
 /// truncates, and its tooltip has it whole only then.
@@ -200,7 +198,6 @@ pub fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Pale
 }
 
 /// An effort's word in the chip and the picker ("XHigh" reads "Extra high", no thinking reads "Off").
-#[cfg(feature = "native")]
 pub fn effort_name(effort: Effort) -> &'static str {
     match effort {
         Effort::Disabled => "Off",

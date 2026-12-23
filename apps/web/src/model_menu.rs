@@ -1,41 +1,43 @@
-//! The model picker of the composer: a chip with the picked model, and its menu, which a person searches and walks with
-//! the arrow keys. A Code session's menu has the reasoning and the permissions under the models. The rows and the
-//! sections are Desktop's (`nexus_desktop_ui::model_panel_parts`). It draws what [`Offer`] gives it and tells what the
-//! person picked; the owner says what a pick does.
+//! The model picker of the message box: a chip with the picked model, and Desktop's model panel over it
+//! (`nexus_desktop_new_session::model_panel`). It draws what [`Offer`] gives it and tells what the person picked; the
+//! owner says what a pick does. A chat lists its models under Nexus; a Code session lists each agent's.
 
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, Entity, EventEmitter, Focusable as _, KeyDownEvent, MouseDownEvent, Role,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, Focusable as _, KeyDownEvent,
     ScrollHandle, SharedString, Stateful, Subscription, Window, div, px,
 };
+use nexus_desktop_new_session::chips::effort_name;
+use nexus_desktop_new_session::gateway_detail::{GatewayLook, render_gateway_detail};
+use nexus_desktop_new_session::host::ModelPanelHost;
+use nexus_desktop_new_session::menus::model_panel_width;
+use nexus_desktop_new_session::model_detail::{DetailLook, DetailPick, ModeLook, render_model_detail};
+use nexus_desktop_new_session::model_panel::{PanelParts, enter_hint, panel_keys, render_model_panel};
+use nexus_desktop_new_session::model_row::{LaunchRow, ModelRowLook, render_model_row};
+use nexus_desktop_new_session::model_rows::{render_empty, render_heading};
+use nexus_desktop_new_session::panel_state::{self, PanelEffect, PanelEvent, PanelView, Place};
 use nexus_desktop_transcript::marks::{self, ModelChipLook, maker_mark, model_chip};
 use nexus_desktop_ui::assets::has_mark;
 use nexus_desktop_ui::buttons::focusable;
 use nexus_desktop_ui::i18n::tr;
-use nexus_desktop_ui::menu::{menu_box, menu_divider, menu_label, menu_layer};
-use nexus_desktop_ui::model_panel_parts::{
-    RowParts, mode_segment, model_row, permissions_section, reason_line, reasoning_section, segment,
-};
+use nexus_desktop_ui::menu::{MenuTrigger as _, menu_layer};
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_values::maker_name;
 use nexus_protocol::rows::AgentModels;
 use nexus_protocol::start;
-use nexus_session_types::event::{PermissionMode, SessionAgent};
+use nexus_session_types::code_picker::{
+    self, Catalog, PanelExtras, PanelItem, PanelList, Row, Source, panel_list, panel_rows,
+};
+use nexus_session_types::event::{Effort, PermissionMode, SessionAgent};
 use nexus_session_types::mode_words::mode_words;
 
-/// The menu's width, in a window with the room.
-const WIDTH: f32 = 300.;
-/// Its width with the reasoning and the permissions.
-const WIDE: f32 = 340.;
-/// The most height of the models, alone and over the reasoning and the permissions.
-const MODELS: f32 = 320.;
-const FEW_MODELS: f32 = 172.;
-/// The most room at each side of the menu.
+/// The most room at each side of the panel (`menu_layer`).
 const MARGIN: f32 = 12.;
 
 /// A model the person can pick.
@@ -108,11 +110,8 @@ impl Run {
             return (!self.efforts.is_empty()).then(|| tr("Default"));
         };
         let known = self.efforts.iter().find(|choice| choice.value == *effort);
-        Some(
-            known
-                .map_or_else(|| effort.clone(), |choice| choice.name.clone())
-                .into(),
-        )
+        let named = || known.map_or_else(|| effort.clone(), |choice| choice.name.clone());
+        Some(Effort::parse(effort).map_or_else(|| named().into(), |effort| effort_name(effort).into()))
     }
 
     /// The mode's name and what it does, in the agent's words.
@@ -141,22 +140,65 @@ impl Offer {
         )
     }
 
+    /// The agents of the models, by id, in the list's order. A chat has one, with no id: Nexus.
+    fn agents(&self) -> Vec<Option<&(String, SharedString)>> {
+        let mut agents = Vec::new();
+        for model in self.models.iter() {
+            let agent = model.agent.as_ref().filter(|_| self.run.is_some());
+            if !agents.contains(&agent) {
+                agents.push(agent);
+            }
+        }
+        agents
+    }
+
+    /// What the panel lists for what the person typed, by Desktop's rules.
+    fn listed(&self, query: &str) -> Listed {
+        let agents = self.agents();
+        let mut catalogs: Vec<Catalog<usize>> = agents
+            .iter()
+            .enumerate()
+            .map(|(at, agent)| Catalog {
+                agent: at,
+                source: agent
+                    .and_then(|(id, _)| SessionAgent::parse(id))
+                    .map_or(Source::Gateway, Source::of),
+                name: agent.map_or_else(|| "Nexus".into(), |(_, name)| name.to_string()),
+                installed: true,
+                // A Code session has no Auto here: its agent's default is one of the models.
+                default_name: self.run.is_none().then(|| tr("Auto").to_string()),
+                models: self
+                    .models
+                    .iter()
+                    .filter(|model| model.agent.as_ref() == *agent)
+                    .map(|model| code_picker::Model {
+                        id: model.id.clone(),
+                        name: model.name.to_string(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        code_picker::order_by_source(&mut catalogs);
+        let panel = panel_rows(&catalogs, true, None, &[], query, true);
+        let extras = PanelExtras {
+            empty: panel.rows.is_empty(),
+            ..PanelExtras::default()
+        };
+        let items = panel_list(&panel, extras);
+        let choice = |row: &Row<usize>| {
+            let agent = agents.get(row.agent).copied().flatten();
+            let is = |model: &&Choice| row.model.as_ref() == Some(&model.id) && model.agent.as_ref() == agent;
+            self.models.iter().find(is).cloned()
+        };
+        Listed {
+            rows: panel.rows.iter().map(choice).collect(),
+            items,
+        }
+    }
+
     fn is_picked(&self, row: Option<&Choice>) -> bool {
         let agent = row.and_then(|model| model.agent.as_ref()).map(|(id, _)| id);
         row.map(|model| &model.id) == self.picked.as_ref() && agent == self.run.as_ref().map(|run| &run.agent)
-    }
-
-    /// The rows for what the person typed: every word is in the name or the id of the model, or in its agent's name.
-    /// None is Auto, which a Code session does not have.
-    fn rows(&self, query: &str) -> Vec<Option<Choice>> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let fits = |text: String| words.iter().all(|word| text.contains(word.as_str()));
-        let auto = (self.run.is_none() && fits(tr("Auto").to_lowercase())).then_some(None);
-        let models = self.models.iter().filter(|model| {
-            let agent = model.agent.as_ref().map_or("", |(_, name)| name);
-            fits(format!("{} {} {agent}", model.name, model.id).to_lowercase())
-        });
-        auto.into_iter().chain(models.cloned().map(Some)).collect()
     }
 }
 
@@ -169,228 +211,258 @@ fn maker(model: Option<&str>) -> Option<&str> {
 /// What the picker tells its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
-    /// The menu opened: the list may be old.
+    /// The panel opened: the list may be old.
     Opened,
     /// The person picked a model, or Auto (None).
     Picked(Option<Choice>),
-    /// The person picked an effort, or the model's default (empty). The menu stays open.
+    /// The person picked an effort, or the model's default (empty). The panel stays open.
     Effort(String),
-    /// The person picked a permission mode. The menu stays open.
+    /// The person picked a permission mode. The panel stays open.
     Mode(String),
-    /// The menu closed. The caret goes back to the message.
+    /// The panel closed. The caret goes back to the message.
     Closed,
 }
 
-struct Open {
-    search: Entity<InputState>,
-    /// The row that Enter picks.
-    cursor: usize,
-    scroll: ScrollHandle,
-    _typed: Subscription,
+/// The rows of the panel, and the items it draws. A row of None is Auto.
+struct Listed {
+    rows: Vec<Option<Choice>>,
+    items: PanelList,
 }
 
 #[derive(Default)]
 pub struct ModelMenu {
     offer: Offer,
-    open: Option<Open>,
+    open: bool,
+    /// The row the pane shows, which Enter uses.
+    cursor: usize,
+    /// Kept after the panel closes: it still draws while it leaves.
+    search: Option<(Entity<InputState>, Subscription)>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<Told> for ModelMenu {}
 
 impl ModelMenu {
     pub fn offer(&mut self, offer: Offer, cx: &mut Context<Self>) {
-        if self.offer != offer {
-            self.offer = offer;
-            cx.notify();
+        if self.offer == offer {
+            return;
         }
-    }
-
-    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_some() {
-            return self.close(cx);
-        }
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a model")));
-        let typed = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            if let (InputEvent::Change, Some(open)) = (event, &mut this.open) {
-                open.cursor = 0;
-                open.scroll.scroll_to_item(0);
-                cx.notify();
-            }
-        });
-        search.focus_handle(cx).focus(window, cx);
-        let rows = self.offer.rows("");
-        let picked = |row: &Option<Choice>| self.offer.is_picked(row.as_ref());
-        let open = Open {
-            search,
-            cursor: rows.iter().position(picked).unwrap_or(0),
-            scroll: ScrollHandle::new(),
-            _typed: typed,
-        };
-        open.scroll.scroll_to_item(open.cursor);
-        self.open = Some(open);
-        cx.emit(Told::Opened);
+        let shown = self.listed(cx).rows.into_iter().nth(self.cursor);
+        self.offer = offer;
+        // The list can change under the person: the pane keeps its model.
+        let rows = self.listed(cx).rows;
+        self.cursor = shown
+            .and_then(|shown| rows.iter().position(|row| *row == shown))
+            .or_else(|| self.in_use(&rows))
+            .unwrap_or(0);
         cx.notify();
     }
 
+    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return self.close(cx);
+        }
+        self.open = true;
+        let kept = self.search.get_or_insert_with(|| {
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search models")));
+            let typed = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && this.open {
+                    this.happened(PanelEvent::Searched, cx);
+                }
+            });
+            (search, typed)
+        });
+        let search = kept.0.clone();
+        search.update(cx, |search, cx| search.set_value("", window, cx));
+        search.focus_handle(cx).focus(window, cx);
+        self.happened(PanelEvent::Opened, cx);
+        cx.emit(Told::Opened);
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
-        if self.open.take().is_some() {
+        if std::mem::take(&mut self.open) {
             cx.emit(Told::Closed);
             cx.notify();
         }
     }
 
-    fn rows(&self, cx: &App) -> Vec<Option<Choice>> {
-        let query = self.open.as_ref().map(|open| open.search.read(cx).value().to_string());
-        self.offer.rows(&query.unwrap_or_default())
+    fn listed(&self, cx: &App) -> Listed {
+        let query = self.search.as_ref().map(|(search, _)| search.read(cx).value());
+        self.offer.listed(&query.unwrap_or_default())
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.rows(cx).len();
-        if let Some(open) = &mut self.open
-            && count > 0
-        {
-            open.cursor = open.cursor.min(count - 1).saturating_add_signed(by).min(count - 1);
-            open.scroll.scroll_to_item(open.cursor);
-            cx.notify();
+    fn in_use(&self, rows: &[Option<Choice>]) -> Option<usize> {
+        rows.iter().position(|row| self.offer.is_picked(row.as_ref()))
+    }
+
+    /// One step of the panel's state machine (`panel_state.rs`), and what it says to do.
+    fn happened(&mut self, event: PanelEvent, cx: &mut Context<Self>) {
+        let Listed { rows, items } = self.listed(cx);
+        let view = PanelView {
+            places: &vec![Place::Model; rows.len()],
+            in_use: self.in_use(&rows),
+        };
+        let (cursor, effect) = panel_state::step(self.cursor, event, view);
+        self.cursor = cursor;
+        if let Some(item) = items.item_of_cursor(cursor) {
+            // The first row brings the heading over it.
+            self.scroll.scroll_to_item(if cursor == 0 { 0 } else { item });
         }
+        if let Some(PanelEffect::Use(at) | PanelEffect::UseAndClose(at)) = effect
+            && let Some(row) = rows.into_iter().nth(at)
+        {
+            cx.emit(Told::Picked(row));
+        }
+        if matches!(effect, Some(PanelEffect::UseAndClose(_) | PanelEffect::Close)) {
+            self.close(cx);
+        }
+        cx.notify();
     }
 
-    fn pick(&mut self, model: Option<Choice>, cx: &mut Context<Self>) {
-        cx.emit(Told::Picked(model));
-        self.close(cx);
-    }
-
-    fn render_menu(&self, open: &Open, palette: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.rows(cx);
-        let cursor = open.cursor.min(rows.len().saturating_sub(1));
-        let nothing = rows.is_empty();
-        let rows = rows.into_iter().enumerate().map(|(at, model)| {
-            let id = model.as_ref().map(|model| model.id.clone());
-            let agent = model.as_ref().and_then(|model| model.agent.as_ref());
-            let parts = RowParts {
-                name: model
-                    .as_ref()
-                    .map_or_else(|| tr("Auto"), |model| model.name.clone())
-                    .to_string(),
-                runs_by: match agent {
-                    Some((_, name)) => Some(name.to_string()),
-                    None => id.is_none().then(|| tr("Nexus picks").to_string()),
-                },
-                mark: maker(id.as_deref()).map(|maker| maker_mark(maker, 14., palette)),
-                badge: None,
-                picked: self.offer.is_picked(model.as_ref()),
-                cursor: at == cursor,
-            };
-            model_row(("model", at), parts, palette)
-                .debug_selector(move || format!("model-{at}"))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(model.clone(), cx)))
-        });
-        let list = v_flex()
-            .id("models")
-            .max_h(px(if self.offer.run.is_some() { FEW_MODELS } else { MODELS }))
-            .overflow_y_scroll()
-            .track_scroll(&open.scroll)
-            .gap(px(1.))
-            .children(rows);
-        let wide = if self.offer.run.is_some() { WIDE } else { WIDTH };
-        let width = wide.min(f32::from(window.viewport_size().width) - 2. * MARGIN);
-        menu_box("model-menu", width, palette)
-            .debug_selector(|| "model-menu".into())
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.step(-1, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.step(1, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                this.close(cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &Enter, _, cx| {
-                let rows = this.rows(cx);
-                let at = this.open.as_ref().map_or(0, |open| open.cursor);
-                if let Some(model) = rows.into_iter().nth(at) {
-                    this.pick(model, cx);
+    fn render_panel(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Listed { rows, items } = self.listed(cx);
+        let searching = self
+            .search
+            .as_ref()
+            .is_some_and(|(search, _)| !search.read(cx).value().trim().is_empty());
+        let drawn: Vec<AnyElement> = items
+            .items
+            .iter()
+            .filter_map(|item| match *item {
+                PanelItem::Empty => Some(render_empty(searching, true, None, palette)),
+                PanelItem::Heading(heading) => Some(render_heading(heading, palette)),
+                PanelItem::Model(at) => {
+                    let look = self.row_look(rows.get(at)?.as_ref(), palette);
+                    Some(render_model_row(self, at, look, palette, cx))
                 }
-                cx.stop_propagation();
-            }))
-            // The keys are on one of the sections, which has no actions of its own.
+                // The rest is what a computer's agents add.
+                _ => None,
+            })
+            .collect();
+        let list = v_flex()
+            .id("launch-models")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .gap(px(1.))
+            .children(drawn);
+        let parts = PanelParts {
+            width: model_panel_width(f32::from(window.viewport_size().width))
+                .min(f32::from(window.viewport_size().width) - 2. * MARGIN),
+            frosted: false,
+            search: self
+                .search
+                .as_ref()
+                .map(|(search, _)| Input::new(search).appearance(false).into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
+            list: list.into_any_element(),
+            keys: panel_keys(enter_hint(None, false), false, palette),
+            detail: rows
+                .get(self.cursor)
+                .map(|row| self.render_detail(row.as_ref(), palette, cx).into_any_element()),
+        };
+        fn key(this: &mut ModelMenu, event: PanelEvent, cx: &mut Context<ModelMenu>) {
+            this.happened(event, cx);
+            cx.stop_propagation();
+        }
+        div()
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| key(this, PanelEvent::Step { down: false }, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| key(this, PanelEvent::Step { down: true }, cx)))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| key(this, PanelEvent::Escape, cx)))
+            .capture_action(cx.listener(|this, _: &Enter, _, cx| key(this, PanelEvent::Enter, cx)))
+            // The keys are on one of the pane's segments, which has no actions of its own.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    this.close(cx);
-                    cx.stop_propagation();
+                    key(this, PanelEvent::Escape, cx);
                 }
             }))
-            .child(menu_label(tr("Model"), palette))
-            .child(h_flex().h(px(30.)).child(Input::new(&open.search).appearance(false)))
-            .child(list)
-            .when(nothing, |menu| {
-                let none = reason_line(tr("No model has that name"), palette);
-                menu.child(div().px(px(10.)).py(px(6.)).child(none))
-            })
-            .children(
-                self.offer
-                    .run
-                    .as_ref()
-                    .and_then(|run| Self::render_run(run, palette, cx)),
-            )
+            .child(render_model_panel(parts, palette, cx))
             .into_any_element()
     }
 
-    /// The reasoning and the permissions, as in Desktop's model panel.
-    fn render_run(run: &Run, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let level = |value: &str, name: SharedString| {
-            let id = if value.is_empty() { "default" } else { value };
-            let effort = value.to_owned();
-            let on = run.effort.as_deref().unwrap_or_default() == value;
-            let level = segment(
-                format!("effort-{id}").into(),
-                name.clone().into_any_element(),
-                on,
-                palette,
-            )
-            .role(Role::Button)
-            .aria_label(name)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Told::Effort(effort.clone()))));
-            focusable(level, palette)
-        };
-        let mut levels: Vec<Stateful<Div>> = Vec::new();
-        if !run.efforts.is_empty() {
-            levels.push(level("", tr("Default")));
-            levels.extend(
-                run.efforts
-                    .iter()
-                    .map(|each| level(&each.value, each.name.clone().into())),
-            );
+    fn row_look(&self, model: Option<&Choice>, palette: Palette) -> ModelRowLook {
+        let agent = model
+            .and_then(|model| model.agent.as_ref())
+            .filter(|_| self.offer.run.is_some());
+        ModelRowLook {
+            name: model.map_or_else(|| tr("Auto"), |model| model.name.clone()).to_string(),
+            runs_by: agent.map(|(_, name)| name.to_string()),
+            mark: self.mark(model, 13., palette),
+            favorite: false,
+            picked: self.offer.is_picked(model),
         }
-        let agent = run.agent();
-        let modes = run.modes.iter().filter_map(|each| {
-            let mode = PermissionMode::parse(&each.value)?;
-            let (name, _) = mode_words(agent?, mode);
-            let id = format!("mode-{}", each.value);
-            let on = run.mode.as_deref() == Some(&each.value);
-            let segment = mode_segment(id.into(), mode, name.into(), on, palette)
-                .role(Role::Button)
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Told::Mode(mode.as_str().to_owned()))));
-            Some(focusable(segment, palette))
-        });
-        let modes: Vec<_> = modes.collect();
-        let modes = run
-            .mode_words()
-            .filter(|_| !modes.is_empty())
-            .map(|(_, words)| (modes, words));
-        (!levels.is_empty() || modes.is_some()).then(|| {
-            let sections = v_flex()
-                .px(px(8.))
-                .pt(px(4.))
-                .pb(px(6.))
-                .gap(px(12.))
-                .when(!levels.is_empty(), |all| all.child(reasoning_section(levels, palette)))
-                .children(modes.map(|(modes, words)| permissions_section(modes, words, palette)));
-            v_flex().child(menu_divider(palette)).child(sections)
-        })
+    }
+
+    /// The mark of the agent that runs a Code session's model, or of a chat's model's maker.
+    fn mark(&self, model: Option<&Choice>, size: f32, palette: Palette) -> Option<AnyElement> {
+        let agent = model
+            .and_then(|model| model.agent.as_ref())
+            .filter(|_| self.offer.run.is_some());
+        agent
+            .and_then(|(id, _)| SessionAgent::parse(id))
+            .map(SessionAgent::maker)
+            .or_else(|| maker(model.map(|model| model.id.as_str())))
+            .map(|maker| maker_mark(maker, size, palette))
+    }
+
+    /// The right pane: a chat's model, or a Code session's with its reasoning and permissions. Those are the session's:
+    /// a model that is not in use shows none.
+    fn render_detail(&self, model: Option<&Choice>, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let name = model.map_or_else(|| tr("Auto"), |model| model.name.clone());
+        let mark = self.mark(model, 16., palette);
+        let Some(run) = &self.offer.run else {
+            let made = match model {
+                Some(model) => maker(Some(model.id.as_str())).map(maker_name),
+                None => Some("Nexus picks per message".into()),
+            };
+            let runs_on = ("Runs on", "Cloud · the Nexus agent".to_owned());
+            let look = GatewayLook {
+                mark,
+                name,
+                pin: None,
+                facts: made.map(|made| ("Maker", made)).into_iter().chain([runs_on]).collect(),
+                hint: None,
+            };
+            return render_gateway_detail(look, palette);
+        };
+        let in_use = self.offer.is_picked(model);
+        let agent = model
+            .and_then(|model| SessionAgent::parse(&model.agent.as_ref()?.0))
+            .unwrap_or(SessionAgent::Nexus);
+        let efforts = run.efforts.iter().filter_map(|each| Effort::parse(&each.value));
+        let modes = run.modes.iter().filter_map(|each| PermissionMode::parse(&each.value));
+        let look = DetailLook {
+            mark: mark.unwrap_or_else(|| div().into_any_element()),
+            name: name.to_string(),
+            pin: None,
+            configured: None,
+            providers: Vec::new(),
+            plan: None,
+            who_pays: None,
+            efforts: efforts
+                .filter(|_| in_use)
+                .map(|effort| (effort, effort_name(effort)))
+                .collect(),
+            effort: run.effort.as_deref().and_then(Effort::parse),
+            speed: None,
+            modes: modes
+                .filter(|_| in_use)
+                .map(|mode| ModeLook {
+                    mode,
+                    hint: mode_words(agent, mode).0.into(),
+                    on: run.mode.as_deref() == Some(mode.as_str()),
+                })
+                .collect(),
+            mode_words: run.mode_words().map_or(("", ""), |(_, words)| words),
+            in_session: true,
+            in_use,
+            using: (!in_use).then(|| self.offer.name().to_string()),
+        };
+        let row = LaunchRow {
+            agent,
+            model: model.map(|model| model.id.clone()),
+        };
+        render_model_detail(row, look, palette, cx)
     }
 
     /// The chip: the model, and for a Code session its effort and the shield of a mode that is not the usual one.
@@ -398,7 +470,7 @@ impl ModelMenu {
         let model = self.offer.name();
         let picked = self.offer.picked.as_deref();
         let Some(run) = &self.offer.run else {
-            return marks::chip("model-chip", maker(picked), model.clone(), self.open.is_some(), palette)
+            return marks::chip("model-chip", maker(picked), model.clone(), self.open, palette)
                 .aria_label(format!("{}: {model}", tr("Model")));
         };
         let (effort, mode) = (run.effort_name(), run.mode_note());
@@ -422,9 +494,35 @@ impl ModelMenu {
             effort,
             shield,
             waiting: false,
-            open: self.open.is_some(),
+            open: self.open,
         };
         model_chip("model-chip", look, palette).aria_label(said)
+    }
+}
+
+impl ModelPanelHost for ModelMenu {
+    fn dismiss_model_panel(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.close(cx);
+    }
+
+    fn picker_cursor(&self, _: &App) -> usize {
+        self.cursor
+    }
+
+    fn panel_event(&mut self, event: PanelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.happened(event, cx);
+    }
+
+    /// Only the model in use has controls, so a pick is always the session's own.
+    fn pick_detail(&mut self, _: LaunchRow, pick: DetailPick, cx: &mut Context<Self>) {
+        match pick {
+            DetailPick::Effort { effort, .. } => {
+                cx.emit(Told::Effort(effort.map_or("", Effort::as_str).to_owned()));
+            }
+            DetailPick::Mode(mode) => cx.emit(Told::Mode(mode.as_str().to_owned())),
+            // A computer's: its providers, plans and fast mode.
+            DetailPick::Provider(_) | DetailPick::ServerModel(_) | DetailPick::Plan | DetailPick::Fast(_) => {}
+        }
     }
 }
 
@@ -434,38 +532,21 @@ impl Render for ModelMenu {
         let chip = self
             .render_chip(palette)
             .debug_selector(|| "model-chip".into())
-            .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)));
-        let menu = self.open.as_ref().map(|open| {
-            let menu = self.render_menu(open, palette, window, cx);
-            let size = window.viewport_size();
-            // Under the menu, over the window: a press anywhere else only closes it.
-            let veil = gpui_kit::deferred(
-                gpui_kit::anchored().position(gpui_kit::point(px(0.), px(0.))).child(
-                    div()
-                        .id("model-veil")
-                        .w(size.width)
-                        .h(size.height)
-                        .occlude()
-                        .on_mouse_down(
-                            gpui_kit::MouseButton::Left,
-                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.close(cx);
-                            }),
-                        ),
-                ),
-            );
-            let menu = motion::arrive(div().child(menu), "model-menu", 4.).into_any_element();
-            // Each on its own: inside one box they would start under the chip, and the menu would cover it.
-            [
-                veil.into_any_element(),
-                menu_layer(menu, Anchor::BottomRight).into_any_element(),
-            ]
+            .menu_trigger(self.open, cx, |this: &Self| this.open, Self::toggle)
+            // A press is the trigger's: this is Enter or Space on the chip.
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    this.toggle(window, cx);
+                }
+            }));
+        let panel = motion::presence("launch-model-menu", self.open, cx).map(|phase| {
+            let panel = self.render_panel(palette, window, cx);
+            menu_layer(phase.menu("launch-model-menu-pop", 4., panel), Anchor::BottomRight)
         });
         div()
             .relative()
             .min_w_0()
             .child(focusable(chip, palette))
-            .children(menu.into_iter().flatten())
+            .children(panel)
     }
 }

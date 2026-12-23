@@ -15,6 +15,7 @@ pub mod effort_menu;
 pub mod focus_hint;
 #[cfg(feature = "native")]
 pub mod form;
+pub mod gateway_detail;
 #[cfg(feature = "native")]
 pub mod harness;
 pub mod host;
