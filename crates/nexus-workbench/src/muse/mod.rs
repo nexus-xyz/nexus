@@ -3,6 +3,7 @@
 mod account;
 mod driver;
 mod initialize;
+mod launch;
 mod redact;
 mod session;
 mod trust;
@@ -11,9 +12,10 @@ mod wire;
 pub use account::{Account, ApiKey, read_account};
 pub(crate) use driver::Driver;
 pub use initialize::initialize;
-pub(crate) use redact::Redactor;
-pub use trust::ProjectCheck;
-pub(crate) use trust::{ProjectTrust, scan, turned_on};
+pub(crate) use launch::{check_payer, launching};
+use redact::Redactor;
+pub(crate) use trust::{LIMITER, limit_project_settings, scan};
+use trust::{ProjectCheck, ProjectTrust};
 pub use wire::{Connection, Id, Message, RpcError};
 
 use std::time::{Duration, Instant};
@@ -21,40 +23,11 @@ use std::time::{Duration, Instant};
 use tokio::io::BufReader;
 
 use crate::agent_sandbox::{ProbeChild, ProbeEnd, spawn_prepared_probe};
-use crate::computer::BillingPayer;
-use crate::event::{SessionAgent, Via};
 use crate::process::Spawn;
 
-pub(crate) fn launch_refusal(via: Via, custom_provider: bool) -> Result<(), String> {
-    crate::harness::harness(SessionAgent::Muse).launch_refusal(via, None)?;
-    if custom_provider {
-        return Err("Muse Code runs on your local subscription only.".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn native_history_refusal(start: &crate::driver::Start<'_>) -> Option<&'static str> {
+fn native_history_refusal(start: &crate::driver::Start<'_>) -> Option<&'static str> {
     (start.fork || start.rewind.is_some())
         .then_some("Muse Code cannot fork or rewind its own conversation. Start a new session.")
-}
-
-pub(crate) fn check_payer(payer: Option<BillingPayer>) -> Result<(), String> {
-    match payer {
-        None | Some(BillingPayer::Plan) => Ok(()),
-        Some(_) => Err("This session's selected payer no longer matches its route.".into()),
-    }
-}
-
-pub(crate) async fn check_prepared_launch(spawn: &Spawn, project: Option<&ProjectCheck>) -> Result<(), String> {
-    let account = check_account(spawn).await;
-    if !matches!(account, Account::Subscription { .. }) {
-        return Err(account.to_string());
-    }
-    // Check untrusted projects for hooks again just before spawning.
-    if let Some(project) = project {
-        project.check_on_worker().await?;
-    }
-    Ok(())
 }
 
 /// Verify billing without opening a session. Use the spawn prepared for the actual run, including its sandbox.
@@ -119,4 +92,4 @@ async fn exchange(child: &mut ProbeChild) -> Account {
 mod tests;
 
 #[cfg(all(test, unix))]
-mod launch_tests;
+pub(crate) mod launch_tests;

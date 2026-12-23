@@ -892,8 +892,10 @@ mod tests {
 
     #[test]
     fn a_code_sessions_sources_keep_the_file_limit() {
-        let mut draft = Draft::default();
-        draft.files = (0..MAX_FILES - 1).map(|n| file(&format!("{n}.txt"), 1)).collect();
+        let mut draft = Draft {
+            files: (0..MAX_FILES - 1).map(|n| file(&format!("{n}.txt"), 1)).collect(),
+            ..Draft::default()
+        };
         let _ = draft.add_artifacts(vec![
             Attachment::artifact(reference("pag_1"), Some("one".into())),
             Attachment::artifact(reference("pag_2"), Some("two".into())),
@@ -1028,12 +1030,16 @@ mod tests {
     #[test]
     fn merging_keeps_the_limits_across_attaches() {
         let mut draft = Draft::default();
-        let mut prepared = Prepared::default();
-        prepared.files = (0..9).map(|i| file(&format!("{i}.txt"), 1)).collect();
+        let prepared = Prepared {
+            files: (0..9).map(|i| file(&format!("{i}.txt"), 1)).collect(),
+            ..Prepared::default()
+        };
         assert_eq!(merge(&mut draft, prepared), None);
-        let mut prepared = Prepared::default();
-        prepared.files = vec![file("9.txt", 1), file("10.txt", 1)];
-        prepared.errors = vec!["A message takes at most 10 files.".into()];
+        let prepared = Prepared {
+            files: vec![file("9.txt", 1), file("10.txt", 1)],
+            errors: vec!["A message takes at most 10 files.".into()],
+            ..Prepared::default()
+        };
         assert_eq!(
             merge(&mut draft, prepared).as_deref(),
             Some("A message takes at most 10 files.")

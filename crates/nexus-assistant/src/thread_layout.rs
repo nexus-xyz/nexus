@@ -1,8 +1,10 @@
 //! Where the Assistant's thread puts its centered time lines (brand v5 A1·C·j, A22): one before the first message
 //! with a time, and one before a message after 15 minutes of quiet or on a new day, as Messages does.
-//! `pages/agent.rs` computes it when the thread changes and reads it in `render`.
+//! The page computes it when the thread changes and reads it in `render`.
 
 use chrono::{DateTime, Datelike as _, Duration, Local};
+
+use crate::pane::Pane;
 
 /// One line of the thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +17,15 @@ pub enum Item {
 
 /// A quiet this long or longer starts a new time line.
 pub const QUIET: Duration = Duration::minutes(15);
+
+/// The lines of `pane`'s thread now.
+pub fn of(pane: &Pane) -> Vec<Item> {
+    // One slot per entry, so an entry without a time still draws.
+    let times: Vec<_> = (0..pane.entries.len())
+        .map(|ix| pane.times.get(ix).copied().flatten())
+        .collect();
+    layout(&times, Local::now())
+}
 
 /// The thread's lines for its entries' times, with `now` for the time lines' words.
 pub fn layout(times: &[Option<DateTime<Local>>], now: DateTime<Local>) -> Vec<Item> {

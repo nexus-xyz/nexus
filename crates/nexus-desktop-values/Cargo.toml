@@ -19,6 +19,8 @@ serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 url = "=2.5.9"
 # The clock (`clock.rs`): std's natively, the browser's on WebAssembly, where std's panics.
 web-time = "=1.1.0"
+# An organization's name in an address (`web_url.rs`).
+nexus-client-core = { workspace = true }
 
 [lints]
 workspace = true

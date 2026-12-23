@@ -831,7 +831,7 @@ pub struct Workspace {
     models_page: models_view::ModelsState,
     /// The page being opened and the versions seen of each page (`page_opening.rs`).
     page_open: page_opening::PageOpening,
-    inbox_state: inbox_view::InboxState,
+    inbox_state: nexus_desktop_inbox::state::InboxState,
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
     /// Where the person has been, and where in that list they are (Back and Forward).
@@ -1431,7 +1431,7 @@ impl Workspace {
             accounts: Default::default(),
             models_page: models_view::ModelsState::new(window, cx),
             page_open: Default::default(),
-            inbox_state: inbox_view::InboxState::new(),
+            inbox_state: inbox_view::new_state(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
             journal: navigation::Journal::default(),

@@ -117,6 +117,9 @@ fn show(entries: &[String], index: usize, caret: Caret) -> Option<Step> {
 mod tests {
     use super::*;
 
+    /// Stands for the Continue bar's message (`nexus_workbench::CONTINUE`).
+    const CONTINUE: &str = "Continue where you stopped.";
+
     fn walk(entries: &[String], steps: &[(bool, &str, usize)]) -> Vec<Option<Step>> {
         let mut walk = None;
         steps
@@ -135,7 +138,7 @@ mod tests {
         entries.iter().map(|text| text.to_string()).collect()
     }
 
-    fn user(text: &str, from: Option<nexus_workbench::event::Sender>) -> Block {
+    fn user(text: &str, from: Option<nexus_session_types::event::Sender>) -> Block {
         Block::User {
             seq: 0,
             at: 0,
@@ -176,10 +179,10 @@ mod tests {
                 Some("")
             ]
         );
-        assert_eq!(steps[0].as_ref().unwrap().caret, Caret::Start);
-        assert_eq!(steps[3].as_ref().unwrap().caret, Caret::End);
+        assert_eq!(steps[0].as_ref().expect("a step").caret, Caret::Start);
+        assert_eq!(steps[3].as_ref().expect("a step").caret, Caret::End);
         // Past the newest, the walk is over: a second Down does nothing.
-        assert_eq!(steps[5].as_ref().unwrap().walk, None);
+        assert_eq!(steps[5].as_ref().expect("a step").walk, None);
         assert_eq!(recall(true, "", 0..0, &entries, None), None);
     }
 
@@ -200,7 +203,7 @@ mod tests {
     #[test]
     fn an_edited_recalled_message_ends_the_walk() {
         let entries = texts(&["one", "two"]);
-        let up = recall(false, "", 0..0, &entries, None).unwrap();
+        let up = recall(false, "", 0..0, &entries, None).expect("a step");
         assert_eq!(recall(false, "two!", 0..0, &entries, up.walk.as_ref()), None);
         assert_eq!(recall(true, "two!", 4..4, &entries, up.walk.as_ref()), None);
     }
@@ -221,13 +224,19 @@ mod tests {
         assert_eq!(recall(false, "a\nb", 3..3, &entries, Some(&walk)), None);
         assert_eq!(recall(true, "a\nb", 0..0, &entries, Some(&walk)), None);
         // On the last line, Down steps on.
-        assert_eq!(recall(true, "a\nb", 3..3, &entries, Some(&walk)).unwrap().text, "c");
+        assert_eq!(
+            recall(true, "a\nb", 3..3, &entries, Some(&walk)).expect("a step").text,
+            "c"
+        );
         // On the first line, Up would step back, but this is the oldest message.
         let newer = Walk {
             index: 1,
             shown: "c".into(),
         };
-        assert_eq!(recall(false, "c", 0..0, &entries, Some(&newer)).unwrap().text, "a\nb");
+        assert_eq!(
+            recall(false, "c", 0..0, &entries, Some(&newer)).expect("a step").text,
+            "a\nb"
+        );
     }
 
     #[test]
@@ -243,7 +252,7 @@ mod tests {
 
     #[test]
     fn the_history_is_what_the_person_sent_in_the_session_once_each_newest_place() {
-        let linked = nexus_workbench::event::Sender::Session {
+        let linked = nexus_session_types::event::Sender::Session {
             thread_id: "parent".into(),
             title: "Parent".into(),
         };
@@ -251,11 +260,11 @@ mod tests {
             user("one", None),
             Block::Text("answer".into()),
             user("  two  ", None),
-            user(nexus_workbench::CONTINUE, None),
+            user(CONTINUE, None),
             user("from a linked session", Some(linked)),
             user("   ", None),
             user("one", None),
         ];
-        assert_eq!(sent_prompts(&blocks, nexus_workbench::CONTINUE), ["two", "one"]);
+        assert_eq!(sent_prompts(&blocks, CONTINUE), ["two", "one"]);
     }
 }
