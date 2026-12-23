@@ -1,7 +1,9 @@
 //! A Code session in the browser, on the protocol's fake server: what shows, what the agent asks, and what the app
 //! sends for each answer.
 
-use gpui_kit::{ClipboardItem, EntityInputHandler, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    ClipboardItem, EntityInputHandler, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size,
+};
 
 use super::*;
 use crate::code::{Side, Terminal};
@@ -415,6 +417,32 @@ fn the_side_pane_shows_what_the_session_changed(cx: &mut TestAppContext) {
     assert!(app.read_with(cx, |app, cx| {
         app.code.as_ref().is_some_and(|code| code.read(cx).side().is_none())
     }));
+}
+
+/// Where the pane and the conversation do not fit side by side, the pane covers it, and a press closes it again.
+#[gpui_kit::test]
+fn the_side_pane_closes_at_every_width(cx: &mut TestAppContext) {
+    let (_app, mut server, cx) = with_folder(cx, folder());
+    for (width, beside) in [
+        (1000., true),
+        (980., false),
+        (800., false),
+        (640., false),
+        (390., false),
+        (320., false),
+    ] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        assert_eq!(drawn("transcript", cx), beside, "the conversation at {width}");
+        let close = cx.debug_bounds("close-side-pane").expect("the pane is open");
+        assert!(
+            close.left() >= px(0.) && close.right() <= px(width),
+            "{close:?} at {width}"
+        );
+        press("close-side-pane", &mut server, cx);
+        assert!(!drawn("changes", cx) && drawn("transcript", cx), "closed at {width}");
+        press("toggle-side-pane", &mut server, cx);
+        assert!(drawn("changes", cx), "open again at {width}");
+    }
 }
 
 #[gpui_kit::test]

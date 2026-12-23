@@ -92,27 +92,25 @@ pub fn sidebar_width(window: &Window) -> f32 {
     }
 }
 
-/// The width of a session's side pane beside `main`: Desktop's when it opens, and less where the conversation needs the
-/// room. A narrow window has the pane in the conversation's place.
-fn side_width(window: &Window, sidebar: bool) -> f32 {
+/// The width of a session's side pane beside the conversation: Desktop's when it opens, and less where the
+/// conversation needs the room. None: they do not fit side by side, and the pane takes the conversation's place.
+fn side_width(window: &Window, sidebar: bool) -> Option<f32> {
     let whole = f32::from(window.viewport_size().width);
-    if narrow(window) {
-        return whole;
-    }
     let sidebar = if sidebar {
         sidebar_width(window) + frost::GUTTER
     } else {
         0.
     };
-    (whole - sidebar - CONVERSATION)
-        .min((whole * 0.6).floor())
-        .clamp(SIDE_MIN, SIDE)
+    let room = whole - sidebar - CONVERSATION;
+    (room >= SIDE_MIN).then(|| room.min((whole * 0.6).floor()).clamp(SIDE_MIN, SIDE))
 }
 
 /// Desktop's sizes (`nexus_desktop_core::pane_resize`).
 const SIDE: f32 = 440.;
 const SIDE_MIN: f32 = 360.;
 const CONVERSATION: f32 = 360.;
+/// Under this width, only the open tab of the side pane has its name: the head's buttons need the rest.
+const SIDE_NAMES: f32 = 500.;
 
 /// What the window holds for its frame: the sidebar's view, and whether it and the person's menu are open.
 pub struct Shell {
@@ -192,19 +190,22 @@ impl NexusWeb {
     ) -> AnyElement {
         let open = self.sidebar_open(window);
         let width = sidebar_width(window);
+        let beside = side_width(window, open);
         let side = main.is_some().then(|| self.side(cx)).flatten().map(|side| {
-            // Its hairline is the divider, which meets the one under the head.
             div()
-                .flex_none()
-                .w(px(side_width(window, open)))
                 .h_full()
-                .when(!narrow(window), |pane| {
-                    pane.border_l(px(tokens::HAIRLINE)).border_color(palette.border)
+                .map(|pane| match beside {
+                    // Its hairline is the divider, which meets the one under the head.
+                    Some(width) => pane
+                        .flex_none()
+                        .w(px(width))
+                        .border_l(px(tokens::HAIRLINE))
+                        .border_color(palette.border),
+                    None => pane.flex_1().min_w(px(0.)),
                 })
                 .child(side.element())
         });
-        // In a narrow window the pane takes the conversation's place.
-        let main = main.filter(|_| side.is_none() || !narrow(window));
+        let main = main.filter(|_| side.is_none() || beside.is_some());
         let columns =
             (main.is_some() || side.is_some()).then(|| window_head::under_head(palette).children(main).children(side));
         v_flex()
@@ -298,7 +299,7 @@ impl NexusWeb {
             ));
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
-        let titled = !covers && !self.open().is_empty() && !(side && narrow(window));
+        let titled = !covers && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
             window_head::content()
@@ -359,6 +360,7 @@ impl NexusWeb {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let chosen = self.side(cx).map(Side::tab);
+        let names = window.viewport_size().width >= px(SIDE_NAMES);
         let tabs = self.shell.side_tabs.iter().map(|&tab| {
             let chosen = chosen == Some(tab);
             let pill = h_flex()
@@ -379,8 +381,10 @@ impl NexusWeb {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| this.pick_side(tab, window, cx)))
                 .child(Icon::new(tab.icon()).size(px(14.)))
-                .child(tab.label());
+                .when(names || chosen, |pill| pill.child(tab.label()));
             focusable(pill, palette)
+                .aria_label(tab.label())
+                .when(!names && !chosen, |pill| pill.tip_icon(tab.label()))
         });
         h_flex()
             .h_full()
@@ -388,12 +392,20 @@ impl NexusWeb {
             .pl(px(INSET - 8.))
             .pr(px(8.))
             .gap(px(4.))
-            .map(|head| match narrow(window) {
-                true => head.flex_1(),
-                false => head.flex_none().w(px(side_width(window, sidebar))),
+            .map(|head| match side_width(window, sidebar) {
+                Some(width) => head.flex_none().w(px(width)),
+                None => head.flex_1().min_w(px(0.)),
             })
-            .children(tabs)
-            .child(div().flex_1())
+            // The tabs give way first: the button that closes the pane is always in view.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .gap(px(4.))
+                    .overflow_hidden()
+                    .children(tabs),
+            )
             .child(
                 focusable(bar_button("close-side-pane", Lucide::PanelRightClose, palette), palette)
                     .debug_selector(|| "close-side-pane".into())
