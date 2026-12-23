@@ -262,6 +262,11 @@ impl Links {
         self.page(APP)
     }
 
+    /// nexus.inc's page at `path` of the organization `org`.
+    pub fn workspace(&self, org: &str, path: &str) -> String {
+        self.page(&format!("{APP}/{}/{path}", encode(org)))
+    }
+
     /// nexus.inc's account picker, for someone in an organization that is not theirs.
     pub fn choose_account(&self) -> String {
         self.page(CHOOSE_ACCOUNT)
