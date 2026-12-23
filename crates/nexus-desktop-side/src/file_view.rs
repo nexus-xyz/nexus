@@ -43,6 +43,7 @@ mod merge;
 mod pdf_canvas;
 mod pdf_cards;
 mod pdf_contents;
+mod pdf_desk;
 mod pdf_desk_place;
 mod pdf_find;
 mod pdf_lift;
@@ -2251,7 +2252,7 @@ impl FileView {
         let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
         let contents = &pdf.contents;
         (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
-            || (page && pdf.notes.takes_escape())
+            || ((page || pdf.notes.typing_focused(window, cx)) && pdf.notes.takes_escape())
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
             || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
