@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use gpui_kit::{App, ClipboardEntry, ClipboardItem, SharedString};
+use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, SharedString};
 use nexus_workbench::attachment_upload::{self, Outgoing, UploadRun};
 use nexus_workbench::attachments::{
     CHUNK_BYTES, Chunk, FileInput, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, Progress,
