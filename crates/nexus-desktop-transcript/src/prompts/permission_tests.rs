@@ -25,11 +25,12 @@ impl Render for Card {
         let row = |id: &'static str, open: Option<OpenRequest<'_>>| {
             let request = Request {
                 id,
+                agent: None,
                 tool: "Bash",
                 summary: "npm test",
                 description: None,
                 input: &input,
-                cwd: "~/app".into(),
+                cwd: Some("~/app".into()),
                 busy: false,
                 choices: self.choices,
                 open,

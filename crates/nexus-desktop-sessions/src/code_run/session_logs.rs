@@ -290,17 +290,17 @@ impl SessionLogs {
             && let Some(start) = start
             && let Some(told) = self.told(id, start, seen)
         {
-            return Ok(match told {
-                Told::Same => None,
-                Told::Events(events) => Some(Transcript::of(events)),
-            });
+            return match told {
+                Told::Same => Ok(None),
+                Told::Events(events) => reader.fold_transcript(id, events).map(Some),
+            };
         }
         if !older && seen.is_some_and(|seen| !reader.has_events_after(id, seen)) {
             return Ok(None);
         }
         let events = reader.events(id, start, older)?;
         self.follow(id, &events);
-        Ok(Some(Transcript::of(events)))
+        reader.fold_transcript(id, events).map(Some)
     }
 
     /// What the engine told of the session. None: the store has to say.

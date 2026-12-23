@@ -1,4 +1,4 @@
-//! This harness refuses both launch routes before a process starts.
+//! Muse Code runs on the person's local subscription.
 //! Sessions use Muse Code's own profiles over MSP.
 
 use nexus_agents::{AgentT, Muse};
@@ -168,7 +168,7 @@ impl Harness for Muse {
     }
 
     fn offers_local_plan(&self) -> bool {
-        false
+        true
     }
 
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
@@ -190,6 +190,9 @@ impl Harness for Muse {
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         let mut session = mcp_servers::session_servers(servers, values);
         for (_, server) in mcp_servers::enabled(servers) {
+            if let Some(seconds) = server.tool_timeout_sec {
+                session.tool_timeouts.insert(server.name.clone(), seconds);
+            }
             if let Some(url) = server.url.as_ref().filter(|_| server.command.is_none()) {
                 let headers = server
                     .declared_values(values)
@@ -246,7 +249,7 @@ impl Harness for Muse {
     fn launch_refusal(&self, via: Via, _home: Option<&str>) -> Result<(), String> {
         match via {
             Via::Nexus => Err(self.entry().route_unsupported()),
-            Via::Subscription => Err(format!("{} sessions are not available in this build.", self.label())),
+            Via::Subscription => Ok(()),
         }
     }
 }

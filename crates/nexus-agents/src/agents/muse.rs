@@ -1,4 +1,4 @@
-use crate::{AgentEntry, AgentT, Billing, Identity, Install, Profile, Session, SignIn};
+use crate::{AgentEntry, AgentT, Billing, Identity, Install, Platform, Profile, Session, SignIn};
 
 /// Muse Code's CLI (`muse`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,12 @@ static MUSE: AgentEntry = AgentEntry {
     },
     session: Session {
         permission_settings: None,
-        platforms: &[],
+        // https://dev.meta.ai/docs/muse-code#install
+        platforms: if cfg!(feature = "muse") {
+            &[Platform::MacOs, Platform::Linux, Platform::Windows]
+        } else {
+            &[]
+        },
         cli_launcher: false,
         legacy_access: false,
         // https://dev.meta.ai/docs/muse-code/changelog

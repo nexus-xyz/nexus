@@ -281,7 +281,7 @@ fn as_text(value: &std::ffi::OsStr, item: impl FnOnce() -> String) -> io::Result
 mod routes_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SESSION_PROGRAM: &str = "agent-sandbox-hook-test";
@@ -294,11 +294,22 @@ mod tests {
     const CLOUD_MARKER: &str = "NEXUS_TEST_CLOUD_APPROVAL_STARTED";
 
     /// Tests run at the same time, so each waits until the first has set the launch hook and the probe hook.
-    fn install_fixture() {
+    pub(crate) fn install_fixture() {
         static INSTALLED: std::sync::Once = std::sync::Once::new();
         INSTALLED.call_once(|| {
             install(
                 |spawn, agent, thread, _| match spawn.program.file_name().and_then(|name| name.to_str()) {
+                    #[cfg(all(unix, feature = "muse"))]
+                    Some("unwrapped-muse-fixture") if agent == SessionAgent::Muse => {
+                        assert!(thread.is_some(), "Muse uses the session sandbox");
+                        if spawn.program.with_extension("blocked").exists() {
+                            return Err(io::Error::other("cannot prepare fixture sandbox"));
+                        }
+                        let mut spawn = spawn.clone();
+                        spawn.program.set_file_name("sandboxed-muse-fixture");
+                        spawn.env.insert("FIXTURE_SANDBOX".into(), "applied".into());
+                        Ok(Some(spawn))
+                    }
                     Some(SESSION_PROGRAM) => {
                         assert_eq!(agent, SessionAgent::Claude);
                         if thread == Some("blocked-session") {
