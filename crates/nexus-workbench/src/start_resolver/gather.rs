@@ -9,6 +9,7 @@ use nexus_protocol::start::{ResolveSessionStartAnswer, StartIntent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::model::DEFAULT;
 use super::{AgentFacts, ProjectFacts, StartFacts, resolve};
 use crate::Result;
 use crate::agent_models::Model;
@@ -49,10 +50,13 @@ impl Ask {
         let agent = intent.agent.as_deref().and_then(SessionAgent::parse);
         // The other agents bring their own models.
         let gateways = agent.is_none_or(|agent| matches!(agent.as_str(), "nexus" | "opencode"));
+        let names_none = [&intent.model, &intent.effort]
+            .into_iter()
+            .all(|asked| asked.as_deref() == Some(DEFAULT));
         Ask {
             plans: intent.provider.as_deref() != Some(InstanceId::nexus().as_str()),
             access: intent.provider.is_none(),
-            models: gateways,
+            models: gateways && !names_none,
             wait: START_WAIT,
         }
     }

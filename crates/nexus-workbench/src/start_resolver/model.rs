@@ -13,6 +13,8 @@ use crate::event::Via;
 use crate::event::{Effort, SessionAgent};
 
 const AUTO: &str = "auto";
+/// Asks for the agent's own model, or the model's own effort, over what the project or the person saved.
+pub(super) const DEFAULT: &str = "default";
 
 /// The models of a start's agent, on the route that pays for it.
 pub(super) struct Catalog {
@@ -117,7 +119,10 @@ pub(super) fn resolve(
         mut effort,
         from: saved_from,
     } = saved_model(&facts.picks, &facts.project.defaults, agent);
-    let model = if let Some(asked) = &intent.model {
+    let model = if intent.model.as_deref() == Some(DEFAULT) {
+        effort = None;
+        text(None::<String>, Asked)
+    } else if let Some(asked) = &intent.model {
         if !catalog.may(asked) {
             return Err(refused(
                 "model",
@@ -152,6 +157,7 @@ pub(super) fn resolve(
         effort = None;
     }
     let effort = match &intent.effort {
+        Some(asked) if asked == DEFAULT => text(None::<String>, Asked),
         Some(asked) => {
             let levels = levels::levels(agent, &catalog.models, model.value.as_deref());
             if !Effort::parse(asked).is_some_and(|level| levels.contains(&level)) {

@@ -19,8 +19,10 @@ pub struct StartIntent {
     pub place: Option<Place>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The engine also takes `default`: the agent's own model, over the one that the project or the person saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The engine also takes `default`: the model's own effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// What the agent may do on its own, such as `plan`.

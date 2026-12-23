@@ -220,7 +220,9 @@ export type CreateSessionArgs = {
   /** Where to run it. */
   where?: Place | null;
   agent?: string | null;
+  /** The engine also takes `default`: the agent's own model, over the one that the project or the person saved. */
   model?: string | null;
+  /** The engine also takes `default`: the model's own effort. */
   effort?: string | null;
   /** What the agent may do on its own, such as `plan`. */
   mode?: string | null;
@@ -1104,7 +1106,9 @@ export type StartIntent = {
   /** Where to run it. */
   where?: Place | null;
   agent?: string | null;
+  /** The engine also takes `default`: the agent's own model, over the one that the project or the person saved. */
   model?: string | null;
+  /** The engine also takes `default`: the model's own effort. */
   effort?: string | null;
   /** What the agent may do on its own, such as `plan`. */
   mode?: string | null;

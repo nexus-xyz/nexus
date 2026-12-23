@@ -432,6 +432,7 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - The engine's `account` names who is signed in, for the start that `resolveSessionStart` shows.
   Send it in `createSession`. After a change of account, the server starts nothing: `start_refused`, with `account` in `param`.
   On Gateway each connection has one account, so it leaves the field out.
+- The engine also takes `default` as `model` and `effort`: the agent's own, over what the project or the person saved.
 - The engine also takes a pull request's number as `review`, for the project's own repository.
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
   The server never puts another value in the place of one that was asked for.

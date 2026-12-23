@@ -1878,13 +1878,15 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the agent's own model, over the one that the project or the person saved."
         },
         "effort": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the model's own effort."
         },
         "mode": {
           "type": [
@@ -4699,13 +4701,15 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the agent's own model, over the one that the project or the person saved."
         },
         "effort": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The engine also takes `default`: the model's own effort."
         },
         "mode": {
           "type": [

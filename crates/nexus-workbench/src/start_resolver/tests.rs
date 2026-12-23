@@ -271,6 +271,19 @@ fn a_review_may_name_its_pull_request_by_number() {
     assert_eq!(review.value.as_deref(), Some("7"));
 }
 
+/// A preview says null for the agent's own model, and an intent without one gets the project's.
+#[test]
+fn default_asks_for_the_agents_own_model_over_the_projects() {
+    let mut facts = facts(&Value::Null);
+    facts.project.defaults =
+        serde_json::from_value(json!({ "agent": "claude", "model": "claude-opus-4-8" })).expect("defaults");
+    let start = |asks: Value| answer(asks, &facts).start;
+    let open = start(json!({ "agent": "claude" }));
+    assert_eq!(open.model.value.as_deref(), Some("claude-opus-4-8"));
+    let own = start(json!({ "agent": "claude", "model": "default", "effort": "default" }));
+    assert_eq!((own.model.value, own.effort.value), (None, None));
+}
+
 /// A start that names its values does not wait for Gateway.
 #[test]
 fn a_start_asks_gateway_only_what_it_leaves_open() {
