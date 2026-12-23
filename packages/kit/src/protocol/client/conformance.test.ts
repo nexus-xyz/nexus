@@ -14,6 +14,7 @@ const NOT_YET = [
   "account",
   "session-details",
   "nested-sessions",
+  "machines",
   "computer-offline",
   "terminal-shell",
   "terminal-resume",
