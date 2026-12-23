@@ -248,9 +248,19 @@ pub struct ChangeQueuedMessageArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueueChange {
-    Edit { text: String },
-    Move { position: u32 },
-    Hold { held: bool },
+    Edit {
+        text: String,
+        /// The `attachment` ids of uploads to add to the message. It keeps the ones it has.
+        /// Only for a server with the `sessionLifecycle` feature.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
+    },
+    Move {
+        position: u32,
+    },
+    Hold {
+        held: bool,
+    },
     SendNow,
     Cancel,
 }
@@ -281,6 +291,35 @@ pub struct SessionCommandArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct StopSessionArgs {
+    pub session: String,
+    /// The agent starts again with the next message, and the session's log says so.
+    /// Only for a server with the `sessionLifecycle` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<bool>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSessionArgs {
+    pub session: String,
+    /// The person agreed to lose work that is only in the session's folder. Without it, such work answers
+    /// `confirmation_required`. Only for a server with the `sessionLifecycle` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_uncommitted: Option<bool>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeleteSessionAnswer {
+    /// What could not be deleted from the disk, in words for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct ConfigureSessionArgs {
     pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +335,19 @@ pub struct ConfigureSessionArgs {
     /// Send this only when the row has `fast`: elsewhere `true` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    /// The agent that the person saw when they chose another. When the session has a third one now, nothing changes.
+    /// This field and the ones below are only for a server with the `sessionLifecycle` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_agent: Option<String>,
+    /// Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// The plan account that pays from the next turn on. Empty: the agent's own sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Whether the agent may start sessions of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<bool>,
     pub idempotency_key: String,
 }
 

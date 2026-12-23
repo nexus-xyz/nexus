@@ -13,7 +13,7 @@ use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
-use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
+use nexus_protocol::args::{DeleteSessionArgs, UpdateSessionArgs, WatchSessionsArgs};
 use nexus_protocol::ops::{DeleteSession, Operation, UpdateSession};
 use nexus_protocol::rows::{PlaceKind, Project, SessionKind, SessionRow};
 use nexus_protocol_client::{CallError, Client, Status};
@@ -386,8 +386,9 @@ impl Cloud {
     /// Deletes a chat and its messages.
     pub fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
         self.kept.retain(|kept| kept.chat.read(cx).id(cx) != Some(id));
-        let args = SessionCommandArgs {
+        let args = DeleteSessionArgs {
             session: id.to_owned(),
+            discard_uncommitted: None,
             idempotency_key: Client::new_key(),
         };
         self.change::<DeleteSession>(args, cx);

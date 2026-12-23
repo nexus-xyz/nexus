@@ -190,6 +190,7 @@ impl FakeServer {
                 Feature::ChatSettings,
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
+                Feature::SessionLifecycle,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

@@ -213,9 +213,13 @@ async fn a_reply_shows_as_the_person_chose() {
 }
 
 pub(crate) fn hello() -> Value {
+    hello_with(&["sessions"])
+}
+
+pub(crate) fn hello_with(features: &[&str]) -> Value {
     json!({"hello": {
         "protocol": 2, "server": {"kind": "engine", "version": "1", "connection": "co_1"},
-        "features": ["sessions"], "auth": null, "now": "2026-12-22T07:00:00Z",
+        "features": features, "auth": null, "now": "2026-12-22T07:00:00Z",
         "limits": {
             "frameBytes": 100_000, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1,
             "reconnectMaxMs": 1,
@@ -225,10 +229,15 @@ pub(crate) fn hello() -> Value {
 
 /// The played engine's side, once it took the hello and the watch from event `after`.
 pub(crate) async fn watched(connections: &mut MemoryServer, id: &str, after: u64) -> ServerSide {
+    watched_on(connections, id, after, hello()).await
+}
+
+/// The same, on an engine that says `hello`.
+pub(crate) async fn watched_on(connections: &mut MemoryServer, id: &str, after: u64, hello: Value) -> ServerSide {
     let connection = tokio::time::timeout(Duration::from_secs(5), connections.next()).await;
     let mut side = connection.expect("in time").expect("a connection");
     side.receive().await.expect("the hello");
-    side.send(Incoming::Text(hello().to_string()));
+    side.send(Incoming::Text(hello.to_string()));
     let call: Value = serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON");
     assert_eq!(call["call"], "watchSession");
     assert_eq!(call["args"], json!({"session": id, "after": after}));

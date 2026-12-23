@@ -90,6 +90,7 @@ open_enum! {
         ChatSettings = "chatSettings",
         FullWorkspace = "fullWorkspace",
         SharedCommands = "sharedCommands",
+        SessionLifecycle = "sessionLifecycle",
     }
 }
 

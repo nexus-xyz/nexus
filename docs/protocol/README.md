@@ -113,6 +113,10 @@ The server answers:
 - A server lists `workspace` and `terminals` when it offers those operations.
 - `fullWorkspace` and `sharedCommands` name later additions to the two. A server without one ignores its arguments,
   so an app sends them only to a server that lists it.
+- `sessionLifecycle` names later arguments of four commands. A server without it ignores them:
+  - `stopSession` takes `restart`, and `deleteSession` takes `discardUncommitted`.
+  - `configureSession` takes `expectedAgent`, `via`, `account` and `orchestration`.
+  - `changeQueuedMessage` takes `attachments` with an `edit`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -186,7 +190,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `changeQueuedMessage` | Edits, moves, holds, sends now or cancels a queued message. | both | `sessions.steer` | beta |
 | `answerSessionPrompt` | Answers an open prompt. | both | `sessions.decide` | stable |
 | `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
-| `configureSession` | Changes the agent, the model, the effort, the mode or fast mode. | both | `sessions.steer` | beta |
+| `configureSession` | Changes the agent, the model, the effort, the mode, fast mode, or who pays. | both | `sessions.steer` | beta |
 | `rewindSession` | Goes back to an earlier message. | both | `sessions.steer` | beta |
 | `uploadAttachment` | Uploads a file in chunks, for a later message. | both | `sessions.steer` | beta |
 | `resolveSessionStart` | The start for an intent, and the values this caller may pick. Changes nothing. | both | `sessions.start` | stable |
@@ -284,6 +288,10 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
 - `fast` is fast mode: faster answers at a higher price. `configureSession` changes it.
   - A session that can have it always sends it, on or off. Whether it can depends on its agent, its model and who pays.
   - Without `fast`, do not offer it. `configureSession` then refuses `fast: true` with `invalid_request`.
+- `configureSession` with a new `agent` goes on with that agent. The files and the log stay.
+  - `expectedAgent` is the agent that the person saw. When the session has a third one now, nothing changes, and the
+    answer is `invalid_request`.
+  - `via` and `account` say who pays. Without `account`, the new agent's own sign-in pays.
 - `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.
   - A name has 1 to 40 letters, digits, dots, dashes and underscores.
     It starts with a letter or a digit, and not with `t_`.
@@ -317,6 +325,14 @@ A row also says why a session at rest is not done. Each field is absent when it 
   That is not a person's act, so `actedAt` stays.
 - "Continue now" is a message with the same words, sent with `sendSessionMessage`.
 - Show these choices only while no turn runs.
+
+### Stop and delete
+
+- `stopSession` ends the agent. The next message starts it again.
+  With `restart`, the log also says that the agent restarts, such as after its settings changed.
+- `deleteSession` answers `confirmation_required` when work is only in the session's own folder.
+  Ask the person. If they agree, send it again with `discardUncommitted` and a new key.
+- Its answer has `left` when something stays on the disk, in words for the person.
 
 ### Pin, settle and snooze
 
@@ -472,6 +488,7 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
 - `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
   Whoever may read the session may read the queue. A change needs `sessions.steer`.
+  `edit` replaces the text. Its `attachments` join the files that the message has.
 - Every event inside a turn carries `turn`. `turnStart` and `turnEnd` events open and close it.
 - `getTurn` takes `session` and `turn`. It answers `state`: `queued`, `running`, `done`, `failed` or `interrupted`.
   A finished turn also answers `result`: the agent's last answer in that turn, its usage and its cost.
