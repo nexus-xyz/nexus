@@ -14,7 +14,10 @@ pub(super) struct Steps {
 
 impl Steps {
     pub(super) fn new(mode: PermissionMode) -> Self {
-        Self { mode, provider_registry: None }
+        Self {
+            mode,
+            provider_registry: None,
+        }
     }
 }
 

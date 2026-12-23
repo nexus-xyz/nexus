@@ -70,6 +70,7 @@ fn main() {
     if copilot {
         let registry = std::path::PathBuf::from(std::env::var("COPILOT_PROVIDERS_CONFIG").expect("run registry"));
         assert!(registry.is_absolute());
+        append("copilot-registry-path", &json!(&registry).to_string());
         append(
             "copilot-registry",
             &std::fs::read_to_string(registry).expect("read run registry"),
