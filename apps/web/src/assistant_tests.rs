@@ -210,7 +210,10 @@ fn an_address_reads_its_conversation_and_a_write_waits_for_the_person(cx: &mut T
     let write = json!({
         "kind": "pending_action", "card": card, "inChat": "approve-or-decline",
         "detail": "It waits for you.", "approveUrl": "https://nexus.test/approve",
-        "write": {"summary": "Send the note to Ana", "connector": "slack", "effect": "reversible", "arguments": {}},
+        "write": {
+            "summary": "Send the note to Ana", "connector": "slack", "operation": "post_message",
+            "effect": "reversible", "arguments": {},
+        },
     });
     let reply = json!({"conversation": "c-7", "messages": [write]});
     let whole = vec![head(200, "text/event-stream"), event("done", reply), Chunk::End];
