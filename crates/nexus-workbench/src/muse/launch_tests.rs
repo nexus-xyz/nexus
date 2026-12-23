@@ -561,7 +561,7 @@ async fn persisted_fork_rewind_side_chat_and_manual_mode_refuse_before_host_laun
             .find(|row| matches!(&row.event, WbEvent::User { text, .. } if text == "Queued after the stop"))
             .expect("queued user message");
         assert!(
-            !f.wb.store().is_owed(&id, message.seq).expect("read owed status"),
+            !f.wb.reader().is_owed(&id, message.seq).expect("read owed status"),
             "{case}"
         );
         assert_eq!(f.host.launches.load(Ordering::Relaxed), 1, "{case}");
@@ -773,7 +773,7 @@ while IFS= read -r line; do
                 request=${line#*'"id":'}
                 request=${request%%,*}
                 command=${line#*'"commandId":"'}
-                command=${command%%"*}
+                command=${command%%'"'*}
                 session=018f0000-0000-7000-8000-000000000001
                 printf '{"jsonrpc":"2.0","id":%s,"result":{"turnId":"%s","disposition":"started"}}\n' "$request" "$command"
                 printf '{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"%s","turnId":"%s","commandId":"%s"}}\n' "$session" "$command" "$command"
