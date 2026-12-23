@@ -31,8 +31,8 @@ pub(crate) fn mark_notice_hold(state: &mut LiveState) -> Vec<i64> {
         .filter_map(|turn| {
             let seq = turn
                 .seq
-                .filter(|_| turn.person && turn.held.is_some() && !turn.parked_for_notice)?;
-            turn.parked_for_notice = true;
+                .filter(|_| turn.person && turn.held.is_some() && !turn.parked)?;
+            turn.parked = true;
             Some(seq)
         })
         .collect()
@@ -57,6 +57,54 @@ pub(crate) fn to_front(state: &mut LiveState, at: usize) {
 }
 
 impl Workbench {
+    /// Moves the queued message numbered `seq` to just before the queued message `before`, or to the end of the queue
+    /// when `before` is None. Both must still be waiting: the agent has neither yet.
+    pub fn queue_move(&self, thread_id: &str, seq: i64, before: Option<i64>) -> Result<()> {
+        if before == Some(seq) {
+            return Ok(());
+        }
+        if self.move_kept(thread_id, seq, before)? {
+            return Ok(());
+        }
+        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
+        {
+            let mut state = live.state();
+            let from = Self::waiting(&mut state, seq)?;
+            if let Some(before) = before {
+                Self::waiting(&mut state, before)?;
+            }
+            let Some(turn) = state.turns.remove(from) else {
+                return Ok(());
+            };
+            match before.and_then(|before| state.turns.iter().position(|turn| turn.seq == Some(before))) {
+                Some(to) => state.turns.insert(to, turn),
+                None => state.turns.push_back(turn),
+            }
+        }
+        self.append(thread_id, WbEvent::QueueMove { seq, before })?;
+        Ok(())
+    }
+
+    /// The queue holds while the person rewrites the queued message numbered `seq` (`on`), or no longer. Paused, it
+    /// moves on once no message is being rewritten.
+    pub fn queue_hold(&self, thread_id: &str, seq: i64, on: bool) -> Result<()> {
+        // A kept message starts nothing anyway, rewritten or not.
+        if self.is_kept(thread_id, seq)? {
+            return Ok(());
+        }
+        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
+        {
+            let mut state = live.state();
+            let at = Self::waiting(&mut state, seq)?;
+            state.turns[at].editing = on;
+        }
+        // No event says it, and an app that watches the queue shows it.
+        self.inner
+            .host
+            .moved(crate::session_feed::Moved::Session(thread_id.to_owned()));
+        self.resume_queue(thread_id, &live, false)
+    }
+
     /// A paused queue moves on: its first message starts, unless a message is still being rewritten (`force`: the
     /// person sent the first one now). With nothing left in it, the run is idle.
     pub(crate) fn resume_queue(&self, thread_id: &str, live: &Live, force: bool) -> Result<()> {
@@ -80,7 +128,7 @@ impl Workbench {
             turn.started = Instant::now();
             let (turn_id, seq, held, person) = (turn.id.clone(), turn.seq, turn.held.take(), turn.person);
             // The person's message begins its turn, as at a turn's end: an Interrupt since it was sent holds no longer.
-            let released = seq.filter(|_| turn.parked_for_notice);
+            let released = seq.filter(|_| turn.parked);
             if released.is_some() {
                 state.owed = 0;
             }

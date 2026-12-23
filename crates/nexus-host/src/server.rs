@@ -102,6 +102,33 @@ pub struct Hub {
     stop: Arc<tokio::sync::Notify>,
     /// The commands of the app in this program that carry what the person typed.
     pub(crate) typed: crate::typed_input::TypedInputs,
+    /// Which app holds each session ([`crate::session_apps`]).
+    pub session_apps: crate::session_apps::SessionApps,
+    /// The apps that named themselves in their hello, with how many connections each has now ([`Hub::named_app`]).
+    named: Arc<Mutex<HashMap<String, usize>>>,
+    /// Pushes for one named app: its id, and the push ([`Hub::push_to`]).
+    targeted: broadcast::Sender<(Arc<str>, Arc<str>)>,
+}
+
+/// The pushes for one named app: each with the id of the app it is for ([`Hub::push_to`]).
+pub(crate) type AppPushes = broadcast::Receiver<(Arc<str>, Arc<str>)>;
+
+/// A connection of a named app, counted until it is dropped ([`Hub::named_app`]).
+pub(crate) struct NamedApp {
+    named: Arc<Mutex<HashMap<String, usize>>>,
+    app: String,
+}
+
+impl Drop for NamedApp {
+    fn drop(&mut self) {
+        let mut named = self.named.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = named.get_mut(&self.app) {
+            *count -= 1;
+            if *count == 0 {
+                named.remove(&self.app);
+            }
+        }
+    }
 }
 
 /// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
@@ -309,7 +336,35 @@ impl Hub {
             apps: watch::Sender::new(0),
             stop: Arc::new(tokio::sync::Notify::new()),
             typed: crate::typed_input::TypedInputs::default(),
+            session_apps: crate::session_apps::SessionApps::default(),
+            named: Arc::default(),
+            targeted: broadcast::channel(PUSH_QUEUE).0,
         }
+    }
+
+    /// A connection of app `app`, which named itself in its hello. It gets the pushes for that app until the returned
+    /// guard is dropped.
+    pub(crate) fn named_app(&self, app: &str) -> (NamedApp, AppPushes) {
+        let pushes = self.targeted.subscribe();
+        let mut named = self.named.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *named.entry(app.to_string()).or_default() += 1;
+        let guard = NamedApp {
+            named: self.named.clone(),
+            app: app.to_string(),
+        };
+        (guard, pushes)
+    }
+
+    /// Whether app `app` is connected now.
+    pub(crate) fn has_app(&self, app: &str) -> bool {
+        let named = self.named.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        named.contains_key(app)
+    }
+
+    /// Sends the host's own event `event` to the connections of app `app` only; with none, it is dropped.
+    pub(crate) fn push_to(&self, app: &str, event: &str, payload: &Value) {
+        let push = json!({ "event": event, "payload": payload }).to_string();
+        let _ = self.targeted.send((app.into(), push.into()));
     }
 
     /// Tells every version 2 watch. With none, it is dropped.
@@ -465,6 +520,9 @@ struct HelloBody {
     protocol: u32,
     #[serde(default, rename = "signIn")]
     sign_in: Option<DesktopHello>,
+    /// The app's own id ([`crate::session_apps`]). Absent: an older app, or a client that is no app.
+    #[serde(default)]
+    app: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1310,6 +1368,8 @@ struct Subscription {
     authority: Option<(String, String)>,
     /// Set for an app on its own service, until it leaves.
     app: Option<AppHere>,
+    /// An app that named itself: its id, its place in the count until it leaves, and the pushes for it alone.
+    named: Option<(String, NamedApp, AppPushes)>,
 }
 
 fn owner(body: &SignInBody) -> (String, String) {
@@ -1404,6 +1464,10 @@ where
         active,
         authority,
         app: is_app.then(|| server.hub.app_joined()),
+        named: hello.hello.app.filter(|app| !app.is_empty()).map(|app| {
+            let (guard, pushes) = server.hub.named_app(&app);
+            (app, guard, pushes)
+        }),
     })
 }
 
@@ -1519,6 +1583,7 @@ pub async fn serve_socket<S>(
         active,
         mut authority,
         app: _app,
+        named,
     } = match hello {
         Ok(pushes) => pushes,
         Err(error) => {
@@ -1531,6 +1596,10 @@ pub async fn serve_socket<S>(
             let _ = sink.send(close(CloseCode::Policy, "refused")).await;
             return;
         }
+    };
+    let (app_id, _named, mut for_app) = match named {
+        Some((app, guard, pushes)) => (Some(app), Some(guard), Some(pushes)),
+        None => (None, None, None),
     };
     let controls = active
         && relayed_refusal(
@@ -1611,10 +1680,18 @@ pub async fn serve_socket<S>(
                         });
                     }
                     // Each call runs on its own: a long one (starting a session) does not hold up the others.
-                    Ok(request) => {
-                        let (server, replies) = (server.clone(), replies.clone());
+                    Ok(mut request) => {
+                        let (server, replies, app) = (server.clone(), replies.clone(), app_id.clone());
+                        named_by(&mut request, app.as_deref());
+                        let (call, named) = (request.call.clone(), request.args["threadId"].clone());
                         nexus_task::spawn(async move {
-                            let _ = replies.send(server.answer(request, peer).await);
+                            let reply = server.answer(request, peer).await;
+                            if let (Some(app), Answer::Ok(answer)) = (&app, &reply.answer)
+                                && let Some(session) = crate::session_apps::held_session(&call, &named, answer)
+                            {
+                                server.hub.session_apps.held(&session, app);
+                            }
+                            let _ = replies.send(reply);
                         });
                     }
                     Err(error) => {
@@ -1645,7 +1722,45 @@ pub async fn serve_socket<S>(
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
+            push = for_this_app(&mut for_app) => match push {
+                Ok((to, push)) if Some(&*to) == app_id.as_deref() => {
+                    if sink.send(Message::text(push.to_string())).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let _ = sink.send(close(CloseCode::Again, "Too far behind: reconnect and catch up.")).await;
+                    return;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
         }
+    }
+}
+
+/// The next push for one app, for a connection of an app that named itself. Never, for any other.
+async fn for_this_app(pushes: &mut Option<AppPushes>) -> Result<(Arc<str>, Arc<str>), broadcast::error::RecvError> {
+    match pushes {
+        Some(pushes) => pushes.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Sets `host_memory_changes`' `app` to the app that named itself on this connection, so it takes only the changes of
+/// the sessions it holds ([`crate::session_apps`]). A client never names another app there.
+fn named_by(request: &mut Request, app: Option<&str>) {
+    if request.call != nexus_workbench::provision::MEMORY_CHANGES_CALL {
+        return;
+    }
+    if request.args.is_null() {
+        request.args = json!({});
+    }
+    if let Some(args) = request.args.as_object_mut() {
+        match app {
+            Some(app) => args.insert("app".into(), json!(app)),
+            None => args.remove("app"),
+        };
     }
 }
 

@@ -260,6 +260,7 @@ impl Turn {
             phase: TurnPhase::Active,
             started: std::time::Instant::now(),
             stopping: false,
+            stopped_by_person: false,
             held: None,
             editing: false,
             seq: None,
@@ -270,7 +271,8 @@ impl Turn {
             watch_turn: false,
             started_by_agent: false,
             spontaneous: false,
-            parked_for_notice: false,
+            parked: false,
+            after_stop: false,
             waited: false,
         }
     }

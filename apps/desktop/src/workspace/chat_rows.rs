@@ -146,6 +146,8 @@ impl Workspace {
         let id = session.id.clone();
         let mut body = menu_box(SharedString::from(format!("chat-row-menu-{id}")), 220., palette)
             .text_size(px(ROW_TEXT))
+            // The menu is inside its row: a press here must not move focus to the row.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.overlay.close_row_menu();
                 cx.notify();

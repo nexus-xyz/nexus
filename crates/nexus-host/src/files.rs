@@ -87,6 +87,11 @@ impl Paths {
         self.dir.join("memory-queue.json")
     }
 
+    /// On a cloud machine only: which app holds each session ([`crate::session_apps`]).
+    pub fn session_apps(&self) -> PathBuf {
+        self.dir.join("session-apps.json")
+    }
+
     /// On a cloud machine only: where its own setup at boot stands (nexus-workbench `cloud_setup`).
     pub fn setup(&self) -> PathBuf {
         self.dir.join("setup.json")

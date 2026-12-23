@@ -119,14 +119,17 @@ fn every_agents_mode_settings() {
             assert_eq!(harness(SessionAgent::Grok).mode_settings(mode, &run), settings(&[]));
         }
         #[cfg(feature = "opencode")]
-        for (mode, [edit, rest, mcp], agent) in [
-            (M::Default, ["ask", "ask", "ask"], "build"),
-            (M::AcceptEdits, ["allow", "ask", "ask"], "build"),
-            (M::Plan, ["ask", "ask", "deny"], "plan"),
-            (M::BypassPermissions, ["allow", "allow", "allow"], "build"),
+        // Auto has no OpenCode reviewer: it allows edits, commands, fetches and the read-only Nexus tools, and asks
+        // before work outside the project and before other MCP tools.
+        for (mode, [edit, rest, outside, mcp], agent) in [
+            (M::Default, ["ask", "ask", "ask", "ask"], "build"),
+            (M::AcceptEdits, ["allow", "ask", "ask", "ask"], "build"),
+            (M::Auto, ["allow", "allow", "ask", "ask"], "build"),
+            (M::Plan, ["ask", "ask", "ask", "deny"], "plan"),
+            (M::BypassPermissions, ["allow", "allow", "allow", "allow"], "build"),
         ] {
             for terminal in [false, true] {
-                let reads = if run.opencode_mcp_reads == Some(true) {
+                let reads = if run.opencode_mcp_reads == Some(true) || mode == M::Auto {
                     "allow"
                 } else {
                     mcp
@@ -135,7 +138,7 @@ fn every_agents_mode_settings() {
                     ("edit", edit),
                     ("bash", if terminal { "deny" } else { rest }),
                     ("webfetch", rest),
-                    ("external_directory", rest),
+                    ("external_directory", outside),
                     ("MCP tools", mcp),
                 ];
                 if run.opencode_mcp_reads.is_some() {
@@ -150,7 +153,7 @@ fn every_agents_mode_settings() {
                         "Terminal commands",
                         match mode {
                             M::Plan => "blocked",
-                            M::BypassPermissions => "run directly",
+                            M::Auto | M::BypassPermissions => "run directly",
                             _ => "the Terminal tab asks",
                         },
                     ));
@@ -277,12 +280,16 @@ fn every_agent_has_a_supported_default_mode() {
                 &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
             }
             #[cfg(feature = "opencode")]
-            SessionAgent::Opencode => &[
-                PermissionMode::Default,
-                PermissionMode::AcceptEdits,
-                PermissionMode::BypassPermissions,
-                PermissionMode::Plan,
-            ],
+            SessionAgent::Opencode => {
+                assert_eq!(harness.default_mode(), PermissionMode::Auto);
+                &[
+                    PermissionMode::Default,
+                    PermissionMode::AcceptEdits,
+                    PermissionMode::Auto,
+                    PermissionMode::BypassPermissions,
+                    PermissionMode::Plan,
+                ]
+            }
             #[cfg(feature = "copilot")]
             SessionAgent::Copilot => &[M::Default, M::Plan, M::Auto, M::BypassPermissions],
             #[cfg(feature = "vibe")]
@@ -294,9 +301,7 @@ fn every_agent_has_a_supported_default_mode() {
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
         let no_auto_reason = match agent {
             #[cfg(feature = "opencode")]
-            SessionAgent::Opencode => {
-                Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
-            }
+            SessionAgent::Opencode => None,
             #[cfg(feature = "grok")]
             SessionAgent::Grok => None,
             #[cfg(feature = "copilot")]

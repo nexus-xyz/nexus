@@ -134,7 +134,7 @@ pub(super) fn owners_label(card: &Card, org: &str) -> String {
     }
 }
 
-/// A row's one status on the organization's page: who can use it, or the organization's account to reconnect. None
+/// A tile's one status on the organization's page: who can use it, or the organization's account to reconnect. None
 /// when the Off heading already says it.
 pub(super) fn org_status(card: &Card) -> Option<Status> {
     if !card.connector.offered {
