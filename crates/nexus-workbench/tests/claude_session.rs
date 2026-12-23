@@ -11,8 +11,8 @@ use nexus_protocol::args::GetTurnArgs;
 use nexus_protocol::hello::Limits;
 use nexus_protocol::turns::TurnState;
 use nexus_workbench::event::{
-    Decision, Effort, Image, LimitStop, Pending, PermissionMode, SessionAgent, StoredEvent, TaskStatus, ThreadStatus,
-    ThreadSummary, TurnStatus, Usage, Via, WbEvent,
+    Decision, Effort, Image, LimitStop, Pending, PermissionMode, QUESTION_TOOL, SessionAgent, StoredEvent, TaskStatus,
+    ThreadStatus, ThreadSummary, TurnStatus, Usage, Via, WbEvent,
 };
 use nexus_workbench::plans::{Limit, PlanUsage};
 use nexus_workbench::process::{self, Spawn};
@@ -5156,6 +5156,94 @@ fn arg_after(args: &[String], name: &str) -> Option<String> {
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1))
         .cloned()
+}
+
+#[tokio::test]
+async fn fork_and_side_chat_expire_copied_requests_while_the_source_can_answer() {
+    let s = setup("copy-approvals");
+    let (workbench, project) = forking_bench(&s);
+    let source = workbench
+        .create_thread(new_thread(&project, "use a tool"))
+        .await
+        .expect("start the source");
+    wait_for(&workbench, &source.id, |events| {
+        events
+            .iter()
+            .any(|stored| matches!(&stored.event, WbEvent::Approval { request_id, .. } if request_id == "perm-1"))
+    })
+    .await;
+    workbench
+        .approve(&source.id, "perm-1", Decision::Allow, None, None, None)
+        .expect("answer the lead's permission");
+    wait_for(&workbench, &source.id, |events| turn_ends(events).len() == 1).await;
+    workbench
+        .send(&source.id, "lateagent")
+        .await
+        .expect("start the subagents");
+    wait_for(&workbench, &source.id, |events| {
+        texts(events).iter().any(|text| text == "Working late")
+    })
+    .await;
+    turns_recorded(&workbench, &source.id, 2).await;
+
+    let fork = workbench.fork_thread(&source.id, None).await.expect("fork the source");
+    let side = workbench.side_chat(&source.id).await.expect("open a side chat");
+    for copy in [fork, side] {
+        let copied = workbench.events(&copy.id, 0).expect("read the copy");
+        let requested: Vec<_> = copied
+            .iter()
+            .filter_map(|stored| match &stored.event {
+                WbEvent::Approval { request_id, tool, .. } => Some((request_id.as_str(), tool.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            requested,
+            [
+                ("perm-1", "Bash"),
+                ("sub-ask-1", "Bash"),
+                ("sub-ask-2", QUESTION_TOOL),
+                ("sub-ask-3", "Bash"),
+            ]
+        );
+        let resolved: Vec<_> = copied
+            .iter()
+            .filter_map(|stored| match &stored.event {
+                WbEvent::ApprovalResolved {
+                    request_id, decision, ..
+                } => Some((request_id.as_str(), *decision)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            resolved,
+            [
+                ("perm-1", Decision::Allow),
+                ("sub-ask-3", Decision::Expired),
+                ("sub-ask-1", Decision::Expired),
+                ("sub-ask-2", Decision::Expired),
+            ]
+        );
+        let end = *positions(&copied, "turnEnd").last().expect("copied the lead turn end");
+        assert_eq!(expired(&copied[end + 1..]), ["sub-ask-1", "sub-ask-2"]);
+        assert!(matches!(
+            copied.last().map(|stored| &stored.event),
+            Some(WbEvent::Notice { .. })
+        ));
+    }
+
+    let source_events = workbench.events(&source.id, 0).expect("read the source");
+    assert_eq!(expired(&source_events), ["sub-ask-3"]);
+    workbench
+        .approve(&source.id, "sub-ask-1", Decision::Allow, None, None, None)
+        .expect("answer the source's permission");
+    wait_for(&workbench, &source.id, |events| {
+        events.iter().any(|stored| {
+            matches!(&stored.event, WbEvent::ToolResult { id, output, .. } if id == "toolu_la_cmd" && output == "allowed")
+        })
+    })
+    .await;
+    workbench.shutdown().await;
 }
 
 #[tokio::test]

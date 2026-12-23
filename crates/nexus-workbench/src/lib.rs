@@ -4785,9 +4785,9 @@ impl Workbench {
             .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
-        let saved =
-            self.store()
-                .insert_thread_with_identity(&record, copied.chain([(now, &notice)]), sync_identity.as_ref());
+        let saved = self
+            .store()
+            .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref());
         // Not saved (a full disk): the worktree made for it goes too, so a failed fork leaves nothing behind.
         if let Err(error) = saved {
             if let Some(worktree) = record.summary.worktree.clone() {
