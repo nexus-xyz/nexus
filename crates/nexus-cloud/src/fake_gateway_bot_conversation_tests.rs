@@ -1,4 +1,4 @@
-//! The fake's sign-in list keeps Gateway's shape: the keys of each kind of entry are those of the client's fixture.
+//! The fake's sign-in list keeps Gateway's shape: each entry has the keys of its kind in the client's fixture.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,14 +47,13 @@ fn the_fakes_sign_in_list_has_the_keys_of_gateways_fixture() {
     };
     let fake = list_of(&conversations);
     assert_eq!(keys(&fake), keys(&fixture), "the list's own keys");
+    // Gateway sends every key of an entry, null when it has no value yet: each of the fake's entries has them all.
     let allowed = keys_by_kind(&fixture);
-    for (kind, used) in keys_by_kind(&fake) {
-        let Some(known) = allowed.get(&kind) else {
+    for entry in fake["entries"].as_array().into_iter().flatten() {
+        let kind = entry["kind"].as_str().unwrap_or_default();
+        let Some(known) = allowed.get(kind) else {
             panic!("the fixture has no {kind} entry");
         };
-        assert!(
-            used.is_subset(known),
-            "{kind}: {used:?} has a key the fixture lacks ({known:?})"
-        );
+        assert_eq!(&keys(entry), known, "{kind}: the fake's keys are Gateway's");
     }
 }

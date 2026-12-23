@@ -111,18 +111,26 @@ fn list_of(conversations: &Conversations) -> Value {
         .waiting
         .iter()
         .map(|(bot, reserved)| match (reserved, conversations.relist.get(bot)) {
-            (None, _) | (Some(_), Some(false)) => json!({ "kind": "generation", "botId": bot }),
+            // Not reserved yet: Gateway names the generation it will reserve, with no machine or account.
+            (None, _) | (Some(_), Some(false)) => json!({
+                "kind": "generation", "botId": bot, "generation": 1, "machineId": null, "accountId": null,
+                "enrolled": true
+            }),
             (Some((_, machine, account)), Some(true)) => json!({
                 "kind": "worker", "botId": bot, "workerSessionId": WORKER_SESSION, "machineId": machine,
-                "accountId": account
+                "accountId": account, "enrolled": true
             }),
             (Some((generation, machine, account)), None) => json!({
-                "kind": "generation", "botId": bot, "generation": generation, "machineId": machine, "accountId": account
+                "kind": "generation", "botId": bot, "generation": generation, "machineId": machine, "accountId": account,
+                "enrolled": true
             }),
         })
         .collect();
     entries.extend(conversations.workers.iter().map(|(bot, machine)| {
-        json!({ "kind": "worker", "botId": bot, "workerSessionId": WORKER_SESSION, "machineId": machine, "accountId": "c_0" })
+        json!({
+            "kind": "worker", "botId": bot, "workerSessionId": WORKER_SESSION, "machineId": machine, "accountId": "c_0",
+            "enrolled": true
+        })
     }));
     // Gateway's key for the list is `entries` (its `SignIns`); the client reads that name only.
     json!({ "entries": entries, "legacyWaiting": conversations.legacy_waiting })
