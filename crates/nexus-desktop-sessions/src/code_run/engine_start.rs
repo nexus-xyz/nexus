@@ -72,8 +72,8 @@ impl From<Refusal> for Why {
     fn from(refusal: Refusal) -> Self {
         match refusal {
             Refusal::Argument(_, reason) | Refusal::Confirm(reason) | Refusal::Refused(reason) => Why::Final(reason),
-            // They are about a turn, and a new session has none.
-            other @ (Refusal::PromptNotOpen | Refusal::NoTurn) => Why::Older(format!("{other:?}")),
+            // They are about a turn or a rename, and a new session has neither.
+            other @ (Refusal::PromptNotOpen | Refusal::NoTurn | Refusal::NameTaken) => Why::Older(format!("{other:?}")),
         }
     }
 }
