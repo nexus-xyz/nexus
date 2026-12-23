@@ -10,8 +10,11 @@
 //! Each run is a new session through [`Workbench::create_thread_once`], the start a person's new session takes, so the
 //! host checks the organization's policy, opens the Gateway session that applies its budgets, and routes the agent as
 //! the schedule says. A schedule starts at most `maxRunsPerDay` runs a local calendar day, whatever started them.
+//!
+//! Only the person turns a schedule on: in Settings, or with Turn on on the card an agent asks for ([`approval`]).
 
 pub mod agents;
+pub mod approval;
 pub mod elsewhere;
 pub mod local_bots;
 pub mod to_bots;
@@ -185,6 +188,29 @@ pub struct Schedule {
     /// It moved to a local bot ([`to_bots`]): it stays here turned off, naming the bot it became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<to_bots::Moved>,
+    /// When the person last turned it on, and where. None: never, or before Nexus kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turned_on: Option<TurnedOn>,
+}
+
+/// The person turned a schedule on: when, and where they clicked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnedOn {
+    pub at: i64,
+    pub from: TurnedOnFrom,
+    /// The session whose card the person answered, with [`TurnedOnFrom::Card`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnedOnFrom {
+    /// The person's own save in Settings.
+    Settings,
+    /// Turn on, on the card an agent asked for (`request_schedule_enable`).
+    Card,
 }
 
 /// A schedule as the app's window sees it: with its webhook's address while the trigger listens.
@@ -272,6 +298,15 @@ impl Schedule {
             runs: previous.map(|previous| previous.runs.clone()).unwrap_or_default(),
             webhook: previous.is_some_and(|previous| previous.webhook),
             moved: previous.and_then(|previous| previous.moved.clone()),
+            turned_on: match previous {
+                Some(previous) if previous.enabled || !input.enabled => previous.turned_on.clone(),
+                _ if input.enabled => Some(TurnedOn {
+                    at: now,
+                    from: TurnedOnFrom::Settings,
+                    session: None,
+                }),
+                _ => None,
+            },
         };
         schedule.next_run_at = schedule.next(now, tz);
         Ok(schedule)
@@ -469,7 +504,9 @@ impl Workbench {
     }
 
     /// Adds a schedule (`id` None) or changes one, and answers with what was saved. `created_by`: the session whose
-    /// agent adds it.
+    /// agent adds or changes it. An agent's save never turns a schedule on: a new one starts off, and a change to
+    /// anything the person approved ([`approval::Approved`]) turns it off until the person turns it on again. A save
+    /// that changes none of it keeps it as it was.
     pub fn save_schedule(
         &self,
         id: Option<&str>,
@@ -504,7 +541,14 @@ impl Workbench {
             }
         };
         let id = previous.as_ref().map_or_else(new_id, |previous| previous.id.clone());
-        let schedule = Schedule::build(input, id, previous.as_ref(), created_by, now, &Local)?;
+        let by_agent = created_by.is_some();
+        if by_agent {
+            input.enabled = false;
+        }
+        let mut schedule = Schedule::build(input, id, previous.as_ref(), created_by, now, &Local)?;
+        if by_agent && let Some(previous) = &previous {
+            approval::keep_approval(previous, &mut schedule, now, &Local);
+        }
         store.save_schedule(&scope, &schedule)?;
         drop(store);
         Ok(self.schedule_view(schedule))
