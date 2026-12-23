@@ -5,16 +5,18 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::schedules::approval::ScheduleCard;
+use nexus_workbench::schedules::{Overlap, RUNS_WHILE_OPEN};
 
 use super::code_dock::answer_button;
 use super::code_title::code_meter::{agent_name, permissions};
 use super::{View, Workspace};
 use crate::palette::Palette;
 
-/// The card's label and value rows, in the order it shows them.
+/// The card's label and value rows, in the order it shows them. The overlap and time-limit rows show only when they
+/// differ from a new schedule's (skip, no limit), so the usual card keeps its height.
 pub(super) fn rows(card: &ScheduleCard) -> Vec<(&'static str, String)> {
     let pick = |on: bool, yes: &str, no: &str| if on { yes } else { no }.to_string();
-    vec![
+    let mut rows = vec![
         ("Agent", agent_name(card.agent).to_string()),
         ("Model", card.model.clone().unwrap_or_else(|| "Default model".into())),
         (
@@ -36,7 +38,19 @@ pub(super) fn rows(card: &ScheduleCard) -> Vec<(&'static str, String)> {
             pick(card.catch_up, "Runs once when Nexus is back", "Skipped"),
         ),
         ("Webhook", pick(card.webhook, "On", "Off")),
-    ]
+    ];
+    let overlap = match card.overlap {
+        Overlap::Skip => None,
+        Overlap::Queue => Some("One waits for the last run to end"),
+        Overlap::Allow => Some("Run beside the last run"),
+    };
+    if let Some(overlap) = overlap {
+        rows.push(("Overlapping runs", overlap.to_string()));
+    }
+    if let Some(minutes) = card.timeout_minutes {
+        rows.push(("Time limit", format!("Stopped after {minutes} minutes")));
+    }
+    rows
 }
 
 /// The schedule under the card's question: its title, rows, folded prompt, and Settings.
@@ -84,6 +98,14 @@ pub(super) fn render_schedule(
                             crate::pages::focus_schedule(&schedule_id);
                             this.open_dest(super::settings_registry::Dest::Schedules, window, cx);
                         })),
+                )
+                // A static line beside the buttons, so the card is no taller than before.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(palette.muted)
+                        .child(RUNS_WHILE_OPEN),
                 ),
         )
         .when(unfolded, |element| {
@@ -125,6 +147,8 @@ mod tests {
             max_runs_per_day: 12,
             catch_up: true,
             webhook: false,
+            overlap: Overlap::Skip,
+            timeout_minutes: None,
         }
     }
 
@@ -145,5 +169,22 @@ mod tests {
         let manual = rows(&card(false, None));
         assert_eq!(value(&manual, "Runs in"), "The project's folder");
         assert_eq!(value(&manual, "Next run"), "Only when started");
+    }
+
+    #[test]
+    fn the_rows_name_a_loosened_overlap_or_a_time_limit() {
+        let usual = rows(&card(true, None));
+        assert!(
+            !usual
+                .iter()
+                .any(|(label, _)| *label == "Overlapping runs" || *label == "Time limit")
+        );
+        let loose = rows(&ScheduleCard {
+            overlap: Overlap::Allow,
+            timeout_minutes: Some(90),
+            ..card(true, None)
+        });
+        assert_eq!(value(&loose, "Overlapping runs"), "Run beside the last run");
+        assert_eq!(value(&loose, "Time limit"), "Stopped after 90 minutes");
     }
 }

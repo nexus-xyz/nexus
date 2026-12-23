@@ -53,7 +53,7 @@ class Repo(unittest.TestCase):
                    settings: dict[str, str] | None = None) -> tuple[str, str]:
         out = Path(self.tmp.name) / "output"
         out.write_text("")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CI_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CI_", "GITHUB_"))}
         env.update({"GITHUB_EVENT_NAME": event, "CI_PATHS": patterns, "GITHUB_OUTPUT": str(out), **(settings or {})})
         proc = subprocess.run([sys.executable, str(SCRIPT), base or self.base], cwd=self.repo, env=env,
                               capture_output=True, text=True, timeout=60)

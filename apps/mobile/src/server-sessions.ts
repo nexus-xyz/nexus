@@ -85,8 +85,8 @@ export function withMachineName(thread: ServerThread, computers: readonly Server
 
 /**
  * What the session server serves of the person's cloud sessions. `all`: Gateway names a cloud machine among the
- * computers, so it serves every cloud session, and the separate cloud list is not read. `sessionIds`: the cloud and
- * computer sessions it lists now.
+ * computers and its session list has been read, so it serves every cloud session, and the separate cloud list is not
+ * read. `sessionIds`: the cloud and computer sessions it lists now.
  */
 export interface ServedCloud {
   all: boolean;
@@ -95,9 +95,13 @@ export interface ServedCloud {
 
 export const NOTHING_SERVED: ServedCloud = { all: false, sessionIds: new Set() };
 
-export function servedCloud(serves: boolean, computers: readonly ServerComputer[], threads: readonly ServerThread[]): ServedCloud {
+/**
+ * `listed`: a read of the server's session list has finished. The `hello` names the cloud machines before that read
+ * comes, and the read can fail. Until it succeeds, the cloud list stays, less the sessions the server already sent.
+ */
+export function servedCloud(serves: boolean, listed: boolean, computers: readonly ServerComputer[], threads: readonly ServerThread[]): ServedCloud {
   if (!serves) return NOTHING_SERVED;
-  return { all: computers.some(isCloudComputer), sessionIds: new Set(threads.map((thread) => thread.sessionId)) };
+  return { all: listed && computers.some(isCloudComputer), sessionIds: new Set(threads.map((thread) => thread.sessionId)) };
 }
 
 /**

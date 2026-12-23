@@ -13,7 +13,7 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Schedule, ScheduleView, TurnedOn, TurnedOnFrom, When};
+use super::{Overlap, Schedule, ScheduleView, TurnedOn, TurnedOnFrom, When};
 use crate::Workbench;
 use crate::event::{Effort, PermissionMode, SessionAgent, Via};
 use crate::linked::{OrchCode, OrchError};
@@ -51,6 +51,9 @@ pub struct Approved {
     max_runs_per_day: u32,
     catch_up: bool,
     webhook: bool,
+    /// Runs beside a run still working ([`Overlap::Allow`]) or a longer time limit loosen what the person approved.
+    overlap: Overlap,
+    timeout_minutes: Option<u32>,
 }
 
 impl Approved {
@@ -69,6 +72,8 @@ impl Approved {
             max_runs_per_day: schedule.max_runs_per_day,
             catch_up: schedule.catch_up,
             webhook: schedule.webhook,
+            overlap: schedule.overlap,
+            timeout_minutes: schedule.timeout_minutes,
         }
     }
 }
@@ -79,6 +84,7 @@ pub fn keep_approval<Tz: TimeZone>(previous: &Schedule, saved: &mut Schedule, no
     if previous.enabled && Approved::of(previous) == Approved::of(saved) {
         saved.enabled = true;
         saved.turned_on = previous.turned_on.clone();
+        saved.queued = previous.queued.clone();
         saved.next_run_at = saved.next(now, tz);
     }
 }
@@ -103,6 +109,10 @@ pub struct ScheduleCard {
     pub max_runs_per_day: u32,
     pub catch_up: bool,
     pub webhook: bool,
+    #[serde(default)]
+    pub overlap: Overlap,
+    #[serde(default)]
+    pub timeout_minutes: Option<u32>,
 }
 
 impl ScheduleCard {
@@ -139,6 +149,8 @@ where
         max_runs_per_day: schedule.max_runs_per_day,
         catch_up: schedule.catch_up,
         webhook: schedule.webhook,
+        overlap: schedule.overlap,
+        timeout_minutes: schedule.timeout_minutes,
     }
 }
 

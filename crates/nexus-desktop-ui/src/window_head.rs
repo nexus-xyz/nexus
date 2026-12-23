@@ -4,6 +4,7 @@
 //! Workbench's toggles). Moved from the app's `workspace/mod.rs`.
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::Button;
 use gpui_kit::component::{TitleBar, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -79,8 +80,11 @@ pub fn chat_title() -> Div {
 
 /// A 28px icon button in the title bar.
 pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    bar_icon(div().id(id), icon, palette)
+}
+
+fn bar_icon<E: Styled + StatefulInteractiveElement + ParentElement>(button: E, icon: Lucide, palette: Palette) -> E {
+    button
         .size(px(28.))
         .flex()
         .flex_none()
@@ -99,19 +103,27 @@ pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<
 }
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
-pub fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {
-    if enabled {
-        bar_button(id, icon, palette)
+pub fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Button {
+    // The Base button keeps its position in the Tab order if navigation disables it while it has focus.
+    let button = Button::new(id).disabled(!enabled).debug_selector(move || id.into());
+    let button = if enabled {
+        bar_icon(button, icon, palette).focus_visible(move |style| {
+            style.shadow(vec![BoxShadow {
+                color: palette.muted,
+                ..palette.focus_ring_inside()
+            }])
+        })
     } else {
-        div()
-            .id(id)
+        button
             .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
             .child(glyph(icon, palette.icon).size(px(16.)).opacity(0.4))
-    }
-    .debug_selector(move || id.into())
+    };
+    // GPUI normally transfers focus on any press. Leave it on the composer for auxiliary buttons too.
+    button.on_any_mouse_down(|event, window, _| {
+        if event.button != MouseButton::Left {
+            window.prevent_default();
+        }
+    })
 }
 
 /// A press on `element` starts no window text selection, and still bubbles to what is under it. For space that moves
@@ -135,3 +147,7 @@ pub fn under_head(palette: Palette) -> Div {
         .border_t(px(tokens::HAIRLINE))
         .border_color(palette.border)
 }
+
+#[cfg(test)]
+#[path = "window_head_tests.rs"]
+mod tests;
