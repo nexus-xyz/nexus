@@ -10,7 +10,7 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Limits;
 use nexus_protocol::ops::{self, Operation};
-use nexus_protocol::rows::{Place, Project};
+use nexus_protocol::rows::Place;
 use nexus_workbench::Workbench;
 use nexus_workbench::session_rows::{PageError, PageSize, agents_to_pick};
 use serde_json::{Map, Value};
@@ -63,16 +63,6 @@ pub(super) fn failed(message: impl Into<String>) -> ErrorObject {
 
 pub(super) fn no_session(id: &str) -> ErrorObject {
     ErrorObject::new("session_not_found", format!("This Nexus host has no session {id}.")).with_param("session")
-}
-
-/// A project here is a folder, which no organization owns.
-pub(super) fn project(project: nexus_workbench::event::Project) -> Project {
-    Project {
-        id: project.id,
-        name: project.name,
-        org: None,
-        ..Project::default()
-    }
 }
 
 /// Reads the store off the async threads.
@@ -172,15 +162,15 @@ impl Client {
         }
     }
 
-    /// An archived project is out of every picker, and no organization owns one here.
+    /// No organization owns a project here.
     async fn projects(&self, args: ListProjectsArgs) -> Answer<ListProjectsAnswer> {
         if args.org.is_some() {
             return Ok(ListProjectsAnswer { projects: Vec::new() });
         }
-        read(self.workbench(), |workbench| {
-            let projects = workbench.projects().map_err(failed)?.into_iter();
+        read(self.workbench(), move |workbench| {
+            let projects = workbench.listed_projects().map_err(failed)?.into_iter();
             Ok(ListProjectsAnswer {
-                projects: projects.filter(|project| !project.archived).map(project).collect(),
+                projects: projects.filter(|project| project.archived == args.archived).collect(),
             })
         })
         .await

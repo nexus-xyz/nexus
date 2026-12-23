@@ -98,7 +98,7 @@ fn the_pages_of_a_list_hold_each_row_once() {
             .map(|(id, at)| {
                 let mut record = test_record(id, "gw|org");
                 record.summary.updated_at = at;
-                (at, row(record, Around::default(), &place))
+                (at, row(record, Around::default(), &place, &[]))
             })
             .to_vec()
     };

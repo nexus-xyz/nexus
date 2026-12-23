@@ -427,6 +427,7 @@ pub struct Api {
     models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
+    pub(crate) repository_clones: Arc<crate::workspace::Clones>,
     /// A cloud machine's own setup at boot, and where it stands ([`cloud_setup`]).
     setup: cloud_setup::Setup,
     /// Project links writes their windows called back ([`crate::link_revokes`]).
@@ -907,11 +908,13 @@ impl Api {
     }
 
     fn with_catalog(wb: Workbench, machine: Arc<dyn Machine>, models: Arc<crate::agent_models::Cache>) -> Api {
+        wb.runs_on(machine.clone());
         Api {
             wb,
             machine,
             models,
             clones: Default::default(),
+            repository_clones: Default::default(),
             setup: Default::default(),
             link_revokes: Default::default(),
         }
@@ -1962,13 +1965,14 @@ impl Api {
         }
         let home = self.machine.home();
         let path = self.machine.tool_path();
-        let (clones, id) = (self.clones.clone(), request_id.clone());
+        let (clones, id, api) = (self.clones.clone(), request_id.clone(), self.clone());
         let cloned = blocking(move || {
             let home = home?;
             let progress = |progress: clone::Progress| {
                 if let Ok(mut clones) = clones.lock() {
                     clones.insert(id.clone(), progress);
                 }
+                api.clones_moved();
             };
             let source = clone::parse(&source)?;
             // A cloud machine that started from a saved copy of this repository only fetches its new commits.
@@ -2244,14 +2248,7 @@ impl Api {
     pub async fn project_default(&self) -> Result<Project> {
         let path = self.machine.home()?.join("nexus");
         let wb = self.wb.clone();
-        blocking(move || {
-            std::fs::create_dir_all(&path).map_err(|e| format!("Could not create {}: {e}", path.display()))?;
-            let project = wb.add_project(&path)?;
-            // The person's own empty folder: nothing in it came from someone else.
-            wb.trust_own_project(&project.id)?;
-            Ok(project)
-        })
-        .await
+        blocking(move || wb.own_folder(&path)).await
     }
 
     pub async fn project_remove(&self, project_id: String) -> Result<()> {

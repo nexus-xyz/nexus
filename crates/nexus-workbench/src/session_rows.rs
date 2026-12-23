@@ -120,7 +120,8 @@ fn background(busy: bool, work: RunningWork, sessions: Vec<String>) -> Option<Ba
     })
 }
 
-fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
+/// `no_projects`: the store's projects that mean no project ([`crate::no_project`]).
+fn row(record: ThreadRecord, around: Around, place: &Place, no_projects: &[String]) -> SessionRow {
     let summary = record.summary;
     let busy = summary.status.busy();
     SessionRow {
@@ -136,7 +137,7 @@ fn row(record: ThreadRecord, around: Around, place: &Place) -> SessionRow {
         queued: count(around.queued),
         place: place.clone(),
         org: org(&record.scope),
-        project: (!summary.project_id.is_empty()).then_some(summary.project_id),
+        project: Some(summary.project_id).filter(|id| !id.is_empty() && !no_projects.contains(id)),
         fast: driver::fast_allowed(summary.agent, summary.via).then_some(summary.fast),
         agent: Some(summary.agent.as_str().to_owned()),
         model: summary.model,
@@ -334,6 +335,7 @@ impl Workbench {
         place: &Place,
     ) -> Result<Vec<(i64, SessionRow)>> {
         let queued: HashMap<String, usize> = self.reader().owed_counts()?;
+        let no_projects = self.no_project_ids()?;
         let mut rows = Vec::new();
         for record in records {
             // It is part of the session it is beside.
@@ -345,7 +347,7 @@ impl Workbench {
             let waiting = queued.get(&record.summary.id).copied().unwrap_or_default();
             let at = record.summary.updated_at;
             let around = self.around(&record.summary.id, prompts, waiting);
-            let mut row = row(record, around, place);
+            let mut row = row(record, around, place, &no_projects);
             if !shows(filter, &row) {
                 continue;
             }
@@ -411,7 +413,12 @@ impl Workbench {
         let prompts = self.answerable_prompts(&record)?;
         let queued = self.reader().owed_counts()?.get(thread_id).copied().unwrap_or_default();
         Ok(Some(GetSessionAnswer {
-            row: row(record, self.around(thread_id, prompts.len(), queued), place),
+            row: row(
+                record,
+                self.around(thread_id, prompts.len(), queued),
+                place,
+                &self.no_project_ids()?,
+            ),
             prompts,
             turn: current_turn(self.reader(), thread_id)?,
         }))

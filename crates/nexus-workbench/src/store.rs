@@ -586,6 +586,15 @@ impl Reader {
         self.with(|db| crate::project_links::read(db, gateway))
     }
 
+    /// The project on folder `path`.
+    pub(crate) fn project_at(&self, path: &Path) -> Result<Option<String>> {
+        self.with(|db| {
+            db.query_row(PROJECT_BY_PATH, [path.to_string_lossy()], |row| row.get(0))
+                .optional()
+                .map_err(sql)
+        })
+    }
+
     /// Indexed project locator, without reading Git metadata or scanning other projects.
     pub fn project_path(&self, id: &str) -> Result<Option<String>> {
         self.with(|db| {

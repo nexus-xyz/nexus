@@ -25,6 +25,8 @@ pub enum Moved {
     Session(String),
     /// The session's streamed text.
     Text(String),
+    /// The projects, or a clone that becomes one.
+    Projects,
     /// Which sessions this computer shows.
     Every,
 }
