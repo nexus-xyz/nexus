@@ -48,6 +48,7 @@ mod core_tabs;
 mod hooks;
 mod machine_browser;
 mod server_tools;
+mod ssh_core;
 pub(crate) use core_calls::Unheard;
 pub(crate) use core_queue::waits_on_gateway;
 pub use hooks::{MachineHooks, Told};
@@ -260,6 +261,8 @@ struct Server {
     /// What changed while the connect's `wb_overview` read was on its way. It is newer than that read, so the read
     /// leaves it as it is.
     since_read: Option<SinceRead>,
+    /// The core protocol of a server's host, once a window used it.
+    core: Option<ssh_core::SshCore>,
 }
 
 /// The projects and sessions that a call's answer or a push changed after `wb_overview` was asked for.
@@ -359,11 +362,8 @@ pub fn get() -> Arc<Machines> {
     static MACHINES: OnceLock<Arc<Machines>> = OnceLock::new();
     MACHINES
         .get_or_init(|| {
-            let links: Links = Arc::new(|machine: &MachineSetting| {
-                Arc::new(SshLink {
-                    installer: installer(&machine.ssh),
-                }) as Arc<dyn Link>
-            });
+            let links: Links =
+                Arc::new(|machine: &MachineSetting| Arc::new(SshLink::new(installer(&machine.ssh))) as Arc<dyn Link>);
             let machines = Machines::new(links, Backoff::default(), crate::code_run::runtime());
             #[cfg(not(any(test, feature = "test-support")))]
             if let Some(hooks) = MachineHooks::of_this_app() {
@@ -666,13 +666,15 @@ impl Machines {
             threads: HashMap::new(),
             followed: HashMap::new(),
             since_read: None,
+            core: None,
         }
     }
 
     /// The app is quitting: the connections close; the hosts and their sessions keep running.
     pub fn shutdown(&self) {
-        if let Ok(state) = self.state.lock() {
-            for server in &state.servers {
+        if let Ok(mut state) = self.state.lock() {
+            for server in &mut state.servers {
+                server.core = None;
                 if let Reach::Ssh(remote) = &server.reach {
                     remote.close();
                 }
@@ -1279,9 +1281,9 @@ impl Machines {
     }
 
     /// The person's action on a session's shared terminal on server or cloud machine `machine`, from the window that
-    /// checked it: the host's `host_terminal`, over SSH or through Gateway's relay (`Cloud::call`). A Commands pane's
-    /// poll does not wake a sleeping cloud machine ([`nexus_remote::activity::terminal_wakes`]): it waits for the
-    /// connection instead.
+    /// checked it: over the core protocol of a server's host (`ssh_core.rs`), else the host's `host_terminal`, over SSH
+    /// or through Gateway's relay (`Cloud::call`). A Commands pane's poll does not wake a sleeping cloud machine
+    /// ([`nexus_remote::activity::terminal_wakes`]): it waits for the connection instead.
     pub fn terminal(
         &self,
         machine: &str,
@@ -1306,8 +1308,16 @@ impl Machines {
                 return answered;
             }
         };
-        let call = json!({ "threadId": thread, "op": op, "args": args });
+        let over_ssh = self.commands_over_ssh(machine);
+        let (thread, op) = (thread.to_owned(), op.to_owned());
         self.runtime.spawn_boxed(async move {
+            if let Some((client, shells)) = over_ssh
+                && let Some(done) = shells.call(Some(client), &thread, &op, &args).await
+            {
+                let _ = answer.send(done);
+                return;
+            }
+            let call = json!({ "threadId": thread, "op": op, "args": args });
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
         });

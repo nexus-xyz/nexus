@@ -169,6 +169,7 @@ impl Machines {
                 threads,
                 followed: Default::default(),
                 since_read: None,
+                core: None,
             });
         }
     }

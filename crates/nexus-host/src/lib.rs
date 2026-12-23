@@ -483,6 +483,7 @@ pub async fn serve_locked(
     // Every host reserves its machine for a stop (`host_reserve`): the app asks before it replaces the host.
     features.push(nexus_workbench::lease::RESERVE_FEATURE.into());
     features.push(nexus_workbench::reply_stream::RAW_FEATURE.into());
+    features.push(nexus_remote::machine::CORE_FEATURE.into());
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
         features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());

@@ -645,13 +645,7 @@ async fn the_bootstrap_installs_starts_reaches_and_updates_the_host() {
 
     // Through `nexus-host proxy`, as over ssh.
     let (tx, mut heard) = mpsc::unbounded_channel();
-    let remote = Remote::start(
-        Arc::new(SshLink {
-            installer: installer.clone(),
-        }),
-        Arc::new(Channel(tx)),
-        fast(),
-    );
+    let remote = Remote::start(Arc::new(SshLink::new(installer.clone())), Arc::new(Channel(tx)), fast());
     let mut view = View::default();
     until(&mut heard, &mut view, |v| v.connections() == 1).await;
     let status = remote.status();
@@ -659,6 +653,24 @@ async fn the_bootstrap_installs_starts_reaches_and_updates_the_host() {
         matches!(&status, Status::Connected { host, update: None } if host.version == nexus_host::VERSION),
         "{status:?}"
     );
+    // The same host takes the core protocol, on one more stream.
+    use tokio_tungstenite::tungstenite::Message;
+    assert!(remote.takes_core(), "{status:?}");
+    let stream = remote.core_stream().await.unwrap_or_else(|e| panic!("{e}"));
+    let (mut core, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let token = remote.core_token().unwrap_or_else(|e| panic!("{e}"));
+    let hello = json!({"hello": {"protocol": 2, "token": token}});
+    let sent = futures::SinkExt::send(&mut core, Message::text(hello.to_string())).await;
+    sent.unwrap_or_else(|e| panic!("{e}"));
+    let answer = futures::StreamExt::next(&mut core).await;
+    let Some(Ok(Message::Text(answer))) = answer else {
+        panic!("no hello: {answer:?}")
+    };
+    let answer: Value = serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(answer["hello"]["protocol"], 2, "{answer}");
+    drop(core);
     let overview = remote
         .call("wb_overview", json!({}))
         .await
@@ -768,7 +780,7 @@ async fn an_unpublished_version_connects_to_the_running_host_and_keeps_it() {
     assert!(!ready.exact);
 
     let (tx, mut heard) = mpsc::unbounded_channel();
-    let remote = Remote::start(Arc::new(SshLink { installer }), Arc::new(Channel(tx)), fast());
+    let remote = Remote::start(Arc::new(SshLink::new(installer)), Arc::new(Channel(tx)), fast());
     let mut view = View::default();
     until(&mut heard, &mut view, |v| v.connections() == 1).await;
     let status = remote.status();
@@ -805,7 +817,7 @@ async fn an_unreachable_machine_says_why() {
         fetch: None,
     };
     let (tx, mut heard) = mpsc::unbounded_channel();
-    let remote = Remote::start(Arc::new(SshLink { installer }), Arc::new(Channel(tx)), fast());
+    let remote = Remote::start(Arc::new(SshLink::new(installer)), Arc::new(Channel(tx)), fast());
     let mut view = View::default();
     until(&mut heard, &mut view, |v| {
         v.statuses

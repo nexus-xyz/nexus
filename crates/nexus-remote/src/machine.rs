@@ -47,6 +47,10 @@ use crate::client::{self, Connection, HelloError, Pushed};
 use crate::install::Installer;
 use crate::{CallError, Duplex, Result};
 
+/// A host that names it takes the core protocol (`docs/protocol`) on the stream that takes this one.
+pub const CORE_FEATURE: &str = "core-protocol";
+const NO_CORE: &str = "The machine is not connected, or its Nexus host is too old.";
+
 /// A stream to a running host, and what keeps it open.
 pub struct Opened {
     pub stream: Box<dyn Duplex>,
@@ -115,6 +119,14 @@ pub trait Link: Send + Sync + 'static {
     fn own_host(&self) -> bool {
         false
     }
+    /// The token of the host that the last [`Link::open`] reached.
+    fn token(&self) -> Option<String> {
+        None
+    }
+    /// One more stream to that host. It installs and starts nothing.
+    fn again(&self) -> BoxFuture<'_, Result<Box<dyn Duplex>>> {
+        Box::pin(async { Err("This host has one connection.".to_string()) })
+    }
     /// What a [`Remote`] calls: [`Link::open`] unless the link reaches its host another way (through Gateway).
     fn reach_host(&self) -> BoxFuture<'_, std::result::Result<Reached, OpenError>> {
         Box::pin(async move { self.open().await.map(Reached::Stream).map_err(OpenError::from) })
@@ -123,17 +135,59 @@ pub trait Link: Send + Sync + 'static {
 
 /// Over the system `ssh`: [`Installer::ensure`], then `nexus-host proxy`.
 pub struct SshLink {
-    pub installer: Installer,
+    installer: Installer,
+    /// The folder and the token of the host that [`Link::open`] last reached.
+    reached: Mutex<Option<(String, String)>>,
+}
+
+impl SshLink {
+    pub fn new(installer: Installer) -> SshLink {
+        SshLink {
+            installer,
+            reached: Mutex::new(None),
+        }
+    }
+}
+
+/// What a child process says. The child ends (killed) when this is dropped.
+struct Says(
+    tokio::process::ChildStdout,
+    #[expect(dead_code, reason = "kept alive")] tokio::process::Child,
+);
+
+impl tokio::io::AsyncRead for Says {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+/// `nexus-host proxy`, as a child: what it says, what it hears, and itself.
+type Proxy = (
+    tokio::process::ChildStdout,
+    tokio::process::ChildStdin,
+    tokio::process::Child,
+);
+
+fn proxy(installer: &Installer, dir: &str) -> Result<Proxy> {
+    let mut child = installer.proxy(dir)?;
+    match (child.stdout.take(), child.stdin.take()) {
+        (Some(stdout), Some(stdin)) => Ok((stdout, stdin, child)),
+        _ => Err("Could not talk to ssh.".into()),
+    }
 }
 
 impl Link for SshLink {
     fn open(&self) -> BoxFuture<'_, Result<Opened>> {
         Box::pin(async move {
             let ready = self.installer.ensure().await?;
-            let mut child = self.installer.proxy(&ready.dir)?;
-            let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
-                return Err("Could not talk to ssh.".into());
-            };
+            let (stdout, stdin, child) = proxy(&self.installer, &ready.dir)?;
+            if let Ok(mut reached) = self.reached.lock() {
+                *reached = Some((ready.dir, ready.token.clone()));
+            }
             Ok(Opened {
                 stream: Box::new(tokio::io::join(stdout, stdin)),
                 token: ready.token,
@@ -149,6 +203,20 @@ impl Link for SshLink {
 
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.installer.update().await.map(|_| ()) })
+    }
+
+    fn token(&self) -> Option<String> {
+        Some(self.reached.lock().ok()?.as_ref()?.1.clone())
+    }
+
+    fn again(&self) -> BoxFuture<'_, Result<Box<dyn Duplex>>> {
+        Box::pin(async move {
+            let reached = self.reached.lock().ok().and_then(|reached| reached.clone());
+            let (dir, _) = reached.ok_or("Not connected to the machine yet.")?;
+            let (stdout, stdin, child) = proxy(&self.installer, &dir)?;
+            let stream: Box<dyn Duplex> = Box::new(tokio::io::join(Says(stdout, child), stdin));
+            Ok(stream)
+        })
     }
 
     fn own_host(&self) -> bool {
@@ -183,6 +251,14 @@ impl Link for SocketLink {
 
     fn update(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err("This host is not installed by the app.".to_string()) })
+    }
+
+    fn token(&self) -> Option<String> {
+        Some(self.token.clone())
+    }
+
+    fn again(&self) -> BoxFuture<'_, Result<Box<dyn Duplex>>> {
+        Box::pin(async move { self.open().await.map(|opened| opened.stream) })
     }
 }
 
@@ -437,6 +513,25 @@ impl Remote {
         });
         nexus_task::spawn(run(inner.clone()));
         Remote { inner }
+    }
+
+    /// Whether the host is connected and takes the core protocol ([`CORE_FEATURE`]).
+    pub fn takes_core(&self) -> bool {
+        matches!(self.status(), Status::Connected { host, .. } if host.features.iter().any(|named| named == CORE_FEATURE))
+    }
+
+    /// The connected host's token, for the core protocol's hello.
+    pub fn core_token(&self) -> Result<String> {
+        let token = self.inner.link.token().filter(|_| self.takes_core());
+        token.ok_or_else(|| NO_CORE.to_string())
+    }
+
+    /// One more stream to the connected host, for the core protocol.
+    pub async fn core_stream(&self) -> Result<Box<dyn Duplex>> {
+        match self.takes_core() {
+            true => self.inner.link.again().await,
+            false => Err(NO_CORE.into()),
+        }
     }
 
     pub fn status(&self) -> Status {

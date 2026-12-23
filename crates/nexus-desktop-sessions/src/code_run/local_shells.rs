@@ -1,8 +1,9 @@
-//! The commands that the agents of this computer's sessions share with the person, over the core protocol.
+//! The commands that a session's agent shares with the person, over the core protocol: for the sessions on this computer,
+//! and on a server over SSH (`machines/ssh_core.rs`).
 //!
 //! The Commands pane makes the calls of the workbench's shared terminal ([`nexus_workbench::Workbench::terminal`]).
 //! Here they become the protocol's. The engine is this app's own workbench or the background service
-//! (`CodeRunner::core`).
+//! (`CodeRunner::core`), or the server's host.
 //!
 //! The older call answers for an engine that is away or too old, and for a list or output that the protocol refused. A
 //! change that got no answer never goes the older way too: it would happen twice.
@@ -80,7 +81,7 @@ impl Listed {
 
 /// The commands whose output this app follows, and the lists it read.
 #[derive(Default)]
-pub(super) struct LocalShells(Mutex<Followed>);
+pub(crate) struct LocalShells(Mutex<Followed>);
 
 #[derive(Default)]
 struct Followed {
@@ -372,7 +373,7 @@ impl LocalShells {
 
     /// `op` on a command of `session`, as [`nexus_workbench::Workbench::terminal`] answers it. None: the older call
     /// has to answer.
-    pub(super) async fn call(
+    pub(crate) async fn call(
         self: &Arc<Self>,
         client: Option<Client>,
         session: &str,
@@ -516,4 +517,4 @@ async fn forget_idle(shells: Weak<LocalShells>) {
 
 #[cfg(test)]
 #[path = "local_shells_tests.rs"]
-mod tests;
+pub(crate) mod tests;

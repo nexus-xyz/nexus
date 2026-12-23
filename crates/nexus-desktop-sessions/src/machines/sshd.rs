@@ -152,9 +152,7 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         .unwrap_or_else(|| std::env::temp_dir().join(format!("nexus-gpui-sshd-{}", std::process::id())));
     let sshd = start_sshd(&dir);
     let installer = sshd.installer(&host);
-    let link: Arc<dyn Link> = Arc::new(SshLink {
-        installer: installer.clone(),
-    });
+    let link: Arc<dyn Link> = Arc::new(SshLink::new(installer.clone()));
     let links: Links = Arc::new(move |_: &MachineSetting| link.clone());
     let backoff = Backoff {
         first: Duration::from_millis(200),
@@ -185,6 +183,20 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
     let Status::Connected { host: info, update } = status(&machines) else {
         unreachable!()
     };
+    // The Commands pane's way to this host: a second stream through `ssh`, for the core protocol.
+    let remote = machines.remote("m1").expect("the server");
+    assert!(remote.takes_core(), "{:?}", info.features);
+    let over_core = async || {
+        let (client, _) = machines.commands_over_ssh("m1").expect("the host takes the protocol");
+        until("the core protocol", 30, || client.hello().is_some()).await;
+        let hello = client.hello().expect("a hello");
+        assert!(
+            hello.features.contains(&nexus_protocol::Feature::CommandHistory),
+            "{hello:?}"
+        );
+        hello.server.version.clone()
+    };
+    println!("core protocol: host {}", over_core().await);
     println!(
         "connected: {} protocol {} on {}",
         info.version, info.protocol, info.machine
@@ -382,6 +394,9 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         matches!(status(&machines), Status::Connected { .. })
     })
     .await;
+
+    // The new host takes the second stream too.
+    println!("core protocol after the update: host {}", over_core().await);
 
     machines.shutdown();
     until("closed", 10, || status(&machines) == Status::Closed).await;
