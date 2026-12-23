@@ -39,7 +39,7 @@ impl Channels {
                     }
                     match result {
                         Ok(Ok(file)) if file.bytes.len() as u64 == attachment.size => {
-                            super::super::artifact_media::download(name, Some(file.bytes.into()), None, cx);
+                            crate::attachments::download(name, Some(file.bytes.into()), None, cx);
                         }
                         Ok(Ok(_)) => {
                             this.pane_mut(pane).editor.problem = Some("The attachment size changed. Try again.".into())

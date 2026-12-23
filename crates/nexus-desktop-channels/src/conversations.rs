@@ -1,10 +1,7 @@
 //! A search or a new private conversation belongs to the open Board, never the whole application.
 mod view;
 
-use super::{
-    Channels, ChannelsOpen, Context, Destination, Entity, InputEvent, Keystroke, Subscription, Task, Window, Workspace,
-    runtime,
-};
+use super::{Channels, Context, Destination, Entity, InputEvent, Keystroke, Subscription, Task, Window, runtime};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use nexus_board_client::{DirectMessage, SearchResults};
@@ -73,34 +70,32 @@ impl Panel {
     }
 }
 
-impl ChannelsOpen {
-    pub(in crate::workspace) fn key(&self, key: &Keystroke, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+impl Channels {
+    /// A key no control took. Whether Channels did.
+    pub fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let find = if cfg!(target_os = "macos") {
             key.modifiers.platform
         } else {
             key.modifiers.control
         };
-        let open = self.entity.read(cx);
-        if open.session.is_none() {
+        if self.session.is_none() {
             return false;
         }
         if key.key == "escape" {
-            self.entity.update(cx, |view, cx| view.escape(window, cx));
+            self.escape(window, cx);
             return true;
         }
         if find
             && !key.modifiers.alt
             && !key.modifiers.shift
-            && (key.key == "f" || (key.key == "j" && self.has_private_pane(cx)))
-            && !open.link.expanded
+            && (key.key == "f" || (key.key == "j" && self.has_private_pane()))
+            && !self.link.expanded
         {
-            self.entity.update(cx, |view, cx| {
-                if key.key == "j" {
-                    view.toggle_nexus(window, cx);
-                } else {
-                    view.change_panel(Some(Mode::Search), window, cx);
-                }
-            });
+            if key.key == "j" {
+                self.toggle_nexus(window, cx);
+            } else {
+                self.change_panel(Some(Mode::Search), window, cx);
+            }
             return true;
         }
         false

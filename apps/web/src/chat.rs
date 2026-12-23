@@ -341,7 +341,7 @@ impl NexusWeb {
             )
     }
 
-    /// Desktop's one-line composer: the pasted images, the text and Send.
+    /// Desktop's one-line composer: the images and files, the text and Send.
     fn render_composer(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.composer.read(cx).value().trim().is_empty();
         let focused = self.composer.focus_handle(cx).is_focused(window);
@@ -355,7 +355,7 @@ impl NexusWeb {
             textarea: Textarea::new(&self.composer).appearance(false),
             empty,
             stacked: self.composer_stacked.clone(),
-            attach: None,
+            attach: self.attach_button(palette, cx),
             chips: None,
             tools: self.composer_buttons(send, nothing, palette, cx),
         };
@@ -366,7 +366,12 @@ impl NexusWeb {
         Self::takes_paste(keys, cx)
             .children(self.render_skills(palette, window, cx))
             .children(self.paste_note.clone().map(|note| crate::paste::note(note, palette)))
-            .child(composer::composer_frame(shell, focused, palette))
+            .child(
+                div()
+                    .relative()
+                    .child(composer::composer_frame(shell, focused, palette))
+                    .children(self.drop_overlay(palette)),
+            )
     }
 }
 

@@ -203,12 +203,12 @@ impl Machines {
         let (client, session) = self.over_core(machine, &thread_id)?;
         let args = ConfigureSessionArgs {
             session,
-            agent: None,
             model,
             effort,
             mode: permission_mode,
             fast,
             idempotency_key: Client::new_key(),
+            ..ConfigureSessionArgs::default()
         };
         let (machines, machine) = (self.me.clone(), machine.to_owned());
         let done = async move {

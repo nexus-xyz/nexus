@@ -114,7 +114,7 @@ impl Channels {
                         for (j, label) in choices.iter().skip(i * columns).take(columns).enumerate() {
                             let label = label.clone();
                             let image = feed::emoji_image(&this.directory.emoji, label.trim_matches(':'))
-                                .map(|url| crate::workspace::logo::logo(url.to_owned(), 16.));
+                                .map(|url| crate::ui::logo::logo(url.to_owned(), 16.));
                             row = row.child(
                                 action(format!("pick-{i}-{j}"), label.clone(), p)
                                     .when(label == "@nexus", |button| {

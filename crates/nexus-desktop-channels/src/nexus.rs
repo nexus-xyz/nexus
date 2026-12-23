@@ -65,7 +65,7 @@ impl Channels {
                 .is_some_and(|p| self.directory.room(p).is_none())
     }
 
-    pub(super) fn toggle_nexus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_nexus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nexus.open {
             self.nexus.open = false;
             self.focus_current(window, cx);

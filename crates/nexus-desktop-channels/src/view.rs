@@ -13,7 +13,7 @@ mod resize;
 
 use super::conversations::Mode;
 use super::*;
-use crate::{palette::Palette, tokens, workspace::glyph};
+use crate::{palette::Palette, tokens, ui::buttons::glyph};
 pub(super) use display::reaction_key;
 use display::*;
 use gpui_kit::assets::IconName as Lucide;
@@ -106,13 +106,13 @@ impl Channels {
 
 /// These are the native title and sidebar slots. Their listeners belong to the
 /// same Board entity as the timeline, even when the workspace is showing a session.
-pub(super) struct Region {
+pub struct Region {
     board: WeakEntity<Channels>,
     header: bool,
 }
 
 impl Region {
-    pub(super) fn new(board: &Entity<Channels>, header: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(board: &Entity<Channels>, header: bool, cx: &mut Context<Self>) -> Self {
         cx.observe(board, |_, _, cx| cx.notify()).detach();
         Self {
             board: board.downgrade(),
@@ -123,7 +123,7 @@ impl Region {
 
 impl Render for Region {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = crate::pages::palette(cx).solid();
+        let p = crate::palette::current(cx).solid();
         self.board
             .update(cx, |board, cx| {
                 if self.header {
@@ -139,10 +139,7 @@ impl Render for Region {
 impl Channels {
     fn layout(&self, window: &Window, cx: &App) -> Layout {
         let size = window.viewport_size();
-        let sidebar = self.host.as_ref().and_then(WeakEntity::upgrade).map_or(0., |owner| {
-            let ws = owner.read(cx);
-            if ws.sidebar.open { ws.sidebar_room() } else { 0. }
-        });
+        let sidebar = self.host.as_ref().map_or(0., |host| host.sidebar_width(cx));
         Layout::at(
             f32::from(size.width) - sidebar,
             size.height.into(),
@@ -193,7 +190,7 @@ impl Channels {
 
 impl Render for Channels {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = crate::pages::palette(cx).solid();
+        let p = crate::palette::current(cx).solid();
         let layout = self.layout(window, cx);
         #[cfg(test)]
         if self.host.is_none() {
@@ -240,7 +237,7 @@ mod tests {
             assert_eq!(board.placeholder(Pane::Channel), "Message #general");
             for root in [None, Some("1".into())] {
                 board.destination.root = root;
-                let _composer = board.composer(board.active_pane(), 480., false, crate::pages::palette(cx), cx);
+                let _composer = board.composer(board.active_pane(), 480., false, crate::palette::current(cx), cx);
             }
             assert_eq!(board.placeholder(Pane::Thread), "Reply in thread");
         });
@@ -270,7 +267,7 @@ mod tests {
             chat.entries.push(crate::agent::Entry::User("Draft a reply".into()));
             chat.entries.push(crate::agent::Entry::Agent(vec![answer]));
             board.nexus.chats.insert(board.destination.clone(), chat);
-            let p = crate::pages::palette(cx);
+            let p = crate::palette::current(cx);
             for width in [320., 1150.] {
                 let layout = super::Layout::at(width, 850., true);
                 let _panel = board.nexus_panel(layout, p, cx);
