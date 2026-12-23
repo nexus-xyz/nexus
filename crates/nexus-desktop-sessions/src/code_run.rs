@@ -3905,7 +3905,39 @@ pub fn shell() -> Shell {
 
 /// The agent's profile, whose settings extra accounts share, resolved with the launch environment.
 fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> Option<PathBuf> {
-    accounts::profile_dir(agent, &home(), &|name| env.get(name).cloned())
+    agent_home_in(agent, &home(), env, cfg!(windows))
+}
+
+fn agent_home_in(
+    agent: SessionAgent,
+    home: &Path,
+    env: &HashMap<String, String>,
+    ignore_case: bool,
+) -> Option<PathBuf> {
+    let alternate = if ignore_case
+        && let Some(variable) = accounts::account_variable(agent)
+        && !env.contains_key(variable)
+    {
+        let mut values = env
+            .iter()
+            .filter_map(|(key, value)| key.eq_ignore_ascii_case(variable).then_some(value));
+        let first = values.next();
+        if let Some(first) = first
+            && values.any(|value| value != first)
+        {
+            // An ambiguous source must not share settings from either profile.
+            return None;
+        }
+        first.map(|value| (variable, value))
+    } else {
+        None
+    };
+
+    accounts::profile_dir(agent, home, &|name| {
+        env.get(name)
+            .or(alternate.and_then(|(key, value)| (key == name).then_some(value)))
+            .cloned()
+    })
 }
 
 pub fn find(agent: SessionAgent) -> Option<PathBuf> {
