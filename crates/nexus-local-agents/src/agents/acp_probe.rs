@@ -33,7 +33,7 @@ impl Reply {
     pub(super) fn result(self) -> Option<Value> {
         let mut reply = self.0?;
         let fields = reply.as_object_mut()?;
-        if fields.contains_key("error") {
+        if fields.get("error").is_some_and(|error| !error.is_null()) {
             return None;
         }
         fields.remove("result")

@@ -130,7 +130,7 @@ mod tests {
                     .expect("request line");
                 let request: Value = serde_json::from_str(&line).expect("ACP request JSON");
                 assert_eq!(request["method"], method);
-                let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+                let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":result,"error":null});
                 replies
                     .write_all(format!("{reply}\n").as_bytes())
                     .await
