@@ -1,6 +1,7 @@
 use nexus_protocol::start::{ResolveSessionStartAnswer, SessionStart, StartIntent};
 use serde_json::{Value, json};
 
+use super::gather::Ask;
 use super::{StartFacts, resolve};
 use crate::event::SessionAgent;
 use crate::pull_link::{pull_number, repo_of_pull};
@@ -250,4 +251,62 @@ fn a_repository_with_more_branches_than_the_list_takes_any_of_them() {
     assert_eq!(answer.start.base.value.as_deref(), Some("an-older-branch"));
     let refused = resolve(&intent(&json!({ "base": "--upload-pack=x" })), &facts).expect_err("not a branch");
     assert_eq!(refused.param.as_deref(), Some("base"));
+}
+
+/// Gateway can be slow or away. That is not the organization's no, so the plan that the person picked still starts.
+#[test]
+fn a_plan_is_not_refused_when_gateway_did_not_say() {
+    let mut facts = facts(&json!({ "plansAllowed": false }));
+    let asks = json!({ "agent": "claude", "provider": "subscription:claude:own" });
+    let refused = resolve(&intent(&asks), &facts).expect_err("plans are off");
+    assert_eq!(refused.param.as_deref(), Some("provider"));
+    facts.plans_unheard = true;
+    let provider = answer(asks, &facts).start.provider;
+    assert_eq!(provider.value.as_deref(), Some("subscription:claude:own"));
+}
+
+#[test]
+fn a_review_may_name_its_pull_request_by_number() {
+    let review = answer(json!({ "review": "7" }), &facts(&Value::Null)).start.review;
+    assert_eq!(review.value.as_deref(), Some("7"));
+}
+
+/// A preview says null for the agent's own model, and an intent without one gets the project's.
+#[test]
+fn default_asks_for_the_agents_own_model_over_the_projects() {
+    let mut facts = facts(&Value::Null);
+    facts.project.defaults =
+        serde_json::from_value(json!({ "agent": "claude", "model": "claude-opus-4-8" })).expect("defaults");
+    let start = |asks: Value| answer(asks, &facts).start;
+    let open = start(json!({ "agent": "claude" }));
+    assert_eq!(open.model.value.as_deref(), Some("claude-opus-4-8"));
+    let own = start(json!({ "agent": "claude", "model": "default", "effort": "default" }));
+    assert_eq!((own.model.value, own.effort.value), (None, None));
+}
+
+/// A start that names its values does not wait for Gateway.
+#[test]
+fn a_start_asks_gateway_only_what_it_leaves_open() {
+    let asks = |values: Value| Ask::to_start(&intent(&values));
+    let none = asks(json!({ "agent": "claude", "provider": "nexus" }));
+    assert!(!none.asks(), "{none:?}");
+    for open in [
+        json!({ "agent": "claude" }),
+        json!({ "agent": "claude", "provider": "subscription:claude:own" }),
+        json!({ "agent": "nexus", "provider": "nexus" }),
+        json!({ "provider": "nexus" }),
+    ] {
+        assert!(asks(open.clone()).asks(), "{open}");
+    }
+}
+
+/// A start does not ask the agent for its models, so a level is refused only when its models are known.
+#[test]
+fn a_level_is_not_refused_before_the_agents_models_are_known() {
+    let mut facts = facts(&Value::Null);
+    let asks = json!({ "agent": "claude", "model": "opus", "effort": "minimal" });
+    let refused = resolve(&intent(&asks), &facts).expect_err("opus has no such level");
+    assert_eq!(refused.param.as_deref(), Some("effort"));
+    facts.agents.iter_mut().for_each(|agent| agent.models.clear());
+    assert_eq!(answer(asks, &facts).start.effort.value.as_deref(), Some("minimal"));
 }

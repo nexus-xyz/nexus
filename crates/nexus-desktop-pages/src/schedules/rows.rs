@@ -7,6 +7,8 @@ use nexus_workbench::schedules::{Schedule, ScheduleView, TurnedOnFrom};
 
 /// The group of the schedules whose project is no longer open here.
 pub(crate) const CLOSED: &str = "Closed projects";
+/// The state of a schedule a newer Nexus wrote, which this build cannot read whole.
+pub(crate) const NEWER: &str = "Made by a newer Nexus";
 
 /// A time with its zone, as a row's next run shows it: "Mon, Nov 9, 09:00 (Europe/Lisbon)".
 pub(crate) fn at_in<Tz: TimeZone>(ms: i64, tz: &Tz, zone: &str) -> String
@@ -30,6 +32,10 @@ pub(crate) fn mode_label(mode: PermissionMode) -> &'static str {
 pub(crate) fn state(schedule: &Schedule, next: impl Fn(i64) -> String) -> String {
     if schedule.moved.is_some() {
         return "Off here · runs as a local bot".into();
+    }
+    if schedule.newer {
+        let on = if schedule.enabled { "On" } else { "Off" };
+        return format!("{NEWER} · {on}");
     }
     match (schedule.enabled, schedule.next_run_at) {
         (false, _) if schedule.waits_for_person() => "Off · waiting for you".into(),
@@ -66,6 +72,10 @@ pub(crate) fn detail(schedule: &Schedule, next: impl Fn(i64) -> String) -> Strin
         || "Never ran".to_string(),
         |run| format!("Last run: {}", super::describe_run(run)),
     );
+    // Its times, agent and mode may be in a shape this build cannot read: say only what it knows.
+    if schedule.newer {
+        return format!("{} · {who} · {last}", state(schedule, next));
+    }
     format!(
         "{} · {} · {} · {} · {who} · {last}",
         super::describe_when(&schedule.when),
@@ -93,11 +103,13 @@ pub(crate) enum Control {
 /// The buttons a row shows, in order. The person can always turn off a schedule that is on, and delete any: also
 /// while another app runs them (`owned` false). Turning on, Run now, editing and the webhook need this build to run
 /// them. A schedule that moved to a local bot runs as that bot's trigger: it has only Open where it runs, where the
-/// person turns the trigger off or deletes it. Deleting the row here would leave the bot running, unlisted.
+/// person turns the trigger off or deletes it. Deleting the row here would leave the bot running, unlisted. A schedule
+/// a newer Nexus wrote has only Turn off and Delete: this build cannot run or edit it.
 pub(crate) fn controls(schedule: &Schedule, owned: bool, opens_bots: bool) -> Vec<Control> {
     if schedule.moved.is_some() {
         return if opens_bots { vec![Control::OpenBot] } else { Vec::new() };
     }
+    let owned = owned && !schedule.newer;
     let mut controls = Vec::new();
     if schedule.enabled {
         controls.push(Control::TurnOff);

@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -78,6 +79,10 @@ pub(super) struct Shell {
     pub last_section: Option<SettingsSection>,
     pub nav_scroll: ScrollHandle,
     pub nav_jump: Cell<bool>,
+    /// Narrow windows overlay the Settings navigation without changing the saved sidebar.
+    pub nav_overlay: bool,
+    nav_container: FocusHandle,
+    nav_restore: Option<FocusHandle>,
     /// Set by a click on a nav row, read by the next open: only a pointer's change of row folds and unfolds with
     /// motion. Keys, search, history and a fresh Settings show the result in place.
     pub row_clicked: bool,
@@ -133,6 +138,9 @@ impl Shell {
             last_section: None,
             nav_scroll: ScrollHandle::new(),
             nav_jump: Cell::new(false),
+            nav_overlay: false,
+            nav_container: cx.focus_handle(),
+            nav_restore: None,
             row_clicked: false,
             fold_motion: false,
             folded: false,
@@ -202,6 +210,8 @@ impl Workspace {
         {
             return;
         }
+        self.settings.shell.nav_overlay = false;
+        self.settings.shell.nav_restore = None;
         // An Assistant view needs the Assistant here; without it, its page says why.
         let section = match section {
             SettingsSection::AssistantView(_) if self.assistant_away().is_some() => SettingsSection::Assistant,
@@ -358,7 +368,9 @@ impl Workspace {
         // Settings opens with the keys in its search field. A move inside Settings keeps them in the nav,
         // so ↑ ↓ Enter still walk it. API keys keeps them in its name field.
         if self.is_local() || section != SettingsSection::ApiKeys {
-            if entering {
+            if self.compact_settings(window) {
+                window.focus(&self.focus, cx);
+            } else if entering {
                 self.settings
                     .shell
                     .query
@@ -458,13 +470,18 @@ impl Workspace {
         let entering = !matches!(self.view, View::Settings(_));
         let section = self.settings.shell.last_section.unwrap_or(SettingsSection::Account);
         self.open_settings(section, window, cx);
-        if !entering {
+        if self.compact_settings(window) {
+            self.focus_settings_search(window, cx);
+        } else if !entering {
             window.focus(&self.settings.shell.nav_focus, cx);
         }
     }
 
     /// Cmd+F (Ctrl+F) in Settings: the keys go to the "Search settings" field.
     pub(super) fn focus_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_settings(window) && !self.settings.shell.nav_overlay {
+            self.toggle_settings_nav(window, cx);
+        }
         self.settings
             .shell
             .query
@@ -503,8 +520,15 @@ impl Workspace {
                 Some(anchor) => self.open_settings_field(section, anchor, window, cx),
                 None => self.open_settings(section, window, cx),
             },
-            None => self.open_in_browser(&dest.web_path(), cx),
+            None => self.browse_from_settings(&dest.web_path(), window, cx),
         }
+    }
+
+    fn browse_from_settings(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.shell.nav_overlay {
+            self.toggle_settings_nav(window, cx);
+        }
+        self.open_in_browser(path, cx);
     }
 
     pub(super) fn open_hit(&mut self, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,7 +555,7 @@ impl Workspace {
             },
             None => {
                 let anchor = hit.anchor.map(|anchor| format!("#{anchor}")).unwrap_or_default();
-                self.open_in_browser(&format!("{}{anchor}", hit.dest.web_path()), cx);
+                self.browse_from_settings(&format!("{}{anchor}", hit.dest.web_path()), window, cx);
             }
         }
         self.settings.shell.searching = false;
@@ -571,6 +595,11 @@ impl Workspace {
             )
         {
             self.settings_nav_key(key, window, cx);
+            return true;
+        }
+        if key.key == "escape" && self.settings.shell.nav_overlay {
+            self.toggle_settings_nav(window, cx);
+            cx.stop_propagation();
             return true;
         }
         if key.key == "escape" && self.assistant_settings_escape(window, cx) {
@@ -789,15 +818,27 @@ impl Workspace {
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
+        let gallery = !locked && !account_loading && section == SettingsSection::Page(crate::pages::PageId::Connectors);
         let mut header = v_flex()
             .w_full()
             // Settings that a setup fix opened: the way back to the session (`setup_fix.rs`).
             .children(self.fix_back(palette, cx))
             .child(
                 h_flex()
-                    .h(px(28.))
+                    .h(px(if gallery { 42. } else { 28. }))
                     .gap(px(12.))
-                    .child(page_title(title, palette))
+                    .child(
+                        page_title(title, palette).when(gallery, |title| title.text_size(px(26.)).line_height(px(34.))),
+                    )
+                    .when(gallery, |row| {
+                        row.child(
+                            ui::button("connectors-mcp", "+ Custom MCP", palette)
+                                .h(px(40.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx);
+                                })),
+                        )
+                    })
                     .when(locked, |row| row.child(ui::requires_sign_in(palette))),
             );
         if !locked && section == SettingsSection::Page(crate::pages::PageId::Policy) {
@@ -1057,6 +1098,66 @@ impl Workspace {
             )
     }
 
+    /// Leave at least one column for Settings plus its gutters.
+    pub(super) fn compact_settings(&self, window: &Window) -> bool {
+        matches!(self.view, View::Settings(_)) && window.viewport_size().width < px(self.sidebar_room() + 440.)
+    }
+
+    pub(super) fn toggle_settings_nav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = &mut self.settings.shell;
+        shell.nav_overlay = !shell.nav_overlay;
+        if shell.nav_overlay {
+            shell.nav_restore = window.focused(cx);
+            window.focus(&shell.nav_focus, cx);
+        } else {
+            let previous = shell.nav_restore.take().filter(|focus| focus.is_rendered(window));
+            window.focus(previous.as_ref().unwrap_or(&self.focus), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn settings_nav_overlay(
+        &self,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let View::Settings(section) = self.view else {
+            return None;
+        };
+        if !self.settings.shell.nav_overlay {
+            return None;
+        }
+        Some(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(palette.scrim)
+                .child(
+                    div()
+                        .h_full()
+                        .bg(palette.pop)
+                        .border_r_1()
+                        .border_color(palette.border)
+                        .child(self.render_settings_nav(section, palette, window, cx)),
+                )
+                .child(
+                    div()
+                        .id("settings-nav-backdrop")
+                        .debug_selector(|| "settings-nav-backdrop".into())
+                        .h_full()
+                        .flex_1()
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_settings_nav(window, cx))),
+                )
+                .id("settings-nav-overlay")
+                .aria_label("Settings navigation")
+                .track_focus(&self.settings.shell.nav_container)
+                .focus_trap("settings-nav-overlay", &self.settings.shell.nav_container)
+                .into_any_element(),
+        )
+    }
+
     /// Settings' nav in the sidebar's place.
     pub(super) fn render_settings_nav(
         &self,
@@ -1066,7 +1167,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // The foot's fade, in the sidebar card's fill (`frost.rs`).
-        let fade = crate::frost::Look::now(&palette).panel;
+        let fade = if self.settings.shell.nav_overlay {
+            palette.pop
+        } else {
+            crate::frost::Look::now(&palette).panel
+        };
         let visibility = self.settings_visibility(cx);
         let shell = &self.settings.shell;
         let query = shell.query.read(cx).value().to_string();
@@ -1299,7 +1404,7 @@ impl Workspace {
             )
             .child(div().text_size(px(12.)).text_color(palette.faint).child("/"));
         v_flex()
-            .w(px(self.sidebar_width()))
+            .w(px(self.sidebar_width()).min(window.viewport_size().width - px(34.)))
             .h_full()
             .child(div().px(px(8.)).child(head).child(search_box).pb(px(12.)))
             .child(

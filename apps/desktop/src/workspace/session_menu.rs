@@ -30,6 +30,7 @@ use crate::motion;
 use crate::palette::Palette;
 use crate::snooze;
 use crate::ui::tooltip::Tip as _;
+use nexus_desktop_sidebar::rows::handoff_caption;
 
 /// One retained handle keeps the original More button focusable after its dialog closes.
 pub(super) struct SessionAnchor {
@@ -607,15 +608,7 @@ impl Workspace {
         let row: AnyElement = match super::session_tree::handoff_line(session) {
             Some(line) => v_flex()
                 .child(row)
-                .child(
-                    div()
-                        .pl(px(indent + 24.))
-                        .h(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .line_height(px(super::session_tree::HANDOFF_CAPTION_HEIGHT))
-                        .text_size(px(11.))
-                        .text_color(palette.faint)
-                        .child(line),
-                )
+                .child(handoff_caption(line, indent, palette))
                 .into_any_element(),
             None => row.into_any_element(),
         };

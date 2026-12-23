@@ -146,6 +146,68 @@ fn a_question_takes_its_answer_as_text() {
     });
 }
 
+/// Each question gets its own answer, not the one text the log keeps.
+#[test]
+fn each_question_takes_its_own_answer() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let questions = json!([{"question": "Which one?"}, {"question": "Which colours?", "id": "colours"}]);
+        let question = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "AskUserQuestion",
+            "input": {"questions": questions}, "description": null, "suggestions": []});
+        asks(&mut host, question).await;
+        let args = |decision: &str, answers: Value| {
+            json!({"session": "a", "requestId": "rq", "decision": decision, "message": "For the log",
+                "answers": answers})
+        };
+        let denied = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("deny", json!({"colours": ["red"]})),
+        )
+        .await;
+        assert_eq!(denied["error"]["param"], "answers", "{denied}");
+        let unknown = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("allow", json!({"Which?": ["red"]})),
+        )
+        .await;
+        assert_eq!(unknown["error"]["param"], "answers", "{unknown}");
+        let partial = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("allow", json!({"colours": ["red"]})),
+        )
+        .await;
+        assert_eq!(partial["error"]["param"], "answers", "{partial}");
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"][0]["requestId"], "rq", "still open: {now}");
+        let given = json!({"Which one?": ["The first", "The second"], "colours": ["red", "blue"]});
+        let answered = command(&mut host, "answerSessionPrompt", args("allow", given)).await;
+        assert_eq!(answered["ok"], json!({}), "{answered}");
+        host.settle().await;
+        let told = host.sessions.get_mut("a").expect("the session").told().join("\n");
+        assert!(told.contains(r#""Which one?":"The first, The second""#), "{told}");
+        assert!(told.contains(r#""colours":["red","blue"]"#), "{told}");
+    });
+}
+
+/// Answers cannot go out with a permission: it asks nothing, so nobody would read them.
+#[test]
+fn a_permission_takes_no_answers() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let approval = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "Bash",
+            "input": {"command": "npm test"}, "description": null, "suggestions": []});
+        asks(&mut host, approval).await;
+        let args = json!({"session": "a", "requestId": "rq", "decision": "allow", "answers": {"colours": ["red"]}});
+        let refused = command(&mut host, "answerSessionPrompt", args).await;
+        assert_eq!(refused["error"]["param"], "answers", "{refused}");
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"][0]["requestId"], "rq", "still open: {now}");
+    });
+}
+
 /// The agent gets its own rule back unchanged, so it saves it where it said.
 #[test]
 fn always_allow_hands_the_agent_its_saved_rule() {

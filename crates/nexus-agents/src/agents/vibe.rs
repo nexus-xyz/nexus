@@ -1,4 +1,4 @@
-use crate::{AgentEntry, AgentT, Billing, Identity, Install, Profile, Session, SignIn};
+use crate::{AgentEntry, AgentT, Billing, Identity, Install, Platform, Profile, Session, SignIn};
 
 /// Mistral Vibe's CLI (`vibe`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +53,11 @@ static VIBE: AgentEntry = AgentEntry {
     },
     session: Session {
         permission_settings: None,
-        platforms: &[],
+        platforms: if cfg!(feature = "vibe") {
+            &[Platform::MacOs, Platform::Linux, Platform::Windows]
+        } else {
+            &[]
+        },
         cli_launcher: false,
         legacy_access: false,
         // https://docs.mistral.ai/vibe/code/cli/commands-shortcuts

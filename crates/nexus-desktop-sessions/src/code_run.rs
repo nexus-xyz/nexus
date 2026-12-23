@@ -489,6 +489,8 @@ type TerminalFixture =
 pub struct CodeRunner {
     #[cfg(any(test, feature = "test-support"))]
     terminal_fixture: Mutex<Option<TerminalFixture>>,
+    #[cfg(any(test, feature = "test-support"))]
+    served_fixture: std::sync::atomic::AtomicBool,
     /// Where the commands go: this build's workbench, or the background service.
     api: Engine,
     host: Arc<GpuiHost>,
@@ -969,6 +971,8 @@ impl CodeRunner {
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            served_fixture: std::sync::atomic::AtomicBool::new(false),
             api: Engine::here(api),
             host,
             runtime,
@@ -1143,6 +1147,8 @@ impl CodeRunner {
         let runner = CodeRunner {
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            served_fixture: std::sync::atomic::AtomicBool::new(false),
             api: engine,
             host,
             runtime,
@@ -1311,14 +1317,14 @@ impl CodeRunner {
         // The account's scope is handed over by set_scope, after this Gateway restores its sign-in.
     }
 
-    /// Settings' worktree and review folders to the background service while it runs the sessions: its new sessions
+    /// Settings' worktree and review folders and branch prefix to the background service while it runs the sessions: its new sessions
     /// use them, as this build's own do. It took the first ones on its command line.
-    fn hand_worktree_roots(&self, worktrees: PathBuf, reviews: PathBuf) {
+    fn hand_worktree_roots(&self, worktrees: PathBuf, reviews: PathBuf, branch_prefix: String) {
         let Some(remote) = self.api.remote().cloned() else {
             return;
         };
         self.runtime.spawn_boxed(async move {
-            let roots = json!({ "worktrees": worktrees, "reviews": reviews });
+            let roots = json!({ "worktrees": worktrees, "reviews": reviews, "branchPrefix": branch_prefix });
             if let Err(error) = remote.call(nexus_workbench::WORKTREE_ROOTS_CALL, roots).await {
                 eprintln!("nexus-desktop-gpui: could not hand the background service the worktree folders: {error}");
             }
@@ -1339,7 +1345,7 @@ impl CodeRunner {
         let workbench = self.api.workbench();
         let (worktrees, reviews) = worktree_roots(&home(), settings);
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
-        self.hand_worktree_roots(worktrees, reviews);
+        self.hand_worktree_roots(worktrees, reviews, settings.branch_prefix_or_default());
         {
             // On the runtime: a tree the new limits release has its waiting results offered there.
             let _entered = self.runtime.enter();
@@ -1670,6 +1676,10 @@ impl CodeRunner {
     /// Whether this build runs the sessions' commands itself. Over the background service, Commands work in this window
     /// ([`CodeRunner::terminal`]), but cannot move to another one.
     pub fn commands_in_process(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.served_fixture.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         self.api.remote().is_none()
     }
 
@@ -1677,6 +1687,12 @@ impl CodeRunner {
     /// to the app's own service through its dedicated call (`host_terminal`), never through generic host calls.
     pub fn terminal(&self, thread: String, op: String, args: Value) -> Answer<Value> {
         self.terminal_guarded(thread, op, args, self.source_guard())
+    }
+
+    /// From now on it says that the background service runs the commands.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture_served(&self) {
+        self.served_fixture.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2444,6 +2460,7 @@ pub(crate) fn service_sign_in(gateway: &str, token: &str, scope: &str) -> Value 
     );
     // Settings' plan accounts: the service's new sessions start on them, as this build's own.
     sign_in["accounts"] = json!(account_choices(&settings));
+    sign_in["branchPrefix"] = json!(settings.branch_prefix_or_default());
     sign_in
 }
 
@@ -3879,7 +3896,39 @@ pub fn shell() -> Shell {
 
 /// The agent's profile, whose settings extra accounts share, resolved with the launch environment.
 fn agent_home(agent: SessionAgent, env: &HashMap<String, String>) -> Option<PathBuf> {
-    accounts::profile_dir(agent, &home(), &|name| env.get(name).cloned())
+    agent_home_in(agent, &home(), env, cfg!(windows))
+}
+
+fn agent_home_in(
+    agent: SessionAgent,
+    home: &Path,
+    env: &HashMap<String, String>,
+    ignore_case: bool,
+) -> Option<PathBuf> {
+    let alternate = if ignore_case
+        && let Some(variable) = accounts::account_variable(agent)
+        && !env.contains_key(variable)
+    {
+        let mut values = env
+            .iter()
+            .filter_map(|(key, value)| key.eq_ignore_ascii_case(variable).then_some(value));
+        let first = values.next();
+        if let Some(first) = first
+            && values.any(|value| value != first)
+        {
+            // An ambiguous source must not share settings from either profile.
+            return None;
+        }
+        first.map(|value| (variable, value))
+    } else {
+        None
+    };
+
+    accounts::profile_dir(agent, home, &|name| {
+        env.get(name)
+            .or(alternate.and_then(|(key, value)| (key == name).then_some(value)))
+            .cloned()
+    })
 }
 
 pub fn find(agent: SessionAgent) -> Option<PathBuf> {

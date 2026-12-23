@@ -28,6 +28,7 @@ pub(super) struct State {
     pub exit_code: Option<u32>,
     /// A signal ended it.
     pub signal: bool,
+    pub ended_at: Option<i64>,
     /// The person closed it.
     pub closed: bool,
     /// Its size now.
@@ -45,7 +46,8 @@ pub(super) struct Pty {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
     /// It runs a command (`wb_shell_open`'s `command`), not a prompt: the shell is the work while it runs.
-    command: bool,
+    pub command: Option<String>,
+    pub folder: std::path::PathBuf,
     /// The session it was opened in. None: it is a project's.
     pub session: Option<String>,
     pub created_at: i64,
@@ -178,7 +180,8 @@ impl Pty {
             writer: Mutex::new(parts.writer),
             killer: Mutex::new(parts.killer),
             pid: parts.pid,
-            command: start.command.is_some(),
+            command: start.command.map(str::to_owned),
+            folder: start.folder.to_path_buf(),
             session: start.session.clone(),
             created_at: crate::now_ms(),
             state: Mutex::new(State {
@@ -186,6 +189,7 @@ impl Pty {
                 exited: false,
                 exit_code: None,
                 signal: false,
+                ended_at: None,
                 closed: false,
                 size: (size.cols, size.rows),
                 title: title(start.shell, start.command),
@@ -256,6 +260,7 @@ impl Pty {
             {
                 let mut state = reaped.state();
                 state.exited = true;
+                state.ended_at = Some(crate::now_ms());
                 state.signal = status.as_ref().is_some_and(|status| status.signal().is_some());
                 state.exit_code = status.map(|status| status.exit_code());
             }
@@ -352,7 +357,7 @@ impl Pty {
         if self.state().exited {
             return false;
         }
-        if self.command {
+        if self.command.is_some() {
             return true;
         }
         let Some(pid) = self.pid else {

@@ -577,14 +577,16 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 mod antigravity_grants;
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(feature = "vibe")]
+pub(crate) use antigravity_grants::nexus_read_only_tools;
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
 
 /// Built-in Nexus tools that can run without approval: the contract's reads, memory's reads and the docs tools. Ask
 /// can spend model budget.
-#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
 pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
     nexus_client::mcp::tools()
         .into_iter()

@@ -1,5 +1,6 @@
-//! A session's terminals: the person's own shells there ([`nexus_workbench::shell_pty`]). The app's own service has
-//! none, because the app runs its own. The commands that the agent and the person share are not here yet.
+//! A session's terminals: the person's own shells there ([`nexus_workbench::shell_pty`]), and the commands that the
+//! agent and the person share ([`nexus_workbench::terminal`]). The app's own service has no shells, because the app
+//! runs its own.
 
 use std::time::Duration;
 
@@ -10,13 +11,15 @@ use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::terminals::{
-    ChangeTerminalArgs, CloseTerminalArgs, ListTerminalsAnswer, OpenTerminalArgs, ResizeTerminalArgs, TerminalAnswer,
-    TerminalChange, TerminalExit, TerminalOutput, WatchTerminalAnswer, WatchTerminalArgs, WriteTerminalArgs,
+    ChangeTerminalArgs, CloseTerminalArgs, ListTerminalsAnswer, OpenTerminalArgs, ResizeTerminalArgs, Terminal,
+    TerminalAnswer, TerminalChange, TerminalExit, TerminalOutput, WatchTerminalAnswer, WatchTerminalArgs,
+    WriteTerminalArgs,
 };
 use nexus_protocol::wire::Bytes;
 use nexus_workbench::session_feed::Moved;
-use nexus_workbench::shell_pty::Shells;
 use nexus_workbench::shell_pty::session::{Next, Refusal};
+use nexus_workbench::shell_pty::{self, Shells};
+use nexus_workbench::{Workbench, terminal};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::calls::{Answer, Client, args, failed, ok, read};
@@ -31,53 +34,159 @@ fn refused(refusal: Refusal) -> ErrorObject {
     match refusal {
         Refusal::Gone => terminal("terminal_not_found", "The session has no such terminal."),
         Refusal::Ended => terminal("terminal_wrong_state", "The terminal ended."),
+        Refusal::State(reason) => terminal("terminal_wrong_state", &reason),
+        Refusal::Argument(reason) => ErrorObject::new("invalid_request", reason),
         Refusal::Full => ErrorObject::new("terminal_limit", "The session has too many open terminals."),
         Refusal::Failed(reason) => failed(reason),
     }
 }
 
-/// Runs `work` off the async threads: a shell can keep it waiting.
-async fn on<T: Send + 'static>(
-    shells: &Shells,
-    work: impl FnOnce(&Shells) -> Result<T, Refusal> + Send + 'static,
-) -> Answer<T> {
-    let shells = shells.clone();
-    let done = nexus_task::spawn_blocking(move || work(&shells)).await;
-    done.map_err(|error| failed(error.to_string()))?.map_err(refused)
+/// Which of the two kinds a terminal is of.
+#[derive(Clone)]
+enum Place {
+    Shell(Shells),
+    Command,
+}
+
+/// One app that follows a terminal.
+enum Follow {
+    Shell(shell_pty::session::Follow),
+    Command(terminal::session::Follow),
+}
+
+impl Follow {
+    fn head(&self) -> u64 {
+        match self {
+            Follow::Shell(follow) => follow.head(),
+            Follow::Command(follow) => follow.head(),
+        }
+    }
+
+    fn next(&mut self, after: u64, most: usize) -> Next {
+        match self {
+            Follow::Shell(follow) => follow.next(after, most),
+            Follow::Command(follow) => follow.next(after, most),
+        }
+    }
+
+    async fn moved(&mut self) {
+        match self {
+            Follow::Shell(follow) => follow.moved().await,
+            Follow::Command(follow) => follow.moved().await,
+        }
+    }
 }
 
 impl Client {
-    fn shells(&self, call: &str) -> Answer<&Shells> {
-        let none = || ErrorObject::new("unknown_call", format!("This Nexus host does not offer {call}."));
-        self.server.shells.as_ref().ok_or_else(none)
+    /// Whether this host has any terminals.
+    fn has_terminals(&self, call: &str) -> Answer<()> {
+        match self.server.shells.is_some() || self.workbench().shares_commands() {
+            true => Ok(()),
+            false => Err(ErrorObject::new(
+                "unknown_call",
+                format!("This Nexus host does not offer {call}."),
+            )),
+        }
+    }
+
+    /// Runs `work` off the async threads: the store, a shell or a program can keep it waiting.
+    async fn on<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Workbench) -> Result<T, Refusal> + Send + 'static,
+    ) -> Answer<T> {
+        read(self.workbench(), move |workbench| work(workbench).map_err(refused)).await
+    }
+
+    fn place(&self, session: &str, terminal: &str) -> Place {
+        let shells = self.server.shells.clone();
+        match shells.filter(|shells| shells.terminal(session, terminal).is_ok()) {
+            Some(shells) => Place::Shell(shells),
+            None => Place::Command,
+        }
     }
 
     pub(super) async fn terminals(&self, call: Call) -> Answer {
-        let shells = self.shells(&call.call)?;
+        self.has_terminals(&call.call)?;
         let SessionArgs { session } = args::<ops::ListTerminals>(call.args)?;
         self.held(&session).await?;
-        let terminals = on(shells, move |shells| Ok(shells.terminals(&session))).await?;
-        ok::<ops::ListTerminals>(&ListTerminalsAnswer { terminals })
+        let shells = self.server.shells.clone();
+        let terminals = self.on(move |workbench| {
+            let mut all = shells.map_or_else(Vec::new, |shells| shells.terminals(&session));
+            all.extend(workbench.session_commands(&session)?);
+            all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            Ok(all)
+        });
+        ok::<ops::ListTerminals>(&ListTerminalsAnswer {
+            terminals: terminals.await?,
+        })
+    }
+
+    async fn open(&self, args: OpenTerminalArgs) -> Answer<Terminal> {
+        let OpenTerminalArgs {
+            session,
+            cols,
+            rows,
+            command,
+            shared,
+            ..
+        } = args;
+        let wrong = |name: &str, message: &str| ErrorObject::new("invalid_request", message).with_param(name);
+        if command.as_deref().is_some_and(|command| command.trim().is_empty()) {
+            return Err(wrong("command", "command has no text."));
+        }
+        if shared {
+            if !self.workbench().shares_commands() {
+                return Err(wrong("shared", "This Nexus host's agents share no terminals."));
+            }
+            let opened = self
+                .workbench()
+                .open_command(&session, (cols, rows), command.as_deref());
+            return opened.await.map_err(refused);
+        }
+        let Some(shells) = self.server.shells.clone() else {
+            return Err(wrong("shared", "This Nexus host opens only shared terminals."));
+        };
+        let open = most(self.limits.terminals) as usize;
+        read(self.workbench(), move |workbench| {
+            let folder = workbench.folder(&session).map_err(failed)?;
+            let opened = shells.open_terminal(&session, folder, (cols, rows), command, open);
+            opened.map_err(refused)
+        })
+        .await
+    }
+
+    async fn change(&self, args: ChangeTerminalArgs) -> Answer<Terminal> {
+        let ChangeTerminalArgs {
+            session,
+            terminal,
+            change,
+            ..
+        } = args;
+        let shells = match self.place(&session, &terminal) {
+            Place::Shell(shells) => shells,
+            Place::Command => {
+                let changed = self.workbench().change_command(&session, &terminal, change);
+                return changed.await.map_err(refused);
+            }
+        };
+        let changed = match change {
+            TerminalChange::Rename { title } => shells.rename_terminal(&session, &terminal, &title),
+            _ => Err(Refusal::State(
+                "Only a command that the agent shares takes this change.".to_owned(),
+            )),
+        };
+        changed.map_err(refused)
     }
 
     /// The calls that change a terminal.
     pub(super) async fn terminal(&self, call: Call) -> Answer {
-        let shells = self.shells(&call.call)?;
+        self.has_terminals(&call.call)?;
         match call.call.as_str() {
             name if name == ops::OpenTerminal::INFO.name => {
-                let OpenTerminalArgs {
-                    session, cols, rows, ..
-                } = args::<ops::OpenTerminal>(call.args)?;
-                self.held(&session).await?;
-                let id = session.clone();
-                let folder = read(self.workbench(), move |workbench| workbench.folder(&id).map_err(failed)).await?;
-                let open = most(self.limits.terminals) as usize;
-                let opened = on(shells, move |shells| {
-                    shells.open_terminal(&session, folder, (cols, rows), open)
-                });
-                ok::<ops::OpenTerminal>(&TerminalAnswer {
-                    terminal: opened.await?,
-                })
+                let args = args::<ops::OpenTerminal>(call.args)?;
+                self.held(&args.session).await?;
+                let terminal = self.open(args).await?;
+                ok::<ops::OpenTerminal>(&TerminalAnswer { terminal })
             }
             name if name == ops::WriteTerminal::INFO.name => {
                 let WriteTerminalArgs {
@@ -95,7 +204,12 @@ impl Client {
                 if keys.len() > largest as usize {
                     return Err(wrong(format!("data is over {largest} bytes: send it in pieces.")));
                 }
-                on(shells, move |shells| shells.write_terminal(&session, &terminal, &keys)).await?;
+                let place = self.place(&session, &terminal);
+                self.on(move |workbench| match place {
+                    Place::Shell(shells) => shells.write_terminal(&session, &terminal, &keys),
+                    Place::Command => workbench.write_command(&session, &terminal, &keys),
+                })
+                .await?;
                 ok::<ops::WriteTerminal>(&Empty {})
             }
             name if name == ops::ResizeTerminal::INFO.name => {
@@ -107,34 +221,32 @@ impl Client {
                     ..
                 } = args::<ops::ResizeTerminal>(call.args)?;
                 self.held(&session).await?;
-                on(shells, move |shells| {
-                    shells.resize_terminal(&session, &terminal, cols, rows)
+                let place = self.place(&session, &terminal);
+                self.on(move |workbench| match place {
+                    Place::Shell(shells) => shells.resize_terminal(&session, &terminal, cols, rows),
+                    Place::Command => workbench.resize_command(&session, &terminal, cols, rows),
                 })
                 .await?;
                 ok::<ops::ResizeTerminal>(&Empty {})
             }
             name if name == ops::ChangeTerminal::INFO.name => {
-                let ChangeTerminalArgs {
-                    session,
-                    terminal,
-                    change,
-                    ..
-                } = args::<ops::ChangeTerminal>(call.args)?;
-                self.held(&session).await?;
-                let changed = on(shells, move |shells| match change {
-                    TerminalChange::Rename { title } => shells.rename_terminal(&session, &terminal, &title).map(Some),
-                    _ => shells.terminal(&session, &terminal).map(|_| None),
-                });
-                let terminal = changed.await?.ok_or_else(|| {
-                    let message = "Only a command that the agent shares takes this change.";
-                    ErrorObject::new("terminal_wrong_state", message).with_param("terminal")
-                })?;
+                let args = args::<ops::ChangeTerminal>(call.args)?;
+                self.held(&args.session).await?;
+                let terminal = self.change(args).await?;
                 ok::<ops::ChangeTerminal>(&TerminalAnswer { terminal })
             }
             _ => {
                 let CloseTerminalArgs { session, terminal, .. } = args::<ops::CloseTerminal>(call.args)?;
                 self.held(&session).await?;
-                on(shells, move |shells| shells.close_terminal(&session, &terminal)).await?;
+                match self.place(&session, &terminal) {
+                    Place::Shell(shells) => {
+                        self.on(move |_| shells.close_terminal(&session, &terminal)).await?;
+                    }
+                    Place::Command => {
+                        let closed = self.workbench().close_command(&session, &terminal);
+                        closed.await.map_err(refused)?;
+                    }
+                }
                 ok::<ops::CloseTerminal>(&Empty {})
             }
         }
@@ -143,7 +255,8 @@ impl Client {
     /// A deleted session's shells end with it: no app could reach them again.
     pub(super) async fn close_terminals(&self, session: String) {
         let Some(shells) = &self.server.shells else { return };
-        let closed = on(shells, move |shells| {
+        let shells = shells.clone();
+        let closed = self.on(move |_| {
             shells.close_all_in(&session);
             Ok(())
         });
@@ -163,14 +276,21 @@ pub(super) async fn watch(
     let Call { id, args: given, call } = call;
     let opened = async {
         client.reachable()?;
-        let shells = client.shells(&call)?;
+        client.has_terminals(&call)?;
         let WatchTerminalArgs {
             session,
             terminal,
             after,
         } = args::<ops::WatchTerminal>(given)?;
         client.held(&session).await?;
-        let follow = shells.follow(&session, &terminal).map_err(refused)?;
+        let follow = match client.place(&session, &terminal) {
+            Place::Shell(shells) => shells.follow(&session, &terminal).map(Follow::Shell),
+            Place::Command => client
+                .workbench()
+                .follow_command(&session, &terminal)
+                .map(Follow::Command),
+        };
+        let follow = follow.map_err(refused)?;
         let head = follow.head();
         if after.0 > head {
             let message = format!("after is past the terminal's last byte, {head}.");

@@ -36,6 +36,7 @@ const OFFERED: &[&str] = &[
     ops::DeleteSession::INFO.name,
     ops::WriteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
+    ops::OpenSessionPullRequest::INFO.name,
     ops::OpenTerminal::INFO.name,
     ops::WriteTerminal::INFO.name,
     ops::ResizeTerminal::INFO.name,
@@ -56,7 +57,11 @@ const ON_TERMINAL: &[&str] = &[
 const QUIET: &[&str] = &[ops::ResizeTerminal::INFO.name, ops::CloseTerminal::INFO.name];
 
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
-const ON_FOLDER: &[&str] = &[ops::WriteSessionFile::INFO.name, ops::RunSessionGit::INFO.name];
+const ON_FOLDER: &[&str] = &[
+    ops::WriteSessionFile::INFO.name,
+    ops::RunSessionGit::INFO.name,
+    ops::OpenSessionPullRequest::INFO.name,
+];
 
 /// These can wait for an agent to start or to stop, so the session's pushes do not wait for them.
 const SLOW: &[&str] = &[
@@ -420,6 +425,7 @@ impl Client {
             }
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
+            name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",

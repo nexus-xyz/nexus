@@ -75,7 +75,7 @@ flowchart LR
 | `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and session store, and shared types in TypeScript. |
 | `plugins` | A plugin template and an example plugin. A plugin is one MCP server with a manifest. |
 | `docs` | The OpenAPI contract, the plugin docs and the guides. |
-| `vendor` | Patched copies of GPUI crates and `global-hotkey`. [vendor/README.md](vendor/README.md) lists every change. |
+| `vendor` | Patched copies of GPUI crates, `global-hotkey` and `alacritty_terminal`. [vendor/README.md](vendor/README.md) lists every change. |
 | `build` | `build/version.rs`, the version string that build scripts share. |
 | `.github` | CI workflows, the leak gate and the issue and pull request templates. |
 
@@ -111,7 +111,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-desktop-protocol` | The core protocol in GPUI: the client on GPUI's executor, and entities for its subscriptions. Builds for wasm. | `nexus-protocol`, `nexus-protocol-client`, `nexus-session-store`, `nexus-task` |
 | `nexus-view-models` | What the apps show, from the protocol's rows: grouping, order, labels, marks and streamed replies, with fixtures for other languages. No UI, no I/O; builds for wasm. | `nexus-protocol`, `nexus-session-types`, `nexus-session-store` |
 | `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
-| `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory`, `nexus-protocol-client` |
+| `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory`, `nexus-protocol-client`, `nexus-host`, `nexus-remote` |
 
 To print the current graph, run `cargo metadata --no-deps --format-version 1` and read each package's `dependencies`.
 

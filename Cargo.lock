@@ -245,26 +245,14 @@ dependencies = [
 [[package]]
 name = "alacritty_terminal"
 version = "0.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bda177466b9524d59f1b12f0dd30b68696788e9992a7e959021c4a0ed96fcf59"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
- "home",
- "libc",
  "log",
- "miow",
- "parking_lot",
- "piper",
- "polling",
  "regex-automata",
- "rustix",
- "rustix-openpty",
  "serde",
- "signal-hook 0.4.6",
  "unicode-width",
  "vte",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4562,15 +4550,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "home"
-version = "0.5.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
-dependencies = [
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "hpke"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5863,15 +5842,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "miow"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
-dependencies = [
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6048,9 +6018,11 @@ dependencies = [
  "nexus-agent-memory",
  "nexus-client",
  "nexus-credentials",
+ "nexus-host",
  "nexus-protocol",
  "nexus-protocol-client",
  "nexus-protocol-fake",
+ "nexus-remote",
  "nexus-task",
  "nexus-workbench",
  "nix 0.31.3",
@@ -6192,6 +6164,7 @@ dependencies = [
  "nexus-desktop-services",
  "nexus-desktop-sessions",
  "nexus-desktop-setup",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-workbench",
  "regex",
@@ -6341,6 +6314,7 @@ dependencies = [
  "nexus-desktop-side",
  "nexus-desktop-side-chat",
  "nexus-desktop-sidebar",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-voice",
@@ -6813,6 +6787,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "log",
+ "nexus-desktop-command-tray",
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "nexus-session-types",
@@ -7220,8 +7195,10 @@ dependencies = [
  "js-sys",
  "log",
  "nexus-client-core",
+ "nexus-desktop-command-tray",
  "nexus-desktop-protocol",
  "nexus-desktop-sidebar",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "nexus-protocol",
@@ -9650,17 +9627,6 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rustix-openpty"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1de16c7c59892b870a6336f185dc10943517f1327447096bbb7bb32cd85e2393"
-dependencies = [
- "errno",
- "libc",
- "rustix",
 ]
 
 [[package]]
