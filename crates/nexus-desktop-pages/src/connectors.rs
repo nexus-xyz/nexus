@@ -139,6 +139,7 @@ mod mine_view;
 mod model;
 mod org_view;
 mod policy;
+mod return_check;
 mod shelves;
 mod state;
 #[cfg(test)]

@@ -97,6 +97,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     tool_presentation: None,
     mcp_tool_name: Some(opencode_mcp::tool_name),
+    permission_presentation: None,
     mcp_tool_output: Some(opencode_mcp::tool_output),
     tool_session_failure: None,
     wait_for_tool_kind: false,

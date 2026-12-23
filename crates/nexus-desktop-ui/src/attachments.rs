@@ -334,7 +334,7 @@ pub fn pasted(item: &ClipboardItem) -> Pasted {
                 pasted.files.extend(paths.paths().iter().map(|path| from_path(path)));
                 pasted.take = true;
             }
-            ClipboardEntry::String(string) => match file_uris(string.text()) {
+            ClipboardEntry::String(string) => match crate::platform::file_uris(string.text()) {
                 Some(paths) => {
                     pasted.files.extend(paths.iter().map(|path| from_path(path)));
                     pasted.take = true;
@@ -347,33 +347,6 @@ pub fn pasted(item: &ClipboardItem) -> Pasted {
         pasted.take = true;
     }
     pasted
-}
-
-/// A page has no `file://` paths to read: a browser hands copied files over as their bytes.
-#[cfg(target_family = "wasm")]
-fn file_uris(_text: &str) -> Option<Vec<PathBuf>> {
-    None
-}
-
-/// The paths of a `text/uri-list`: every line a `file://` address (`#` lines are comments). `None` for other text.
-#[cfg(not(target_family = "wasm"))]
-fn file_uris(text: &str) -> Option<Vec<PathBuf>> {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    if lines.is_empty() {
-        return None;
-    }
-    lines
-        .iter()
-        .map(|line| {
-            line.starts_with("file://")
-                .then(|| url::Url::parse(line).ok()?.to_file_path().ok())
-                .flatten()
-        })
-        .collect()
 }
 
 /// What `target` takes of `files`, why it leaves the others out (said only when the rest attaches without a

@@ -160,10 +160,11 @@ conversation and makes its calls. Its row is the first in the sidebar (`src/assi
 - A question that did not go out can be asked again. While nothing answers, it is asked again by itself.
 - A change that waits for the person can be approved, declined or edited in the thread.
 - The model's picker, `/` for skills and `@` for context are Desktop's (`thread_composer`).
+- The morning brief opens the thread, and a watch that Nexus proposes can be kept.
 - Starters, quick replies, the first open, and the cards for connecting an account and for coding sessions work.
 
-Left out so far: reactions, the brief, watches, text cards and voice.
-What the Assistant remembers, the vault and the rest of its settings are on nexus.inc's own pages.
+Left out so far: reactions, the list of watches, text cards and voice.
+The list of watches, what the Assistant remembers, the vault and the rest of its settings are on nexus.inc's own pages.
 
 ## Code sessions
 
