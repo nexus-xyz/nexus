@@ -6,10 +6,14 @@ use super::*;
 impl ConnectorsPage {
     pub(super) fn render_org_page(&mut self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let org = self.org_words();
-        let mut page = v_flex().w_full().child(ui::lead(
-            format!("Who in {org} can use each connector, whose account it uses, and what agents may change."),
-            palette,
-        ));
+        let mut page = v_flex()
+            .relative()
+            .w_full()
+            .child(self.measure_column(cx))
+            .child(ui::lead(
+                format!("Who in {org} can use each connector, whose account it uses, and what agents may change."),
+                palette,
+            ));
         let rights = match &self.me {
             Load::Loading => return page.child(ui::skeleton(5, palette).mt(px(16.))),
             Load::Failed(error) => return page.child(ui::failed(error.clone(), palette)),
@@ -115,14 +119,18 @@ impl ConnectorsPage {
                     details = details.child(self.render_access(card, availability, palette, cx));
                 }
                 (Some(availability), false) => {
-                    let mut row = h_flex().gap(px(10.)).child(ui::note(
-                        format!(
-                            "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
-                            card.name,
-                            level_label(&availability.level)
-                        ),
-                        palette,
-                    ));
+                    let mut row = h_flex().flex_wrap().gap(px(10.)).child(
+                        ui::note(
+                            format!(
+                                "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
+                                card.name,
+                                level_label(&availability.level)
+                            ),
+                            palette,
+                        )
+                        .max_w_full()
+                        .debug_selector(|| "preview-access".into()),
+                    );
                     if availability.level != "disabled" {
                         let busy = !self.may_review_access();
                         let target = name.clone();
@@ -169,13 +177,18 @@ impl ConnectorsPage {
         ) {
             details = details.child(abilities);
         }
+        details = details.children(self.render_chat_operations(card, palette, cx));
         if connector.offered {
             let open_web = self.ctx.clone();
             let path = format!("settings/connectors?open={}", segment(&name));
             details = details.child(
                 ui::web_link(
                     SharedString::from(format!("writes-{name}")),
-                    "Write grants per module, in the browser",
+                    if self.columns == 1 {
+                        "Module grants in browser"
+                    } else {
+                        "Write grants per module, in the browser"
+                    },
                     palette,
                 )
                 .on_click(move |_, _, cx| open_web.open_web(&path, cx)),
@@ -190,6 +203,7 @@ impl ConnectorsPage {
         let busy = !self.may_review_access();
         let chips = h_flex().child(
             ui::tabs(palette)
+                .max_w_full()
                 .flex_wrap()
                 .bg(ui::thumb(palette).opacity(0.5))
                 .children(LEVELS.iter().enumerate().map(|(ix, (level, label))| {
@@ -270,14 +284,39 @@ impl ConnectorsPage {
                 } else {
                     "Chat cannot make changes. Module grants still apply."
                 };
-                let busy = !self.may_edit_chat() || self.chat_editor.review.is_some();
-                let switch = ui::switch("chat-writes", enabled, busy, palette);
-                let switch = if busy {
-                    switch
+                let busy =
+                    !self.may_edit_chat() || self.chat_editor.review.is_some() || self.chat_editor.draft.is_some();
+                if let Some(owner) = self
+                    .chat_editor
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.owner(self.chat_editor.saved.as_ref()?))
+                {
+                    let cancel = ui::button("cancel-pending-writes", "Cancel", palette)
+                        .debug_selector(|| "cancel-pending-writes".into())
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.chat_editor.draft = None;
+                            page.chat_editor.review = None;
+                            cx.notify();
+                        }));
+                    Some(ui::setting_row(
+                        "Changes from chat",
+                        format!(
+                            "Pending permissions for {}. Open the connector to review.",
+                            connector_name(owner)
+                        ),
+                        cancel,
+                        palette,
+                    ))
                 } else {
-                    switch.on_click(cx.listener(|this, _, _, cx| this.review_chat(cx)))
-                };
-                Some(ui::setting_row("Changes from chat", detail, switch, palette))
+                    let switch = ui::switch("chat-writes", enabled, busy, palette);
+                    let switch = if busy {
+                        switch
+                    } else {
+                        switch.on_click(cx.listener(|this, _, _, cx| this.review_chat(None, cx)))
+                    };
+                    Some(ui::setting_row("Changes from chat", detail, switch, palette))
+                }
             }
         };
         let web = self.ctx.clone();
@@ -305,7 +344,7 @@ impl ConnectorsPage {
                 ],
                 palette,
             ))
-            .children(self.render_chat_review(palette, cx))
+            .children(self.render_chat_review(None, palette, cx))
             .children(notice)
     }
 }

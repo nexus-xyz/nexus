@@ -99,6 +99,19 @@ it("shows the rows this device read last at once, keeps them when a read fails, 
   expect((cache.get("cache:cloud-rows") as CloudListRow[]).map((row) => row.sessionId)).toEqual(["cs_1"]);
 });
 
+it("reads again after a read that throws, instead of waiting on it for good", async () => {
+  const core = gateway(async () => session);
+  // A machines answer of the wrong shape makes the read throw, past the lists' own error handling.
+  core.cloudMachines.mockResolvedValueOnce({} as never);
+  await act(async () => root.render(createElement(Screen, { core, name: "drawer" })));
+  expect(seen.drawer?.loading).toBe(false);
+  expect(seen.drawer?.error).toBeTruthy();
+  await act(async () => seen.drawer?.refresh());
+  expect(core.cloudSessions).toHaveBeenCalledTimes(2);
+  expect(seen.drawer?.rows.map((row) => row.sessionId)).toEqual(["cs_1"]);
+  expect(seen.drawer?.error).toBeUndefined();
+});
+
 it("reads older pages on loadMore, keeps them on a refresh, and stops at the last page", async () => {
   const on = (id: string, day: number) => ({ ...session, id, createdAt: `2026-11-0${day}T00:00:00Z`, updatedAt: `2026-11-0${day}T00:00:00Z` });
   const first = { sessions: [on("cs_3", 3)], nextCursor: "c_2", enabledCloudAgents: ["codex"] };
