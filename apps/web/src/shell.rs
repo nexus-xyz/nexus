@@ -280,7 +280,7 @@ impl NexusWeb {
                     .debug_selector(|| "search-button".into())
                     .aria_label("Search")
                     .tip_icon("Search")
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
+                    .on_click(cx.listener(|this, event, window, cx| this.press_search(event, window, cx))),
             )
             .when(!open, |head| {
                 head.child(

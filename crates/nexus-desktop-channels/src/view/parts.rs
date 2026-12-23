@@ -70,7 +70,7 @@ pub(super) fn tag(text: impl Into<SharedString>, p: Palette) -> Div {
 
 pub(super) fn avatar(name: &str, seed: &str, bot: bool, size: f32, p: Palette) -> Div {
     // Use the same hue for a person in the channel, their direct conversation and the face stack.
-    let tint = Palette::route(nexus_desktop_core::presence::hue(seed) + 1);
+    let tint = Palette::route(nexus_desktop_values::presence::hue(seed) + 1);
     let tint = p
         .solid()
         .sidebar

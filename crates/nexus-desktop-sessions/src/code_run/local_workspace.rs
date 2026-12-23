@@ -33,15 +33,19 @@ pub struct LocalWorkspace {
 impl CodeRunner {
     /// Session `thread`'s files, changes and git from this computer's engine.
     pub fn workspace(&self, thread: &str) -> LocalWorkspace {
-        LocalWorkspace {
-            logs: self.session_logs(),
-            runtime: self.runtime.clone(),
-            thread: thread.into(),
-        }
+        LocalWorkspace::new(self.session_logs(), self.runtime.clone(), thread)
     }
 }
 
 impl LocalWorkspace {
+    pub(crate) fn new(logs: Arc<SessionLogs>, runtime: tokio::runtime::Handle, thread: &str) -> LocalWorkspace {
+        LocalWorkspace {
+            logs,
+            runtime,
+            thread: thread.into(),
+        }
+    }
+
     fn core(&self) -> Option<CoreWorkspace> {
         CoreWorkspace::new(self.logs.client()?, self.thread.clone())
     }

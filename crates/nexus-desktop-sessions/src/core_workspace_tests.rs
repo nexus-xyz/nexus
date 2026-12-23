@@ -22,6 +22,9 @@ use nexus_workbench::{DiffSource, Emit, Host, Launch, LaunchRequest, ProcessEnd,
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+#[path = "core_workspace/extras_tests.rs"]
+mod extras;
+
 use super::*;
 use crate::code_media::server::status_of_diff;
 
@@ -85,10 +88,34 @@ fn events(args: &Value) -> Value {
     json!({ "ok": { "events": page.collect::<Vec<_>>(), "head": 3 } })
 }
 
+/// What came with `uploadAttachment` and is not written yet.
+type Upload = Vec<u8>;
+
 /// The answer of the engine's own code.
-async fn engine(workbench: &Workbench, call: &str, args: Value) -> Value {
+async fn engine(workbench: &Workbench, call: &str, args: Value, upload: &mut Upload) -> Value {
     let wb = workbench;
     match call {
+        // The engine keeps uploads in the app's folder, which these tests have none of (`nexus_host`'s have).
+        "uploadAttachment" => {
+            let piece = STANDARD.decode(args["data"].as_str().expect("data")).expect("base64");
+            assert!(piece.len() <= 512 * 1024, "the most in one piece");
+            upload.extend(piece);
+            json!({ "ok": { "attachment": args["done"].as_bool().expect("done").then_some("up_1") } })
+        }
+        "writeSessionUpload" => {
+            assert_eq!(args["attachment"], "up_1");
+            let mut args = args;
+            args["encoding"] = "utf8".into();
+            args["content"] = String::from_utf8(std::mem::take(upload)).expect("text").into();
+            done(args, |args| wb.write_session_file(args, u32::MAX)).await
+        }
+        "getSessionPullRequests" => done(args, |_: Value| wb.session_pull_requests("t1".into())).await,
+        "changeSessionPullRequests" => {
+            let change = serde_json::from_value(args["change"].clone()).expect("a change");
+            done(args, |_: Value| wb.change_session_pull_requests("t1".into(), change)).await
+        }
+        "getProjectCommands" => done(args, |args| wb.project_commands(args)).await,
+        "setProjectCommands" => done(args, |args| wb.set_project_commands(args)).await,
         "listSessionFiles" => done(args, |args| wb.list_session_files(args, 2)).await,
         "searchSessionFiles" => done(args, |args| wb.search_session_files(args, 2)).await,
         "readSessionFile" => done(args, |args| wb.read_session_file(args, LIMIT)).await,
@@ -121,12 +148,13 @@ async fn answers(mut side: ServerSide, workbench: Workbench, features: Value) {
         },
     }});
     side.send(Incoming::Text(hello.to_string()));
+    let mut upload = Upload::new();
     while let Some(frame) = side.receive().await {
         let call: Value = serde_json::from_str(&frame).expect("JSON");
         assert_eq!(call["args"]["session"], "cs_1");
         let mut args = call["args"].clone();
         args["session"] = "t1".into();
-        let mut answer = engine(&workbench, call["call"].as_str().expect("a call"), args).await;
+        let mut answer = engine(&workbench, call["call"].as_str().expect("a call"), args, &mut upload).await;
         answer["id"] = call["id"].clone();
         side.send(Incoming::Text(answer.to_string()));
     }

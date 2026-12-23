@@ -163,3 +163,33 @@ async fn an_older_server_leaves_these_views_to_the_machine() {
     let args = json!({"threadId": "t1"});
     assert!(machines.tabs_over_core("tabs4", "wb_files", &args).is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_projects_commands_come_from_the_session_of_its_machine() {
+    let machines = opened("tabs6");
+    let (_client, mut connections) = connect(&machines);
+    let features = ["sessions", "fullWorkspace", "workspaceExtras"];
+    let mut side = followed(&machines, "tabs6", &mut connections, &features).await;
+    let summary: ThreadSummary = serde_json::from_value(json!({
+        "id": "t1", "projectId": "p1", "title": "Site", "agent": "claude", "model": null, "permissionMode": "default",
+        "via": "nexus", "status": "idle", "costUsd": 0.0, "nexusSessions": [], "contextTokens": null,
+        "contextWindow": null, "createdAt": 1, "updatedAt": 1, "archived": false
+    }))
+    .expect("a session");
+    machines.with_server("tabs6", |server| server.threads.insert("t1".into(), summary));
+
+    let read = machines.call("tabs6", "wb_project_scripts", json!({ "projectId": "p1" }));
+    let call = next(&mut side).await;
+    assert_eq!(
+        (&call["call"], &call["args"]),
+        (&json!("getProjectCommands"), &json!({"session": "cs_1"}))
+    );
+    let commands = json!([{"id": "c1", "name": "Dev", "command": "npm run dev"}]);
+    answer(&side, &call, json!({"ok": {"commands": commands}}));
+    assert_eq!(read.await.expect("an answer").expect("the commands")[0]["name"], "Dev");
+
+    // Another project is not the session's.
+    let other = json!({ "projectId": "another" });
+    assert!(machines.tabs_over_core("tabs6", "wb_project_scripts", &other).is_none());
+    assert!(machines.tabs_over_core("tabs6", "wb_projects", &json!({})).is_none());
+}

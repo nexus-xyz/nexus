@@ -34,7 +34,7 @@ use crate::images::Message;
 use crate::lines::{Kind, Line};
 use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
-use crate::search::Search;
+use crate::search;
 use crate::skills::Skills;
 use crate::transcript::Transcript;
 use nexus_desktop_ui::floating_dock::DockHeight;
@@ -149,7 +149,7 @@ pub struct NexusWeb {
     /// The composer's `/` menu (`skills.rs`).
     pub(crate) skills: Skills,
     /// The search over the page, while it is open (`search.rs`).
-    pub(crate) search: Option<(Entity<Search>, Subscription)>,
+    pub(crate) search: Option<search::Open>,
     /// The person drags files over the page.
     pub(crate) files_over: bool,
     /// How many pastes, drops and picks are being read, and whether the message goes out after them.
@@ -1123,7 +1123,7 @@ impl Render for NexusWeb {
                 // A narrow window shows one column: the sidebar, or the open chat.
                 let main = (!narrow(window) || !self.list_open).then(|| self.render_chat(palette, window, cx));
                 root.child(self.render_frame(palette, main, window, cx))
-                    .children(self.search.as_ref().map(|(search, _)| search.clone()))
+                    .children(self.search.as_ref().map(|open| open.search.clone()))
             }
         }
     }

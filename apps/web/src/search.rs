@@ -8,8 +8,9 @@ use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, M
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, Focusable as _, KeyBinding, MouseButton, MouseDownEvent, OperatingSystem,
-    ScrollHandle, SharedString, Subscription, Task, Window, actions, div, px, relative,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _, KeyBinding, MouseButton,
+    MouseDownEvent, OperatingSystem, ScrollHandle, SharedString, Subscription, Task, Window, actions, div, px,
+    relative,
 };
 use nexus_client_core::search::SearchHit;
 use nexus_desktop_ui::i18n::tr;
@@ -77,6 +78,14 @@ pub enum Told {
     Ask(String),
     Go(To),
     Closed,
+}
+
+/// The dialog while it is open.
+pub struct Open {
+    pub(crate) search: Entity<Search>,
+    /// What had the focus.
+    before: Option<FocusHandle>,
+    _told: Subscription,
 }
 
 pub struct Search {
@@ -374,7 +383,8 @@ impl Render for Search {
                     .flex_none()
                     .h(px(52.))
                     .px(px(18.))
-                    .gap(px(12.))
+                    // The field has room of its own on its left.
+                    .gap(px(2.))
                     .child(Icon::new(Lucide::Search).size(px(16.)).text_color(palette.icon))
                     .child(div().flex_1().child(Input::new(&self.input).appearance(false))),
             )
@@ -422,32 +432,48 @@ impl NexusWeb {
         });
     }
 
+    /// A press on the head's button. One with the pointer takes the focus from the message, so it goes back there first.
+    pub(crate) fn press_search(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !event.is_keyboard() && !narrow(window) {
+            self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
+        self.toggle_search(window, cx);
+    }
+
     pub(crate) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_some() {
-            return self.close_search(window, cx);
+            return self.close_search(true, window, cx);
         }
         if *self.phase() != Phase::Ready {
             return;
         }
-        self.shell.close_menus();
+        // A menu that closes takes its own focus with it.
+        let closed = self.shell.close_menus();
+        let before = window.focused(cx).filter(|_| !closed);
         let known = self.known(cx);
         let search = cx.new(|cx| Search::new(known, window, cx));
         let told = cx.subscribe_in(&search, window, |this, _, told: &Told, window, cx| match told {
             Told::Ask(query) => this.ask_search(query.clone(), cx),
-            Told::Closed => this.close_search(window, cx),
+            Told::Closed => this.close_search(true, window, cx),
             Told::Go(to) => {
-                this.close_search(window, cx);
+                this.close_search(false, window, cx);
                 this.go_to(to.clone(), window, cx);
             }
         });
-        self.search = Some((search, told));
+        self.search = Some(Open {
+            search,
+            before,
+            _told: told,
+        });
         cx.notify();
     }
 
-    /// The caret goes back to the message, but not on a phone.
-    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search = None;
-        if narrow(window) {
+    /// `back`: the focus returns to where it was. Else it goes to the message, but not on a phone.
+    fn close_search(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.search.take().and_then(|open| open.before).filter(|_| back);
+        if let Some(before) = before {
+            before.focus(window, cx);
+        } else if narrow(window) {
             // It would raise a phone's keyboard over the chat.
             window.blur(cx);
         } else {
@@ -521,8 +547,8 @@ impl NexusWeb {
         hits: Result<Vec<SearchHit>, Failure>,
         cx: &mut Context<Self>,
     ) {
-        if let Some((search, _)) = &self.search {
-            search.update(cx, |search, cx| search.answer(query, hits, cx));
+        if let Some(open) = &self.search {
+            open.search.update(cx, |search, cx| search.answer(query, hits, cx));
         }
     }
 

@@ -397,6 +397,8 @@ pub mod web_icons {
         AlarmClockOff,
         // What starts one.
         Cloud, MessageSquare,
+        // What the search finds.
+        Share2, Users, UsersRound,
         // The mode a session runs in, on its model chip.
         Shield, ShieldX,
     ]);
