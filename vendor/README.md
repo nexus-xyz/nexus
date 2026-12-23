@@ -1,8 +1,8 @@
-# Patched GPUI crates
+# Patched crates
 
 These are copies of eight of GPUI's crates from crates.io, at the version GPUI Kit 1.0.0 pins (`gpui` 0.3.0), and of
-`global-hotkey` 0.8.0. `Cargo.toml` uses them in place of the published ones (`[patch.crates-io]`). They add eight
-things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
+`global-hotkey` 0.8.0 and `alacritty_terminal` 0.26.0. `Cargo.toml` uses them in place of the published ones
+(`[patch.crates-io]`). They add eight things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
 that sleep while nothing changes. And a zoom for the whole window (`apps/desktop/src/ui/zoom.rs`). And a backdrop blur (frosted
@@ -16,6 +16,8 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `gpui/Cargo.toml`: in WebAssembly, `image` builds the PNG, JPEG, GIF and WebP decoders only. The others are
   native only. They took 0.7 MB of the web app's bundle (`apps/web`), and a browser page has no use for them.
 - `gpui/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui/src/style.rs`: `TextStyle::highlight` draws a range that asks for 700 at 600. GPUI Kit's Markdown marks bold
+  text with 700, which looks heavy beside 400, and has no setting for it. The terminal sets its own weight.
 - `gpui/src/svg_renderer.rs`: `SvgSize::Contain` centers artwork in a device-pixel box and preserves its aspect ratio.
   `colored_mark` in `apps/desktop/src/workspace/logo.rs` uses it to draw marks at the window's scale.
 - `gpui_platform_apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
@@ -141,6 +143,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 - `global-hotkey/src/platform_impl/x11/mod.rs`: the thread that reads the global shortcut's key presses waits in
   `poll` on the X connection and a socket the manager writes to with each message. Upstream checked both every 50 ms,
   20 wakeups a second for the life of the app. The crate's `Cargo.toml` adds `libc` for `poll`.
+- `alacritty_terminal/src/lib.rs`: without `event_loop`, `sync`, `thread` and `tty`, and the dependencies only they use.
+  They run processes. Nexus starts its shells itself, and the browser app (`apps/web`), which draws a shell on another
+  machine, could not build with them.
 - `gpui_platform_macos/src/window.rs`: three calls to `Option::map_or_default` become `.map(f).unwrap_or_default()`.
   `map_or_default` is unstable on the pinned Rust (1.97), so the macOS build failed without this.
 - `gpui_platform_macos/src/window.rs`: a window with no title bar gets `NSWindowStyleMask::Resizable` when
@@ -176,6 +181,9 @@ Nexus adds Linux notification regression tests. Every other change has a comment
   record each painted box and text line with its bounds, style and source line; `window.rs` brackets each frame, and
   `view.rs` keeps what a cached view recorded and records it again on a frame that reuses the view's paint, so the
   view cache works while it records, as it does for a person. Off, each hook is one atomic load.
+- `gpui/src/text_system/reading_order.rs` (new) and `line_layout.rs`: a line with right-to-left text wraps in the order
+  of its text. Upstream cuts rows from left to right, so the last words came first. A right-to-left paragraph from
+  cosmic-text did not wrap at all and ran out of its column. `apps/web/src/reading_order_tests.rs` tests it.
 - Backdrop blur, ported from zui (Zeron's GPUI, <https://github.com/zeronsh/zui>, Apache-2.0, as GPUI is). The
   ported code keeps a comment that names zui.
   - `gpui/src/scene.rs` and `bounds_tree.rs`: `BackdropBlur` and the scene's `backdrop_blurs`. Batches split at
@@ -204,13 +212,20 @@ Nexus adds Linux notification regression tests. Every other change has a comment
     `framebufferOnly` off when a frame blurs. It turns it back on after 30 frames without a blur.
 - `gpui_renderer_wgpu/src/shared_texture.rs`: in WebAssembly, wgpu's device and queue are not `Send` or `Sync`, so the
   published device lives in a `thread_local` there in place of the `static Mutex`. Nothing on the web publishes one yet.
+- `gpui_renderer_wgpu/src/wgpu_context.rs` and `Cargo.toml` (`web-sys` features): when the browser takes the WebGPU
+  device away, the renderer dispatches `gpui-graphics-lost` on `window`. Nothing draws after that. `apps/web/web/boot.js`
+  shows its Reload panel. Upstream only writes to the console.
 - `gpui_platform_web/Cargo.toml`: GPUI's browser platform, for `apps/web`. Upstream pins `unicode-properties` to
   exactly 0.1.3; the copy takes any 0.1 from 0.1.3, so the workspace resolves with `nexus-theme-rules`, which needs
   0.1.5. `apps/web` turns off GPUI Kit's `web-threads` feature, so this crate builds without
   `wasm_thread` (nightly Rust only) and the page needs no cross-origin isolation headers.
+- `gpui_platform_web/src/events.rs`: with a field in focus, Ctrl+V (Cmd+V on a Mac) is left to the browser, whose `paste`
+  event carries the text. Upstream sends the key to the field, which reads the clipboard itself: the browser asks the
+  person's permission, and a letter typed before the answer drops the paste.
 - `gpui_platform_web/src/platform.rs`: with neither WebGPU nor WebGL2, the platform dispatches a cancelable
   `gpui-graphics-unavailable` event on `window` first. `apps/web/web/boot.js` cancels it and shows a panel with a
   Reload button in place of the raw error text.
+  A link opens in a new tab with `noopener`, so the page it opens cannot reach the app through `window.opener`.
 - `gpui_platform_web/src/events.rs`: Ctrl + wheel, and a trackpad pinch (browsers send it as one), go to the browser, so
   page zoom works. Page zoom changes `devicePixelRatio`, and the window redraws at the new scale.
 - `gpui_platform_web/src/window.rs`: the scale is the canvas's device pixels per CSS pixel, not `devicePixelRatio`. They
@@ -219,5 +234,5 @@ Nexus adds Linux notification regression tests. Every other change has a comment
 The D3D11 renderer is its own crate in 0.3.0 (`gpui_renderer_d3d11`), so the Windows changes live there.
 `gpui_platform` is not patched.
 
-To update GPUI or global-hotkey, copy the new versions from `~/.cargo/registry/src/*/` and apply the changes again.
+To update one of them, copy the new versions from `~/.cargo/registry/src/*/` and apply the changes again.
 Remove this folder when GPUI draws external textures itself, or move the changes to a fork.

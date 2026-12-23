@@ -464,6 +464,10 @@ impl Client {
         let body = body.map(|body| Bytes::from(serde_json::to_vec(&body).unwrap_or_default()));
         let install = crate::profile::is_catalog_install(path).then(|| method.clone());
         let exchange = self.exchange(method, path, extra, body).await?;
+        self.json_answer(&exchange, extra, install)
+    }
+
+    fn json_answer(&self, exchange: &Exchange, extra: &[(String, String)], install: Option<Method>) -> Result<Value> {
         let text = String::from_utf8_lossy(&exchange.body);
         if !(200..300).contains(&exchange.status) {
             return Err(failed_answer_after(exchange.status, &text, retry_after(&exchange.headers)).into());
@@ -476,6 +480,15 @@ impl Client {
             return Err(crate::Transport::Other("Unexpected catalog install response.".into()).into());
         }
         Ok(answer)
+    }
+
+    /// Read the JSON and its exact response tag together. A later read can change the client's cached tag.
+    pub async fn get_with_etag(&self, path: &str) -> Result<(Value, Option<String>)> {
+        let exchange = self.exchange(Method::GET, path, &[], None).await?;
+        let install = crate::profile::is_catalog_install(path).then_some(Method::GET);
+        let answer = self.json_answer(&exchange, &[], install)?;
+        let tag = etag_of(&exchange.headers).map(str::to_owned);
+        Ok((answer, tag))
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {

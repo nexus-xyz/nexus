@@ -16,7 +16,7 @@ use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
-pub const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";
+pub use nexus_client_core::DEFAULT_GATEWAY;
 /// The global shortcut that opens the panel: ⌥Space (Alt+Space on Windows and Linux). Kept over the Swift app's ⌥⌘N:
 /// one key chord people already use for the desktop app and for other assistants' panels, and easy to reach with one
 /// hand; changeable in the panel's settings, and turned off by `GlobalShortcutEnabled`.
@@ -194,6 +194,10 @@ pub struct Settings {
     /// On unless the person turned it off (Settings › App, `opens_chat_bar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_bar: Option<bool>,
+    /// "Spoken progress notes" (GPUI app, Settings › App): in a voice call on a Code session, Nexus says a short note
+    /// when the agent reaches a milestone. Off unless the person turned it on (`speaks_progress_notes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_progress_notes: Option<bool>,
     /// The limits on subsessions ([`OrchestrationLimits`]): off unless the block says `limitsOn`. A block that does not
     /// read is no block, so no limit ([`lenient_limits`]).
     #[serde(
@@ -442,6 +446,11 @@ impl Settings {
     /// The Mac chat bar (Settings › App): on unless the person turned it off.
     pub fn opens_chat_bar(&self) -> bool {
         self.chat_bar.unwrap_or(true)
+    }
+
+    /// "Spoken progress notes" (Settings › App): off unless the person turned it on.
+    pub fn speaks_progress_notes(&self) -> bool {
+        self.voice_progress_notes.unwrap_or(false)
     }
 
     /// "Archive merged sessions" (Settings › Code): off unless the person turned it on.
@@ -1080,6 +1089,53 @@ pub fn read_for_update(path: &Path) -> Result<Settings, &'static str> {
     Ok(settings)
 }
 
+/// Changes the settings at `path` under the caller's write lock, and writes only what `change` changed: every other
+/// value stays as the file has it, those this build does not know too. The background service may be older or newer
+/// than the app whose file it is. A file that cannot be read is left alone.
+pub fn change_only(path: &Path, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let mut settings = read_settings(path)?;
+    let mut file = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|error| error.to_string())?,
+        Err(_) => serde_json::json!({}),
+    };
+    let value = |settings: &Settings| serde_json::to_value(settings).map_err(|error| error.to_string());
+    let before = value(&settings)?;
+    change(&mut settings);
+    let after = value(&settings)?;
+    if before == after {
+        return Ok(settings);
+    }
+    put_changes(&mut file, &before, &after);
+    if let Some(dir) = path.parent() {
+        nexus_client::config::create_private_dir(dir).map_err(|error| error.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
+    crate::atomic_file::write_atomic_private(path, format!("{text}\n").as_bytes())
+        .map_err(|error| format!("Could not save the settings: {error}"))?;
+    Ok(settings)
+}
+
+/// Puts into `file` what differs between `before` and `after`, object by object.
+fn put_changes(file: &mut serde_json::Value, before: &serde_json::Value, after: &serde_json::Value) {
+    use serde_json::Value;
+    let (Value::Object(file), Value::Object(before), Value::Object(after)) = (&mut *file, before, after) else {
+        *file = after.clone();
+        return;
+    };
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        file.remove(key);
+    }
+    for (key, value) in after {
+        match (file.get_mut(key), before.get(key)) {
+            (_, Some(old)) if old == value => {}
+            (Some(kept), Some(old)) => put_changes(kept, old, value),
+            _ => {
+                file.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
 fn read_settings(path: &Path) -> Result<Settings, &'static str> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
@@ -1163,6 +1219,46 @@ pub fn ui_url(settings: &Settings, managed: Option<&ManagedConfig>, gateway: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The background service may be older than the app whose settings it changes.
+    #[test]
+    fn a_change_keeps_what_this_build_does_not_know_and_leaves_a_broken_file_alone() {
+        let dir = std::env::temp_dir().join(format!("nexus-change-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("folder");
+        let file = path(&dir);
+        let text = r#"{"org":"acme","aNewerSetting":{"kept":1},"pullRequestWakes":{"t1":{"on":true,"newer":"kept"}}}"#;
+        std::fs::write(&file, text).expect("settings");
+
+        // Nothing changed: nothing is written.
+        change_only(&file, |_| {}).expect("read");
+        assert_eq!(std::fs::read_to_string(&file).expect("settings"), text);
+
+        change_only(&file, |settings| {
+            settings.pull_request_wakes.entry("t1".into()).or_default().agent = true;
+            settings.pull_request_wakes.entry("t2".into()).or_default().agent = true;
+        })
+        .expect("saved");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).expect("settings")).expect("json");
+        assert_eq!(saved["org"], "acme");
+        assert_eq!(saved["aNewerSetting"]["kept"], 1);
+        assert_eq!(saved["pullRequestWakes"]["t1"]["newer"], "kept");
+        assert_eq!(saved["pullRequestWakes"]["t1"]["agent"], true);
+        assert_eq!(saved.as_object().expect("an object").len(), 3, "no default was written");
+
+        change_only(&file, |settings| {
+            settings.pull_request_wakes.remove("t2");
+        })
+        .expect("saved");
+        assert!(load(&file).pull_request_wakes.contains_key("t1"));
+        assert!(!load(&file).pull_request_wakes.contains_key("t2"));
+
+        std::fs::write(&file, "{ broken").expect("settings");
+        assert!(change_only(&file, |settings| settings.org = None).is_err());
+        assert_eq!(std::fs::read_to_string(&file).expect("settings"), "{ broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A choice made before organizations kept picks moves to the first organization entered, once.
     #[test]
@@ -1766,6 +1862,14 @@ mod tests {
         assert!(settings.opens_chat_bar(), "on by default");
         let off: Settings = serde_json::from_str(r#"{"chatBar":false}"#).expect("the setting reads");
         assert!(!off.opens_chat_bar());
+    }
+
+    #[test]
+    fn spoken_progress_notes_are_off_unless_turned_on() {
+        let settings: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(!settings.speaks_progress_notes(), "off by default");
+        let on: Settings = serde_json::from_str(r#"{"voiceProgressNotes":true}"#).expect("the setting reads");
+        assert!(on.speaks_progress_notes());
     }
 
     #[test]

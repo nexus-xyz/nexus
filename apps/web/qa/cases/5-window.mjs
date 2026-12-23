@@ -1,6 +1,6 @@
 // Scrolling, the keyboard, assistive technology, zoom and window sizes.
 import { turns } from "../gateway.mjs";
-import { PHONE } from "../browser.mjs";
+import { DEVTOOLS, PHONE } from "../browser.mjs";
 
 const same = async (app, act, clip = { x: 300, y: 60, width: 940, height: 560 }) => {
   await app.quiet();
@@ -10,6 +10,11 @@ const same = async (app, act, clip = { x: 300, y: 60, width: 940, height: 560 })
 };
 
 export default {
+  async "the app is downloaded once"(t) {
+    await t.open("/acme");
+    for (const kind of [".js", ".wasm"]) { const got = t.gateway.files.filter((file) => file.startsWith("/assets/") && file.endsWith(kind)); t.check(got.length === 1, `one download of the app's ${kind}, got ${got.length}`); }
+  },
+
   async "a 500-message chat"(t) {
     t.gateway.chats[0].messages = turns("cs_1", 500);
     const app = await t.open("/acme");
@@ -41,11 +46,11 @@ export default {
     const here = app.url;
     const sidebar = { x: 0, y: 0, width: 256, height: 800 };
     await app.quiet();
-    // Back from the composer: the answer's Copy, the person, then the chats.
-    await app.page.keyboard.press("Shift+Tab");
+    // Back from the composer: its "+", the answer's Copy, the gear, the person, then the chats.
+    await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Shift+Tab");
     t.check(!(await same(app, () => app.page.keyboard.press("Shift+Tab"), sidebar)), "Shift+Tab leaves the composer, and the row it reaches shows it");
-    await t.shot("person focused");
-    await app.page.keyboard.press("Shift+Tab"); await app.quiet();
+    await t.shot("gear focused");
+    await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Shift+Tab"); await app.quiet();
     await t.shot("chat focused");
     await app.page.keyboard.press("Enter"); await app.wait(500);
     t.check(/sessions\/cs_/.test(app.url) && app.url !== here, `Enter opens the focused chat, got ${app.url}`);
@@ -91,7 +96,7 @@ export default {
     t.check(t.gateway.sent[0] === "still works", "the composer works after resizing");
   },
 
-  async "page zoom"(t) {
+  "page zoom": { skip: DEVTOOLS, async run(t) {
     for (const scale of [0.5, 1.5, 3]) {
       await t.browser("webgpu", [`--force-device-scale-factor=${scale}`]);
       const app = await t.open("/acme/sessions/cs_1", { context: { deviceScaleFactor: undefined, viewport: { width: Math.round(1280 / Math.max(1, scale)), height: Math.round(800 / Math.max(1, scale)) } } });
@@ -101,7 +106,7 @@ export default {
       await t.own.close();
     }
     t.own = null;
-  },
+  } },
 
   async "phone"(t) {
     const app = await t.open("/acme", { context: PHONE });
@@ -113,13 +118,13 @@ export default {
     await t.shot("chat");
     t.check(text.messages.length === 12, "a chat opens");
     t.check(await app.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page does not scroll sideways");
-    await app.page.touchscreen.tap(195, 844 - 40); await app.wait(300);
+    await app.page.touchscreen.tap(app.composer.x, app.composer.y); await app.wait(300);
     await app.page.keyboard.type("from a phone"); await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "from a phone", `a tap opens the composer, got ${JSON.stringify(t.gateway.sent)}`);
     await t.shot("sent");
   },
 
-  async "touch scroll"(t) {
+  "touch scroll": { skip: DEVTOOLS, async run(t) {
     const app = await t.open("/acme/sessions/cs_1", { context: PHONE });
     await app.until((x) => x.messages.length > 0); await app.quiet();
     const cdp = await app.page.context().newCDPSession(app.page);
@@ -128,7 +133,7 @@ export default {
     await app.quiet();
     t.check(before !== (await app.page.screenshot()).toString("base64"), "a finger scrolls the transcript");
     await t.shot("scrolled");
-  },
+  } },
 
   async "dark and light change live"(t) {
     const app = await t.open("/acme/sessions/cs_1", { context: { colorScheme: "light" } });

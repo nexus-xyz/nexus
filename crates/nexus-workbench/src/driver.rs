@@ -96,10 +96,15 @@ pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
 /// Adds guidance for the app tools granted to this session, using the agent's tool names.
 pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crate::orchestra::Toolsets>) -> String {
     let mut text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
-    if matches!(names, ToolNames::ServerQualified) {
-        text = qualify_session_tool_names(text);
+    let prefix = match names {
+        ToolNames::ServerQualified => Some(""),
+        ToolNames::McpQualified => Some("mcp__"),
+        ToolNames::Native | ToolNames::Bare => None,
+    };
+    if let Some(prefix) = prefix {
+        text = qualify_session_tool_names(text, prefix);
         if tools.is_some_and(|tools| tools.crew) {
-            text = qualify_app_tool_names(&text);
+            text = qualify_app_tool_names(&text, prefix);
         }
     }
     if let Some(tools) = tools {
@@ -114,8 +119,11 @@ pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crat
         .flatten()
         {
             text.push_str("\n\n");
-            if matches!(names, ToolNames::ServerQualified) {
-                text.push_str(&qualify_app_tool_names(&qualify_session_tool_names(section.to_owned())));
+            if let Some(prefix) = prefix {
+                text.push_str(&qualify_app_tool_names(
+                    &qualify_session_tool_names(section.to_owned(), prefix),
+                    prefix,
+                ));
             } else {
                 text.push_str(section);
             }
@@ -124,7 +132,7 @@ pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crat
     text
 }
 
-fn qualify_app_tool_names(text: &str) -> String {
+fn qualify_app_tool_names(text: &str, prefix: &str) -> String {
     let spans = text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
         let word = span.trim_end_matches(|ch| !tool_name_char(ch));
         let app_tool = crate::orchestra::tools::NAMES.contains(&word)
@@ -132,7 +140,7 @@ fn qualify_app_tool_names(text: &str) -> String {
             || crate::terminal::NAMES.contains(&word);
         (span, app_tool)
     });
-    qualify_tool_names(spans, crate::orchestra::SERVER)
+    qualify_tool_names(spans, &format!("{prefix}{}", crate::orchestra::SERVER))
 }
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
@@ -148,14 +156,14 @@ fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
         .chain(nexus_agent_memory::tools::NAMES)
 }
 
-fn qualify_session_tool_names(mut text: String) -> String {
+fn qualify_session_tool_names(mut text: String, prefix: &str) -> String {
     use crate::mcp_servers::{BROWSER, BUILTIN};
 
     // Qualify exact backticked Nexus names, regardless of other backticks in the text.
     for name in builtin_tool_names() {
         let bare = format!("`{name}`");
         if text.contains(&bare) {
-            text = text.replace(&bare, &format!("`{BUILTIN}__{name}`"));
+            text = text.replace(&bare, &format!("`{prefix}{BUILTIN}__{name}`"));
         }
     }
 
@@ -168,7 +176,7 @@ fn qualify_session_tool_names(mut text: String) -> String {
                 browser_tools.iter().any(|tool| tool["name"].as_str() == Some(word)),
             )
         }),
-        BROWSER,
+        &format!("{prefix}{BROWSER}"),
     )
 }
 
@@ -401,6 +409,8 @@ pub enum Out {
         model: Option<String>,
         version: Option<String>,
     },
+    /// The current context reported separately from model call usage.
+    ContextUsage { used: Option<u64>, size: Option<u64> },
     /// One API call finished: what it used. `parent` is the sub-agent's tool call, if any.
     Call {
         model: String,
@@ -416,6 +426,14 @@ pub enum Out {
     /// The turn about to end failed on a passing fault at the agent's provider (`provider_retry`): it runs again by
     /// itself. Comes right before its `Result`.
     Busy(crate::provider_retry::Busy),
+    /// The agent started a turn on its own.
+    OwnTurnStarted,
+    /// Settle the automatic turn if Workbench opened a row for it. Never closes a turn the person started.
+    OwnTurnResult {
+        duration_ms: u64,
+        error: Option<String>,
+        interrupted: bool,
+    },
     /// The turn ended. `total_cost_usd` counts every turn of this process so far, when the agent reports it.
     Result {
         total_cost_usd: Option<f64>,
@@ -457,6 +475,10 @@ pub enum Out {
     TaskReady(String),
     /// The conversation cannot go on in this process: close the agent's input, so it ends.
     Close,
+    /// The reader must recalculate its next protocol wake-up.
+    ProtocolWake,
+    /// End a process that cannot continue this run.
+    Terminate,
     /// Where the agent's own conversation now stands, for a revert to go back to: Claude Code's latest message in the
     /// main conversation (its `uuid`), or the Codex turn under way.
     Cursor(String),
@@ -482,16 +504,35 @@ pub enum Background {
 
 /// One agent's protocol, for one run of its process.
 pub trait Protocol: Send {
+    /// Whether context comes from its own report instead of the model call counts.
+    fn context_from_usage_update(&self) -> bool {
+        false
+    }
+
     /// The MCP servers the host launched this run with, for an agent that takes them in its session
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
     /// Instructions for the ACP session, resolved after the host grants its tools.
     fn startup_instructions(&mut self, _instructions: crate::acp::StartupInstructions) {}
+    /// Pass extra directories when the agent opens or loads the conversation.
+    fn additional_directories(&mut self, _directories: Vec<PathBuf>) {}
     /// The capability checked for the installed binary before configuring the app's HTTP server.
     fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
     /// Evidence that a run's authenticated MCP server was asked for its tools.
     fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    /// The workbench's current project decision, with review worktrees limited.
+    #[cfg(feature = "muse")]
+    fn project_trusted(&mut self, _check: crate::muse::ProjectCheck) {}
+    /// Restrict project settings for this run.
+    fn limit_project_settings(
+        &mut self,
+        _project: PathBuf,
+        _spawn: &mut crate::process::Spawn,
+        _instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        Ok(None)
+    }
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).
@@ -500,6 +541,8 @@ pub trait Protocol: Send {
     fn require_launch_model(&mut self, _model: &str) {}
     /// What starts the conversation, before any message.
     fn open(&mut self) -> Vec<Out>;
+    /// The spawned child can now receive the queued input.
+    fn child_ready(&mut self) {}
     /// This protocol can run a steer as a new prompt without reserving its own turn.
     fn can_run_unreserved_steer(&self) -> bool {
         false
@@ -535,7 +578,11 @@ pub trait Protocol: Send {
     fn quiet_after(&self) -> Option<std::time::Duration> {
         None
     }
-    /// The agent said nothing for [`Protocol::quiet_after`] since its last line.
+    /// The next protocol wake-up, which may have an absolute deadline.
+    fn wake_at(&self, last_line: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.quiet_after().map(|delay| last_line + delay)
+    }
+    /// The protocol's wake-up is due.
     fn quiet(&mut self) -> Vec<Out> {
         Vec::new()
     }
@@ -648,6 +695,15 @@ pub fn check_mode(agent: SessionAgent, mode: PermissionMode, ceiling: Option<Per
     let behavior = harness(agent);
     if behavior.offered_modes().contains(&mode) {
         return Ok(());
+    }
+    #[cfg(feature = "muse")]
+    if agent == SessionAgent::Muse {
+        let modes: Vec<_> = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions))
+            .into_iter()
+            .map(|mode| nexus_session_types::mode_words::mode_words(agent, mode).0)
+            .collect();
+        let (name, _) = nexus_session_types::mode_words::mode_words(agent, mode);
+        return Err(format!("Muse Code does not offer {name}. Choose {}.", modes.join(", ")));
     }
     let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
     Err(auto_mode_refusal(behavior, mode, &within)
@@ -875,7 +931,7 @@ mod tests {
         let expected = "` stray `nexus__createPage` `nexus__ask` `nexus__remember` \
                         `nexus__watch_pull_request` `nexus__request_secret` `pageId` \
                         `nexus_browser__browser_open` browser_take_screenshot playwright__browser_open";
-        assert_eq!(qualify_session_tool_names(text.into()), expected);
+        assert_eq!(qualify_session_tool_names(text.into(), ""), expected);
     }
 
     #[test]

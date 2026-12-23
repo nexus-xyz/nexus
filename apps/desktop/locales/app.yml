@@ -41,6 +41,21 @@ _version: 2
 "Off: pick a theme for this computer only. On again: your account's theme comes back.":
   es: "Desactivado: elige un tema solo para esta computadora. Al activarlo de nuevo, vuelve el tema de tu cuenta."
   pt-BR: "Desligado: escolha um tema só para este computador. Ao religar, o tema da sua conta volta."
+"This theme opens {host} when Nexus starts.":
+  es: "Este tema abre {host} cuando se inicia Nexus."
+  pt-BR: "Este tema abre {host} quando o Nexus inicia."
+"This theme opens {host} in the browser.":
+  es: "Este tema abre {host} en el navegador."
+  pt-BR: "Este tema abre {host} no navegador."
+"{theme} wants to open {host}.":
+  es: "{theme} quiere abrir {host}."
+  pt-BR: "{theme} quer abrir {host}."
+"Apply":
+  es: "Aplicar"
+  pt-BR: "Aplicar"
+"Not now":
+  es: "Ahora no"
+  pt-BR: "Agora não"
 "Language":
   es: "Idioma"
   pt-BR: "Idioma"
@@ -359,6 +374,12 @@ _version: 2
 "New session in {project}, on this computer":
   es: "Nueva sesión en {project}, en esta computadora"
   pt-BR: "Nova sessão em {project}, neste computador"
+"No project":
+  es: "Sin proyecto"
+  pt-BR: "Sem projeto"
+"A chat, in General":
+  es: "Un chat, en General"
+  pt-BR: "Um chat, em Geral"
 "New session in {project}, in the cloud":
   es: "Nueva sesión en {project}, en la nube"
   pt-BR: "Nova sessão em {project}, na nuvem"
@@ -416,6 +437,12 @@ _version: 2
 "This Mac":
   es: "Esta Mac"
   pt-BR: "Este Mac"
+"Preferences":
+  es: "Preferencias"
+  pt-BR: "Preferências"
+"Kept in this browser.":
+  es: "Se guarda en este navegador."
+  pt-BR: "Fica salvo neste navegador."
 "Settings":
   es: "Configuración"
   pt-BR: "Configurações"
@@ -1371,6 +1398,30 @@ _version: 2
 "The update's answer was lost.":
   es: "Se perdió la respuesta de la actualización."
   pt-BR: "A resposta da atualização foi perdida."
+"The agent gets the subsession tools when it restarts.":
+  es: "El agente recibe las herramientas de subsesiones cuando se reinicia."
+  pt-BR: "O agente recebe as ferramentas de subsessões quando reinicia."
+"A turn runs now. When it ends, type /restart.":
+  es: "Hay un turno en curso. Cuando termine, escribe /restart."
+  pt-BR: "Há um turno em andamento. Quando ele terminar, digite /restart."
+"Restart the agent to add the subsession tools?":
+  es: "¿Reiniciar el agente para agregar las herramientas de subsesiones?"
+  pt-BR: "Reiniciar o agente para adicionar as ferramentas de subsessões?"
+"Your next message resumes the conversation in the new process.":
+  es: "Tu próximo mensaje reanuda la conversación en el nuevo proceso."
+  pt-BR: "Sua próxima mensagem retoma a conversa no novo processo."
+"The commands it left running stop.":
+  es: "Los comandos que dejó en ejecución se detienen."
+  pt-BR: "Os comandos que ele deixou em execução param."
+"Restart agent":
+  es: "Reiniciar el agente"
+  pt-BR: "Reiniciar o agente"
+"Later":
+  es: "Más tarde"
+  pt-BR: "Mais tarde"
+"OK":
+  es: "Aceptar"
+  pt-BR: "OK"
 "Couldn't turn subsessions on or off: {error}":
   es: "No se pudieron activar o desactivar las subsesiones: {error}"
   pt-BR: "Não foi possível ativar ou desativar as subsessões: {error}"

@@ -203,7 +203,7 @@ pub(crate) async fn claude_with_tier(
     tier: TierUpdate,
 ) -> PlanUsage {
     if let Some(dir) = &config_dir {
-        env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Claude, dir);
     }
     let state = claude_state_file(&|name| env.get(name).cloned());
     let spawn = Spawn {
@@ -304,7 +304,7 @@ pub(crate) fn codex_server(
     requests: &[Value],
 ) -> (Spawn, Vec<String>) {
     if let Some(home) = home {
-        env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Codex, home);
     }
     let spawn = Spawn {
         program,
@@ -839,7 +839,9 @@ fn rfc3339_ms(time: &str) -> Option<i64> {
     Some(seconds * 1000 + millis)
 }
 
+// The agy usage tests run on Unix only: their fixtures are unused on Windows.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
 

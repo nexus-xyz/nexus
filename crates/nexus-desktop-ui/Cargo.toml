@@ -12,6 +12,8 @@ license = "MIT"
 
 [dependencies]
 unicode-segmentation = "1.13"
+# A terminal's screen (`terminal_grid`). The copy in `vendor` builds for WebAssembly too.
+alacritty_terminal = "=0.26.0"
 # Logos and maker marks shrunk once to device pixels (`logo.rs`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 smallvec = "1"
@@ -20,6 +22,9 @@ anyhow = "=1.0.104"
 # Without `web-threads` (on by default), as in `apps/web`: `wasm_thread` needs nightly Rust.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-desktop-values = { path = "../nexus-desktop-values" }
+# The session states a status mark draws (`status_marks.rs`) and a custom agent's artwork (`profile_mark.rs`):
+# plain data, no I/O.
+nexus-session-types = { workspace = true }
 # The colour theme and layout rules every app shares (`colour_theme`, `theme_layout`).
 nexus-theme-rules = { path = "../nexus-theme-rules" }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
@@ -28,7 +33,6 @@ regex = "=1.13.1"
 # The interface's translations (`i18n.rs`, `apps/desktop/locales/app.yml`): the version gpui-kit's components use.
 rust-i18n = "=4.2.4"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-sha2 = "=0.11.1"
 sys-locale = "=0.3.2"
 unicode-normalization = "=0.1.26"
 url = "=2.5.9"
@@ -67,5 +71,6 @@ gpui-linux = { package = "gpui_platform_linux", version = "=0.3.0", default-feat
 test-support = []
 
 [dev-dependencies]
+sha2 = "=0.11.1"
 gpui = { version = "=0.3.0", features = ["test-support"] }
 

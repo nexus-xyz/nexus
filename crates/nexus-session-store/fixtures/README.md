@@ -15,5 +15,6 @@ Each file is a list of cases. A case starts with an empty store for the session 
 | `partials` | Each streaming item as `[id, text]`. |
 | `prompts` | The `requestId` of each open prompt. |
 | `options` | The `decision` list of the first open prompt. |
+| `queue` | The text of each message that waits, or `null` when the server does not say. |
 | `turn` | The id of the turn that runs now, or `null`. |
 | `turns` | Each turn as `[id, state]`. |

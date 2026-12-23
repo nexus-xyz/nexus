@@ -370,7 +370,7 @@ impl Fixture {
             env: Default::default(),
         };
         self.wb
-            .arm(&record, &live, &mut spawn, &mut SessionMcp::default())
+            .arm(&record, &live, &mut spawn, &mut SessionMcp::default(), None)
             .await;
         let grant = live.state().grant.clone().expect("run grant");
         let port = self.wb.orchestra().await.expect("loopback listener");
@@ -1025,6 +1025,7 @@ fn acp_setup_proposal_input_is_redacted_from_tool_and_approval_events() {
             description: None,
             suggestions: vec![],
             parent: None,
+            feature: None,
         },
     ];
     let fixture = Fixture::new();

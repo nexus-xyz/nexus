@@ -34,11 +34,13 @@ semver = "=1.0.28"
 nexus-desktop-updates = { path = "../nexus-desktop-updates" }
 
 # The app's own background service (src/local.rs): stopped with SIGTERM, as `nexus-host stop` stops a server's host.
+# Windows has no signals: there the app asks the service to stop over its connection (`host_stop`).
 [target.'cfg(unix)'.dependencies]
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
+tempfile = "=3.27.0"
 tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints.rust]

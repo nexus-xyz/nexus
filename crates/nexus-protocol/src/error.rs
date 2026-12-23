@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::open_enum;
 
 /// One error, as both servers and the REST API send it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorObject {
     /// The class of the error. Handle an unknown `code` by it.
     #[serde(rename = "type")]
@@ -119,6 +119,7 @@ pub const CODES: &[CodeInfo] = &[
         "invalid_request_error",
         "The caller may not use this value for a new session. `param` names the field.",
     ),
+    code("name_taken", "invalid_request_error", "Another session has this name."),
     code(
         "engine_signed_out",
         "authentication_error",
@@ -127,7 +128,7 @@ pub const CODES: &[CodeInfo] = &[
     code(
         "access_revoked",
         "permission_error",
-        "The person lost access to the session. It ends a subscription.",
+        "The person lost access to the session, or remote control went off. It ends a subscription.",
     ),
     code(
         "session_deleted",
@@ -201,7 +202,7 @@ pub const CODES: &[CodeInfo] = &[
     code(
         "session_local",
         "invalid_request_error",
-        "The session lives on a person's computer. Gateway does not serve it.",
+        "The session lives on a person's computer, and Gateway does not serve it: remote control does not include it.",
     ),
     code(
         "session_ended",
@@ -212,6 +213,11 @@ pub const CODES: &[CodeInfo] = &[
         "host_offline",
         "server_error",
         "Gateway cannot reach the session's machine now.",
+    ),
+    code(
+        "computer_offline",
+        "invalid_request_error",
+        "The session's computer is offline, and this call does not wait for it.",
     ),
     code(
         "idempotency_key_required",
@@ -227,6 +233,16 @@ pub const CODES: &[CodeInfo] = &[
         "confirmation_required",
         "permission_error",
         "The action needs the person to confirm.",
+    ),
+    code(
+        "action_not_found",
+        "not_found",
+        "This server offers no such app action.",
+    ),
+    code(
+        "policy_locked",
+        "permission_error",
+        "A managed policy holds this setting. The person cannot change it either.",
     ),
     code(
         "client_scope",

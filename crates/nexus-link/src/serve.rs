@@ -190,7 +190,9 @@ pub async fn run(computer: Arc<dyn Computer>, mut stop: watch::Receiver<bool>, w
                     }
                     Ended::Revoked => {
                         computer.state(State::Down("revoked".into()));
-                        waits.refused
+                        // Also how Gateway closes when the person switches Remote control off here. They may switch it
+                        // on again at once, so dial again soon: a real loss of access refuses that dial, which waits.
+                        jitter(delay)
                     }
                     Ended::Refused(code) => {
                         delay = waits.first;

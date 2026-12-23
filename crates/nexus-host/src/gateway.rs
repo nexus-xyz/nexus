@@ -13,11 +13,12 @@ use futures::future::BoxFuture;
 use nexus_client::agent_setup::subscriptions_allowed;
 use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
+use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
-    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for, load_catalog,
-    model_key,
+    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for, refresh_catalog,
+    session_end,
 };
 use nexus_workbench::api::{AgentInfo, Machine};
 use nexus_workbench::driver::label;
@@ -27,7 +28,7 @@ use nexus_workbench::process::{self, Shell};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::agent_files::AgentFiles;
 use crate::child_gateway::{CloudChildren, LocalChildren};
@@ -223,7 +224,7 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
                     .coding()
                     .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
                 {
-                    env.remove(*name);
+                    remove_env_var(&mut env, name);
                 }
                 nexus_workbench::harness::harness(agent).read_plan(
                     nexus_workbench::harness::PlanProbe {
@@ -245,19 +246,6 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
     })
 }
 
-/// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.
-fn end_refused(error: &nexus_client::Error) -> bool {
-    matches!(error, nexus_client::Error::Core(core)
-        if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
-}
-
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
-    let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
-    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
-}
-
 /// Starts agents through Gateway with the host's own token, and pushes what the workbench shows to the [`Hub`].
 pub struct HeadlessHost {
     /// The sign-in agents start on. A server's comes from `nexus-host login`; the desktop app's own service is handed
@@ -268,6 +256,8 @@ pub struct HeadlessHost {
     credentials: RwLock<Option<PathBuf>>,
     /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
     local_sync: crate::local_sync::LocalSync,
+    own_account: crate::own_account::OwnAccount,
+    pull_watch: OnceLock<Arc<crate::pull_watch::PullRequests>>,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -401,6 +391,8 @@ impl HeadlessHost {
             ))),
             credentials: RwLock::new(None),
             local_sync: Default::default(),
+            own_account: Default::default(),
+            pull_watch: OnceLock::new(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -538,6 +530,26 @@ impl HeadlessHost {
         &self.local_sync
     }
 
+    /// Who signed the desktop app's service in: an app, or the service itself ([`crate::own_account`]).
+    pub(crate) fn own_account(&self) -> &crate::own_account::OwnAccount {
+        &self.own_account
+    }
+
+    /// Watches this computer's pull requests while no app is connected ([`crate::pull_watch`]).
+    pub(crate) fn set_pull_watch(&self, watch: Arc<crate::pull_watch::PullRequests>) {
+        let _ = self.pull_watch.set(watch);
+    }
+
+    pub(crate) fn pull_watch(&self) -> Option<&Arc<crate::pull_watch::PullRequests>> {
+        self.pull_watch.get()
+    }
+
+    /// Ends the sign-in, back to the local workspace: agents started from now on have none.
+    pub(crate) fn sign_out(&self) {
+        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            SignIn::new("", None, SessionScope::Local);
+    }
+
     /// Session sync's slot, which `serve` fills once this server's device is trusted.
     pub fn sync(&self) -> Arc<crate::session_sync::HostSync> {
         self.sync.clone()
@@ -673,12 +685,20 @@ impl Host for HeadlessHost {
         &self.local_providers_opt_in
     }
 
+    fn moved(&self, moved: nexus_workbench::session_feed::Moved) {
+        self.hub.moved(moved);
+    }
+
     fn shows_account_free_sessions(&self) -> bool {
         !self.on_server && self.local_providers_opt_in.enabled()
     }
 
     fn saved_server_models(&self, provider: &nexus_workbench::provider::InstanceId) -> Result<Vec<String>, String> {
         nexus_desktop_core::provider_settings::saved_server_models(provider)
+    }
+
+    fn saved_providers(&self) -> Result<nexus_workbench::provider::ProviderSettings, String> {
+        nexus_desktop_core::provider_settings::read_saved_providers()
     }
 
     fn while_saved_provider_allowed(&self, action: &mut dyn FnMut()) -> Result<(), String> {
@@ -735,11 +755,7 @@ impl Host for HeadlessHost {
             nexus_workbench::computer::settings::native_choices_by_account(client, infos, env, profiles).await
         })
     }
-    /// None while the build has session sync off (`session_sync::AVAILABLE`), whatever device key the app handed over.
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
-        if !nexus_workbench::session_sync::AVAILABLE {
-            return None;
-        }
         self.sync.current().or_else(|| {
             let current = self.current();
             self.local_sync
@@ -783,6 +799,9 @@ impl Host for HeadlessHost {
     /// Gateway with this host's sign-in, for the bot tools: none while signed out.
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
+    }
+    fn on_cloud_machine(&self) -> bool {
+        self.is_cloud_machine()
     }
     /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
     /// machine, the owner key of its session, never the machine's token ([`crate::owner_key`]).
@@ -836,12 +855,8 @@ impl Host for HeadlessHost {
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
-            let Some(client) = client else { return };
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
+            if let Some(client) = client {
+                refresh_catalog(&client, &known).await;
             }
         })
     }
@@ -1182,10 +1197,8 @@ impl Host for HeadlessHost {
                     nexus_agent_memory::tools::SHARING_ENV.into(),
                     request.memory_sharing.as_str().into(),
                 );
-                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref())
-                    && let Some(variable) = accounts::account_variable(request.agent)
-                {
-                    env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref()) {
+                    accounts::set_account_dir_env(&mut env, request.agent, dir);
                 }
                 // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
                 if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
@@ -1347,48 +1360,37 @@ impl Host for HeadlessHost {
             let Some(client) = client else {
                 return true;
             };
-            let path = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&nexus_session));
-            let exit_code = if (0..=255).contains(&end.exit_code) {
-                end.exit_code
-            } else {
-                1
-            };
-            let body = json!({ "exitCode": exit_code, "durationMs": end.duration_ms, "signal": end.signal });
-            match client.post(&path, body).await {
-                Ok(_) => true,
+            match session_end::end(&client, &nexus_session, &end).await {
+                Ok(()) => true,
                 Err(error) => {
                     eprintln!("nexus-host: could not end agent session {nexus_session}: {error}");
-                    end_refused(&error)
+                    session_end::refused_for_good(&error)
                 }
             }
         })
     }
 
     fn price(&self, model: &str, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let key = model_key(model);
-        let (input, output) = prices.get(&key).copied().or_else(|| {
-            prices
-                .iter()
-                .filter(|(id, _)| key.starts_with(id.as_str()))
-                .max_by_key(|(id, _)| id.len())
-                .map(|(_, price)| *price)
-        })?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.price(model, usage)
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        // The highest input and the highest output price, each of any model: never below what the call cost.
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.top_price(usage)
     }
 
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
+        if let Some(watch) = self.pull_watch.get() {
+            watch.heard(&emit);
+        }
+    }
+
+    fn wants_raw_deltas(&self) -> bool {
+        self.hub.wants_raw_deltas()
+    }
+
+    fn emit_raw_delta(&self, delta: nexus_workbench::event::Delta) {
+        self.hub.publish_raw_delta(delta);
     }
 }
 
@@ -1508,6 +1510,8 @@ mod cli_config_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_workbench::agent_launch::model_key;
+    use serde_json::json;
 
     fn refused(status: u16, interval: Option<f64>) -> Result<serde_json::Value, nexus_client::Error> {
         Err(nexus_client::CoreError {
