@@ -1,10 +1,17 @@
 //! What terminals do beyond the shared scenarios.
 
-use nexus_protocol::conformance::AsyncTarget;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use nexus_protocol::conformance::{AsyncTarget, Received};
+use nexus_workbench::process::Shell;
+use nexus_workbench::shell_pty::{Limits, Shells};
 use serde_json::{Value, json};
 
 use super::conformance_tests::{Host, on_a_still_clock};
-use super::watch_tests::{call, frame, host};
+use super::watch_tests::{call, frame, host, made};
 
 async fn open(host: &mut Host, session: &str) -> Value {
     let args = json!({"session": session, "cols": 80, "rows": 24, "idempotencyKey": format!("open-{session}")});
@@ -40,4 +47,79 @@ fn a_shell_is_not_reached_through_another_session() {
         let refused = call(&mut host, "writeTerminal", args).await;
         assert_eq!(refused["error"]["code"], "terminal_not_found", "{refused}");
     });
+}
+
+/// The frames up to the first that `is`, on a clock that runs.
+#[cfg(unix)]
+async fn until(host: &mut Host, is: impl Fn(&Value) -> bool) -> Value {
+    let found = async {
+        loop {
+            match host.receive().await {
+                Received::Frame(frame) if is(&frame) => return frame,
+                Received::Frame(_) => {}
+                Received::Quiet => tokio::time::sleep(Duration::from_millis(5)).await,
+                other => panic!("a frame, not {other:?}"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), found)
+        .await
+        .expect("the frame in time")
+}
+
+/// The program in a real shell reads no keys, so what is typed waits in `writeTerminal`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_closes_while_its_program_reads_no_keys() {
+    let mut host = made(&["a"], json!({})).await;
+    let path = Arc::new(|| std::env::var("PATH").unwrap_or_default());
+    let shells = Shells::new(Shell::sh(), path, Limits::default());
+    Arc::get_mut(&mut host.server).expect("no client yet").shells = Some(shells);
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+    until(&mut host, |frame| frame["hello"].is_object()).await;
+    let send = |id: u64, name: &str, mut args: Value| {
+        args["session"] = json!("a");
+        args["idempotencyKey"] = json!(format!("k-{id}"));
+        json!({"id": id, "call": name, "args": args})
+    };
+    host.send(send(1, "openTerminal", json!({"cols": 80, "rows": 24})))
+        .await;
+    let opened = until(&mut host, |frame| frame["id"] == 1).await;
+    let id = opened["ok"]["terminal"]["id"].clone();
+    let types = |keys: &[u8]| json!({"terminal": id, "data": STANDARD.encode(keys)});
+
+    host.send(json!({"id": 2, "call": "watchTerminal", "args": {"session": "a", "terminal": id}}))
+        .await;
+    // The quotes keep the word out of the echo of the command.
+    host.send(send(
+        3,
+        "writeTerminal",
+        types(b"stty raw -echo; echo re''ady; exec sleep 60\n"),
+    ))
+    .await;
+    let printed = std::cell::RefCell::new(Vec::new());
+    until(&mut host, |frame| {
+        let data = frame["payload"]["data"].as_str().unwrap_or_default();
+        printed.borrow_mut().extend(STANDARD.decode(data).expect("base64"));
+        String::from_utf8_lossy(&printed.borrow()).contains("ready")
+    })
+    .await;
+
+    // More than the system keeps for a program that reads nothing.
+    for id in 4..12 {
+        host.send(send(id, "writeTerminal", types(&[b'x'; 16 * 1024]))).await;
+    }
+    host.send(send(20, "closeTerminal", json!({"terminal": id}))).await;
+    // The close ends the program, and frees the keys that waited: each call has its answer, in any order. The first
+    // keys went to the program's terminal, and no others go to one that is closed.
+    for _ in 4..=12 {
+        let answer = until(&mut host, |frame| frame["id"].as_u64().is_some_and(|id| id >= 4)).await;
+        match answer["id"].as_u64() {
+            Some(20) => assert_eq!(answer["ok"], json!({}), "{answer}"),
+            Some(4) if answer["ok"].is_object() => {}
+            _ => assert_eq!(answer["error"]["code"], "terminal_not_found", "{answer}"),
+        }
+    }
+    assert!(host.server.shells.as_ref().expect("shells").is_empty());
 }

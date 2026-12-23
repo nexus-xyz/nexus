@@ -32,6 +32,7 @@ pub(super) struct ConnectorsPage {
     /// Whose settings this page holds.
     pub(super) side: Side,
     pub(super) gallery: gallery::Gallery,
+    pub(super) columns: u16,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.

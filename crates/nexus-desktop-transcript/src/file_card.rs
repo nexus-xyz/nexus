@@ -8,12 +8,15 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, px, relative};
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, Div, ElementId, ObjectFit, SharedString, Stateful, div, img, px, relative,
+};
 
-use nexus_desktop_ui::format;
 use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::{format, motion};
 
 /// A card's width: a long name truncates, so cards line up in rows.
 pub const WIDTH: f32 = 232.;
@@ -107,6 +110,32 @@ pub fn file_card(card: FileCard, trailing: Option<AnyElement>, palette: Palette)
                     .child(div().h_full().w(relative(share)).bg(palette.muted)),
             )
         })
+}
+
+/// The round ✕ at the end of a composer's card. The caller says what a click does.
+pub fn close_button(id: ElementId, label: SharedString, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(20.))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(palette.muted)
+        .cursor_pointer()
+        .hover(move |style| style.bg(palette.hover).text_color(palette.foreground))
+        .aria_label(label)
+        .child(Icon::new(IconName::X).size(px(12.)))
+}
+
+/// A card added to a composer slides 8 px in from the right as it fades in. `id`: its attachment's.
+pub fn arriving(card: Stateful<Div>, id: u64) -> impl IntoElement {
+    card.with_animation(
+        ElementId::NamedInteger("file-arrive".into(), id),
+        Animation::new(motion::UI_LONG).with_easing(motion::ease_out),
+        |card, t| card.opacity(t).left(px(8. * (1. - t))),
+    )
 }
 
 /// "PDF · 1.2 MB": the kind's word and the size.
