@@ -35,12 +35,15 @@ const LEAVE_POLL: Duration = Duration::from_millis(50);
 /// another app's ([`nexus_workbench::link_revokes`]).
 fn link_token() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let started = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |now| now.as_nanos());
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{}-{started}-{next}", std::process::id())
+    format!("{}-{now}-{next}", std::process::id())
 }
+
+/// How long a revoke may hold back the answer of the write it calls back ([`Engine::revoke_on_leave`]).
+const REVOKE_WAIT: Duration = Duration::from_secs(2);
 
 /// A store read or write off the async threads, as `nexus_workbench::api` runs its own.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -420,7 +423,15 @@ impl Engine {
                 answer = &mut write => return answer,
                 () = tokio::time::sleep(LEAVE_POLL) => {
                     if !valid() {
-                        let revoke = Self::relay::<Value>(remote, "wb_project_links_revoke", json!({ "token": token }));
+                        // A write still waiting for the connection refuses itself; one already sent needs the revoke,
+                        // and a revoke that can't go out at once holds the window's answer no longer than REVOKE_WAIT.
+                        let revoke = async {
+                            if matches!(remote.status(), Status::Connected { .. }) {
+                                let call = json!({ "token": token });
+                                let revoke = Self::relay::<Value>(remote, "wb_project_links_revoke", call);
+                                let _ = tokio::time::timeout(REVOKE_WAIT, revoke).await;
+                            }
+                        };
                         return tokio::join!(revoke, write).1;
                     }
                 }
