@@ -77,13 +77,13 @@ pub const HAIRLINE: f32 = 1.;
 /// The sidebar pane's width.
 pub const SIDEBAR: f32 = 256.;
 
-/// The macOS traffic-light slot, after the head's 12 px leading inset. Native buttons end near x 80;
-/// the first toolbar button starts at x 100, leaving space around both hit targets.
-pub const TRAFFIC_LIGHTS: f32 = 88.;
+/// How far in the macOS traffic lights start, in the app's pixels (`window_head::traffic_lights`).
+pub const TRAFFIC_LIGHT_X: f32 = 20.;
 
-/// The native buttons' top-left. macOS draws 14 pt controls, centered on the 44 pt head at y 22.
-/// Every main window uses this position; GPUI reapplies it after resize and fullscreen transitions.
-pub const TRAFFIC_LIGHT_ORIGIN: (f32, f32) = (20., 15.);
+/// The traffic lights' height, and the three with their gaps end to end, in macOS points. The system draws them at
+/// this size at every text size of the app's.
+pub const TRAFFIC_LIGHT_SIZE: f32 = 14.;
+pub const TRAFFIC_LIGHTS_SPAN: f32 = 60.;
 
 /// Menus size to their longest row, never narrower than a sidebar row.
 pub mod menu {

@@ -311,10 +311,7 @@ fn options(cx: &App) -> WindowOptions {
         app_id: Some(crate::app_id::get()),
         // macOS: the traffic lights center on the 44 head, in the slot the sidebar's head leaves for them.
         titlebar: Some(TitlebarOptions {
-            traffic_light_position: Some(point(
-                px(crate::tokens::TRAFFIC_LIGHT_ORIGIN.0),
-                px(crate::tokens::TRAFFIC_LIGHT_ORIGIN.1),
-            )),
+            traffic_light_position: Some(crate::ui::window_head::traffic_lights(0., gpui::ui_zoom())),
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()

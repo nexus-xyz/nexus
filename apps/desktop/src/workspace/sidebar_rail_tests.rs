@@ -263,6 +263,19 @@ fn the_chat_tab_lists_the_channels_over_the_chats_with_nexus(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn the_sidebar_is_the_same_card_with_and_without_channels(cx: &mut TestAppContext) {
+    let (workspace, cx) = with_channels(cx);
+    let with = cx.debug_bounds("sidebar-card").expect("the card, with channels");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.org_scope.board = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let without = cx.debug_bounds("sidebar-card").expect("the card, without channels");
+    assert_eq!(with, without);
+}
+
+#[gpui_kit::test]
 fn work_gives_back_what_a_channel_covered(cx: &mut TestAppContext) {
     let (workspace, cx) = with_channels(cx);
     pick(&workspace, RailTab::Chat, cx);

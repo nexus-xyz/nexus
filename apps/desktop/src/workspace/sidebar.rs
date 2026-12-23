@@ -256,36 +256,6 @@ impl Workspace {
         }
     }
 
-    /// Keep a continuous background behind the native sidebar and title
-    /// controls throughout the Board-enabled workspace.
-    pub(super) fn render_board_sidebar_ground(&self, palette: Palette) -> Option<AnyElement> {
-        let open = self.sidebar.open;
-        if !open && self.sidebar.toggles == 0 {
-            return None;
-        }
-        let palette = palette.solid();
-        let width = self.sidebar_room();
-        let surface = div().absolute().top_0().bottom_0().left_0().overflow_hidden().child(
-            div()
-                .h_full()
-                .w(px(width))
-                .bg(palette.sidebar)
-                .border_r_1()
-                .border_color(palette.control_ring(false)),
-        );
-        Some(if self.sidebar.toggles == 0 {
-            surface.w(px(width)).into_any_element()
-        } else {
-            surface
-                .with_animation(
-                    ("board-sidebar-ground", self.sidebar.toggles),
-                    Animation::new(motion::PANEL).with_easing(motion::ease_out),
-                    move |surface, delta| surface.w(px(width * if open { delta } else { 1. - delta })),
-                )
-                .into_any_element()
-        })
-    }
-
     /// The sidebar's card (Frost): from under the window's head to the window's foot, `frost::INSET` in from its top,
     /// left and bottom. It grows and shrinks with the sidebar, and fades as it shuts. None while signed out.
     pub(super) fn render_sidebar_card(&self, look: crate::frost::Look) -> Option<AnyElement> {

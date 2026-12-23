@@ -20,10 +20,26 @@ pub const KIT_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
 pub fn lead(in_card: bool) -> f32 {
     10. + if in_card { frost::INSET } else { 0. }
         + if cfg!(target_os = "macos") {
-            tokens::TRAFFIC_LIGHTS + 2.
+            lights_slot(ui_zoom())
         } else {
             0.
         }
+}
+
+/// The macOS traffic lights' slot in a head, in the app's pixels: the lights, whose size the app's zoom does not
+/// change, and the room on both sides, which it does.
+pub fn lights_slot(zoom: f32) -> f32 {
+    30. + tokens::TRAFFIC_LIGHTS_SPAN / zoom
+}
+
+/// The traffic lights' top-left in the window, in macOS points, for a 44 head that starts `inset` below the window's
+/// top. The app's zoom moves the head's middle and macOS keeps the lights' size, so the middle is zoomed and half a
+/// light is not. A main window sets it again when the zoom changes; GPUI reapplies it after a resize and fullscreen.
+pub fn traffic_lights(inset: f32, zoom: f32) -> Point<Pixels> {
+    point(
+        px(tokens::TRAFFIC_LIGHT_X * zoom),
+        px((inset + tokens::HEAD / 2.) * zoom - tokens::TRAFFIC_LIGHT_SIZE / 2.),
+    )
 }
 
 /// The sidebar's end of the head, empty. Over the open sidebar (`open`, with `navigation` shown) it spans the sidebar's
@@ -134,4 +150,26 @@ pub fn under_head(palette: Palette) -> Div {
         .debug_selector(|| "under-head".into())
         .border_t(px(tokens::HAIRLINE))
         .border_color(palette.border)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn the_traffic_lights_center_on_the_heads_icons_at_every_text_size() {
+        assert_eq!(traffic_lights(0., 1.), point(px(20.), px(15.)));
+        for zoom in [0.5, 0.8, 1., 1.3, 2.] {
+            let at = traffic_lights(frost::INSET, zoom);
+            let lights = f32::from(at.y) + tokens::TRAFFIC_LIGHT_SIZE / 2.;
+            let icons = (frost::INSET + tokens::HEAD / 2.) * zoom;
+            assert!((lights - icons).abs() < 0.01, "{zoom}: lights {lights}, icons {icons}");
+            // The first button starts after the last light.
+            let end = f32::from(at.x) + tokens::TRAFFIC_LIGHTS_SPAN;
+            let first = (10. + frost::INSET + lights_slot(zoom)) * zoom;
+            assert!(first > end + 8., "{zoom}: lights end {end}, the first button {first}");
+        }
+    }
 }

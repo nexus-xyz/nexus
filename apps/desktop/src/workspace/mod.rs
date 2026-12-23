@@ -1014,7 +1014,14 @@ impl Workspace {
                 cx.notify();
             }),
             // A resize closes the cite toolbar over a selection (`cite_selection.rs`).
-            cx.observe_window_bounds(window, |this, window, cx| this.cite_window_changed(window, cx)),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                // A new text size moves the head's icons (`zoom::set`), and the traffic lights go with them.
+                if cfg!(target_os = "macos") && !this.panel {
+                    window
+                        .set_traffic_light_position(window_head::traffic_lights(crate::frost::INSET, gpui::ui_zoom()));
+                }
+                this.cite_window_changed(window, cx)
+            }),
             // The system went light or dark: the kit follows the choice, which may be System (`apply_kit_theme`).
             cx.observe_window_appearance(window, |this, window, cx| {
                 crate::appearance::seen(window.appearance());
@@ -3315,7 +3322,6 @@ impl Render for Workspace {
         let onboarding = matches!(self.auth, Auth::SignedIn) && self.onboarding.active();
         let show_navigation = self.workspace_open() && !onboarding;
         let board = show_navigation && self.org_scope.active_board().is_some();
-        let board_workspace = show_navigation && channels::ChannelsOpen::available(self, cx);
         let (side_pane, side_head) = if show_navigation && !board {
             self.render_side_pane(side_frame, palette, window, cx)
                 .map_or((None, None), |(pane, head)| (Some(pane), head))
@@ -3500,12 +3506,8 @@ impl Render for Workspace {
                             solid.raised
                         }))
                     })
-                    .when(!ide && !board_workspace, |root| {
-                        root.when(!compact, |root| root.children(self.render_sidebar_card(look)))
-                    })
-                    .when(!ide && board_workspace, |root| {
-                        root.children(self.render_board_sidebar_ground(palette))
-                    })
+                    // The same card for every organization, with or without Board.
+                    .when(!ide && !compact, |root| root.children(self.render_sidebar_card(look)))
             })
             .child(usage::listener(self.panel, &self.view, window))
             .child(crate::selection::release_ends_selection())

@@ -16,11 +16,11 @@
     <script>globalThis.__nexusWasm = fetch("/__NEXUS_WASM__", { credentials: "same-origin" });</script>
     <style>
       /* The app's empty frame (shell.rs, empty_frame): the ground, and the sidebar's card 8 px in from its edges. */
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #1c1c1e; }
-      #nexus-shell { position: fixed; inset: 0; background: #1c1c1e; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #111112; }
+      #nexus-shell { position: fixed; inset: 0; background: #111112; }
       #nexus-shell > div {
         position: absolute; top: 8px; bottom: 8px; left: 8px; width: 256px; border-radius: 12px;
-        background: #2c2c2e; box-shadow: 0 0 0 1px #ffffff0f, 0 1px 3px #00000026;
+        background: #18181a; box-shadow: 0 0 0 1px #ffffff12, 0 1px 3px #00000026;
       }
       @media (prefers-color-scheme: light) {
         html, body, #nexus-shell { background: #f4f4f6; }
