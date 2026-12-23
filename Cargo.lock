@@ -6673,6 +6673,7 @@ dependencies = [
  "nexus-protocol-client",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-session-types",
  "nexus-task",
  "nexus-workbench",
  "regex",

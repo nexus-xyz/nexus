@@ -15,6 +15,7 @@
 //!   [`provision`]: the app's setup of the machine on each connection (`host_provision`).
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
 //!   [`local_sync`]: the desktop app's service syncs as the app's computer.
+//! - [`in_app`]: the core protocol for an app that runs the workbench itself, with no socket.
 //! - [`local`]: the same host as the desktop app's own background service on this computer, so its agents keep
 //!   running when the app quits. [`app_relay`]: its agents' built-in Nexus server and the app's socket.
 
@@ -31,6 +32,7 @@ pub mod cloud_tools;
 pub mod files;
 pub mod gateway;
 pub mod git_push;
+pub mod in_app;
 pub mod keep_awake;
 pub mod lifetime;
 pub mod local;
