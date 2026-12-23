@@ -1517,10 +1517,14 @@ pub fn assert_subscription_turns(data: &Path, id: &str, count: usize, phase: &st
 }
 
 pub fn assert_local_turn(data: &Path, id: &str) {
+    assert_local_turn_on(Via::Subscription, data, id);
+}
+
+fn assert_local_turn_on(via: Via, data: &Path, id: &str) {
     let store = Store::open(&data.join("workbench.sqlite3")).expect("store");
     let record = store.thread(id).expect("read thread").expect("thread");
     assert!(record.summary.nexus_sessions.is_empty());
-    assert_eq!(record.summary.via, Via::Subscription);
+    assert_eq!(record.summary.via, via);
     let events = store.events_after(id, 0).expect("events");
     assert!(events.iter().any(|event| matches!(
         event.event,
@@ -2040,6 +2044,9 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
         return;
     }
 
+    // In the app, a test finds its agents in this folder only, and not by the variable.
+    let fake = std::env::var_os("NEXUS_OPENCODE_BIN").expect("the fixture agent");
+    std::fs::copy(fake, crate::code_run::test_agents::bin().join("opencode")).expect("the fixture agent in place");
     let root = root("saved-server");
     let data = root.join("data");
     let repo = root.join("repo");
@@ -2109,7 +2116,8 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
             model: None,
             permission_mode: PermissionMode::Default.as_str().into(),
             effort: None,
-            via: Via::Subscription,
+            // What the form sends with a saved provider.
+            via: Via::Nexus,
             provider: Some(provider.clone()),
             worktree: false,
             review: None,
@@ -2126,9 +2134,10 @@ pub fn signed_out_saved_server_runs_in_each_launch_owner() {
     assert_eq!(FELL_BACK.0.lock().expect("log").as_slice(), [] as [String; 0]);
     assert!(
         wait_for(Duration::from_secs(20), || turn_ends(&data, &id) == 1),
-        "saved server did not finish its turn"
+        "saved server did not finish its turn: {:?}",
+        Store::open(&data.join("workbench.sqlite3")).and_then(|store| store.events_after(&id, 0))
     );
-    assert_local_turn(&data, &id);
+    assert_local_turn_on(Via::Nexus, &data, &id);
     let store = Store::open(&data.join("workbench.sqlite3")).expect("store");
     let summary = store.thread(&id).expect("row").expect("saved session").summary;
     assert_eq!(summary.provider, Some(provider));
