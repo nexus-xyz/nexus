@@ -900,24 +900,46 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    #[cfg(feature = "muse")]
-    #[test]
-    fn phone_handoff_uses_the_target_agents_mode_and_refuses_an_unsupported_saved_mode() {
-        let mut project = ProjectChoice {
+    #[cfg(any(feature = "grok", feature = "muse"))]
+    fn project_choice(agent: &str, mode: &str) -> ProjectChoice {
+        ProjectChoice {
             id: "project".into(),
             name: "Project".into(),
             location_hint: "project".into(),
             revision: "revision".into(),
             settings: StartSettings {
-                agent: "muse".into(),
+                agent: agent.into(),
                 model: None,
                 via: "subscription".into(),
-                permission_mode: "plan".into(),
+                permission_mode: mode.into(),
                 effort: None,
                 workspace: "folder".into(),
             },
             payer: None,
-        };
+        }
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn phone_start_refuses_accept_edits_for_grok() {
+        let refusal = phone_start_args(
+            &project_choice("grok", "acceptEdits"),
+            SessionAgent::Grok,
+            Some(PermissionMode::AcceptEdits),
+            None,
+            "Start.".into(),
+            None,
+            "request",
+        )
+        .err()
+        .expect("Grok does not offer Accept edits");
+        assert_eq!(refusal, "Grok does not offer this permission mode.");
+    }
+
+    #[cfg(feature = "muse")]
+    #[test]
+    fn phone_handoff_uses_the_target_agents_mode_and_refuses_an_unsupported_saved_mode() {
+        let mut project = project_choice("muse", "plan");
         let start = |project: &ProjectChoice, agent, saved| {
             phone_start_args(project, agent, saved, None, "Continue.".into(), None, "request")
         };
