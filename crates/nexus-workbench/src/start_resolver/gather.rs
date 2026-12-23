@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::model::DEFAULT;
-use super::{AgentFacts, ProjectFacts, StartFacts, resolve};
+use super::{AgentFacts, ProjectFacts, SavedProvider, StartFacts, resolve};
 use crate::Result;
 use crate::agent_models::Model;
 use crate::api::{AgentInfo, Api};
@@ -117,9 +117,13 @@ impl Api {
         let wb = self.workbench().clone();
         let scope = wb.config().scope;
         let id = intent.project.clone();
-        let project = nexus_task::spawn_blocking(move || project_facts(&wb, &id, &scope))
-            .await
-            .map_err(|error| error.to_string())?;
+        // Its git commands take as long as the look at the agent, so the two run side by side.
+        let project = async {
+            let read = nexus_task::spawn_blocking(move || {
+                Ok::<_, String>((project_facts(&wb, &id, &scope)?, saved_providers(&wb, &scope)))
+            });
+            read.await.map_err(|error| error.to_string())?
+        };
         let host = &self.workbench().inner.host;
         let client = host.bots_gateway();
         let fetch = |wanted: bool, path: &'static str| {
@@ -140,12 +144,13 @@ impl Api {
             }
         };
         let (project, agents, plans, access, catalog) = tokio::join!(
-            async { project },
+            project,
             agents,
             plans,
             fetch(ask.access, "/v1/agents/access"),
             fetch(ask.models, "/v1/models?status=all"),
         );
+        let (project, providers) = project?;
         let mut facts = StartFacts {
             agents: agents?.into_iter().map(agent_facts).collect(),
             gateway_models: catalog.as_ref().map(gateway_models).unwrap_or_default(),
@@ -154,11 +159,10 @@ impl Api {
             access: access.filter(|answer| answer.get("agents").is_some()),
             signed_in: Vec::new(),
             signed_out: SessionScope::decode(&self.workbench().config().scope).is_local(),
-            // The engine cannot list these yet. A start that names one is refused.
-            providers: Vec::new(),
+            providers,
             on_cloud_machine: host.on_cloud_machine(),
             cloud: self.workbench().offers_cloud() && person.cloud != Some(false),
-            project: project?,
+            project,
             picks: person.picks,
             kept_place: person.place,
         };
@@ -192,6 +196,21 @@ impl Api {
             .into_iter()
             .filter_map(|(agent, login)| on_plan(login).then_some(agent))
             .collect()
+    }
+}
+
+/// None can run while someone is signed in, or when this computer has them off.
+fn saved_providers(wb: &crate::Workbench, scope: &str) -> Vec<SavedProvider> {
+    let host = &wb.inner.host;
+    if !SessionScope::decode(scope).is_local() || !host.local_providers_opt_in().enabled() {
+        return Vec::new();
+    }
+    match host.saved_providers() {
+        Ok(settings) => SavedProvider::list(&settings),
+        Err(error) => {
+            eprintln!("nexus-workbench: saved providers: {error}");
+            Vec::new()
+        }
     }
 }
 

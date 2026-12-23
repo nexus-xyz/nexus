@@ -27,6 +27,14 @@ pub fn needs_dot(palette: Palette) -> Div {
         .child(div().size(px(8.)).rounded_full().bg(palette.primary))
 }
 
+/// Whether the heading may abbreviate the input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RequestHeading {
+    Open,
+    Complete,
+    Preview,
+}
+
 /// A request's row: its chevron, its tool's icon, what it runs in mono, and "Sending…" while it is answered. The open
 /// request's row is the card's title instead: the agent's mark and what it wants (`title`); its command shows below.
 pub fn request_head(
@@ -34,7 +42,7 @@ pub fn request_head(
     tool: &str,
     summary: &str,
     title: Option<(AnyElement, String)>,
-    open: bool,
+    heading: RequestHeading,
     busy: bool,
     palette: Palette,
 ) -> Stateful<Div> {
@@ -64,7 +72,7 @@ pub fn request_head(
         .gap(px(8.))
         .cursor_pointer()
         .child(glyph(
-            if open {
+            if heading == RequestHeading::Open {
                 Lucide::ChevronDown
             } else {
                 Lucide::ChevronRight
@@ -72,7 +80,12 @@ pub fn request_head(
             palette.faint,
         ))
         .child(mark)
-        .child(label.flex_1().min_w(px(0.)).truncate())
+        .child(
+            label
+                .flex_1()
+                .min_w(px(0.))
+                .when(heading != RequestHeading::Complete, |label| label.truncate()),
+        )
         .when(busy, |row| {
             row.child(div().text_size(px(12.)).text_color(palette.muted).child("Sending…"))
         })

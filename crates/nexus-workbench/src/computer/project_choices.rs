@@ -39,6 +39,17 @@ impl Api {
         backend: &dyn Backend,
         consent: Option<&Snapshot>,
     ) -> Result<(Vec<ProjectChoice>, Vec<AgentChoices>)> {
+        let (projects, agents, _) = self.phone_start_choices(backend, consent, None).await?;
+        Ok((projects, agents))
+    }
+
+    /// Also returns the selected project's explicitly saved mode. A handoff can pick a different agent.
+    pub(super) async fn phone_start_choices(
+        &self,
+        backend: &dyn Backend,
+        consent: Option<&Snapshot>,
+        selected: Option<&str>,
+    ) -> Result<(Vec<ProjectChoice>, Vec<AgentChoices>, Option<PermissionMode>)> {
         // Not `overview`: it waits for every agent's model list, and `execution_choices` reads those again. The two in a
         // row outlast the phone's request.
         let (stored, native, subscriptions) = tokio::join!(
@@ -78,16 +89,20 @@ impl Api {
         };
         let identity = backend.identity();
         let mut choices = Vec::new();
+        let mut selected_mode = None;
         for project in offered {
             let prior = match &project.local {
                 Some(local) => wb.store().computer_prior(&identity.scope, &identity.user, local)?,
                 None => None,
             };
-            if let Some(choice) = choice(&here, project, prior.as_ref())? {
+            if let Some((choice, saved_mode)) = choice(&here, project, prior.as_ref())? {
+                if selected == Some(choice.id.as_str()) {
+                    selected_mode = saved_mode;
+                }
                 choices.push(choice);
             }
         }
-        Ok((choices, native.agents))
+        Ok((choices, native.agents, selected_mode))
     }
 }
 
@@ -115,8 +130,12 @@ fn desktop_offered(local: &[Project], consent: &Snapshot) -> Vec<Offered> {
 }
 
 /// The phone's choice for `project`, from `prior`, its last session here. None when a phone may not start there: its
-/// launch agent is unknown, or not installed here.
-fn choice(here: &Here, project: Offered, prior: Option<&ThreadRecord>) -> Result<Option<ProjectChoice>> {
+/// launch agent is unknown or missing here, or it has no safe implicit mode.
+fn choice(
+    here: &Here,
+    project: Offered,
+    prior: Option<&ThreadRecord>,
+) -> Result<Option<(ProjectChoice, Option<PermissionMode>)>> {
     let Some(defaults) = crate::project_defaults::phone_defaults(project.defaults) else {
         return Ok(None);
     };
@@ -140,11 +159,14 @@ fn choice(here: &Here, project: Offered, prior: Option<&ThreadRecord>) -> Result
         .map(|p| p.summary.via)
         .filter(|v| *v != Via::Subscription || here.subscriptions)
         .unwrap_or(Via::Nexus);
+    let Ok(mode) = start_mode(agent, defaults.mode) else {
+        return Ok(None);
+    };
     let start = StartSettings {
         agent: agent.as_str().into(),
         model: model.clone(),
         via: via.as_str().into(),
-        permission_mode: defaults.mode.unwrap_or(PermissionMode::Default).as_str().into(),
+        permission_mode: mode.as_str().into(),
         effort: previous
             .filter(|p| p.summary.model == model)
             .and_then(|p| p.summary.effort)
@@ -199,7 +221,7 @@ fn choice(here: &Here, project: Offered, prior: Option<&ThreadRecord>) -> Result
         ))
         .map_err(|_| "Could not read project choices.")?,
     );
-    Ok(Some(ProjectChoice {
+    let choice = ProjectChoice {
         id: project.id,
         name: project.name,
         location_hint: Path::new(&project.path)
@@ -209,5 +231,74 @@ fn choice(here: &Here, project: Offered, prior: Option<&ThreadRecord>) -> Result
         revision,
         settings: start,
         payer,
-    }))
+    };
+    Ok(Some((choice, defaults.mode)))
+}
+
+pub(super) fn start_mode(agent: SessionAgent, saved: Option<PermissionMode>) -> Result<PermissionMode> {
+    match saved {
+        Some(mode) => Ok(mode),
+        None => crate::start_resolver::rules::unchosen_mode(agent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn phone_choice(defaults: &str, installed: Vec<SessionAgent>) -> Option<(ProjectChoice, Option<PermissionMode>)> {
+        let native = settings::NativeChoices {
+            agents: vec![],
+            logins: vec![],
+            installed,
+        };
+        let here = Here {
+            subscriptions: true,
+            native: &native,
+            subsessions: false,
+        };
+        choice(
+            &here,
+            Offered {
+                id: "project".into(),
+                name: "Project".into(),
+                path: "/project".into(),
+                branch: None,
+                defaults: Some(defaults.into()),
+                local: None,
+            },
+            None,
+        )
+        .expect("project choices")
+    }
+
+    #[test]
+    fn a_phone_project_uses_a_safe_implicit_mode_and_keeps_an_explicit_mode() {
+        let choice = |defaults| phone_choice(defaults, vec![SessionAgent::Codex]);
+        let (implicit, unset) = choice(r#"{"agent":"codex"}"#).expect("project choice");
+        assert_eq!(unset, None);
+        assert_eq!(implicit.settings.agent, "codex");
+        assert_eq!(implicit.settings.permission_mode, "default");
+        let (explicit, saved) = choice(r#"{"agent":"codex","mode":"plan"}"#).expect("project choice");
+        assert_eq!(saved, Some(PermissionMode::Plan));
+        assert_eq!(explicit.settings.permission_mode, "plan");
+        assert!(choice(r#"{"agent":"codex","mode":"future"}"#).is_none());
+    }
+
+    #[cfg(any(feature = "copilot", feature = "muse", feature = "vibe"))]
+    #[test]
+    fn a_saved_agent_without_session_sync_falls_back_on_the_phone() {
+        let agents: Vec<_> = SessionAgent::ALL
+            .into_iter()
+            .filter(|&agent| !crate::session_sync::syncs(agent))
+            .collect();
+        assert!(!agents.is_empty());
+        for agent in agents {
+            assert!(!settings::phone_offers(agent), "{agent:?}");
+            let defaults = serde_json::json!({"agent": agent, "model": "saved-model"}).to_string();
+            let (fallback, _) = phone_choice(&defaults, vec![SessionAgent::Claude, agent]).expect("fallback choice");
+            assert_eq!(fallback.settings.agent, "claude");
+            assert_eq!(fallback.settings.model, None);
+        }
+    }
 }

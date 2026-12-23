@@ -21,7 +21,7 @@ export async function delegate(client: Client, start: StartIntent, started: (ses
   started(row.id);
   const lead = await takeOver(client, row.id);
   const rows = (await everySession(client)).filter(({ parent }) => parent === row.id);
-  rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  rows.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const children = await Promise.all(rows.map(async (child) => ({ row: child, ...(await takeOver(client, child.id)) })));
   return { lead: { id: row.id, firstTurn: turn, ...lead }, children };
 }

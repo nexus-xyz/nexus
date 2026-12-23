@@ -28,6 +28,8 @@ pub struct Health {
     full: Option<String>,
     /// This Gateway has no core protocol yet, or it is switched off.
     unsupported: bool,
+    /// The connection came up while the browser said that it is offline. The browser is wrong then.
+    wrong_offline: bool,
     /// The chats came at least once. The client asks again by itself for a list that a busy server did not give.
     has_list: bool,
 }
@@ -41,13 +43,18 @@ impl Health {
             sign_in: None,
             full: None,
             unsupported: false,
+            wrong_offline: false,
             has_list: false,
         }
     }
 
-    pub fn status(&mut self, status: Status, now: Duration) {
+    /// The connection's news. `online` is the browser's `navigator.onLine` at that moment.
+    pub fn status(&mut self, status: Status, online: bool, now: Duration) {
         if self.is_up() != (status == Status::Up) {
             self.since = now;
+            if status == Status::Up {
+                self.wrong_offline = !online;
+            }
         }
         match &status {
             Status::Up => {
@@ -96,13 +103,7 @@ impl Health {
 
     /// The sentence to show now. `online` is the browser's `navigator.onLine`.
     pub fn notice(&self, online: bool, now: Duration) -> Option<String> {
-        if !online {
-            return Some("You're offline. Nexus connects again by itself once you're back.".into());
-        }
-        if self.is_up() {
-            let late = !self.has_list && now.saturating_sub(self.since) >= SLOW;
-            return late.then(|| "Your chats are taking a while. Trying again.".into());
-        }
+        // The server said these two itself, so it can be reached.
         if self.outdated() {
             return Some("Nexus has a new version. Reload this page to keep going.".into());
         }
@@ -110,6 +111,15 @@ impl Health {
             return Some(
                 "This server can't open Nexus on the web yet. It opens here by itself once the server can.".into(),
             );
+        }
+        // The first try is not over yet, so the browser may still be wrong.
+        let trying = !self.is_up() && !self.failed && now.saturating_sub(self.since) < SLOW;
+        if !online && !self.wrong_offline && !trying {
+            return Some("You're offline. Nexus connects again by itself once you're back.".into());
+        }
+        if self.is_up() {
+            let late = !self.has_list && now.saturating_sub(self.since) >= SLOW;
+            return late.then(|| "Your chats are taking a while. Trying again.".into());
         }
         if now.saturating_sub(self.since) < self.patience() {
             return None;
@@ -171,26 +181,26 @@ mod tests {
             None,
             "the first connection takes a while"
         );
-        health.status(Status::Up, ms(2500));
+        health.status(Status::Up, true, ms(2500));
         health.listed();
         assert_eq!(health.wake_in(ms(2500)), None);
-        health.status(waiting(), ms(10_000));
+        health.status(waiting(), true, ms(10_000));
         assert_eq!(health.notice(true, ms(11_000)), None);
         assert_eq!(health.wake_in(ms(11_000)), Some(ms(500)));
-        health.status(Status::Connecting, ms(11_200));
+        health.status(Status::Connecting, true, ms(11_200));
         assert!(
             health
                 .notice(true, ms(11_500))
                 .is_some_and(|text| text.starts_with("Couldn't reach"))
         );
-        health.status(Status::Up, ms(12_000));
+        health.status(Status::Up, true, ms(12_000));
         assert_eq!(health.notice(true, ms(12_000)), None);
     }
 
     #[test]
     fn a_list_that_does_not_come_is_said_and_one_that_came_is_not() {
         let mut health = Health::new(ms(0));
-        health.status(Status::Up, ms(20_000));
+        health.status(Status::Up, true, ms(20_000));
         assert_eq!(
             health.notice(true, ms(20_100)),
             None,
@@ -203,9 +213,27 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_that_says_offline_is_believed_only_until_the_connection_comes_up() {
+        let offline = |text: Option<String>| text.is_some_and(|text| text.starts_with("You're offline"));
+        let mut health = Health::new(ms(0));
+        assert_eq!(health.notice(false, ms(0)), None, "the first try is not over");
+        assert!(offline(health.notice(false, ms(8000))), "it hangs");
+        health.status(waiting(), false, ms(300));
+        assert!(offline(health.notice(false, ms(300))));
+        health.status(Status::Up, false, ms(500));
+        health.listed();
+        assert_eq!(health.notice(false, ms(600)), None, "the connection works");
+        health.status(waiting(), false, ms(5000));
+        let lost = health.notice(false, ms(9000));
+        assert!(lost.is_some_and(|text| text.starts_with("Couldn't reach")));
+        health.status(Status::Up, true, ms(10_000));
+        assert!(offline(health.notice(false, ms(11_000))), "the network went away since");
+    }
+
+    #[test]
     fn the_reason_shows_when_there_is_one() {
         let mut health = Health::new(ms(0));
-        health.status(waiting(), ms(0));
+        health.status(waiting(), true, ms(0));
         health.sign_in(Some(Failure::Other("Gateway is down".into())));
         assert_eq!(
             health.notice(true, ms(5000)).as_deref(),
@@ -219,7 +247,7 @@ mod tests {
         health.unsupported();
         assert!(
             health
-                .notice(true, ms(0))
+                .notice(false, ms(0))
                 .is_some_and(|text| text.contains("can't open Nexus"))
         );
     }
@@ -234,11 +262,12 @@ mod tests {
                 error: Some(Box::new(ErrorObject::new("rate_limited", words))),
                 retry_in: ms(5000),
             },
+            true,
             ms(0),
         );
-        health.status(Status::Connecting, ms(5000));
+        health.status(Status::Connecting, true, ms(5000));
         assert_eq!(health.notice(true, ms(5000)).as_deref(), Some(words));
-        health.status(waiting(), ms(6000));
+        health.status(waiting(), true, ms(6000));
         assert_ne!(
             health.notice(true, ms(6000)).as_deref(),
             Some(words),
@@ -253,10 +282,10 @@ mod tests {
             error: Some(Box::new(ErrorObject::new(code, "No."))),
         };
         let mut health = Health::new(ms(0));
-        health.status(stopped("protocol_unsupported"), ms(0));
+        health.status(stopped("protocol_unsupported"), true, ms(0));
         assert!(!health.gave_up());
         assert!(health.notice(true, ms(0)).is_some_and(|text| text.contains("Reload")));
-        health.status(stopped("invalid_token"), ms(0));
+        health.status(stopped("invalid_token"), true, ms(0));
         assert!(health.gave_up());
     }
 

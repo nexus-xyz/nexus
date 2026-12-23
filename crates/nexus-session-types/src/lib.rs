@@ -5,7 +5,7 @@
 //! It also holds the rules that read a session's log, so every app reads it the same way: its agents
 //! ([`crew_fold`]), where a sub-agent's events go ([`subagent`]), the messages that wait ([`queued_delivery`]), a cut
 //! turn ([`interrupt`]), the setup script ([`setup_timeline`]), how work folds into cards ([`work_folds`]) and what an
-//! opened call shows ([`tool_rows`]).
+//! opened call shows ([`tool_rows`]). [`voice_summary`] is the card a voice call leaves.
 //!
 //! No I/O: nothing here reads files, runs processes or opens connections, so the crate builds for every target,
 //! WebAssembly included. Desktop and the browser app share it. `nexus-workbench` re-exports each module at its old
@@ -14,6 +14,10 @@
 //! What the sidebar reads is here too: what a session asks of the person ([`attention`], [`limit_stop`]), its crew line
 //! ([`crew_chips`], [`crew`]), a Code session and its project ([`code_sessions`], [`plain_project`]), its pickers'
 //! values ([`picker_values`]) and a custom agent's artwork ([`profile_image`]).
+//!
+//! So are the rules of the message box: Enter and Tab in a list ([`markdown_newline`], [`markdown_indent`]), the word
+//! being typed ([`mention_text`]), drafts ([`composer_drafts`]), messages that wait ([`chat_queue`], [`queued_edit`]),
+//! files ([`attachments`], [`attachment_upload`]) and the "/" menu's names ([`code_skills`]).
 
 pub mod app_actions;
 pub mod attention;
@@ -31,6 +35,7 @@ pub mod session_tree;
 pub mod snooze;
 pub mod source_host;
 pub mod turn_files;
+pub mod voice_summary;
 
 // What the sidebar reads.
 pub mod code_sessions;
@@ -51,3 +56,14 @@ pub mod setup_timeline;
 pub mod subagent;
 pub mod tool_rows;
 pub mod work_folds;
+
+// What the message box reads.
+pub mod attachment_upload;
+pub mod attachments;
+pub mod chat_queue;
+pub mod code_skills;
+pub mod composer_drafts;
+pub mod markdown_indent;
+pub mod markdown_newline;
+pub mod mention_text;
+pub mod queued_edit;

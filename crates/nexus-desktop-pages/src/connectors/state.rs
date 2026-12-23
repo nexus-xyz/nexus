@@ -45,6 +45,7 @@ pub(super) struct ConnectorsPage {
     pub(super) availability: Option<Load<Vec<Availability>>>,
     pub(super) access_review: Option<access_review::AccessReview>,
     pub(super) chat: Option<Load<bool>>,
+    pub(super) chat_editor: chat_review::Editor,
     /// The open row's connector.
     pub(super) open: Option<String>,
     /// A key form's inputs (`<connector>|<scope>|<field>`) and the teams inputs (`<connector>|teams`).
@@ -86,6 +87,8 @@ impl ConnectorsPage {
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
+        self.chat = None;
+        self.chat_editor = Default::default();
         self.access_review = None;
         self.inputs.retain(|key, _| !key.ends_with("|teams"));
         self.availability = None;
@@ -139,16 +142,7 @@ impl ConnectorsPage {
                     "availability",
                 );
             });
-            self.read_current(wire::CHAT_WRITES, cx, |this, answer, _| {
-                refreshed(
-                    this.chat.get_or_insert(Load::Loading),
-                    answer.map_err(|error| plain(&error)).and_then(|answer| {
-                        parse_chat(&answer).ok_or_else(|| "The chat-write setting did not read.".into())
-                    }),
-                    &mut this.refresh_errors,
-                    "chat writes",
-                );
-            });
+            self.read_chat(cx);
         } else {
             self.availability = None;
             self.chat = None;
@@ -299,32 +293,6 @@ impl ConnectorsPage {
                     this.done(&connector, Err(error));
                 }
             }
-        });
-        cx.notify();
-    }
-
-    /// Owners and admins: chat's master switch. The allowlist is left as it is.
-    pub(super) fn set_chat(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.refresh_errors.is_empty() || self.access_review.is_some() {
-            return;
-        }
-        self.busy = Some("chat".into());
-        let request =
-            self.ctx
-                .gateway
-                .request(Verb::Put, wire::CHAT_WRITES.into(), Some(json!({ "enabled": enabled })));
-        fetch(cx, request, move |this, answer, _| match answer {
-            Ok(answer) => {
-                let now = parse_chat(&answer).unwrap_or(enabled);
-                this.chat = Some(Load::Ready(now));
-                let line = if now {
-                    "Chat writes are on, for the operations each connector allows."
-                } else {
-                    "Chat writes are off."
-                };
-                this.done("", Ok(line.into()));
-            }
-            Err(error) => this.done("", Err(error)),
         });
         cx.notify();
     }

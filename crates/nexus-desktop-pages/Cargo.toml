@@ -10,7 +10,7 @@ publish = false
 license = "MIT"
 
 [features]
-default = ["grok"]
+default = ["grok", "muse"]
 grok = ["nexus-desktop-sessions/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
 copilot = ["nexus-desktop-sessions/copilot", "nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
 vibe = ["nexus-desktop-sessions/vibe", "nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
@@ -20,7 +20,7 @@ test-support = ["nexus-desktop-services/test-support", "nexus-desktop-sessions/t
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions" }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false }
 nexus-credentials.workspace = true
 nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-agent-memory = { path = "../nexus-agent-memory" }
@@ -28,6 +28,11 @@ nexus-providers = { path = "../nexus-providers" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The pieces a page is drawn with (`src/ui.rs`).
+nexus-desktop-settings = { path = "../nexus-desktop-settings" }
+# The Assistant's conversation: its rules, and what it is drawn with (`src/agent.rs`).
+nexus-assistant.workspace = true
+nexus-desktop-assistant = { path = "../nexus-desktop-assistant" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-models = { path = "../nexus-desktop-models" }
 nexus-desktop-composer = { path = "../nexus-desktop-composer" }
@@ -65,7 +70,7 @@ tempfile = "=3.27.0"
 iana-time-zone = "=0.1.65"
 
 [dev-dependencies]
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions", features = ["test-support"] }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false, features = ["test-support"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
 nexus-desktop-models = { path = "../nexus-desktop-models", features = ["test-support"] }

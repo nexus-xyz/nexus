@@ -1791,10 +1791,20 @@ impl Workspace {
                     .children(clock.map(|took| div().flex_none().text_color(palette.faint).child(elapsed_clock(took))))
                     .child(div().flex_1())
                     .children(end);
+                // Gateway's note on the start (`startNote`), such as a host other than the wanted one.
+                let note = start.and_then(|start| start.run.note()).map(|note| {
+                    div()
+                        .debug_selector(|| "cloud-start-note".into())
+                        .px(px(4.))
+                        .text_sm()
+                        .text_color(palette.muted)
+                        .child(note)
+                });
                 v_flex()
                     .w_full()
                     .gap(px(2.))
                     .child(row)
+                    .children(note)
                     .children(done_steps(&steps, agent, palette))
                     .into_any_element()
             }
@@ -1813,7 +1823,8 @@ impl Workspace {
                     error
                 };
                 let retries = words::retries_note(machine.as_ref().and_then(|machine| machine.progress.as_ref()));
-                let stopped = is_stopped(pending);
+                // Gateway's deadline ended the session: as for a start whose machine is gone, only a new one starts it.
+                let stopped = is_stopped(pending) || start.is_some_and(|start| start.run.timed_out().is_some());
                 if stopped && self.cloud_ui.start_again.as_deref() == Some(view.id.as_str()) {
                     return Some(start_again_question(palette, cx));
                 }

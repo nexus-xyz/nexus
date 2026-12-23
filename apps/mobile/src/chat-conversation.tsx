@@ -465,7 +465,7 @@ export default function Session() {
 
   /** The chat's share menu, as Nexus UI's: share it with an audience or stop, who has access, its link, its Markdown, Nexus UI. */
   const shareActions = (sessionId: string): ShareActions => ({
-    title: title || "This chat",
+    title: title || "This session",
     audience: sharing ? audienceLabel(sharing.audience) : "Only you",
     // A public link's own address, as Nexus UI copies it; the members' page for every other audience.
     link: sharing && ui ? absoluteLink(sharing.publicUrl ?? sharing.url, ui) : undefined,
@@ -503,7 +503,7 @@ export default function Session() {
       haptic("success");
     } catch (e) {
       haptic("error");
-      Alert.alert("Couldn't restore the chat", shownError(e));
+      Alert.alert("Couldn't restore the session", shownError(e));
     }
   }
   // A sent question with Gateway's id; never the one still being sent.
@@ -1080,7 +1080,7 @@ export default function Session() {
           ) : undefined}
           ListHeaderComponent={
             stale && !messages.some((m) => m.id === "error") ? (
-              <Text style={[styles.staleText, { color: theme.muted }]}>{`Couldn't refresh (${stale}). This is the chat as it was.`}</Text>
+              <Text style={[styles.staleText, { color: theme.muted }]}>{`Couldn't refresh (${stale}). This is the session as it was.`}</Text>
             ) : undefined
           }
           renderItem={({ item }) => {
@@ -1160,7 +1160,7 @@ export default function Session() {
                   {title}
                 </Text>
                 <Text style={[styles.subtitle, { color: theme.tertiary }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-                  {`Chat · ${nameOf(models, model)}`}
+                  {nameOf(models, model)}
                 </Text>
               </View>
             ) : (
@@ -1323,7 +1323,7 @@ export default function Session() {
             ...attachFrom(theme),
             { value: "files", label: "Files", leading: <Icon name="file" size={18} color={theme.foreground} /> },
             ...(canStartVoice ? [
-              { value: "voice" as const, label: "Voice chat", leading: <Icon name="mic" size={18} color={theme.foreground} /> },
+              { value: "voice" as const, label: "Voice", leading: <Icon name="mic" size={18} color={theme.foreground} /> },
             ] : []),
           ] }]}
           onPick={(from) => {
@@ -1422,7 +1422,7 @@ function ChatActions({ theme, onShare, onNew }: { theme: Theme; onShare: () => v
       <Pressable accessibilityRole="button" style={action} onPress={onShare} accessibilityLabel="Share" hitSlop={4}>
         <Icon name="share" size={18} color={theme.foreground} />
       </Pressable>
-      <Pressable accessibilityRole="button" style={action} onPress={onNew} accessibilityLabel="New chat" hitSlop={4}>
+      <Pressable accessibilityRole="button" style={action} onPress={onNew} accessibilityLabel="New session" hitSlop={4}>
         <Icon name="compose" size={18} color={theme.foreground} />
       </Pressable>
     </Glass>

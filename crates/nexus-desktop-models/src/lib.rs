@@ -6,7 +6,8 @@
 // style lints below are the app's, left for follow-ups so this move stays a move.
 #![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
 
-pub mod agent;
+/// The Assistant's conversation, which the browser app shares.
+pub use nexus_assistant::pane as agent;
 pub use nexus_desktop_transcript::agent_questions;
 pub mod attached_files;
 pub mod bot_cron;
@@ -30,11 +31,11 @@ pub mod code_turns;
 pub mod effort;
 pub mod gateway_project_delete;
 pub mod gateway_projects;
-pub mod inbox;
+pub use nexus_desktop_inbox::rules as inbox;
 pub use nexus_desktop_transcript::inbox_message;
 pub mod local_clone;
-pub mod mention_text;
-pub mod page_id;
+pub use nexus_desktop_values::page_id;
+pub use nexus_session_types::mention_text;
 pub mod permission_rules;
 pub use nexus_session_types::plain_project;
 pub mod plan_book;
@@ -52,7 +53,7 @@ pub mod project_store;
 pub mod project_writes;
 pub mod projects_mode;
 pub mod prompt_history;
-pub mod queued_edit;
+pub use nexus_session_types::queued_edit;
 pub mod slash;
 pub use nexus_desktop_transcript::stacked_replies;
 pub use nexus_desktop_transcript::subagent_rows;

@@ -20,6 +20,8 @@ pub(super) struct Server {
     head: u64,
     /// It lists what waits, as a server that takes a window's questions does.
     pub lists: bool,
+    /// It takes no file.
+    pub refuses_files: bool,
 }
 
 impl Server {
@@ -40,7 +42,7 @@ impl Server {
             "protocol": 2, "server": {"kind": "gateway", "version": "1", "connection": "co_1"},
             "features": features, "auth": null, "now": "2026-12-22T07:00:00Z",
             "limits": {
-                "frameBytes": 100_000, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1000,
+                "frameBytes": 1_048_576, "pingIntervalMs": 20000, "quietTimeoutMs": 45000, "reconnectBaseMs": 1000,
                 "reconnectMaxMs": 30000,
             },
         }});
@@ -52,6 +54,7 @@ impl Server {
             calls: Vec::new(),
             head: 0,
             lists: false,
+            refuses_files: false,
         }
     }
 
@@ -66,6 +69,19 @@ impl Server {
                         json!({"turn": turn, "queued": false})
                     }
                     Some("configureSession") => json!({ "row": row() }),
+                    Some("uploadAttachment") if self.refuses_files => {
+                        let error =
+                            json!({"type": "invalid_request_error", "code": "invalid_request", "message": "No."});
+                        self.side
+                            .send(Incoming::Text(json!({"id": id, "error": error}).to_string()));
+                        self.calls.push(call);
+                        cx.run_until_parked();
+                        continue;
+                    }
+                    Some("uploadAttachment") => {
+                        let done = call["args"]["done"] == true;
+                        json!({ "attachment": done.then(|| format!("up_{}", call["args"]["name"].as_str().unwrap_or_default())) })
+                    }
                     _ => json!({"sub": 1, "head": self.head}),
                 };
                 let answer = json!({"id": id, "ok": ok});

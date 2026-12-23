@@ -1,16 +1,18 @@
-//! This harness refuses both launch routes before a process starts.
+//! Muse Code runs on the person's local subscription.
 //! Sessions use Muse Code's own profiles over MSP.
 
 use nexus_agents::{AgentT, Muse};
 use serde_json::Value;
 
 use super::{
-    AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, LinkedPolicy, McpDelivery, McpStatus,
-    ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
+    AccountFolders, AppTools, Harness, Instructions, LauncherDelivery, Launching, LinkedPolicy, McpDelivery, McpStatus,
+    ModeSettings, PayerCheck, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures,
+    effort_under,
 };
+use crate::LaunchRequest;
 use crate::driver::{Protocol, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
+use crate::mcp_servers::{self, HttpEntry, McpServer, Values};
 use crate::muse::Driver;
 
 pub(crate) fn permission_profile(mode: PermissionMode) -> Option<&'static str> {
@@ -25,11 +27,39 @@ pub(crate) fn permission_profile(mode: PermissionMode) -> Option<&'static str> {
 
 impl Harness for Muse {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
-        Vec::new()
+        vec!["serve".into()]
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
-        Box::new(Driver::new(start))
+        Box::new(Driver::new(start, Default::default()))
+    }
+
+    fn refuse_request(&self, request: &LaunchRequest) -> Result<(), String> {
+        self.launch_refusal(request.via, None)?;
+        if request.provider.is_some() {
+            return Err("Muse Code runs on your local subscription only.".into());
+        }
+        crate::muse::check_payer(request.required_payer)
+    }
+
+    fn payer_check(&self) -> PayerCheck {
+        PayerCheck::BeforeSpawn
+    }
+
+    fn mode_refusal(&self, mode: PermissionMode, offered: &[PermissionMode]) -> Option<String> {
+        use nexus_session_types::mode_words::mode_words;
+        let name = |mode| mode_words(SessionAgent::Muse, mode).0;
+        let choices: Vec<_> = offered.iter().copied().map(name).collect();
+        Some(format!(
+            "{} does not offer {}. Choose {}.",
+            self.label(),
+            name(mode),
+            choices.join(", ")
+        ))
+    }
+
+    fn launch(&self, start: &Start) -> Launching {
+        crate::muse::launching(start)
     }
 
     fn capabilities(&self, _version: Option<&str>) -> Option<AgentCapabilities> {
@@ -168,7 +198,7 @@ impl Harness for Muse {
     }
 
     fn offers_local_plan(&self) -> bool {
-        false
+        true
     }
 
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
@@ -187,8 +217,27 @@ impl Harness for Muse {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        let mut session = mcp_servers::session_servers(servers, values);
+        for (_, server) in mcp_servers::enabled(servers) {
+            if let Some(seconds) = server.tool_timeout_sec {
+                session.tool_timeouts.insert(server.name.clone(), seconds);
+            }
+            if let Some(url) = server.url.as_ref().filter(|_| server.command.is_none()) {
+                let headers = server
+                    .declared_values(values)
+                    .map_or_else(Default::default, |(_, headers)| headers);
+                session.http.insert(
+                    server.name.clone(),
+                    HttpEntry {
+                        url: url.clone(),
+                        headers,
+                    },
+                );
+            }
+        }
+        session.remote.retain(|name| !session.http.contains_key(name));
+        McpDelivery::Session(session)
     }
 
     fn mcp_launcher(&self, _program: &str, _servers: &[McpServer], _values: &Values) -> Option<LauncherDelivery> {
@@ -196,19 +245,19 @@ impl Harness for Muse {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::SessionHttp
     }
 
     fn mcp_status(&self) -> McpStatus {
         McpStatus {
-            page_key: "data",
-            status_keys: &[],
+            page_key: "servers",
+            status_keys: &["status"],
             reauthentication_failure: None,
         }
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionTools(super::ToolNames::McpQualified)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {
@@ -230,7 +279,7 @@ impl Harness for Muse {
     fn launch_refusal(&self, via: Via, _home: Option<&str>) -> Result<(), String> {
         match via {
             Via::Nexus => Err(self.entry().route_unsupported()),
-            Via::Subscription => Err(format!("{} sessions are not available in this build.", self.label())),
+            Via::Subscription => Ok(()),
         }
     }
 }

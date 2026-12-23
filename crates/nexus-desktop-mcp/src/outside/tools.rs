@@ -10,7 +10,7 @@ use nexus_workbench::shown_turns::{self, ShownTurn};
 use serde_json::{Map, Value, json};
 
 use super::grants::Scope;
-use super::pull_owner::{PullKey, pull_key};
+use nexus_workbench::pull_owner::{PullKey, pull_key};
 
 pub const LIST: &str = "list_sessions";
 pub const SHOW: &str = "show_session";
@@ -531,7 +531,7 @@ pub fn turns(events: &[StoredEvent], count: usize) -> Vec<Value> {
 }
 
 fn collect_turns(events: &[StoredEvent]) -> Vec<ShownTurn> {
-    shown_turns::collect(events.iter().map(|stored| &stored.event))
+    shown_turns::collect(events.iter().map(|stored| (stored.seq, &stored.event)))
 }
 
 /// The project a start or a list names: the workbench's lookup, shared with `start_session`'s `project`.

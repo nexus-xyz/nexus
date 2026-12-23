@@ -18,6 +18,8 @@
 //! lock is held) and `workbench.sqlite3`, and on Windows `run/host.port`. With the sandbox off, it also keeps the
 //! token. With the sandbox on (macOS and Linux), Desktop keeps the token and socket under its closed `~/.nexus` folder.
 
+#[cfg(unix)]
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -188,8 +190,12 @@ impl LocalService {
             (Some(_), false) => return Ok(Availability::Mismatch(LEGACY_SERVICE)),
             (None, true) => return Ok(Availability::Mismatch(PROTECTED_SERVICE)),
         };
-        if !socket.exists() {
-            return Ok(Availability::Waiting);
+        // A killed service leaves its socket file. The next one holds the lock a moment before it replaces the file.
+        match std::os::unix::net::UnixStream::connect(&socket) {
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+                return Ok(Availability::Waiting);
+            }
+            _ => {}
         }
         let token = match self.wanted_protection() {
             Some(paths) => paths.token()?,
@@ -234,7 +240,8 @@ impl LocalService {
         self.start_and_locate().await.map(drop)
     }
 
-    async fn start_and_locate(&self) -> Result<SocketAccess> {
+    /// Starts the service unless one runs, and says where it listens.
+    pub async fn start_and_locate(&self) -> Result<SocketAccess> {
         #[cfg(unix)]
         if let Some(paths) = self.wanted_protection() {
             paths.socket()?;
@@ -385,7 +392,7 @@ pub struct SocketAccess {
 
 impl SocketAccess {
     /// A stream to the service.
-    async fn connect(&self) -> std::io::Result<Box<dyn Duplex>> {
+    pub async fn connect(&self) -> std::io::Result<Box<dyn Duplex>> {
         #[cfg(unix)]
         let stream = tokio::net::UnixStream::connect(&self.socket).await?;
         #[cfg(not(unix))]
@@ -675,6 +682,21 @@ mod tests {
         assert_eq!(local.open().await.err().as_deref(), Some(LEGACY_SERVICE));
         assert!(listener.accept().now_or_never().is_none());
         assert_eq!(local.running(), Some(pid as i32));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_socket_file_that_a_killed_service_left_is_not_ready() {
+        let (_temp, local) = credentials_fixture(false);
+        let _lock = hold_lock(&local.lock(), std::process::id());
+        std::fs::write(local.data.join("token"), LEGACY_TOKEN).expect("legacy token");
+        drop(tokio::net::UnixListener::bind(&local.socket).expect("the killed service's listener"));
+        assert!(local.socket.exists());
+        assert!(local.access().await.is_err());
+
+        std::fs::remove_file(&local.socket).expect("the next service clears the file");
+        let _listener = tokio::net::UnixListener::bind(&local.socket).expect("the next service's listener");
+        assert_eq!(local.access().await.expect("ready").token, LEGACY_TOKEN);
     }
 
     #[cfg(unix)]

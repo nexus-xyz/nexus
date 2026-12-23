@@ -70,12 +70,17 @@ impl Transport for UnixTransport {
             let stream = tokio::net::UnixStream::connect(&path)
                 .await
                 .map_err(|error| format!("{}: {error}", path.display()))?;
-            // The handshake wants a host. The engine does not read it.
-            let request = "ws://localhost/".into_client_request();
-            let request = request.map_err(|error| error.to_string())?;
-            shake_hands(request, Box::new(stream)).await
+            over(stream).await
         })
     }
+}
+
+/// A WebSocket to the engine at the other end of `stream`, such as an SSH command's input and output.
+pub async fn over(stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) -> Result<Socket, String> {
+    // The handshake wants a host. The engine does not read it.
+    let request = "ws://localhost/".into_client_request();
+    let request = request.map_err(|error| error.to_string())?;
+    shake_hands(request, Box::new(stream)).await
 }
 
 fn is_loopback(host: &str) -> bool {

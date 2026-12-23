@@ -344,6 +344,7 @@ mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
 mod session_menu_offer;
+mod session_menu_restart;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
@@ -830,7 +831,7 @@ pub struct Workspace {
     models_page: models_view::ModelsState,
     /// The page being opened and the versions seen of each page (`page_opening.rs`).
     page_open: page_opening::PageOpening,
-    inbox_state: inbox_view::InboxState,
+    inbox_state: nexus_desktop_inbox::state::InboxState,
     docs: docs_view::DocsState,
     issues: issues_view::IssuesState,
     /// Where the person has been, and where in that list they are (Back and Forward).
@@ -1430,7 +1431,7 @@ impl Workspace {
             accounts: Default::default(),
             models_page: models_view::ModelsState::new(window, cx),
             page_open: Default::default(),
-            inbox_state: inbox_view::InboxState::new(),
+            inbox_state: inbox_view::new_state(),
             docs: docs_view::DocsState::new(),
             issues: issues_view::IssuesState::new(),
             journal: navigation::Journal::default(),

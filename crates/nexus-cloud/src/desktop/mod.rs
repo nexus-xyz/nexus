@@ -503,7 +503,7 @@ pub trait CloudEnv: Send + Sync + 'static {
     /// A connect's last step: nexus-host installed, started and reached through `installer` (a server's
     /// [`SshLink`]). A test answers a host in memory.
     fn open_host(&self, installer: Installer) -> BoxFuture<'static, Result<Opened, String>> {
-        Box::pin(async move { SshLink { installer }.open().await })
+        Box::pin(async move { SshLink::new(installer).open().await })
     }
 }
 

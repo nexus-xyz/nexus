@@ -178,10 +178,7 @@ pub(crate) enum ResultPageAccess {
 /// Auto). The policy gate in
 /// `do_app_action` holds for all. A sandboxed Antigravity run gets none ([`AppToolAccess::ReportOnly`]).
 fn grants_app_actions(tools: &AppTools) -> bool {
-    matches!(
-        tools,
-        AppTools::ClaudeOptions { .. } | AppTools::CodexOverride | AppTools::AcpHttp(_)
-    )
+    tools.offered()
 }
 
 /// The tools available under this run's grant, as listed by the server.
@@ -312,6 +309,11 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
         AppTools::AcpHttp(_) => Some(acp_http_server(grant, port)),
+        AppTools::SessionHttp => {
+            let mut server = acp_http_server(grant, port);
+            server["toolTimeoutSec"] = json!(timeout.min(86_400));
+            Some(server)
+        }
         AppTools::NotOffered => return None,
     };
     if entry.is_none() {
@@ -511,6 +513,7 @@ impl Workbench {
         live: &Live,
         spawn: &mut Spawn,
         mcp: &mut crate::mcp_servers::SessionMcp,
+        startup_directory: Option<&std::path::Path>,
     ) {
         let summary = &record.summary;
         let tools = harness(summary.agent).app_tools();
@@ -580,7 +583,12 @@ impl Workbench {
         }
         if let AppTools::AcpHttp(profile) = tools {
             let Some(prepare) = profile.prepare else { return };
-            let probe = match prepare(self.inner.host.as_ref(), spawn).await {
+            let probe = match prepare(
+                self.inner.host.as_ref(),
+                &spawn.with_working_directory(startup_directory),
+            )
+            .await
+            {
                 Ok(probe) => probe,
                 Err(text) => {
                     notice(text);

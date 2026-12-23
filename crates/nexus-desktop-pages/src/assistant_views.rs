@@ -12,16 +12,16 @@
 use nexus_desktop_ui::glass::FloatingGround;
 use std::rc::Rc;
 
-use futures::StreamExt as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use serde_json::Value;
 
 use super::{Ctx, PageId, ui};
 use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
-use nexus_desktop_models::agent::{Call, Chunk};
+use nexus_desktop_models::agent::Call;
+
+pub use nexus_assistant::gather::{Gather, Reply};
 
 mod approvals;
 mod discover;
@@ -104,98 +104,7 @@ pub fn build(id: PageId, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut A
     }
 }
 
-/// A view that Settings › Assistant lists and opens inside Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Part {
-    Memory,
-    Approvals,
-    Watches,
-    Vault,
-    Privacy,
-}
-
-impl Part {
-    /// The list's order on Settings › Assistant.
-    pub const ALL: [Part; 5] = [Part::Memory, Part::Approvals, Part::Watches, Part::Vault, Part::Privacy];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Part::Memory => "Memory",
-            Part::Approvals => "Approvals",
-            Part::Watches => "Watches",
-            Part::Vault => "Passwords and payments",
-            Part::Privacy => "Privacy and trust",
-        }
-    }
-
-    /// Its row's one line on Settings › Assistant, and its search description.
-    pub fn description(self) -> &'static str {
-        match self {
-            Part::Memory => "What it noted about you. Import, export or forget it.",
-            Part::Approvals => "What it does freely, what it asks first, and what it always asks.",
-            Part::Watches => "Standing instructions. They tell and ask; they never act on their own.",
-            Part::Vault => "The logins and the card Nexus may use. It never sees a password or a card number.",
-            Part::Privacy => "Revoke all access, and what Nexus can see in each account.",
-        }
-    }
-
-    /// Its stable anchor under `/settings/assistant`.
-    pub fn anchor(self) -> &'static str {
-        match self {
-            Part::Memory => "memory",
-            Part::Approvals => "approvals",
-            Part::Watches => "watches",
-            Part::Vault => "vault",
-            Part::Privacy => "privacy",
-        }
-    }
-
-    pub fn keywords(self) -> &'static [&'static str] {
-        match self {
-            Part::Memory => &["memory", "notes", "what nexus knows", "forget", "export", "import"],
-            Part::Approvals => &["approvals", "tiers", "asks first", "spend", "learned rules"],
-            Part::Watches => &["watches", "standing instructions", "alerts"],
-            Part::Vault => &[
-                "passwords",
-                "payments",
-                "vault",
-                "logins",
-                "card",
-                "1password",
-                "bitwarden",
-                "freeze",
-            ],
-            Part::Privacy => &["pause", "revoke", "trust", "what it can see", "training", "disconnect"],
-        }
-    }
-
-    pub fn icon(self) -> gpui_kit::assets::IconName {
-        use gpui_kit::assets::IconName as Lucide;
-        match self {
-            Part::Memory => Lucide::Brain,
-            Part::Approvals => Lucide::ShieldCheck,
-            Part::Watches => Lucide::Eye,
-            Part::Vault => Lucide::KeyRound,
-            Part::Privacy => Lucide::Lock,
-        }
-    }
-
-    /// The Assistant's view that draws it beside the chat.
-    pub fn page(self) -> PageId {
-        match self {
-            Part::Memory => PageId::AgentMemory,
-            Part::Approvals => PageId::AgentApprovals,
-            Part::Watches => PageId::AgentWatches,
-            Part::Vault => PageId::AgentVault,
-            Part::Privacy => PageId::AgentPrivacy,
-        }
-    }
-
-    /// The part a view of the Assistant is, when Settings lists it.
-    pub fn of_page(id: PageId) -> Option<Part> {
-        Part::ALL.into_iter().find(|part| part.page() == id)
-    }
-}
+pub use nexus_desktop_settings::assistant::Part;
 
 /// The view for `part`, to draw inside Settings: the same views as beside the chat.
 pub fn build_part(part: Part, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> AnyView {
@@ -235,49 +144,6 @@ pub fn strip(open: PageId, pick: Pick, palette: Palette) -> Div {
         })))
 }
 
-/// The answer of one call: its status and its JSON body, when it had one.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Reply {
-    pub status: u16,
-    pub body: Option<Value>,
-}
-
-impl Reply {
-    pub fn ok(&self) -> bool {
-        (200..300).contains(&self.status)
-    }
-}
-
-/// The chunks of one answer, gathered into a [`Reply`]. A body that broke off reads as a 502.
-#[derive(Debug, Default)]
-pub struct Gather {
-    status: Option<u16>,
-    bytes: Vec<u8>,
-}
-
-impl Gather {
-    /// The next chunk; the reply once the answer ended.
-    pub fn push(&mut self, chunk: Chunk) -> Option<Reply> {
-        match chunk {
-            Chunk::Head { status, .. } => self.status = Some(status),
-            Chunk::Data(bytes) => self.bytes.extend_from_slice(&bytes),
-            Chunk::Broken => {
-                return Some(Reply {
-                    status: 502,
-                    body: None,
-                });
-            }
-            Chunk::End => {
-                return Some(Reply {
-                    status: self.status.unwrap_or(502),
-                    body: serde_json::from_slice(&self.bytes).ok(),
-                });
-            }
-        }
-        None
-    }
-}
-
 /// Make `call` to the agent API and give its reply to `apply`, then redraw. Keep the task: dropping it stops the call.
 pub fn call<V: 'static>(
     ctx: &Ctx,
@@ -294,17 +160,7 @@ pub fn call<V: 'static>(
     let nexus_desktop_models::agent::Stream { mut chunks, _stop } = ctx.gateway.agent(base, call);
     cx.spawn_in(window, async move |this, cx| {
         let _stop = _stop;
-        let mut gather = Gather::default();
-        let mut reply = Reply {
-            status: 502,
-            body: None,
-        };
-        while let Some(chunk) = chunks.next().await {
-            if let Some(done) = gather.push(chunk) {
-                reply = done;
-                break;
-            }
-        }
+        let reply = nexus_assistant::gather::whole(&mut chunks).await;
         // A view that closed first has no one to show it to.
         this.update_in(cx, |view, window, cx| {
             apply(view, reply, window, cx);
@@ -487,37 +343,8 @@ pub fn confirm(
 
 #[cfg(test)]
 mod tests {
-    use super::{Chunk, Gather, PageId, Reply, STRIP, strip_label};
+    use super::{PageId, STRIP, strip_label};
     use crate::PageExt as _;
-
-    #[test]
-    fn gathers_an_answer_and_reads_a_broken_one_as_a_502() {
-        let mut gather = Gather::default();
-        assert_eq!(
-            gather.push(Chunk::Head {
-                status: 200,
-                content_type: "application/json".into()
-            }),
-            None
-        );
-        assert_eq!(gather.push(Chunk::Data(br#"{"ok":"#.to_vec())), None);
-        assert_eq!(gather.push(Chunk::Data(b"true}".to_vec())), None);
-        assert_eq!(
-            gather.push(Chunk::End),
-            Some(Reply {
-                status: 200,
-                body: Some(serde_json::json!({ "ok": true }))
-            })
-        );
-        assert_eq!(
-            Gather::default().push(Chunk::Broken),
-            Some(Reply {
-                status: 502,
-                body: None
-            })
-        );
-        assert_eq!(Gather::default().push(Chunk::End).map(|reply| reply.status), Some(502));
-    }
 
     /// A view names the Assistant Nexus: the name stays Nexus (A17).
     #[test]

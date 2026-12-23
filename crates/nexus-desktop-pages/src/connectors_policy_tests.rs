@@ -48,7 +48,114 @@ fn settle_refresh(gateway: &BackendFixture, level: &str, usable: bool, cx: &mut 
         json!({"connectors":[availability(level)]}),
         cx,
     );
-    answer(gateway.take("/v1/policies/chat-writes"), json!({"enabled":false}), cx);
+    answer(
+        gateway.take("/v1/policies/chat-writes"),
+        json!({"enabled":true,"default":false,"operations":[{"connector":"other","operation":"keep"}]}),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn the_switch_requires_an_explicit_review_of_the_current_version(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_chat(cx);
+        assert!(page.chat_editor.review.is_none());
+        *gateway.version.lock().unwrap() = Some("\"reviewed\"".into());
+        page.load(cx);
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    *gateway.version.lock().unwrap() = Some("\"later\"".into());
+    page.update(cx, |page, cx| {
+        page.save_chat(cx);
+        page.review_chat(cx);
+        assert!(page.chat_editor.review.is_some());
+        page.review_access("github".into(), "enabled_for_all", cx);
+        assert!(page.access_review.is_none());
+        assert!(gateway.pending.lock().unwrap().is_empty());
+        page.save_chat(cx);
+        page.save_chat(cx);
+    });
+    let write = gateway.take("/v1/policies/chat-writes");
+    let matched = gateway.matched.lock().unwrap().clone();
+    assert_eq!(matched.len(), 1);
+    assert!(!matched[0].0.is_empty());
+    assert_eq!(matched[0].1, "\"reviewed\"");
+    assert!(matches!(write.verb, crate::gateway::Verb::Put));
+    assert_eq!(write.body, Some(json!({"enabled":false})));
+    assert!(gateway.pending.lock().unwrap().is_empty());
+    answer(write, json!({"enabled":false,"default":false,"operations":[]}), cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.read_with(cx, |page, _| {
+        assert!(
+            matches!(page.notice, Some((_, Err(_)))),
+            "the response lost a permission"
+        );
+        assert!(page.chat_editor.review.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn refresh_during_a_save_still_checks_the_result_and_reloads_the_policy(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"one\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_chat(cx);
+        page.save_chat(cx);
+    });
+    let write = gateway.take("/v1/policies/chat-writes");
+    page.update(cx, |page, cx| page.load(cx));
+    settle_refresh(&gateway, "available", true, cx);
+    write
+        .answer
+        .send(Err(
+            nexus_client::error::core_error(412, &json!({"message":"refused"})).into()
+        ))
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert!(matches!(&page.notice, Some((_, Err(error))) if error.contains("policy changed")));
+        assert!(page.busy.is_none());
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    assert_eq!(gateway.matched.lock().unwrap().len(), 1);
+    assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_conflict_requires_another_review_and_never_replays_the_write(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"one\"".into());
+    settle_refresh(&gateway, "available", true, cx);
+    for status in [412, 428, 403] {
+        page.update(cx, |page, cx| {
+            page.review_chat(cx);
+            page.save_chat(cx);
+        });
+        let write = gateway.take("/v1/policies/chat-writes");
+        assert_eq!(write.body, Some(json!({"enabled":false})));
+        write
+            .answer
+            .send(Err(nexus_client::error::core_error(
+                status,
+                &json!({"message":"refused"}),
+            )
+            .into()))
+            .unwrap();
+        cx.run_until_parked();
+        settle_refresh(&gateway, "available", true, cx);
+        page.update(cx, |page, cx| {
+            assert!(matches!(page.notice, Some((_, Err(_)))));
+            if status == 428 {
+                assert!(matches!(&page.notice, Some((_, Err(error))) if error.contains("requires a policy version")));
+            }
+            assert!(page.chat_editor.review.is_none());
+            page.save_chat(cx);
+        });
+        assert!(gateway.pending.lock().unwrap().is_empty());
+    }
 }
 
 #[gpui_kit::test]
@@ -304,10 +411,13 @@ fn a_preview_explains_the_saved_access_in_narrow_settings(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn a_refresh_cancels_an_access_review(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);
+    *gateway.version.lock().unwrap() = Some("\"one\"".into());
     settle_refresh(&gateway, "available", true, cx);
     page.update(cx, |page, cx| {
         page.review_access("github".into(), "enabled_for_all", cx);
         assert!(page.access_review.is_some());
+        page.review_chat(cx);
+        assert!(page.chat_editor.review.is_none());
         page.load(cx);
         assert!(page.access_review.is_none());
     });

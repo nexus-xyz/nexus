@@ -2,6 +2,9 @@
 // (crates/nexus-protocol-fake): both play every scenario in crates/nexus-protocol/conformance. It keeps no byte
 // limit and does not merge waiting deltas: a queue fills by message count only.
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
+import { changeAgentWork, readAgentWork } from "./fake-agent-work";
+import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
+import { FakeProjects } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
@@ -46,11 +49,34 @@ const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSessi
 /** The internal operations the fake offers: only the session's owner may call them, from a Nexus app. */
 const INTERNAL = new Set([
   "answerUiRequest",
+  "addProject",
+  "listFolders",
+  "getProjectSettings",
+  "updateProject",
+  "removeProject",
+  "signInEngine",
   "deleteSession",
+  "startFromSession",
+  "finishSession",
+  "addSessionCard",
+  "answerSessionRequest",
+  "undoSessionAction",
   "readSessionOutput",
   "writeSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
+  "writeSessionUpload",
+  "getSessionPullRequests",
+  "changeSessionPullRequests",
+  "getProjectCommands",
+  "setProjectCommands",
+  "changeTask",
+  "readTaskOutput",
+  "compactSession",
+  "getSessionConnection",
+  "stopSessionSetup",
+  "restoreSessionFiles",
+  "changeSessionWorktree",
   "listTerminals",
   "openTerminal",
   "watchTerminal",
@@ -58,10 +84,14 @@ const INTERNAL = new Set([
   "resizeTerminal",
   "closeTerminal",
   "changeTerminal",
+  "listAgentInputs",
 ]);
 
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
+  "addProject",
+  "updateProject",
+  "removeProject",
   "sendSessionMessage",
   "changeQueuedMessage",
   "answerSessionPrompt",
@@ -73,11 +103,24 @@ const CHANGES_STATE = new Set([
   "stopSession",
   "updateSession",
   "deleteSession",
+  "startFromSession",
+  "finishSession",
+  "addSessionCard",
+  "answerSessionRequest",
+  "undoSessionAction",
   "runAppAction",
   "undoAppAction",
   "writeSessionFile",
   "runSessionGit",
   "openSessionPullRequest",
+  "writeSessionUpload",
+  "changeSessionPullRequests",
+  "setProjectCommands",
+  "changeTask",
+  "compactSession",
+  "stopSessionSetup",
+  "restoreSessionFiles",
+  "changeSessionWorktree",
   "openTerminal",
   "writeTerminal",
   "resizeTerminal",
@@ -85,11 +128,21 @@ const CHANGES_STATE = new Set([
   "changeTerminal",
 ]);
 
+/** The most ended commands in one page of `listTerminals`. */
+const COMMANDS = 200;
+
 /** The fields each operation the fake offers needs. */
 const REQUIRED: Record<string, string[]> = {
   ping: [],
   unwatch: ["sub"],
   watchAccount: [],
+  listProjects: [],
+  addProject: ["folder"],
+  listFolders: ["path"],
+  getProjectSettings: ["project"],
+  updateProject: ["project"],
+  removeProject: ["project"],
+  signInEngine: ["gateway", "token", "org"],
   listSessions: [],
   watchSessions: [],
   getSession: ["session"],
@@ -99,10 +152,15 @@ const REQUIRED: Record<string, string[]> = {
   sendSessionMessage: ["session", "text"],
   changeQueuedMessage: ["session", "message", "change"],
   interruptSession: ["session"],
+  addSessionCard: ["session", "card"],
+  answerSessionRequest: ["session", "request", "answer"],
+  undoSessionAction: ["session", "run"],
   answerSessionPrompt: ["session", "requestId", "decision"],
   configureSession: ["session"],
   updateSession: ["session"],
   deleteSession: ["session"],
+  startFromSession: ["session", "start"],
+  finishSession: ["session", "how"],
   listSessionTools: ["session"],
   uploadAttachment: ["upload", "name", "mediaType", "data", "done"],
   resolveSessionStart: ["project", "text"],
@@ -120,6 +178,18 @@ const REQUIRED: Record<string, string[]> = {
   getSessionGit: ["session"],
   runSessionGit: ["session", "action"],
   openSessionPullRequest: ["session", "title"],
+  writeSessionUpload: ["session", "path", "attachment", "baseSha256"],
+  getSessionPullRequests: ["session"],
+  changeSessionPullRequests: ["session", "change"],
+  getProjectCommands: [],
+  setProjectCommands: ["commands"],
+  changeTask: ["session", "change"],
+  readTaskOutput: ["session", "task"],
+  compactSession: ["session"],
+  getSessionConnection: ["session"],
+  stopSessionSetup: ["session"],
+  restoreSessionFiles: ["session", "after"],
+  changeSessionWorktree: ["session", "change"],
   listTerminals: ["session"],
   openTerminal: ["session", "cols", "rows"],
   watchTerminal: ["session", "terminal"],
@@ -127,6 +197,7 @@ const REQUIRED: Record<string, string[]> = {
   resizeTerminal: ["session", "terminal", "cols", "rows"],
   closeTerminal: ["session", "terminal"],
   changeTerminal: ["session", "terminal", "change"],
+  listAgentInputs: ["session", "terminal"],
 };
 
 /** A time as the wire writes one: RFC 3339 in UTC. */
@@ -192,6 +263,10 @@ interface Session {
   tools: SetupTool[];
   /** Remote control does not include it: it stays on its computer. */
   notIncluded: boolean;
+  /** Where it comes from. None: a person started it. */
+  origin?: "fork" | "sideChat" | "child";
+  /** The URLs of its linked pull requests, the latest last. */
+  pullRequests: string[];
 }
 
 interface Queued {
@@ -291,8 +366,11 @@ export class FakeServer implements Target {
   private sessionCounter = 100;
   private attachmentCounter = 100;
   private attachments = new Set<string>();
+  private uploads = new FakeUploads();
+  private commands = new FakeCommands();
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
+  private projects = new FakeProjects([]);
   private uiWaits: UiWait[] = [];
   private connections = 0;
   private limits = LIMITS;
@@ -310,6 +388,7 @@ export class FakeServer implements Target {
     this.limits = { ...LIMITS, ...setup.limits };
     this.start = setup.start ?? {};
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
+    this.projects = new FakeProjects(setup.projects ?? []);
     this.connectsOut = setup.connectsOut ?? false;
     for (const session of setup.sessions ?? []) this.add(session);
   }
@@ -321,8 +400,9 @@ export class FakeServer implements Target {
       workspace: new FakeWorkspace(workspace ?? {}, this.now()),
       tools,
       notIncluded,
-      terminals: terminals.map(({ id, kind, command, state = "running", output = "" }) => {
+      terminals: terminals.map(({ id, kind, command, state = "running", output = "", agentInputs = [] }) => {
         const terminal = new FakeTerminal(id, kind, state, 80, 24, this.now()).runs(command);
+        terminal.agentInputs = agentInputs;
         terminal.print(new TextEncoder().encode(output), this.limits.terminalKeptBytes);
         return terminal;
       }),
@@ -345,6 +425,7 @@ export class FakeServer implements Target {
       terminals: [],
       tools: [],
       notIncluded: false,
+      pullRequests: [],
     };
   }
 
@@ -499,7 +580,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders"],
       limits: this.limits,
       now: this.now(),
     };
@@ -655,6 +736,13 @@ export class FakeServer implements Target {
         return this.watch(args, after);
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
+      case "listProjects":
+        return { projects: this.projects.list().filter((project) => args.org === undefined || project.org === args.org) };
+      case "signInEngine":
+        for (const field of ["gateway", "org"]) {
+          if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
+        }
+        return {};
       case "listSessionTools": {
         const tools = this.session(args.session).tools.map(({ name: tool, server, requires = [] }): JsonObject => ({
           name: tool,
@@ -669,6 +757,17 @@ export class FakeServer implements Target {
         return resolveStart(this.start, args, this.app.thirdParty);
       case "answerUiRequest":
         return this.answerRequest(args, after);
+      case "getSessionPullRequests":
+        return pullsOf(this.session(args.session));
+      case "listFolders":
+        return this.projects.folders(args);
+      case "getProjectSettings":
+        return this.projects.settings(args.project);
+      case "getProjectCommands":
+        return this.commands.of(this.namedProject(args));
+      case "readTaskOutput":
+      case "getSessionConnection":
+        return readAgentWork(name, this.session(args.session));
       default:
         return this.readWorkspace(name, args, after);
     }
@@ -677,9 +776,26 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
+    if (name === "addProject") return this.projects.add(args);
+    if (name === "updateProject") return this.projects.update(args);
+    if (name === "removeProject") return this.projects.remove(args);
+    if (name === "setProjectCommands") return this.commands.set(this.namedProject(args), args.commands);
     const session = this.session(args.session);
     const sessionId = String(args.session);
     switch (name) {
+      case "changeSessionPullRequests":
+        if (changePulls(session, args.change as JsonObject) && !session.running && session.prompts.size === 0) {
+          relist(session, { settled: true });
+          if ((args.change as JsonObject).archive === true) session.row.archived = true;
+        }
+        return pullsOf(session);
+      case "writeSessionUpload": {
+        const bytes = this.uploads.of(args);
+        const sha256 = session.workspace.write(String(args.path), bytes, args.baseSha256, Infinity);
+        this.uploads.used(args);
+        after.push(() => this.changed(sessionId));
+        return { sha256, size: bytes.length };
+      }
       case "sendSessionMessage": {
         const setting = ["team", "webSearch"].find((name) => args[name] !== undefined);
         if (setting && session.row.kind !== "chat") {
@@ -705,6 +821,11 @@ export class FakeServer implements Target {
         return { turn: id, queued: false };
       }
       case "changeQueuedMessage": {
+        const added = (args.change as JsonObject).attachments;
+        const unknown = Array.isArray(added) ? added.find((id) => !this.attachments.has(String(id))) : undefined;
+        if (unknown !== undefined) {
+          throw new Refusal("invalid_request", `The session has no upload ${String(unknown)}.`, "attachments");
+        }
         const { queue, turn } = changeQueue(session.queue, String(args.message), args.change as JsonObject);
         session.queue = queue;
         if (turn) session.turns.set(String(args.message), { id: String(args.message), state: turn });
@@ -716,6 +837,19 @@ export class FakeServer implements Target {
       case "interruptSession":
         after.push(() => this.interrupt(sessionId));
         return {};
+      case "addSessionCard": {
+        const card = args.card as JsonObject;
+        if (card.kind !== "voiceCall" && card.kind !== "receipt") {
+          throw new Refusal("invalid_request", "Only a voice call or a receipt can be added.", "card");
+        }
+        after.push(() => this.happen({ session: sessionId, event: card }));
+        return {};
+      }
+      // No agent here asks for a session or an action.
+      case "answerSessionRequest":
+        throw new Refusal("prompt_not_open", `Request ${String(args.request)} is not open.`, "request");
+      case "undoSessionAction":
+        throw new Refusal("invalid_request", "This change can't be undone any more.");
       case "answerSessionPrompt": {
         const requestId = String(args.requestId);
         const prompt = session.prompts.get(requestId);
@@ -740,7 +874,14 @@ export class FakeServer implements Target {
         after.push(() => this.happen({ session: sessionId, event }));
         return {};
       }
-      case "configureSession":
+      case "configureSession": {
+        if (args.via !== undefined && args.agent === undefined) {
+          throw new Refusal("invalid_request", "Who pays changes only with the agent.", "via");
+        }
+        const changes = args.agent !== undefined && args.agent !== session.row.agent;
+        if (changes && args.expectedAgent !== undefined && args.expectedAgent !== session.row.agent) {
+          throw new Refusal("invalid_request", "The session has another agent now.", "expectedAgent");
+        }
         if (typeof args.fast === "boolean") {
           if (session.row.fast !== undefined) session.row.fast = args.fast;
           else if (args.fast) throw new Refusal("invalid_request", "This session cannot have fast mode.", "fast");
@@ -751,6 +892,7 @@ export class FakeServer implements Target {
         if (session.row.model === "") session.row.model = null;
         if (session.row.effort === "") delete session.row.effort;
         return { row: this.row(session) };
+      }
       case "updateSession": {
         const until = args.snoozedUntil;
         const limited = session.row.limited as JsonObject | undefined;
@@ -787,9 +929,30 @@ export class FakeServer implements Target {
           this.endWatches(sessionId, () => true, new Refusal("session_deleted", `Session ${sessionId} was deleted.`));
         });
         return {};
+      case "changeTask":
+      case "compactSession":
+      case "stopSessionSetup":
+      case "restoreSessionFiles":
+      case "changeSessionWorktree":
+        return changeAgentWork(name, session, args, (event) => after.push(() => this.store(session, event)));
+      case "startFromSession":
+        return this.startFrom(sessionId, session, args.start as JsonObject, after);
+      case "finishSession":
+        return this.finish(sessionId, session, String(args.how), after);
       default:
         return this.changeWorkspace(name, session, args, after);
     }
+  }
+
+  /** The project that a call names, or the one of the session it names. */
+  private namedProject({ project, session }: JsonObject): string {
+    if ((project === undefined) === (session === undefined)) {
+      throw new Refusal("invalid_request", "Name a project or a session.", "project");
+    }
+    if (project !== undefined) return this.projects.named(project);
+    const own = this.session(session).row.project;
+    if (typeof own !== "string") throw new Refusal("invalid_request", "The session has no project.", "session");
+    return own;
   }
 
   // Sessions on a person's computer.
@@ -865,12 +1028,69 @@ export class FakeServer implements Target {
     return { row, start, turn };
   }
 
-  /** The fake keeps no bytes: the last chunk gives the attachment its id. */
+  private startFrom(source: string, session: Session, start: JsonObject, after: (() => void)[]): JsonObject {
+    if (session.origin === "sideChat") throw new Refusal("invalid_request", "Nothing starts from a side chat.");
+    const kind = String(start.kind) as "fork" | "sideChat" | "child";
+    if (kind === "fork" && start.account !== undefined && start.agent === undefined) {
+      throw new Refusal("invalid_request", "Name the account's agent too.", "account");
+    }
+    const text = String(start.text ?? "");
+    if (kind === "child" && text.trim() === "") throw new Refusal("invalid_request", "A subsession needs a task.", "text");
+    const id = `cs_${this.sessionCounter++}`;
+    const titles = { fork: session.row.title ?? "", sideChat: "Side chat", child: text };
+    const started = this.emptySession({
+      ...session.row,
+      ...(start.agent === undefined ? {} : { agent: start.agent }),
+      id,
+      title: titles[kind],
+      parent: kind === "child" ? source : null,
+      state: "stopped",
+      archived: false,
+      createdAt: this.now(),
+      updatedAt: this.now(),
+    });
+    started.origin = kind;
+    const row = this.row(started);
+    this.sessions.set(id, started);
+    if (kind === "child") after.push(() => this.happen({ session: id, event: { kind: "user", text } }));
+    return { row };
+  }
+
+  private finish(id: string, session: Session, how: string, after: (() => void)[]): JsonObject {
+    const refuse = (message: string, param?: string) => new Refusal("invalid_request", message, param);
+    switch (how) {
+      case "close":
+        if (session.origin !== "sideChat") throw refuse("That session is not a side chat.");
+        if (session.events.length > 0) return {};
+        after.push(() => {
+          this.sessions.delete(id);
+          this.endWatches(id, () => true, new Refusal("session_deleted", `Session ${id} was deleted.`));
+        });
+        return { deleted: true };
+      case "sendBack":
+        if (session.origin === undefined || session.origin === "child") throw refuse("This session is not a fork.");
+        throw refuse("This session has no answer to bring back yet.");
+      case "merge":
+      case "keep":
+      case "discard":
+        if (session.origin !== "child") throw refuse("This session is not a subsession.");
+        // The fake's subsessions make no commits.
+        if (how !== "discard") return { merge: { kind: "upToDate", branch: `nexus/${id}`, into: "main" } };
+        session.row.archived = true;
+        return { discarded: [id] };
+      default:
+        throw refuse(`This server does not know ${how}.`, "how");
+    }
+  }
+
+  /** The last chunk gives the attachment its id. */
   private upload(args: JsonObject): JsonObject {
     if (args.session !== undefined) this.session(args.session);
+    this.uploads.keep(args);
     if (args.done !== true) return { attachment: null };
     const id = `at_${this.attachmentCounter++}`;
     this.attachments.add(id);
+    this.uploads.end(args, id);
     return { attachment: id };
   }
 
@@ -980,7 +1200,11 @@ export class FakeServer implements Target {
   /** The rows a list's filter takes, as the server sends them. */
   private rows(filter: JsonObject): JsonObject[] {
     const shown = [...this.sessions.values()].filter((session) => this.shows(session));
-    return shown.map((session) => this.row(session)).filter((row) => listed(row, filter));
+    const row = (session: Session) => {
+      const details = filter.details === true ? session.row.details : undefined;
+      return details === undefined ? this.row(session) : { ...this.row(session), details };
+    };
+    return shown.map(row).filter((row) => listed(row, filter));
   }
 
   /** Sends each watch what changed since its last push: the messages that wait, and the list. */
@@ -1098,7 +1322,11 @@ export class FakeServer implements Target {
       case "getSessionGit":
         return workspace.git(repoOf(args), guest);
       case "listTerminals":
-        return { terminals: session.terminals.filter(({ offTheList }) => !offTheList).map((terminal) => terminal.view()) };
+        return this.terminalPage(session, args);
+      case "listAgentInputs": {
+        const { agentInputs } = this.terminal(session, args.terminal);
+        return { inputs: agentInputs.map((text) => ({ text })), truncated: false };
+      }
       case "watchTerminal": {
         const terminal = this.terminal(session, args.terminal);
         const from = Number(args.after ?? 0);
@@ -1193,6 +1421,20 @@ export class FakeServer implements Target {
       default:
         throw new Refusal("unknown_call", `The fake server does not offer ${name}.`);
     }
+  }
+
+  /** The first page has every open terminal. Each page has the newest commands that ended before its cursor. */
+  private terminalPage({ terminals }: Session, { cursor, limit }: JsonObject): JsonObject {
+    const older = cursor === undefined ? terminals.length : terminals.findIndex(({ id }) => id === cursor);
+    if (older < 0) throw new Refusal("invalid_request", "cursor is not from an earlier page.", "cursor");
+    const listed = terminals.slice(0, older).filter(({ offTheList }) => !offTheList);
+    const ended = listed.filter(({ isEndedCommand }) => isEndedCommand);
+    const most = Math.min(Math.max(Number(limit ?? COMMANDS), 1), COMMANDS);
+    const page = ended.slice(-most);
+    const shown = listed.filter((one) => (one.isEndedCommand ? page.includes(one) : cursor === undefined));
+    const answer: JsonObject = { terminals: shown.map((terminal) => terminal.view()) };
+    if (page.length < ended.length) answer.next = page[0]!.id;
+    return answer;
   }
 
   private terminal(session: Session, id: Json | undefined): FakeTerminal {
@@ -1339,7 +1581,9 @@ export class FakeServer implements Target {
   }
 
   private row(session: Session): JsonObject {
-    return { ...session.row, busy: session.running !== undefined, openPrompts: session.prompts.size, queued: session.queue.length };
+    // Only a list that asks for them has them.
+    const { details: _, ...row } = session.row;
+    return { ...row, busy: session.running !== undefined, openPrompts: session.prompts.size, queued: session.queue.length };
   }
 
   private current(session: Session): JsonObject | null {
