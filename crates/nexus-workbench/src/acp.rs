@@ -32,6 +32,7 @@ use steering::SteerOrigin;
 pub use steering::Steering;
 
 mod app_http;
+mod change_preview;
 pub use app_http::AppHttp;
 pub(crate) use app_http::{
     AppDiscovery, advertises_http, app_http_unavailable, app_http_unchecked, requires_http_advertisement,
@@ -94,6 +95,8 @@ pub struct Profile {
     pub tool_session_failure: Option<ToolSessionFailure>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
+    /// Use the latest edit content and show every change before approval.
+    pub lists_every_change: bool,
     /// A wrapper whose MCP name comes from its result. Its approval displays the wrapper and raw input.
     pub mcp_result_wrapper: Option<&'static str>,
     /// A quiet period ends a turn the agent started without a prompt request.
@@ -1558,25 +1561,33 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// MCP calls can have kind `execute`. Use their qualified name and arguments before checking the kind.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        Self::tool_preview(call, profile)
+            .unwrap_or_else(|| (change_preview::tool_name(call).into(), call.raw_input.clone()))
+    }
+
+    /// MCP calls can have kind `execute`. Use their qualified name and arguments before checking the kind.
+    fn tool_preview(call: &Call, profile: &Profile) -> Option<(String, Value)> {
         if let Some(name) = &call.mcp_name {
             let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
-            return (name.clone(), input.clone());
+            return Some((name.clone(), input.clone()));
+        }
+        if profile.lists_every_change && change_preview::applies_to(&call.kind) {
+            return change_preview::shown_as(call);
         }
         if call.kind == "execute" {
             let command = ["command", "Command", "CommandLine"]
                 .iter()
                 .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
                 .unwrap_or(&call.title);
-            return ("Bash".into(), json!({ "command": command }));
+            return Some(("Bash".into(), json!({ "command": command })));
         }
         let diff = call
             .content
             .iter()
             .find(|entry| entry.get("type").and_then(Value::as_str) == Some("diff"));
         let path = diff.and_then(usable_file_path).or(call.path.as_deref());
-        match (call.kind.as_str(), path) {
+        Some(match (call.kind.as_str(), path) {
             ("read", Some(path)) => ("Read".into(), json!({ "file_path": path })),
             ("edit", Some(path)) => {
                 let (old, new) = match &profile.tool_presentation {
@@ -1610,7 +1621,7 @@ impl Driver {
                     .unwrap_or_else(|| profile.name.to_string());
                 (name, call.raw_input.clone())
             }
-        }
+        })
     }
 
     fn show_tool(profile: &Profile, id: String, call: &mut Call) -> Out {
@@ -1713,10 +1724,10 @@ impl Driver {
         if let Some(output) = update.get("rawOutput") {
             call.raw_output = output.clone();
         }
-        // The first diff is what the person approved; the agent's last one can differ in its trailing line breaks.
         let ended = matches!(call.status.as_str(), "completed" | "failed");
         let take_content = if !generic && call.kind == "edit" {
-            call.content.is_empty()
+            // Older profiles keep the original diff when the final one differs in trailing line breaks.
+            self.profile.lists_every_change || call.content.is_empty()
         } else {
             self.profile.tool_presentation.is_none() || (ended && !asked)
         };
@@ -1871,19 +1882,27 @@ impl Driver {
         let mut out = self.taken(true);
         out.extend(self.tool(call, true));
         let tool_use_id = tool_use_id.map(String::from);
-        let (tool, input) = tool_use_id
-            .as_ref()
-            .and_then(|id| self.calls.get(id))
-            .map(|call| {
-                if generic {
-                    return ("ACP tool".into(), call.permission_snapshot.approval_input());
-                }
-                match call.result_wrapper {
-                    Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
-                    None => Self::shown_as(call, &self.profile),
-                }
-            })
-            .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
+        let preview = match tool_use_id.as_deref().and_then(|id| self.calls.get(id)) {
+            Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
+            Some(call) => match call.result_wrapper {
+                Some(wrapper) => Some((wrapper.into(), call.raw_input.clone())),
+                None => Self::tool_preview(call, &self.profile),
+            },
+            None if self.profile.lists_every_change && field(call, "kind").is_some_and(change_preview::applies_to) => {
+                None
+            }
+            None => Some((self.profile.name.to_string(), Value::Null)),
+        };
+        let Some((tool, input)) = preview else {
+            if let Some(id) = &tool_use_id {
+                self.open_calls.remove(id);
+            }
+            out.push(Self::cancelled_approval(&rpc));
+            out.push(Out::Event(WbEvent::notice(
+                "Nexus cancelled the approval because the agent did not send enough information to show what the tool would do.",
+            )));
+            return out;
+        };
         let suggestions = options
             .iter()
             .filter(|option| !generic && field(option, "kind") == Some(permission::ALLOW_ALWAYS))
