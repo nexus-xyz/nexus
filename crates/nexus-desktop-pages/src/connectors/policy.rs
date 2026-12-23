@@ -47,6 +47,10 @@ impl ChatPolicy {
         })
     }
 
+    pub(super) fn allows(&self, connector: &str, operation: &str) -> bool {
+        self.operations.contains(&(connector.to_owned(), operation.to_owned()))
+    }
+
     pub(super) fn review_switch(&self) -> Review {
         Review {
             enabled: !self.enabled,
@@ -55,6 +59,24 @@ impl ChatPolicy {
             tag: self.tag.clone(),
         }
     }
+}
+
+/// Only a current detail can identify a write. Duplicate names can have conflicting effects.
+pub(super) fn writes(connector: &str, detail: &Value) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    if detail["name"].as_str() != Some(connector) {
+        return writes;
+    }
+    for item in list(detail, "operations") {
+        let Some(id) = identifier(&item["name"]) else { continue };
+        if !seen.insert(id.clone()) {
+            writes.remove(&id);
+        } else if item["effect"] == "mutate" {
+            writes.insert(id);
+        }
+    }
+    writes
 }
 
 pub(super) struct Review {
@@ -76,6 +98,16 @@ impl Review {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn duplicate_or_malformed_writes_never_offer_a_switch() {
+        let detail = json!({"name":"files", "operations":[
+            {"name":"save", "effect":"read"}, {"name":"save", "effect":"mutate"},
+            {"name":" ", "effect":"mutate"}, {"name":"edit", "effect":"mutate"}
+        ]});
+        assert_eq!(writes("files", &detail), BTreeSet::from([String::from("edit")]));
+        assert!(writes("another", &detail).is_empty());
+    }
 
     #[test]
     fn incomplete_or_unversioned_policy_cannot_authorize_a_replacement() {
