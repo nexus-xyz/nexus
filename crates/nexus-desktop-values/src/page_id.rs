@@ -235,3 +235,15 @@ impl PageId {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PageId;
+
+    /// The Assistant is a place of its own, at `agent` (`NEXUS_OPEN_PAGE=agent`).
+    #[test]
+    fn the_assistant_is_a_place_of_its_own() {
+        assert_eq!(PageId::from_web_path("agent"), Some(PageId::Agent));
+        assert!(PageId::Agent.is_place());
+    }
+}
