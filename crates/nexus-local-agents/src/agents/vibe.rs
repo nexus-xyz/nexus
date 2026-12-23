@@ -46,14 +46,11 @@ impl LocalAgentT for Vibe {
     }
 
     fn launch(&self, mut options: LaunchOptions) -> (Vec<String>, HashMap<String, String>) {
-        options.env.retain(|name, _| {
-            !Agent::Vibe
-                .entry()
-                .billing
-                .plan_overrides
-                .iter()
-                .any(|key| name.eq_ignore_ascii_case(key))
-        });
+        crate::remove_env_var(&mut options.env, "MISTRAL_API_KEY");
+        // Vibe ignores case in VIBE_* names on every platform.
+        options
+            .env
+            .retain(|name, _| !name.eq_ignore_ascii_case("VIBE_AUTH_MECHANISM"));
         (options.args, options.env)
     }
 

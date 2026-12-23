@@ -61,6 +61,7 @@ pub(crate) fn profile() -> Profile {
             input_includes_cached: true,
         },
         steering: Steering::None,
+        context_from_usage_update: true,
         name: Cow::Borrowed(Vibe.entry().identity.name),
         sign_in: None,
         subscription_auth: None,

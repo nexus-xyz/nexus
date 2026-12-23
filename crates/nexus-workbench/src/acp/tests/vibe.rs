@@ -295,26 +295,32 @@ fn counts_each_prompt_reply_once_after_load_and_ignores_replay() {
     );
     let opening_output = reply(&mut driver, &opening, config("ask", "fake", "max", &["max"]));
     assert!(opening_output.iter().all(|item| !matches!(item, Out::Call { .. })));
-    for (usage, input, cached) in [
+    for (usage, input, cached, output) in [
         (
-            json!({"inputTokens":100,"cachedReadTokens":40,"outputTokens":10}),
-            60,
+            json!({"inputTokens":200,"cachedReadTokens":40,"outputTokens":20}),
+            160,
             40,
+            20,
         ),
-        (json!({"inputTokens":25,"outputTokens":7}), 25, 0),
-        (json!({"inputTokens":4,"cachedReadTokens":8}), 0, 8),
+        (json!({"inputTokens":25,"outputTokens":7}), 25, 0, 7),
+        (json!({"inputTokens":4,"cachedReadTokens":8}), 0, 8, 0),
     ] {
         let turn = request(&prompt(&mut driver), "session/prompt");
+        let readings = [900, 110].map(|used| update(&mut driver, json!({"sessionUpdate":"usage_update","used":used})));
+        assert!(matches!(
+            readings[1].as_slice(),
+            [Out::ContextUsage { used: Some(110), .. }]
+        ));
         let result = json!({"stopReason":"end_turn","usage":usage});
         let out = reply(&mut driver, &turn, result.clone());
         let calls: Vec<_> = out
             .iter()
             .filter_map(|out| match out {
-                Out::Call { usage, .. } => Some((usage.input_tokens, usage.cache_read_tokens)),
+                Out::Call { usage, .. } => Some((usage.input_tokens, usage.cache_read_tokens, usage.output_tokens)),
                 _ => None,
             })
             .collect();
-        assert_eq!(calls, [(input, cached)]);
+        assert_eq!(calls, [(input, cached, output)]);
         assert!(reply(&mut driver, &turn, result).is_empty());
     }
 }
