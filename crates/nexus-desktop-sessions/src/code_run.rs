@@ -2560,9 +2560,9 @@ pub struct GpuiHost {
     agent_models: Arc<RwLock<Vec<AgentInfo>>>,
     /// Where events go: the app's reader, which hands them to every window (`windows.rs`).
     events: Mutex<UnboundedSender<CodeEvent>>,
-    /// Each session's title and its agent and model (`notify::context`), as its summary last said, for its
+    /// Each session's title, agent and notification context (`notify::context`), as its summary last said, for its
     /// notifications.
-    titles: Mutex<HashMap<String, (String, String)>>,
+    titles: Mutex<HashMap<String, (String, String, Option<SessionAgent>)>>,
     /// Sub-agents' names, so an approval says which one asks.
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
@@ -2618,7 +2618,7 @@ impl GpuiHost {
                 ) else {
                     return;
                 };
-                let (title, context) = self
+                let (title, context, agent) = self
                     .titles
                     .lock()
                     .ok()
@@ -2626,13 +2626,17 @@ impl GpuiHost {
                     .unwrap_or_default();
                 // The title is filled in from the store: the session's name and project (`notify::headline`).
                 let body = crate::notify::body(&message, Some(&context));
-                let buttons = crate::notification_approval::buttons(&event.event);
+                let buttons = crate::notification_approval::buttons(&event.event, agent, || {
+                    let store = crate::local_store::open_in(&self.data).ok()??;
+                    let folder = nexus_workbench::reader::folder(&store, &event.thread_id).ok()?;
+                    folder.path.into_os_string().into_string().ok()
+                });
                 crate::notify::show_moment(moment, None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
                     let context = crate::notify::context(thread);
-                    titles.insert(thread.id.clone(), (thread.title.clone(), context));
+                    titles.insert(thread.id.clone(), (thread.title.clone(), context, Some(thread.agent)));
                 }
                 // The windows read the store, which never holds these: keep them for the reads.
                 crate::live_fields::noted(thread);

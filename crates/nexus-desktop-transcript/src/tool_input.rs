@@ -102,11 +102,9 @@ pub fn tool_input_with(
 }
 
 fn shell_input_text(input: &Value) -> String {
-    let details = || serde_json::to_string_pretty(input).unwrap_or_default();
     match input["command"].as_str() {
-        Some(command) if input.as_object().is_some_and(|fields| fields.len() == 1) => format!("$ {command}"),
-        Some(command) => format!("$ {command}\n\nCommand details\n{}", details()),
-        None => details(),
+        Some(command) => format!("$ {command}"),
+        None => serde_json::to_string_pretty(input).unwrap_or_default(),
     }
 }
 
@@ -179,22 +177,6 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use serde_json::json;
-
-    #[test]
-    fn the_opened_command_shows_details_from_the_current_report() {
-        let input = json!({
-            "command": "just",
-            "currentReport": 2,
-            "reportedInputs": [
-                { "command": "make", "args": ["test"] },
-                { "command": "just", "args": ["check"] }
-            ]
-        });
-        let shown = shell_input_text(&input);
-        assert!(shown.starts_with("$ just"), "{shown}");
-        assert!(shown.contains("Command details"), "{shown}");
-        assert!(shown.contains("check"), "{shown}");
-    }
 
     #[test]
     fn an_array_command_shows_its_full_transcript_input() {
