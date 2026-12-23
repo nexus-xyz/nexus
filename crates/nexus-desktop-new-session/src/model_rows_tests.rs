@@ -1,5 +1,6 @@
 // Not `super::*`: that brings GPUI's `test` macro in over the standard one.
-use super::{empty_text, heading_text, render_auto_any_row, render_more_models_row};
+use super::{empty_text, heading_text};
+use crate::new_session_rows::{render_auto_any_row, render_more_models_row};
 use crate::test_host::FakeHost;
 use core::prelude::v1::test;
 use gpui_kit::prelude::*;

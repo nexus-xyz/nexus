@@ -5,22 +5,16 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::Task;
 use nexus_desktop_agents::modes::local_plan_agent;
 use nexus_desktop_models::effort;
 use nexus_desktop_sessions::code_run::{AgentAccess, Payer};
-use nexus_desktop_ui::palette::Palette;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use nexus_workbench::start_resolver::rules::{self, Paying, mode_preference_agent};
 use serde_json::{Value, json};
 
-/// How many models Pinned holds: one per digit, 1 to 9.
-pub const PINNED_MAX: usize = 9;
-
-/// The model panel's rows use the same policy for clicks, keys and shortcuts.
-pub type LaunchRow = nexus_desktop_models::code_picker::Row<SessionAgent>;
+pub use crate::model_row::{LaunchRow, PINNED_MAX, digit_badge};
 
 /// One group of an agent's rows in the model panel: where it lists and the models it lists there.
 pub struct PickerGroup {
@@ -84,18 +78,6 @@ impl LaunchList {
     pub fn item_of_cursor(&self, cursor: usize) -> Option<usize> {
         self.items.item_of_cursor(cursor)
     }
-}
-
-/// The digit that picks a row while the search is empty: 0 on Auto, 1 to 9 on the pinned models.
-pub fn digit_badge(digit: &str, palette: Palette) -> Div {
-    div()
-        .flex_none()
-        .px(px(5.))
-        .rounded(px(4.))
-        .bg(palette.hover)
-        .text_size(px(11.))
-        .text_color(palette.muted)
-        .child(digit.to_string())
 }
 
 /// The group the row at `ix` lists under: the last group that starts at or before it. A pinned row lists under its

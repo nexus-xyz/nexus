@@ -11,9 +11,9 @@ license = "MIT"
 
 [features]
 default = ["native"]
-# What reads this computer or its engine: the form, the model panel, "Runs on", sections and the workspace menu. Desktop
-# has it. The browser app does not: it draws the where line, its chips and the project menu's rows (`lib.rs`). Off on
-# WebAssembly, where these crates do not build.
+# What reads this computer or its engine: the form, "Runs on", sections and the workspace menu. Desktop has it. The
+# browser app does not: it draws the where line, its chips, the project menu's rows and the model panel (`lib.rs`). Off
+# on WebAssembly, where these crates do not build.
 native = [
     "dep:nexus-workbench",
     "dep:nexus-desktop-models",
@@ -22,7 +22,6 @@ native = [
     "dep:nexus-desktop-services",
     "dep:nexus-desktop-sidebar",
     "dep:nexus-desktop-core",
-    "dep:nexus-providers",
     "dep:serde_json",
 ]
 # `BasePick::search_focused`, for the app's tests. `cfg(test)` is set only for this crate's own tests.
@@ -35,6 +34,10 @@ gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # This computer's name (`place.rs`).
 nexus-desktop-values = { path = "../nexus-desktop-values" }
+# The agents, efforts and modes that the model panel shows, and its rows (`model_row.rs`).
+nexus-session-types = { workspace = true }
+# The local providers a session can run on (`model_detail.rs`, `form.rs`).
+nexus-providers = { workspace = true }
 
 # The `native` feature's crates.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -52,8 +55,6 @@ nexus-desktop-services = { path = "../nexus-desktop-services", optional = true }
 nexus-desktop-sidebar = { path = "../nexus-desktop-sidebar", optional = true }
 # Where this organization's settings live (`form.rs`).
 nexus-desktop-core = { path = "../nexus-desktop-core", optional = true }
-# The local providers a session can run on (`form.rs`).
-nexus-providers = { path = "../nexus-providers", optional = true }
 serde_json = { version = "=1.0.157", features = ["preserve_order"], optional = true }
 
 [dev-dependencies]

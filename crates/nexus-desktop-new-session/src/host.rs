@@ -11,14 +11,13 @@ use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_sidebar::project_groups::Section;
 
 #[cfg(feature = "native")]
-use crate::form::{CodeForm, LaunchRow};
+use crate::form::CodeForm;
 #[cfg(feature = "native")]
 use crate::machine_menu::MachinePick;
 use crate::menu_side::MenuSide;
 use crate::menus::LaunchMenu;
-#[cfg(feature = "native")]
 use crate::model_detail::DetailPick;
-#[cfg(feature = "native")]
+use crate::model_row::LaunchRow;
 use crate::panel_state::PanelEvent;
 #[cfg(feature = "native")]
 use crate::workspace_menu::WorkspacePick;
@@ -40,8 +39,7 @@ pub trait LaunchMenuHost: Sized + 'static {
 }
 
 /// What the model panel (`model_panel.rs`, `model_row.rs`, `model_detail.rs`) asks of the view that shows it: New
-/// session, an open session's model chip, or a bot's.
-#[cfg(feature = "native")]
+/// session, an open session's model chip, or a bot's. The browser app implements it too.
 pub trait ModelPanelHost: Sized + 'static {
     /// Close the model panel, on a click outside it.
     fn dismiss_model_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);

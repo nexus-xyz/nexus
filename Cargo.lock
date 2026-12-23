@@ -6510,6 +6510,7 @@ dependencies = [
  "nexus-desktop-ui",
  "nexus-desktop-values",
  "nexus-providers",
+ "nexus-session-types",
  "nexus-workbench",
  "serde_json",
 ]

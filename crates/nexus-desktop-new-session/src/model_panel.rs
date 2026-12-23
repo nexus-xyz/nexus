@@ -10,13 +10,37 @@ use gpui_kit::*;
 use nexus_desktop_ui::art_glass::frost;
 use nexus_desktop_ui::menu::bottom_fade;
 use nexus_desktop_ui::palette::Palette;
+use nexus_session_types::event::SessionAgent;
 
 use crate::host::ModelPanelHost;
 use crate::menus::LAUNCH_BODY;
-use crate::missing_agents::MissingRow;
 
 /// The width of the panel's left column: the search, the list and the keys.
 pub const LIST_WIDTH: f32 = 232.;
+
+/// A panel narrower than this puts the detail under the list: a phone's. Beside the list its words would break.
+const STACKS: f32 = LIST_WIDTH + 180.;
+/// The height of a stacked panel, and of the search and the list in it.
+const STACKED_BODY: f32 = 420.;
+const STACKED_LIST: f32 = 196.;
+
+/// One row under the models, after the model rows in the cursor's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingRow {
+    /// The fold over every agent that can't run here, with how many.
+    Fold(usize),
+    Agent(SessionAgent),
+}
+
+impl MissingRow {
+    /// The row's key for `sync_model_rows`, which keeps the cursor on it while rows come and go.
+    pub fn key(self) -> String {
+        match self {
+            MissingRow::Fold(_) => "missing:fold".into(),
+            MissingRow::Agent(agent) => format!("missing:{}", agent.as_str()),
+        }
+    }
+}
 
 /// What Enter does on the cursor's row: open or close the fold of agents that can't run here, install one, or pick a
 /// model.
@@ -73,54 +97,57 @@ pub struct PanelParts {
 
 /// The panel. Its caller draws it through `motion::presence`, which plays the entrance and the exit.
 pub fn render_model_panel<H: ModelPanelHost>(parts: PanelParts, palette: Palette, cx: &mut Context<H>) -> AnyElement {
-    model_panel_surface(parts.width, parts.frosted, palette, cx)
-        .h(px(LAUNCH_BODY))
+    let stacked = parts.width < STACKS;
+    let list = v_flex()
+        .flex_none()
+        .border_color(palette.border)
+        .map(|list| {
+            if stacked {
+                list.w_full().h(px(STACKED_LIST)).border_b_1()
+            } else {
+                list.w(px(LIST_WIDTH)).h_full().border_r_1()
+            }
+        })
         .child(
             h_flex()
-                .w_full()
+                .flex_none()
+                .h(px(38.))
+                .px(px(12.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(palette.border)
+                .child(Icon::new(Lucide::Search).size(px(14.)).text_color(palette.faint))
+                .child(div().flex_1().text_size(px(13.)).child(parts.search)),
+        )
+        .child(
+            div()
+                .relative()
                 .flex_1()
                 .min_h(px(0.))
-                .items_start()
-                .child(
-                    v_flex()
-                        .w(px(LIST_WIDTH))
-                        .flex_none()
-                        .h_full()
-                        .border_r_1()
-                        .border_color(palette.border)
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .h(px(38.))
-                                .px(px(12.))
-                                .gap(px(8.))
-                                .border_b_1()
-                                .border_color(palette.border)
-                                .child(Icon::new(Lucide::Search).size(px(14.)).text_color(palette.faint))
-                                .child(div().flex_1().text_size(px(13.)).child(parts.search)),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .p(px(6.))
-                                .debug_selector(|| "launch-model-list".into())
-                                .child(parts.list)
-                                .child(bottom_fade(palette.menu)),
-                        )
-                        .child(parts.keys),
-                )
-                .child(
-                    v_flex()
-                        .id("launch-model-detail")
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .overflow_y_scroll()
-                        .children(parts.detail),
-                ),
+                .p(px(6.))
+                .debug_selector(|| "launch-model-list".into())
+                .child(parts.list)
+                .child(bottom_fade(palette.menu)),
         )
+        // A phone has no keys to name.
+        .when(!stacked, |list| list.child(parts.keys));
+    let detail = v_flex()
+        .id("launch-model-detail")
+        .debug_selector(|| "launch-model-detail".into())
+        .flex_1()
+        .map(|detail| {
+            if stacked {
+                detail.w_full().min_h(px(0.))
+            } else {
+                detail.min_w(px(0.)).h_full()
+            }
+        })
+        .overflow_y_scroll()
+        .children(parts.detail);
+    let columns = if stacked { v_flex() } else { h_flex().items_start() };
+    model_panel_surface(parts.width, parts.frosted, palette, cx)
+        .h(px(if stacked { STACKED_BODY } else { LAUNCH_BODY }))
+        .child(columns.w_full().flex_1().min_h(px(0.)).child(list).child(detail))
         .into_any_element()
 }
 
@@ -196,6 +223,6 @@ fn dismiss<H: ModelPanelHost>(cx: &mut Context<H>) -> impl Fn(&MouseDownEvent, &
     cx.listener(|this: &mut H, _: &MouseDownEvent, window, cx| this.dismiss_model_panel(window, cx))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 #[path = "model_panel_tests.rs"]
 mod tests;

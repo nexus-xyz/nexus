@@ -98,7 +98,7 @@ fn pick_model(words: &str, server: &mut Server, cx: &mut VisualTestContext) {
     press("model-chip", server, cx);
     cx.simulate_input(words);
     draw(cx);
-    assert!(cx.debug_bounds("model-1").is_none(), "{words} finds one");
+    assert!(cx.debug_bounds("launch-row-1").is_none(), "{words} finds one");
     cx.simulate_keystrokes("enter");
     settle(server, cx);
 }
@@ -139,10 +139,10 @@ fn a_new_session_starts_with_what_the_person_picked(cx: &mut TestAppContext) {
     assert_eq!(shown(&app, cx), says([OPUS, "", "auto"]), "the defaults show");
     pick_model("codex", &mut server, cx);
     press("model-chip", &mut server, cx);
-    press("effort-high", &mut server, cx);
-    press("mode-plan", &mut server, cx);
+    press("launch-effort-high", &mut server, cx);
+    press("launch-mode-plan", &mut server, cx);
     assert!(
-        cx.debug_bounds("model-menu").is_some(),
+        cx.debug_bounds("launch-model-menu").is_some(),
         "the menu stays for the next pick"
     );
     cx.simulate_keystrokes("escape");
@@ -168,7 +168,7 @@ fn a_reload_keeps_the_picks_of_the_next_session(cx: &mut TestAppContext) {
     press("launch-opens-pr_1", &mut server, cx);
     pick_model("codex", &mut server, cx);
     press("model-chip", &mut server, cx);
-    press("mode-plan", &mut server, cx);
+    press("launch-mode-plan", &mut server, cx);
     let kept = app
         .read_with(cx, |app, cx| app.to_keep(cx).json())
         .expect("something to keep");
@@ -204,8 +204,8 @@ fn a_pick_that_the_model_does_not_take_is_not_sent_and_comes_back_with_one_that_
     press("launch-project", &mut server, cx);
     press("launch-opens-pr_1", &mut server, cx);
     press("model-chip", &mut server, cx);
-    press("effort-high", &mut server, cx);
-    press("mode-acceptEdits", &mut server, cx);
+    press("launch-effort-high", &mut server, cx);
+    press("launch-mode-acceptEdits", &mut server, cx);
     cx.simulate_keystrokes("escape");
     settle(&mut server, cx);
     pick_model("haiku", &mut server, cx);
@@ -235,8 +235,8 @@ fn a_person_changes_an_open_session(cx: &mut TestAppContext) {
     assert_eq!(asked.last().expect("a question")["model"], OPUS);
     assert_eq!(shown(&app, cx), says([OPUS, "high", "auto"]));
     press("model-chip", &mut server, cx);
-    press("mode-plan", &mut server, cx);
-    press("effort-default", &mut server, cx);
+    press("launch-mode-plan", &mut server, cx);
+    press("launch-effort-default", &mut server, cx);
     let calls: Vec<Value> = server.calls("configureSession").iter().map(sent).collect();
     assert_eq!(calls, [json!({"mode": "plan"}), json!({"effort": ""})]);
     assert_eq!(shown(&app, cx), says([OPUS, "", "plan"]));
@@ -279,7 +279,7 @@ fn a_refused_change_goes_back_and_says_why(cx: &mut TestAppContext) {
     let (app, mut server, cx) = open(Some(&json!({"model": OPUS})), cx);
     server.refuses = Some(("configureSession", "invalid_request"));
     press("model-chip", &mut server, cx);
-    press("mode-bypassPermissions", &mut server, cx);
+    press("launch-mode-bypassPermissions", &mut server, cx);
     assert_eq!(shown(&app, cx), says([OPUS, "", "auto"]));
     assert_eq!(error(&app, cx).as_deref(), Some("Refused."));
 }
@@ -288,7 +288,7 @@ fn a_refused_change_goes_back_and_says_why(cx: &mut TestAppContext) {
 fn a_session_with_no_choices_still_has_its_models(cx: &mut TestAppContext) {
     let (app, mut server, cx) = open(Some(&json!({"model": OPUS, "project": null})), cx);
     press("model-chip", &mut server, cx);
-    assert!(cx.debug_bounds("mode-plan").is_none() && cx.debug_bounds("effort-high").is_none());
+    assert!(cx.debug_bounds("launch-mode-plan").is_none() && cx.debug_bounds("launch-effort-high").is_none());
     cx.simulate_keystrokes("escape");
     settle(&mut server, cx);
     pick_model("haiku", &mut server, cx);
@@ -305,6 +305,23 @@ fn a_session_on_a_model_that_is_not_allowed_any_more_still_changes_its_mode(cx: 
     let run = offer(&app, cx).run.expect("a Code session");
     assert!(run.efforts.is_empty(), "nobody knows its efforts");
     press("model-chip", &mut server, cx);
-    press("mode-plan", &mut server, cx);
+    press("launch-mode-plan", &mut server, cx);
     assert_eq!(sent(&server.calls("configureSession")[0]), json!({"mode": "plan"}));
+}
+
+#[gpui_kit::test]
+fn a_model_that_only_shows_has_no_settings_until_the_person_uses_it(cx: &mut TestAppContext) {
+    let (app, mut server, cx) = open(Some(&json!({"model": OPUS})), cx);
+    press("model-chip", &mut server, cx);
+    press("launch-effort-high", &mut server, cx);
+    // The press left the caret in the search: the arrows still move through the list.
+    cx.simulate_keystrokes("down");
+    settle(&mut server, cx);
+    assert!(
+        cx.debug_bounds("launch-mode-plan").is_none(),
+        "the modes are the session's, not this model's"
+    );
+    press("launch-detail-use", &mut server, cx);
+    assert_eq!(shown(&app, cx)[0].as_deref(), Some(HAIKU));
+    assert!(cx.debug_bounds("launch-mode-plan").is_some());
 }

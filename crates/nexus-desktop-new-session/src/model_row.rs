@@ -7,10 +7,17 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_ui::model_panel_parts::{RowParts, model_row_with_subtitle};
 use nexus_desktop_ui::palette::Palette;
+use nexus_session_types::code_picker::Row;
+use nexus_session_types::event::SessionAgent;
 
-use crate::form::{PINNED_MAX, digit_badge};
 use crate::host::ModelPanelHost;
 use crate::panel_state::row_click;
+
+/// How many models Pinned holds: one per digit, 1 to 9.
+pub const PINNED_MAX: usize = 9;
+
+/// The model panel's rows use the same policy for clicks, keys and shortcuts.
+pub type LaunchRow = Row<SessionAgent>;
 
 /// What a model row shows, as the window works it out.
 pub struct ModelRowLook {
@@ -24,6 +31,18 @@ pub struct ModelRowLook {
     pub favorite: bool,
     /// The model the session runs, or the one the new session will.
     pub picked: bool,
+}
+
+/// The digit that picks a row while the search is empty: 0 on Auto, 1 to 9 on the pinned models.
+pub fn digit_badge(digit: &str, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(4.))
+        .bg(palette.hover)
+        .text_size(px(11.))
+        .text_color(palette.muted)
+        .child(digit.to_string())
 }
 
 /// The digit that picks the row at `ix`: pinned rows list only with an empty search, where the bare digit picks
@@ -70,6 +89,6 @@ pub fn render_model_row_with_subtitle<H: ModelPanelHost>(
         .into_any_element()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 #[path = "model_row_tests.rs"]
 mod tests;

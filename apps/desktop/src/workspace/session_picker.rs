@@ -5,9 +5,9 @@
 //!
 //! TODO: move the open Gateway chat's transcript into `code_view.rs`, then delete this file.
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_new_session::gateway_detail::{GatewayLook, render_gateway_detail};
 use nexus_workbench::event::SessionAgent;
 
 use super::code_picker::{Catalog, Model, Source};
@@ -137,71 +137,35 @@ impl Workspace {
             .and_then(|id| self.models.iter().find(|model| model.id == id));
         let maker = provider_model_maker(row.model.as_deref(), choice.map(|choice| choice.maker.as_str()));
         let name: SharedString = choice.map_or_else(|| "Auto".into(), |choice| choice.name.clone().into());
-        let fact = |label: &'static str, value: String| {
-            h_flex()
-                .gap(px(8.))
-                .text_size(px(12.5))
-                .child(div().w(px(76.)).flex_none().text_color(palette.faint).child(label))
-                .child(div().min_w(px(0.)).text_color(palette.muted).child(value))
-        };
         let org = self
             .org_scope
             .account(cx)
             .map(|account| account.org_name.clone())
             .filter(|org| !org.is_empty())
             .unwrap_or_else(|| "your organization".into());
-        let mut facts = v_flex().gap(px(6.));
-        facts = facts.child(fact(
+        let pays = match self.free_start_cap(cx) {
+            Some(cap) if choice.is_some_and(|choice| choice.free_start_pays(cap)) => "Your free start".into(),
+            _ => format!("{org}'s credits"),
+        };
+        let mut facts = vec![(
             "Maker",
             choice.map_or_else(
                 || "Nexus picks per message".into(),
                 |choice| maker_name(maker.as_deref().unwrap_or(&choice.maker)),
             ),
-        ));
+        )];
         if let Some(price) = choice.and_then(|choice| choice.output_usd) {
-            facts = facts.child(fact("Output", format!("${price:.2} per million tokens")));
+            facts.push(("Output", format!("${price:.2} per million tokens")));
         }
-        if let Some(cap) = self.free_start_cap(cx)
-            && choice.is_some_and(|choice| choice.free_start_pays(cap))
-        {
-            facts = facts.child(fact("Pays", "Your free start".into()));
-        } else {
-            facts = facts.child(fact("Pays", format!("{org}'s credits")));
-        }
-        facts = facts.child(fact("Runs on", "Cloud · the Nexus agent".into()));
-        if let Some(hint) = choice.and_then(|choice| choice.hint.clone()) {
-            facts = facts.child(div().text_size(px(12.)).text_color(palette.faint).child(hint));
-        }
-        v_flex()
-            .p(px(14.))
-            .gap(px(14.))
-            .child(
-                h_flex()
-                    .gap(px(10.))
-                    .when_some(maker, |head, maker| {
-                        head.child(
-                            div()
-                                .flex_none()
-                                .size(px(30.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(8.))
-                                .bg(palette.raised)
-                                .child(maker_mark(&maker, 16., palette)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .child(self.pin_button(row, palette, cx)),
-            )
-            .child(facts)
+        facts.push(("Pays", pays));
+        facts.push(("Runs on", "Cloud · the Nexus agent".into()));
+        let look = GatewayLook {
+            mark: maker.map(|maker| maker_mark(&maker, 16., palette)),
+            name,
+            pin: Some(self.pin_button(row, palette, cx).into_any_element()),
+            facts,
+            hint: choice.and_then(|choice| choice.hint.clone()),
+        };
+        render_gateway_detail(look, palette)
     }
 }
