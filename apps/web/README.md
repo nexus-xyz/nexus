@@ -86,7 +86,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - Ctrl-, Cmd- or middle click on a chat opens it in a new tab.
 - Enter sends and Shift + Enter starts a line. While an answer comes, Enter puts the message in line and Escape stops
   the answer. Each chat keeps its own unsent text, also over a reload or a new
-  sign-in in the same tab (`src/composer.rs`).
+  sign-in in the same tab (`src/composer.rs`). A message that the server does not have yet comes back to the composer,
+  and what the person picked for the next session stays too: its project, model, reasoning and permissions.
 - Tab moves between the composer and the sidebar's rows; Enter presses a row. Page Up, Page Down, Home and End scroll
   the open chat.
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
@@ -109,6 +110,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
 - A new chat may search the web when its organization allows it, as on Desktop. The organization's connectors work in
   every chat by themselves. Neither has a button in the composer.
+- `/` in a chat lists the person's skills and their organization's. Arrows and Enter, Tab or a press pick one, and its
+  name goes into the message (`src/skills.rs`). There is no `@`: a Desktop chat has none either.
 - A message that did not go out returns to the composer. A failed answer offers "Try again".
 - Screen readers and the browser's find read a hidden text copy of the window (`src/a11y.rs`): the chat list as links,
   the open chat as a log that announces each finished answer. GPUI's web platform has no accessibility output yet.
@@ -123,6 +126,12 @@ someone's computer never shows (`Cloud::listed`).
   is none here.
 - The dock says "Starting a machine" while the machine comes up. A machine that sleeps and one that is offline look the
   same to the protocol, so one sentence covers both.
+- Rewind is beside Copy under each of the person's messages. It asks first. Then the message is back in the composer,
+  without its images: the server gives none back. Files stay as they are.
+- A session's menu in the sidebar ends it, after a question. An ended session can be read, and a line says so in the
+  composer's place.
+- A session that was snoozed or settled has "Unsnooze" or "Keep in list" in the same menu. A machine that sleeps has no
+  button: the protocol has no call for it, and a message wakes it.
 - A server that lists no projects gets every session under General.
 - A new session is a chat until the person picks a project under the composer, or presses "+" on one in the sidebar
   (`src/start.rs`). In a project, the first message goes to Gateway with `createSession`, and starts a Code session on
@@ -138,10 +147,9 @@ Left out, because what each one needs is not in the browser. A control that coul
   more than one shell, a way to close one other than `exit`, the agent's shared commands, and Add to Chat. The browser
   keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in Changes", opening a file
   from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
-- **Starting work:** the agent, model, effort and mode of a new Code session (Gateway picks them), images in its first
-  message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
+- **Starting work:** fast mode and who pays for a new Code session, images in its first message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
   handoff.
-- **Changing a session:** the model, effort and mode pickers, Restore, Rewind and Edit, End, and Wake.
+- **Changing a session:** fast mode, pinned models, Restore, Edit, Snooze and Settle.
 - **In the transcript:** find, the overview at the edge, the prompt pinned at the top, code highlighting, batches of
   subsession results, file and artifact cards in a sent message, and what a turn cost.
 - **In the dock:** edit and reorder for messages that wait, the usage limit row, "Move to background", secret requests,
@@ -186,6 +194,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/model_menu.rs` | The composer's model picker: the chip, and its menu with a search. For a Code session it has the reasoning and the permissions too. |
+| `src/cloud/settings.rs` | What a session runs with, what there is to pick, and `configureSession`. |
 | `src/images.rs` | Images and data files in a chat's message: pasted, dropped or picked, shown as cards over the text, and uploaded before the message goes. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |

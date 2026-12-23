@@ -2,7 +2,8 @@
 //! (`nexus-desktop-new-session`). The person picks a project, and the first message starts a session in it, on a cloud
 //! machine of its own. With no project, that message starts a chat.
 //!
-//! The server fills in the rest of the start (the agent, its model, the mode), as it does for every app.
+//! The model, the effort and the mode are the composer's picker's (`cloud/settings.rs`). The server fills in what the
+//! person did not pick, as it does for every app.
 
 use std::cell::Cell;
 
@@ -30,7 +31,7 @@ const MENU: f32 = 480.;
 
 /// What the person picks for the next new session. It stays from one to the next, as on Desktop.
 pub struct Start {
-    project: Option<String>,
+    pub(crate) project: Option<String>,
     side: MenuSide,
     /// The server has offered Code sessions. That stays through a reconnect.
     offered: bool,
@@ -75,6 +76,16 @@ impl NexusWeb {
             .find(|project| project.id == *picked)
     }
 
+    /// The project a message from the composer starts a session in. A page that has loaded again can send before the
+    /// server tells the projects: the message still goes to the one the person picked.
+    pub(crate) fn start_id(&self, cx: &App) -> Option<String> {
+        if let Some(project) = self.start_project(cx) {
+            return Some(project.id.clone());
+        }
+        let waits = self.open().id.is_none() && !self.is_preview() && !self.cloud.read(cx).knows_projects(cx);
+        self.start.project.clone().filter(|_| waits)
+    }
+
     /// A new session in `project`, from its "+" in the sidebar.
     pub(crate) fn start_in(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
         self.start.project = Some(project);
@@ -83,6 +94,7 @@ impl NexusWeb {
 
     fn pick_project(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.start.project = project;
+        self.offer_models(cx);
         self.paste_note = None;
         self.close_launch_menu(cx);
         self.composer.update(cx, |composer, cx| composer.focus(window, cx));

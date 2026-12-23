@@ -87,7 +87,7 @@ use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::start_resolver::rules;
 
-mod draft_admission;
+pub(crate) mod draft_admission;
 use draft_admission::{LocalDraftSource, ServiceDraftGeneration};
 mod draft_recovery;
 use draft_recovery::LocalRunner;
@@ -408,7 +408,7 @@ pub(crate) mod engine_start;
 mod local_commands;
 mod local_log;
 mod local_rows;
-mod local_shells;
+pub(crate) mod local_shells;
 mod mcp_setup;
 mod projects;
 mod related_sessions;
@@ -908,7 +908,7 @@ impl CodeRunner {
         apply_accounts(&workbench, &settings);
         // The pull request watch runs with the store, as the sessions do.
         if loops.pull_watch {
-            crate::pr_watch::start(workbench.clone(), &runtime);
+            crate::pr_watch::start(workbench.clone(), host.session_logs.clone(), &runtime);
         }
         // The built-in server's socket and outside access, served only by the store's owner. Each tells the windows
         // to draw again when a card or a prompt opens or closes.
@@ -1142,6 +1142,7 @@ impl CodeRunner {
                     data: data.clone(),
                     scope: scope_now,
                 },
+                host.session_logs.clone(),
                 &runtime,
             );
         }

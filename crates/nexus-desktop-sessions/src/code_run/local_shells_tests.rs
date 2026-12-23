@@ -11,18 +11,20 @@ use super::*;
 use crate::machines::tests::until;
 
 const SCOPE: &str = "gateway|local-shells";
-const SESSION: &str = "shells-1";
+pub(crate) const SESSION: &str = "shells-1";
 
-struct App {
+/// An app with one session, whose commands the test plays.
+pub(crate) struct App {
     host: Arc<GpuiHost>,
-    workbench: Workbench,
+    pub(crate) workbench: Workbench,
+    pub(crate) api: nexus_workbench::api::Api,
     shells: Arc<LocalShells>,
     _session: PlayedSession,
     _root: tempfile::TempDir,
 }
 
 impl App {
-    async fn new() -> App {
+    pub(crate) async fn new() -> App {
         let root = tempfile::tempdir().expect("a folder");
         let store = nexus_workbench::app_store::open(root.path(), true).expect("a store");
         let host = Arc::new(fixture_host(Arc::new(|| None)));
@@ -48,18 +50,19 @@ impl App {
         });
         let api = nexus_workbench::api::Api::new(workbench.clone(), machine);
         host.session_logs
-            .serve_here(api, &tokio::runtime::Handle::current(), |_| {});
+            .serve_here(api.clone(), &tokio::runtime::Handle::current(), |_| {});
         until("the connection", || host.session_logs.client().is_some()).await;
         App {
             host,
             workbench,
+            api,
             shells: Arc::default(),
             _session: session,
             _root: root,
         }
     }
 
-    fn plays(&self, id: &str, waits: bool, output: &str) {
+    pub(crate) fn plays(&self, id: &str, waits: bool, output: &str) {
         self.workbench
             .play_command(SESSION, id, Some("npm test"), waits, output);
     }
@@ -206,6 +209,18 @@ async fn a_read_gives_what_the_command_has_and_then_only_what_is_new() {
     app.asks("input", json!({"id": "c1", "data": "x"}))
         .await
         .expect_err("it ended");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_panes_own_size_is_no_error_on_a_command_that_ended() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let app = App::new().await;
+    app.plays("c1", false, "one\n");
+    app.workbench.command_exits("c1", 0);
+    let size = json!({"id": "c1", "cols": 90, "rows": 25});
+    assert_eq!(app.asks("resize", size).await, Ok(Value::Null));
+    let typed = app.asks("input", json!({"id": "c1", "data": "x"})).await;
+    assert!(typed.is_err(), "the person learns that nothing took the text");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
