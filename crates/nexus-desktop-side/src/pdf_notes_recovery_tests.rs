@@ -460,10 +460,18 @@ const PARAGRAPHS: usize = 60;
 /// over many places, slow in a debug build, so a shorter text (about 2 pages) and fewer passages.
 const SHORT: usize = 20;
 
-/// The text every copy below is a changed copy of, `paragraphs` long, as typeset at 11 pt.
-fn original(paragraphs: usize) -> (Vec<Vec<String>>, Fixture) {
+/// The text every copy below is a changed copy of, `paragraphs` long, as typeset at 11 pt, with an identifier of its
+/// own for `case`: each case keeps its notes under a key of its own, even in a shared settings folder.
+fn original(paragraphs: usize, case: &str) -> (Vec<Vec<String>>, Fixture) {
+    let hash = case.bytes().fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+    });
+    let setting = Setting {
+        id: Some(id(&format!("{hash:016X}{:016X}", !hash), "00")),
+        ..ELEVEN
+    };
     let paragraphs = text(paragraphs, 7);
-    let original = typeset(&paragraphs, &ELEVEN);
+    let original = typeset(&paragraphs, &setting);
     (paragraphs, original)
 }
 
@@ -476,15 +484,8 @@ fn found_on(
     samples: usize,
     case: &str,
 ) -> Tally {
-    let (tally, notes) = recover(
-        original,
-        "/papers/paper.pdf",
-        copy,
-        "/papers/paper.pdf",
-        moved,
-        samples,
-        1,
-    );
+    let path = format!("/papers/{case}.pdf");
+    let (tally, notes) = recover(original, &path, copy, &path, moved, samples, 1);
     assert!(notes.carried, "carried by the path");
     println!("{}", tally.row(case));
     tally
@@ -493,8 +494,9 @@ fn found_on(
 #[test]
 fn passages_on_a_reopened_pdf_are_all_found_where_they_were() {
     let _settings = IsolatedAppSettings::new();
-    let (_, original) = original(PARAGRAPHS);
-    let (tally, notes) = recover(&original, "/papers/a.pdf", &original, "/papers/a.pdf", Some, 300, 1);
+    let (_, original) = original(PARAGRAPHS, "reopened");
+    let path = "/papers/reopened.pdf";
+    let (tally, notes) = recover(&original, path, &original, path, Some, 300, 1);
     println!("{}", tally.row("reopened"));
     assert!(!notes.carried);
     assert_eq!((tally.position, tally.right), (300, 300), "{tally:?}");
@@ -505,7 +507,7 @@ fn passages_are_found_again_when_the_same_text_is_set_at_another_size() {
     // Every line and page moved, compounds broken at other hyphens. Measured on a word-processor export at 11 and 14
     // pt: 99.7%.
     let _settings = IsolatedAppSettings::new();
-    let (paragraphs, original) = original(PARAGRAPHS);
+    let (paragraphs, original) = original(PARAGRAPHS, "larger");
     let larger = typeset(&paragraphs, &Setting { size: 14., ..ELEVEN });
     let tally = found_on(&original, &larger, Some, 300, "11 pt to 14 pt");
     assert!(tally.found() >= 0.997 && tally.right() >= 0.992, "{tally:?}");
@@ -515,7 +517,7 @@ fn passages_are_found_again_when_the_same_text_is_set_at_another_size() {
 fn passages_are_found_again_when_every_line_moves_down_the_page_under_a_running_head() {
     // The head now sits inside passages over a page break. Measured on a paper retypeset for a conference: 94.3%.
     let _settings = IsolatedAppSettings::new();
-    let (paragraphs, original) = original(PARAGRAPHS);
+    let (paragraphs, original) = original(PARAGRAPHS, "shifted");
     let setting = Setting {
         down: 3,
         head: true,
@@ -535,7 +537,7 @@ fn passages_are_found_again_when_every_line_moves_down_the_page_under_a_running_
 fn passages_are_found_again_after_a_paragraph_is_inserted() {
     // Every passage after it moved on. Measured on a paper's later version: 94.3%.
     let _settings = IsolatedAppSettings::new();
-    let (paragraphs, original) = original(PARAGRAPHS);
+    let (paragraphs, original) = original(PARAGRAPHS, "inserted");
     let (copy, inserted_at, inserted) = with_paragraph_inserted(&paragraphs);
     let moved = |word: usize| Some(if word < inserted_at { word } else { word + inserted });
     let tally = found_on(&original, &typeset(&copy, &ELEVEN), moved, 300, "a paragraph inserted");
@@ -546,7 +548,7 @@ fn passages_are_found_again_after_a_paragraph_is_inserted() {
 fn passages_are_found_again_after_a_word_changes_in_every_other_sentence() {
     // Half the passages are near matches now. Measured on a paper's revised version: 82.3%.
     let _settings = IsolatedAppSettings::new();
-    let (paragraphs, original) = original(SHORT);
+    let (paragraphs, original) = original(SHORT, "revised");
     let revised = typeset(&revise(&paragraphs, 5), &ELEVEN);
     let tally = found_on(&original, &revised, Some, 150, "a word changed in every other sentence");
     assert!(tally.found() >= 0.823 && tally.right() >= 0.992, "{tally:?}");
@@ -556,13 +558,13 @@ fn passages_are_found_again_after_a_word_changes_in_every_other_sentence() {
 fn passages_are_not_found_in_an_unrelated_text() {
     // Anything found is wrong. Measured on two unrelated papers: 0.7%.
     let _settings = IsolatedAppSettings::new();
-    let (_, original) = original(SHORT);
+    let (_, original) = original(SHORT, "unrelated");
     let unrelated = typeset(&text(SHORT, 99), &ELEVEN);
     let (tally, _) = recover(
         &original,
-        "/papers/f.pdf",
+        "/papers/unrelated.pdf",
         &unrelated,
-        "/papers/f.pdf",
+        "/papers/unrelated.pdf",
         |_| None,
         100,
         6,
@@ -847,9 +849,9 @@ fn notes_come_back_in_the_same_place_after_every_layout_zoom_and_theme_and_after
     init(cx);
     let dir = tempfile::tempdir().unwrap();
     let fixture = typeset(&text(30, 3), &ELEVEN);
-    std::fs::write(dir.path().join("paper.pdf"), &fixture.bytes).unwrap();
+    std::fs::write(dir.path().join("notes-recovery.pdf"), &fixture.bytes).unwrap();
     let (host, cx) = cx.add_window_view(|_, _| Host);
-    let view = open(&host, dir.path(), "paper.pdf", cx);
+    let view = open(&host, dir.path(), "notes-recovery.pdf", cx);
 
     // A passage over two lines of page 2, anchored to the reader's own text, and the lines it covers.
     let read = Read::of(&fixture.bytes, true);
@@ -928,7 +930,11 @@ fn notes_come_back_in_the_same_place_after_every_layout_zoom_and_theme_and_after
     view.update(cx, |view, cx| view.retire(cx));
     cx.run_until_parked();
     std::fs::create_dir(dir.path().join("moved")).unwrap();
-    std::fs::rename(dir.path().join("paper.pdf"), dir.path().join("moved/attention.pdf")).unwrap();
+    std::fs::rename(
+        dir.path().join("notes-recovery.pdf"),
+        dir.path().join("moved/attention.pdf"),
+    )
+    .unwrap();
     let again = open(&host, dir.path(), "moved/attention.pdf", cx);
     again.update(cx, |view, _| {
         let notes = pdf_of(view).notes.notes.as_ref().unwrap();
@@ -986,7 +992,7 @@ fn a_pdf_opens_whatever_its_notes_file_holds_and_one_it_cannot_read_is_kept_asid
     ];
     for (n, (case, held)) in cases.into_iter().enumerate() {
         let fixture = typeset(&text(2, 100 + n as u64), &ELEVEN);
-        let name = format!("{n}.pdf");
+        let name = format!("{n}-{}.pdf", &key_of(&fixture.bytes).0[..8]);
         std::fs::write(dir.path().join(&name), &fixture.bytes).unwrap();
         let key = key_of(&fixture.bytes);
         let file = folder.join(format!("{}.json", key.0));
