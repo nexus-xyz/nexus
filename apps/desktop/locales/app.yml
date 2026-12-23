@@ -1570,6 +1570,9 @@ _version: 2
 "Waking starts the machine again. The command does not resume.":
   es: "Despertarla inicia la máquina de nuevo. El comando no se reanuda."
   pt-BR: "Acordá-la inicia a máquina de novo. O comando não é retomado."
+"Sending your answer…":
+  es: "Enviando tu respuesta…"
+  pt-BR: "Enviando sua resposta…"
 "Reply to the agent. Sending wakes the machine.":
   es: "Responde al agente. Enviar despierta la máquina."
   pt-BR: "Responda ao agente. Enviar acorda a máquina."
