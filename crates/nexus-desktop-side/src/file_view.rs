@@ -46,12 +46,14 @@ mod pdf_find;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
+pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
 // Copy the text selected on a PDF page (⌘C / Ctrl+C), or copy it with its citation (⇧⌘C / Ctrl+Shift+C), turn its
 // pages (← and →), zoom it (⌘+, ⌘−, ⌘0) and go back and forward over its jumps (⌘[ and ⌘]), while the page has focus.
 // Open and close its contents (⌥⌘3 / Ctrl+Shift+3) from the page or the contents. Find in it (⌘F), and go to the next
-// and previous match (⌘G, ⇧⌘G), from the page or the find bar.
+// and previous match (⌘G, ⇧⌘G), from the page or the find bar. Focus reading (⌥⌘F / Ctrl+Alt+F) is the window's: the
+// Workbench that holds the Files tool takes it (`PdfFocus`).
 actions!(
     file_view,
     [
@@ -69,9 +71,22 @@ actions!(
         TogglePdfContents,
         FindInPdf,
         FindNextInPdf,
-        FindPreviousInPdf
+        FindPreviousInPdf,
+        ToggleFocusReading
     ]
 );
+
+/// Focus reading, as the window that holds the Files tool sets it: the PDF alone under the window's title bar, with no
+/// sidebar, no Workbench tabs and no Files header. Only the window can hide those, so the viewer offers it only when
+/// its window says it can (a Files tool in its own window cannot), and draws its part: no header, and an Exit button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfFocus {
+    /// Not offered here.
+    #[default]
+    Unavailable,
+    Off,
+    On,
+}
 
 pub fn init_highlighting() {
     let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
@@ -531,6 +546,8 @@ pub struct FileView {
     focus_on_load: bool,
     /// An action must be repeated to discard unsaved edits.
     discard: Option<Discard>,
+    /// Focus reading, shared with the Files tool that holds this view, which its window sets.
+    pdf_focus: Rc<Cell<PdfFocus>>,
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
@@ -609,6 +626,7 @@ impl FileView {
             definition: None,
             focus_on_load: false,
             discard: None,
+            pdf_focus: Rc::default(),
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -655,6 +673,33 @@ impl FileView {
     pub fn is_retired(&self) -> bool {
         self.lifetime.retired()
     }
+
+    /// Whether a PDF is read and shown.
+    pub(super) fn shows_pdf(&self) -> bool {
+        matches!(&self.state, State::Ready { body: Body::Pdf(_), .. })
+    }
+
+    /// The focus reading this view draws, shared with the Files tool that holds it.
+    pub(super) fn share_pdf_focus(&mut self, focus: Rc<Cell<PdfFocus>>) {
+        self.pdf_focus = focus;
+    }
+
+    /// Focus reading on, for this view's PDF: no header, and the toolbar's Exit button.
+    fn focus_reading(&self) -> bool {
+        self.pdf_focus.get() == PdfFocus::On && self.shows_pdf()
+    }
+
+    /// Give the PDF's page the keys, so its Escape and its shortcuts work at once.
+    pub(super) fn focus_pdf(&self, window: &mut Window, cx: &mut App) {
+        if let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &self.state
+            && let Some(focus) = &pdf.focus
+        {
+            window.focus(focus, cx);
+        }
+    }
+
     pub(super) fn saved_file(&self, cx: &App) -> SavedFile {
         SavedFile {
             view: self.snapshot(),
@@ -2086,6 +2131,44 @@ impl FileView {
             cx.notify();
         }
     }
+
+    /// Whether Escape is the PDF's now: from the page, a link preview or a menu to close; from the page or the find
+    /// field, the find bar; from the contents' filter, text to clear or a sidebar over the pages to close. The window's
+    /// own Escape (leaving focus reading, putting a maximized Workbench back) waits for these.
+    pub(super) fn pdf_takes_escape(&self, window: &Window, cx: &App) -> bool {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &self.state
+        else {
+            return false;
+        };
+        let has_keys = |input: Option<&Entity<InputState>>| {
+            input.is_some_and(|input| input.read(cx).focus_handle(cx).contains_focused(window, cx))
+        };
+        let page = pdf
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx));
+        let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
+        let contents = &pdf.contents;
+        (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+            || (pdf.find.open && (page || find))
+            || (has_keys(contents.filter.as_ref().map(|(input, _)| input))
+                && (contents.filtering() || contents.overlays(self.width)))
+    }
+
+    /// Escape on the page closes the right-click menu or the View menu before it goes on (to focus reading's, say).
+    /// Answers whether one was open.
+    pub(super) fn close_pdf_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(pdf) = self.pdf_mut() else {
+            return false;
+        };
+        let open = pdf.menu.take().is_some() | std::mem::take(&mut pdf.view_menu);
+        if open {
+            cx.notify();
+        }
+        open
+    }
 }
 
 /// The right-click menu over a PDF selection: Copy, and Copy with citation, each with its keys.
@@ -2357,9 +2440,14 @@ fn selectable_page(
         .children(menu)
         .on_action(cx.listener(|this, _: &PdfPreviousPage, _, cx| this.turn(-1, cx)))
         .on_action(cx.listener(|this, _: &PdfNextPage, _, cx| this.turn(1, cx)))
-        // Escape closes the find bar; with none open it goes on.
+        // Escape closes a menu, else the find bar; with neither open it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" && this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if this.close_pdf_menus(cx) {
+                cx.stop_propagation();
+            } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);
                 cx.stop_propagation();
             }
@@ -2460,7 +2548,10 @@ impl Render for FileView {
         } else {
             file_name(&shown_path)
         };
+        // Focus reading leaves the PDF alone: no header, no line under it.
+        let focused = self.focus_reading();
         let header = h_flex()
+            .debug_selector(|| "file-header".into())
             .flex_none()
             .h(px(36.))
             .pl(px(INSET - 6.))
@@ -2544,7 +2635,7 @@ impl Render for FileView {
                     .on_action(cx.listener(Self::save))
                     .on_action(cx.listener(Self::format))
             })
-            .child(header);
+            .when(!focused, |column| column.child(header));
         let preview = match &self.state {
             State::Opening => {
                 return column
@@ -2565,7 +2656,7 @@ impl Render for FileView {
                 .child(message(binary_line(preview, self.previews), palette))
                 .into_any_element();
         }
-        if !saveable {
+        if !saveable && !focused {
             column = column.child(faint(meta(preview, remote)));
         }
         let notice = match self.discard {
@@ -2732,7 +2823,7 @@ impl Render for FileView {
                     let line = window.text_system().shape_line(words.into(), px(12.), &[run], None);
                     f32::from(line.width)
                 };
-                let toolbar = pdf_toolbar::toolbar(pdf, pane, field, palette, cx);
+                let toolbar = pdf_toolbar::toolbar(pdf, self.pdf_focus.get(), pane, field, palette, cx);
                 if pdf.mode != ReadMode::OnePage {
                     let pages = pdf_canvas::element(pdf, Empty, palette, cx);
                     return column

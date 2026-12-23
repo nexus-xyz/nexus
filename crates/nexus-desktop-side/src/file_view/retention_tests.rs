@@ -1762,7 +1762,7 @@ fn the_view_menu_sets_the_layout_zoom_theme_and_contents_and_checks_the_ones_sho
         cx.run_until_parked();
     };
     let items = |view: &mut FileView, fit: Fit| -> Vec<(ViewItem, bool)> {
-        view_groups(pdf_of(view), fit)
+        view_groups(pdf_of(view), fit, super::PdfFocus::Unavailable)
             .into_iter()
             .flat_map(|(_, items)| items)
             .collect()
@@ -1835,7 +1835,7 @@ fn the_view_menu_sets_the_layout_zoom_theme_and_contents_and_checks_the_ones_sho
     choose(V::Layout(ReadMode::OnePage), cx);
     view.update(cx, |view, _| {
         assert_eq!(pdf_of(view).mode, ReadMode::OnePage);
-        let groups = view_groups(pdf_of(view), Fit::Compact);
+        let groups = view_groups(pdf_of(view), Fit::Compact, super::PdfFocus::Unavailable);
         assert!(groups.iter().all(|(name, _)| *name != Some("Zoom")));
     });
     // A PDF without an outline offers no contents.
@@ -1952,6 +1952,82 @@ fn in_a_narrow_pane_the_toolbar_keeps_one_row_and_moves_zoom_out_and_in_into_the
     let find = bounds(cx, "pdf-find").expect("the find bar shows");
     assert!(find.top() >= toolbar.bottom(), "{find:?} under {toolbar:?}");
     assert!(find.right() > toolbar.right() - gpui_kit::px(16.), "on its right");
+}
+
+/// Focus reading, as the window sets it: offered, the View menu ends with it and its keys; on, the header goes, the
+/// toolbar stays whole with an Exit button at its end, and Escape on the page closes the View menu before it goes on.
+#[gpui_kit::test]
+fn focus_reading_drops_the_header_and_ends_the_toolbar_with_exit_while_the_view_menu_offers_it(
+    cx: &mut TestAppContext,
+) {
+    use super::PdfFocus;
+    use super::pdf_toolbar::{Fit, ViewItem, view_groups};
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("book.pdf"), outlined_pdf()).unwrap();
+    let (view, cx) = open_drawn(dir.path(), "book.pdf", 720., cx);
+    let set = |focus: PdfFocus, cx: &mut gpui_kit::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.pdf_focus.set(focus);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let offered = |view: &mut FileView, focus: PdfFocus| -> Option<bool> {
+        view_groups(pdf_of(view), Fit::Full, focus)
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .find_map(|(item, checked)| (item == ViewItem::FocusReading).then_some(checked))
+    };
+    // A Files tool in its own window offers none.
+    view.update(cx, |view, _| assert_eq!(offered(view, PdfFocus::Unavailable), None));
+    assert!(cx.debug_bounds("file-header").is_some());
+    assert!(cx.debug_bounds("pdf-exit-focus").is_none());
+    set(PdfFocus::Off, cx);
+    view.update(cx, |view, _| assert_eq!(offered(view, PdfFocus::Off), Some(false)));
+    view.update(cx, |view, cx| {
+        pdf_of(view).view_menu = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("pdf-view-focus-reading").is_some(),
+        "the menu's last row"
+    );
+    set(PdfFocus::On, cx);
+    view.update(cx, |view, _| assert_eq!(offered(view, PdfFocus::On), Some(true)));
+    assert!(cx.debug_bounds("file-header").is_none(), "no header");
+    let toolbar = cx.debug_bounds("pdf-toolbar").expect("the toolbar stays");
+    let exit = cx.debug_bounds("pdf-exit-focus").expect("Exit ends the toolbar");
+    let view_button = cx.debug_bounds("pdf-view").unwrap();
+    assert!(toolbar.contains(&exit.center()) && exit.left() >= view_button.right());
+    for kept in [
+        "pdf-page-number",
+        "pdf-zoom",
+        "pdf-zoom-in",
+        "pdf-zoom-out",
+        "pdf-find-button",
+    ] {
+        if let Some(control) = cx.debug_bounds(kept) {
+            assert!(toolbar.contains(&control.center()), "{kept} in the toolbar's row");
+        }
+    }
+    // Escape on the page closes the open View menu first, and goes no further.
+    view.update_in(cx, |view, window, cx| view.focus_pdf(window, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !view.update(cx, |view, _| pdf_of(view).view_menu),
+        "Escape closed the menu"
+    );
+    // Escape in the find field closes find.
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.update(cx, |view, _| pdf_of(view).find.open), "Escape closed find");
+    set(PdfFocus::Off, cx);
+    assert!(cx.debug_bounds("file-header").is_some(), "the header returns");
+    assert!(cx.debug_bounds("pdf-exit-focus").is_none());
 }
 
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).

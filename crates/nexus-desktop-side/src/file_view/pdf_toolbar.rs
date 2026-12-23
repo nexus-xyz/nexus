@@ -4,7 +4,8 @@
 //! on its right the zoom, Find and the View menu: the layout, the zoom's fits, the page theme and the contents, each
 //! checked while it is the one shown. The file's name is in the Files header above, so the strip does not say it again.
 //! In a row too narrow for every control, zoom out and zoom in move into the View menu, and the page field truncates
-//! last (`fit`).
+//! last (`fit`). Where the window offers focus reading (`PdfFocus`), the View menu ends with it, and while it is on an
+//! Exit button ends the strip: the Files header, and its file name, are gone then.
 
 use super::super::pdf_layout::Zoom;
 use super::pdf_canvas::{ACTUAL_SIZE_KEYS, ZOOM_IN_KEYS, ZOOM_OUT_KEYS};
@@ -22,6 +23,14 @@ const ZOOM_LABEL: f32 = 44.;
 const FIELD_PAD: f32 = 4.;
 /// What stays free between the two sides while zoom out and zoom in show: less, and they move into the View menu.
 const SLACK: f32 = 56.;
+
+/// Focus reading's keys, on and off (`ToggleFocusReading`): ⌥⌘F, with the contents' ⌥⌘3, since ⇧⌘F filters the
+/// sidebar and ⌃⌘F is the system's full screen; elsewhere Ctrl+Alt+F, since Ctrl+Shift+F filters the sidebar there.
+pub const FOCUS_READING_KEYS: &str = if cfg!(target_os = "macos") {
+    "alt-cmd-f"
+} else {
+    "ctrl-alt-f"
+};
 
 /// How the toolbar fits its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +67,7 @@ pub(super) enum ViewItem {
     ZoomOut,
     Theme(Theme),
     Contents,
+    FocusReading,
 }
 
 impl ViewItem {
@@ -73,6 +83,7 @@ impl ViewItem {
             ViewItem::ZoomOut => "Zoom out",
             ViewItem::Theme(theme) => theme.name(),
             ViewItem::Contents => "Contents",
+            ViewItem::FocusReading => "Focus reading",
         }
     }
 
@@ -91,6 +102,7 @@ impl ViewItem {
             ViewItem::Theme(Theme::Sepia) => "pdf-view-sepia",
             ViewItem::Theme(Theme::Dark) => "pdf-view-dark",
             ViewItem::Contents => "pdf-view-contents",
+            ViewItem::FocusReading => "pdf-view-focus-reading",
         }
     }
 
@@ -100,15 +112,20 @@ impl ViewItem {
             ViewItem::ZoomIn => Some(ZOOM_IN_KEYS),
             ViewItem::ZoomOut => Some(ZOOM_OUT_KEYS),
             ViewItem::Contents => Some(pdf_contents::CONTENTS_KEYS),
+            ViewItem::FocusReading => Some(FOCUS_READING_KEYS),
             _ => None,
         }
     }
 }
 
-/// The View menu's groups, each under its label (none for the contents), with each item and whether it is checked: the
+/// The View menu's groups, each under its label (none for the last), with each item and whether it is checked: the
 /// layout; on the canvas the zoom, with zoom in and out when `fit` is compact; the page theme; the contents, on a PDF
-/// with an outline.
-pub(super) fn view_groups(pdf: &PdfPages, fit: Fit) -> Vec<(Option<&'static str>, Vec<(ViewItem, bool)>)> {
+/// with an outline, and focus reading, where the window offers it (`focus`).
+pub(super) fn view_groups(
+    pdf: &PdfPages,
+    fit: Fit,
+    focus: PdfFocus,
+) -> Vec<(Option<&'static str>, Vec<(ViewItem, bool)>)> {
     let mut groups = Vec::new();
     let layouts = [ReadMode::Continuous, ReadMode::Book, ReadMode::OnePage];
     groups.push((
@@ -135,8 +152,15 @@ pub(super) fn view_groups(pdf: &PdfPages, fit: Fit) -> Vec<(Option<&'static str>
             .map(|theme| (ViewItem::Theme(theme), pdf.theme == theme))
             .collect(),
     ));
+    let mut last = Vec::new();
     if !pdf.contents.outline.is_empty() {
-        groups.push((None, vec![(ViewItem::Contents, pdf.contents.shows())]));
+        last.push((ViewItem::Contents, pdf.contents.shows()));
+    }
+    if focus != PdfFocus::Unavailable {
+        last.push((ViewItem::FocusReading, focus == PdfFocus::On));
+    }
+    if !last.is_empty() {
+        groups.push((None, last));
     }
     groups
 }
@@ -184,13 +208,23 @@ impl FileView {
             ViewItem::ZoomOut => self.zoom_step(false, cx),
             ViewItem::Theme(theme) => self.set_page_theme(theme, cx),
             ViewItem::Contents => self.toggle_contents(window, cx),
+            ViewItem::FocusReading => self.toggle_focus_reading(window, cx),
         }
+    }
+
+    /// Ask the window for focus reading, on or off: only it can hide its sidebar and the Workbench's tabs. The action
+    /// goes from the page, which takes the keys first, so it reaches the window whatever had them, and Escape leaves.
+    fn toggle_focus_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_pdf(window, cx);
+        window.dispatch_action(Box::new(ToggleFocusReading), cx);
     }
 }
 
-/// The toolbar for a PDF in a row `room` wide, whose page field's words take `field` at the longest.
+/// The toolbar for a PDF in a row `room` wide, whose page field's words take `field` at the longest, with focus reading
+/// as the window has it (`focus`).
 pub(super) fn toolbar(
     pdf: &PdfPages,
+    focus: PdfFocus,
     room: f32,
     field: f32,
     palette: Palette,
@@ -198,6 +232,9 @@ pub(super) fn toolbar(
 ) -> AnyElement {
     let contents = pdf_contents::contents_button(pdf, palette, cx);
     let zoom = pdf.mode != ReadMode::OnePage && pdf.canvas.is_some();
+    let focused = focus == PdfFocus::On;
+    // The Exit button takes its room from the rest.
+    let room = if focused { room - BUTTON - GAP } else { room };
     let fit = fit(room, field, contents.is_some(), zoom);
     let open = pdf.view_menu;
     let view = div()
@@ -213,8 +250,17 @@ pub(super) fn toolbar(
                 }),
         )
         .children(
-            crate::motion::presence("pdf-view-menu", open, cx).map(|phase| view_menu(pdf, fit, phase, palette, cx)),
+            crate::motion::presence("pdf-view-menu", open, cx)
+                .map(|phase| view_menu(pdf, fit, focus, phase, palette, cx)),
         );
+    // Focus reading leaves no other way back on screen: its Exit button ends the strip while it is on.
+    let exit = focused.then(|| {
+        icon_button("pdf-exit-focus", Lucide::Minimize2, palette)
+            .debug_selector(|| "pdf-exit-focus".into())
+            .flex_none()
+            .tip_icon_keys("Exit focus", "escape")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_focus_reading(window, cx)))
+    });
     let left = h_flex()
         .flex_1()
         .min_w(px(0.))
@@ -227,7 +273,8 @@ pub(super) fn toolbar(
         .children(pdf_canvas::zoom_tools(pdf, fit == Fit::Compact, palette, cx))
         // The markup tools come here, before Find.
         .child(pdf_find::find_button(pdf, palette, cx))
-        .child(view);
+        .child(view)
+        .children(exit);
     h_flex()
         .id("pdf-toolbar")
         .debug_selector(|| "pdf-toolbar".into())
@@ -296,6 +343,7 @@ fn page_field(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> A
 fn view_menu(
     pdf: &PdfPages,
     fit: Fit,
+    focus: PdfFocus,
     phase: crate::motion::Phase,
     palette: Palette,
     cx: &mut Context<FileView>,
@@ -346,7 +394,7 @@ fn view_menu(
     let mut menu = menu_box("pdf-view-menu", 220., palette)
         .debug_selector(|| "pdf-view-menu".into())
         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_view_menu(cx)));
-    for (n, (name, items)) in view_groups(pdf, fit).into_iter().enumerate() {
+    for (n, (name, items)) in view_groups(pdf, fit, focus).into_iter().enumerate() {
         if n > 0 {
             menu = menu.child(menu_divider(palette));
         }

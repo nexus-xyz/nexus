@@ -391,8 +391,9 @@ impl FileView {
             return;
         }
         let bytes = pdf.bytes.clone();
+        // The app's UI tests (`test-support`) run on the same deterministic scheduler as this crate's.
         let opening = cx.background_executor().spawn(async move {
-            if cfg!(test) {
+            if cfg!(any(test, feature = "test-support")) {
                 Engine::open_inline(bytes)
             } else {
                 Engine::open(bytes)
@@ -963,6 +964,13 @@ impl FileView {
         cx.notify();
     }
 
+    /// Whether a link preview shows, which Escape closes.
+    pub(super) fn preview_shown(&self) -> bool {
+        self.canvas()
+            .and_then(|canvas| canvas.hover.as_ref())
+            .is_some_and(|hover| hover.shown)
+    }
+
     /// Close the link preview, shown or waiting to show (Escape, a scroll). Answers whether one showed.
     pub(super) fn close_preview(&mut self, cx: &mut Context<Self>) -> bool {
         let shown = self
@@ -1214,12 +1222,12 @@ pub(super) fn element(
         .on_action(cx.listener(|this, _: &PdfZoomIn, _, cx| this.zoom_step(true, cx)))
         .on_action(cx.listener(|this, _: &PdfZoomOut, _, cx| this.zoom_step(false, cx)))
         .on_action(cx.listener(|this, _: &PdfActualSize, _, cx| this.zoom_canvas(Zoom::Scale(1.), None, cx)))
-        // Escape closes a link's preview, else the find bar; with neither showing it goes on.
+        // Escape closes a link's preview or a menu, else the find bar; with none showing it goes on.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_preview(cx) {
+            if this.close_preview(cx) | this.close_pdf_menus(cx) {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);
