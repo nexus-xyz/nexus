@@ -311,6 +311,11 @@ export type CreateSessionArgs = {
   base?: string | null;
   /** The name of the worktree's new branch. Only with a worktree. */
   branch?: string | null;
+  /**
+   * How the branch's name starts when `branch` does not name it, such as `ada/`. An engine that keeps the person's
+   * own needs none.
+   */
+  branchPrefix?: string | null;
   /** The pull request to review: its URL. */
   review?: string | null;
   /** Attachments from `uploadAttachment`. */
@@ -1551,6 +1556,11 @@ export type StartIntent = {
   base?: string | null;
   /** The name of the worktree's new branch. Only with a worktree. */
   branch?: string | null;
+  /**
+   * How the branch's name starts when `branch` does not name it, such as `ada/`. An engine that keeps the person's
+   * own needs none.
+   */
+  branchPrefix?: string | null;
   /** The pull request to review: its URL. */
   review?: string | null;
   /** Attachments from `uploadAttachment`. */

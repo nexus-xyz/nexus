@@ -404,7 +404,7 @@ where
 mod active_secrets;
 mod agent_work;
 pub mod app_hooks;
-mod engine_start;
+pub(crate) mod engine_start;
 mod local_commands;
 mod local_log;
 mod local_rows;
@@ -2247,9 +2247,10 @@ impl CodeRunner {
                 }
                 let mut request = None;
                 if let Some(engine) = engine {
-                    match engine.start(&new, &source).await? {
+                    match engine.start(&new, engine_start::For::Here(&source)).await? {
                         engine_start::Start::Session(id) => return Ok(id),
                         engine_start::Start::Older(id) => request = Some(id),
+                        engine_start::Start::OlderThere => {}
                     }
                 }
                 if !custom && new.provider.is_none() && new.worktree && new.review.is_none() && new.base.is_none() {

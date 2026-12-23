@@ -2532,6 +2532,13 @@
           ],
           "description": "The name of the worktree's new branch. Only with a worktree."
         },
+        "branchPrefix": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How the branch's name starts when `branch` does not name it, such as `ada/`. An engine that keeps the person's\nown needs none."
+        },
         "review": {
           "type": [
             "string",
@@ -6387,6 +6394,13 @@
             "null"
           ],
           "description": "The name of the worktree's new branch. Only with a worktree."
+        },
+        "branchPrefix": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How the branch's name starts when `branch` does not name it, such as `ada/`. An engine that keeps the person's\nown needs none."
         },
         "review": {
           "type": [

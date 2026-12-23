@@ -310,3 +310,14 @@ fn a_level_is_not_refused_before_the_agents_models_are_known() {
     facts.agents.iter_mut().for_each(|agent| agent.models.clear());
     assert_eq!(answer(asks, &facts).start.effort.value.as_deref(), Some("minimal"));
 }
+
+/// An engine that keeps no prefix of the person's takes the caller's, and git must take it.
+#[test]
+fn a_branch_prefix_git_does_not_take_is_refused() {
+    let facts = facts(&Value::Null);
+    let refused = resolve(
+        &intent(&json!({ "worktree": true, "branchPrefix": "my team/" })),
+        &facts,
+    );
+    assert_eq!(refused.expect_err("a space").param.as_deref(), Some("branchPrefix"));
+}

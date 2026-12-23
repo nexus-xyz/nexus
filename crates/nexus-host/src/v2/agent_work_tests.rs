@@ -56,8 +56,9 @@ fn astop_waits_for_no_other_command_of_its_session() {
         lanes.line_up(&serde_json::from_value(call).expect("a call"))
     };
     let _compact = line_up("compactSession");
-    assert!(line_up("sendSessionMessage").comes().now_or_never().is_none());
+    let mut message = line_up("sendSessionMessage");
     for stop in ["changeTask", "stopSessionSetup"] {
         assert!(line_up(stop).comes().now_or_never().is_some(), "{stop}");
     }
+    assert!(message.comes().now_or_never().is_none());
 }
