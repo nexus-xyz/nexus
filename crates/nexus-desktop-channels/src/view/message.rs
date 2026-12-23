@@ -196,8 +196,8 @@ impl Channels {
             } else {
                 format!("React with {mark}")
             };
-            let image = feed::emoji_image(&self.directory.emoji, name)
-                .map(|url| crate::workspace::logo::logo(url.to_owned(), 16.));
+            let image =
+                feed::emoji_image(&self.directory.emoji, name).map(|url| crate::ui::logo::logo(url.to_owned(), 16.));
             let chip = focusable(h_flex().id(SharedString::from(format!("react-{name}"))), p)
                 .tip_icon(format!("{tip}, {}", ids.len()))
                 .h(px(26.))

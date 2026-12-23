@@ -697,6 +697,10 @@ impl Host for HeadlessHost {
         nexus_desktop_core::provider_settings::saved_server_models(provider)
     }
 
+    fn saved_providers(&self) -> Result<nexus_workbench::provider::ProviderSettings, String> {
+        nexus_desktop_core::provider_settings::read_saved_providers()
+    }
+
     fn while_saved_provider_allowed(&self, action: &mut dyn FnMut()) -> Result<(), String> {
         let sign_in = self.sign_in.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         sign_in.check_saved_provider(self.on_server)?;

@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use gpui_kit::{ClipboardEntry, ClipboardItem, SharedString};
+use gpui_kit::{App, AppContext as _, ClipboardEntry, ClipboardItem, SharedString};
 use nexus_workbench::attachment_upload::{self, Outgoing, UploadRun};
 use nexus_workbench::attachments::{
     CHUNK_BYTES, Chunk, FileInput, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES, Progress,
@@ -745,6 +745,36 @@ pub fn downloads_dir() -> PathBuf {
     dirs::download_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Ask where to save `name`, in Downloads under its own name, then write the image's `bytes` or copy the file `from`
+/// there off the UI thread.
+pub fn download(name: String, bytes: Option<Arc<Vec<u8>>>, from: Option<PathBuf>, cx: &mut App) {
+    let picked = cx.prompt_for_new_path(&downloads_dir(), Some(&name));
+    cx.spawn(async move |cx| {
+        let path = match picked.await {
+            Ok(Ok(Some(path))) => path,
+            Ok(Ok(None)) | Err(_) => return,
+            Ok(Err(error)) => {
+                log::warn!("download dialog: {error}");
+                return;
+            }
+        };
+        let written = cx
+            .background_spawn(async move {
+                match (bytes, from) {
+                    (Some(bytes), _) => std::fs::write(&path, bytes.as_slice()),
+                    (None, Some(from)) => std::fs::copy(from, &path).map(|_| ()),
+                    (None, None) => Ok(()),
+                }
+                .map_err(|error| (path, error))
+            })
+            .await;
+        if let Err((path, error)) = written {
+            log::warn!("download {}: {error}", path.display());
+        }
+    })
+    .detach();
 }
 
 /// The name the viewer's save dialog offers for `attachment`: its own name's last part, so a name with folders in it

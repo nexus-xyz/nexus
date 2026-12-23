@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 impl Channels {
-    pub(in crate::workspace::channels) fn conversation_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
+    pub(crate) fn conversation_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
         let panel = &self.conversations;
         let people = panel.mode == Some(Mode::People);
         let busy = panel.running.is_some();

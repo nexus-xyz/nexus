@@ -16,7 +16,7 @@ struct DragChannel {
 
 impl Render for DragChannel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = crate::pages::palette(cx).solid();
+        let p = crate::palette::current(cx).solid();
         h_flex()
             .rounded(px(tokens::ROW_RADIUS))
             .py(px(5.))

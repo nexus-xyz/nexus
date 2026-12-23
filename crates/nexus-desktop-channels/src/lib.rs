@@ -1,4 +1,5 @@
-//! A signed-in board, scoped to the open account and the lifetime of the view.
+//! Nexus Desktop's Channels: a signed-in board, scoped to the open account and the lifetime of the view. The window it
+//! shows in is its host ([`Host`]); the app's `workspace/channels.rs` holds the window's side.
 mod composer;
 mod conversations;
 mod download;
@@ -16,25 +17,38 @@ mod view;
 #[cfg(test)]
 mod live_tests;
 
-use super::{Workspace, gateway_access::AccountGateway};
+// The app's module paths this code was written against, pointing at the crates that hold them now.
+#[cfg(test)]
+use nexus_desktop_gateway as gateway;
+use nexus_desktop_gateway::account::AccountGateway;
+use nexus_desktop_models::agent;
+use nexus_desktop_services as services;
+use nexus_desktop_services::{attachments, desktop_settings, paths, wakeups};
+use nexus_desktop_ui as ui;
+use nexus_desktop_ui::{assets, external_link, i18n, motion, palette, tokens};
+
 use crate::services::runtime::runtime;
 use composer::{Composer, Pane};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{prelude::*, *};
 use nexus_board_client::{Board, Message, ThreadSummary};
 use nexus_task::SpawnBoxed;
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
-#[derive(Clone)]
-pub(super) struct ChannelsOpen {
-    entity: Entity<Channels>,
-    title: Entity<view::Region>,
-    nav: Entity<view::Region>,
-    _events: std::rc::Rc<Subscription>,
+pub use members::Members;
+pub use view::Region;
+
+/// The window or page Channels shows in.
+pub trait Host {
+    /// Whether Channels is on screen.
+    fn visible(&self, cx: &App) -> bool;
+    /// How much of the window's width the sidebar takes: 0 while it is folded away.
+    fn sidebar_width(&self, cx: &App) -> f32;
 }
 
+/// Where the person goes from Channels.
 #[derive(Clone)]
-enum Leave {
+pub enum Leave {
     Show,
     Home,
     FromMessage(String),
@@ -44,215 +58,17 @@ enum Leave {
 }
 impl EventEmitter<Leave> for Channels {}
 
-struct Session {
-    gateway: AccountGateway,
-    board: Board,
-    name: String,
-    own_name: String,
-    agent: bool,
-    actor: String,
-    intro_key: String,
-    people: std::collections::BTreeMap<String, String>,
-    handles: std::collections::BTreeMap<String, String>,
-}
-
-impl ChannelsOpen {
-    #[cfg(test)]
-    pub(super) fn fixture(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        Self::new(None, window, cx)
-    }
-
-    fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let host = cx.weak_entity();
-        let entity = cx.new(|cx| {
-            let mut board = Channels::new(session, window, cx);
-            board.host = Some(host);
-            board
-        });
-        let title = cx.new(|cx| view::Region::new(&entity, true, cx));
-        let nav = cx.new(|cx| view::Region::new(&entity, false, cx));
-        let events = cx.subscribe_in(&entity, window, |this, source, destination: &Leave, window, cx| {
-            if matches!(destination, Leave::Marks) {
-                cx.notify();
-                return;
-            }
-            if matches!(destination, Leave::Show) {
-                if this.org_scope.board.as_ref().is_some_and(|open| open.entity == *source)
-                    && this.org_scope.active_board().is_none()
-                {
-                    Self::open(this, window, cx);
-                }
-                return;
-            }
-            if this.org_scope.active_board().is_none_or(|open| open.entity != *source) {
-                return;
-            }
-            this.org_scope.board_active = false;
-            match destination {
-                Leave::Home | Leave::Show | Leave::Marks => {}
-                Leave::OpenSession(id) => this.open_code(id, window, cx),
-                Leave::FromMessage(quote) => {
-                    this.start_new_session(window, cx);
-                    // The user can review the quoted context and choose the project and agent before sending.
-                    this.composer.text.update(cx, |input, cx| {
-                        let before = input.value().len();
-                        input.set_selected_range(before..before, cx);
-                        let gap = if before == 0 { "" } else { "\n\n" };
-                        input.insert(format!("{gap}{quote}\n\n"), window, cx);
-                        input.focus(window, cx);
-                    });
-                }
-            }
-            cx.notify();
-        });
-        Self {
-            entity,
-            nav,
-            title,
-            _events: std::rc::Rc::new(events),
-        }
-    }
-}
-
-/// Only send the current person's credential to their configured workspace.
-fn workspace_matches(url: &str, org: &str) -> bool {
-    url::Url::parse(url).is_ok_and(|u| {
-        let path = u.path().strip_suffix('/').unwrap_or(u.path());
-        !org.is_empty()
-            && path.strip_prefix("/w/") == Some(org)
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.query().is_none()
-            && u.fragment().is_none()
-            && (u.scheme() == "https"
-                || (u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
-    })
-}
-
-impl ChannelsOpen {
-    fn target(workspace: &Workspace, cx: &App) -> Option<(AccountGateway, String)> {
-        let account = workspace.org_scope.account(cx)?;
-        let org = account.org_id.as_deref()?;
-        let gateway = workspace.account_gateway()?;
-        if account.personal || account.user_id.as_deref()?.trim().is_empty() || !gateway.current() {
-            return None;
-        }
-        let url = crate::services::config::board_url(gateway.url(), org)?;
-        workspace_matches(&url, org).then_some((gateway, url))
-    }
-
-    pub(super) fn available(workspace: &Workspace, cx: &App) -> bool {
-        // A test's board has no session, and reads no server.
-        #[cfg(test)]
-        if let Some(board) = &workspace.org_scope.board
-            && board.entity.read(cx).session.is_none()
-        {
-            return true;
-        }
-        Self::target(workspace, cx).is_some()
-    }
-
-    pub(super) fn prepare(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        let Some((gateway, url)) = Self::target(workspace, cx) else {
-            return;
-        };
-        let Some(account) = workspace.org_scope.account(cx) else {
-            return;
-        };
-        let Some(user_id) = account.user_id.as_deref() else {
-            return;
-        };
-        let actor = format!("nexus:user:{user_id}");
-        let intro_key = format!("{url} {actor}");
-        let members = members::Members::new(workspace.team_live(cx).members, user_id, &account.email);
-        if let Some(open) = &workspace.org_scope.board {
-            open.entity.update(cx, |view, cx| {
-                view.follow_unread(window, cx);
-                if let Some(session) = &mut view.session
-                    && session.gateway.current()
-                    && session.intro_key == intro_key
-                    && members.refresh(session)
-                {
-                    view.conversations.check_recipients(&session.people);
-                    cx.notify();
-                }
-            });
-            return;
-        }
-        let Some(client) = gateway.live_client() else { return };
-        let Some(token) = client.options().api_key.clone() else {
-            return;
-        };
-        let Ok(board) = Board::new(&url, token) else { return };
-        let session = Session {
-            gateway,
-            board,
-            name: account.org_name.clone(),
-            own_name: account.name.clone(),
-            agent: workspace.assistant_available(),
-            intro_key,
-            handles: members.handles,
-            people: members.people,
-            actor,
-        };
-        workspace.org_scope.board = Some(ChannelsOpen::new(Some(session), window, cx));
-        cx.notify();
-    }
-
-    pub(super) fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        Self::prepare(workspace, window, cx);
-        let Some(open) = workspace.org_scope.board.clone() else {
-            return;
-        };
-        if !Self::available(workspace, cx) || open.entity.read(cx).board().is_none() {
-            return;
-        }
-        workspace.close_overlay();
-        workspace.org_scope.board_active = true;
-        open.entity.update(cx, |this, cx| {
-            this.mark_read(&this.destination.clone(), cx);
-            if this.nexus.open {
-                this.nexus.input.update(cx, |input, cx| input.focus(window, cx));
-            } else if this.conversations.mode.is_none() && !this.link.expanded {
-                this.focus_current(window, cx);
-            }
-            cx.notify();
-        });
-        cx.notify();
-    }
-    pub(super) fn element(&self) -> AnyElement {
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(self.entity.clone())
-            .into_any_element()
-    }
-    pub(super) fn heading(&self) -> AnyElement {
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(self.title.clone())
-            .into_any_element()
-    }
-    pub(super) fn navigation(&self) -> AnyElement {
-        self.nav.clone().into_any_element()
-    }
-
-    /// Whether a direct message waits for the person (`unread.rs`).
-    pub(super) fn unread_direct(&self, cx: &App) -> bool {
-        self.entity.read(cx).unread_direct()
-    }
-
-    pub(super) fn toggle_nexus(&self, window: &mut Window, cx: &mut Context<Workspace>) {
-        self.entity.update(cx, |this, cx| this.toggle_nexus(window, cx));
-    }
-
-    pub(super) fn has_private_pane(&self, cx: &App) -> bool {
-        let board = self.entity.read(cx);
-        board.agent_available() && board.conversations.mode.is_none() && !board.link.expanded
-    }
+/// The account Channels is open for.
+pub struct Session {
+    pub gateway: AccountGateway,
+    pub board: Board,
+    pub name: String,
+    pub own_name: String,
+    pub agent: bool,
+    pub actor: String,
+    pub intro_key: String,
+    pub people: std::collections::BTreeMap<String, String>,
+    pub handles: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Default, Clone, PartialEq, Eq, Hash)]
@@ -261,13 +77,13 @@ struct Destination {
     root: Option<String>,
 }
 
-struct Channels {
+pub struct Channels {
     session: Option<Session>,
     link: link::Settings,
     conversations: conversations::Panel,
     directory: feed::Directory,
     destination: Destination,
-    host: Option<WeakEntity<Workspace>>,
+    host: Option<Rc<dyn Host>>,
     nexus: nexus::Assistant,
     split: view::Split,
     sessions: sessions::Sessions,
@@ -294,6 +110,13 @@ struct Channels {
 }
 
 impl Channels {
+    /// Channels in `host`, for `session`. No session: it says so, and reads no server.
+    pub fn hosted(host: Rc<dyn Host>, session: Option<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(session, window, cx);
+        this.host = Some(host);
+        this
+    }
+
     fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             link: link::Settings::default(),
@@ -355,10 +178,44 @@ impl Channels {
     }
 
     fn visible(&self, cx: &App) -> bool {
-        self.host.as_ref().is_none_or(|host| {
-            host.upgrade()
-                .is_some_and(|owner| owner.read(cx).org_scope.active_board().is_some())
-        })
+        self.host.as_ref().is_none_or(|host| host.visible(cx))
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// Whether the sign-in it was opened with is still the current one.
+    pub fn connected(&self) -> bool {
+        self.board().is_some()
+    }
+
+    /// The account is still `intro_key`'s: its unread marks and its people come up to date.
+    pub fn refresh_account(&mut self, intro_key: &str, members: Members, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_unread(window, cx);
+        if let Some(session) = &mut self.session
+            && session.gateway.current()
+            && session.intro_key == intro_key
+            && members.refresh(session)
+        {
+            self.conversations.check_recipients(&session.people);
+            cx.notify();
+        }
+    }
+
+    /// Channels came on screen.
+    pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_read(&self.destination.clone(), cx);
+        if self.nexus.open {
+            self.nexus.input.update(cx, |input, cx| input.focus(window, cx));
+        } else if self.conversations.mode.is_none() && !self.link.expanded {
+            self.focus_current(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn has_private_pane(&self) -> bool {
+        self.agent_available() && self.conversations.mode.is_none() && !self.link.expanded
     }
 
     fn board(&self) -> Option<Board> {
@@ -568,7 +425,7 @@ fn first_incoming(old: &[ThreadSummary], rows: &[ThreadSummary], me: Option<&str
 fn init_test_window(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+        cx.set_global(crate::palette::Theme(crate::palette::Palette::for_choice(
             crate::palette::ThemeChoice::Dark,
             gpui_kit::WindowAppearance::Dark,
         )));
@@ -577,7 +434,7 @@ fn init_test_window(cx: &mut gpui_kit::TestAppContext) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Channels, Destination, workspace_matches};
+    use super::{Channels, Destination};
     use gpui_kit::TestAppContext;
 
     #[gpui_kit::test]
@@ -624,24 +481,5 @@ mod tests {
             assert_eq!(board.channel_box.input.read(cx).value().to_string(), "post");
             assert_eq!(board.drafts.len(), 1);
         });
-    }
-
-    #[test]
-    fn board_requires_the_signed_in_workspace_and_a_trusted_transport() {
-        assert!(workspace_matches("http://127.0.0.1:8080/w/test", "test"));
-        assert!(workspace_matches("https://board.example/w/acme/", "acme"));
-        assert!(!workspace_matches("https://board.example/w/", ""));
-        for url in [
-            "https://board.example/w/another",
-            "https://board.example/w/acme/extra",
-            "https://board.example/w/acme?query",
-            "https://board.example/w/acme#fragment",
-            "http://board.example/w/acme",
-            "http://localhost.example/w/acme",
-            "file:///w/acme",
-            "https://name:password@host/w/acme",
-        ] {
-            assert!(!workspace_matches(url, "acme"), "{url}");
-        }
     }
 }
