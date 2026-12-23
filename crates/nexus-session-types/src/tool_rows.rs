@@ -29,7 +29,8 @@ pub fn display_name(name: &str) -> &str {
 /// The fields used by agents to carry shell command text.
 pub const COMMAND_KEYS: [&str; 4] = ["command", "cmd", "Command", "CommandLine"];
 
-pub(crate) fn command_text(input: &serde_json::Value) -> Option<&str> {
+/// Read a string command from any supported field.
+pub fn command_text(input: &serde_json::Value) -> Option<&str> {
     COMMAND_KEYS
         .iter()
         .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str))
@@ -37,7 +38,7 @@ pub(crate) fn command_text(input: &serde_json::Value) -> Option<&str> {
 
 /// Use the same command field for approvals, transcript rows and activity.
 /// Keep any other command field whose value differs.
-pub(crate) fn shell_input(input: &serde_json::Value) -> Option<serde_json::Value> {
+pub fn shell_input(input: &serde_json::Value) -> Option<serde_json::Value> {
     let mut fields = input.as_object()?.clone();
     let aliases = &COMMAND_KEYS[1..];
     if !fields.contains_key("command") {
