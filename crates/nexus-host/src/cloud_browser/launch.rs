@@ -31,11 +31,26 @@ pub(crate) trait Launch: Send + Sync {
     fn launch(&self, profile: PathBuf) -> BoxFuture<'static, Result<Launched, String>>;
 }
 
-/// The real one: the machine's Chromium.
-pub(crate) struct Chromium;
+/// The real one: the Chromium of the machine it runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chromium {
+    CloudMachine,
+    /// The person's computer, in the app's own service.
+    ThisComputer,
+}
+
+impl Chromium {
+    fn missing(self) -> &'static str {
+        match self {
+            Chromium::CloudMachine => NO_BROWSER,
+            Chromium::ThisComputer => NO_BROWSER_HERE,
+        }
+    }
+}
 
 impl Launch for Chromium {
     fn launch(&self, profile: PathBuf) -> BoxFuture<'static, Result<Launched, String>> {
+        let missing = self.missing();
         Box::pin(async move {
             // Cloud machines run Linux; Windows has no root to refuse.
             #[cfg(unix)]
@@ -46,9 +61,10 @@ impl Launch for Chromium {
             let program = program(
                 std::env::var_os(PROGRAM_VAR).map(PathBuf::from),
                 std::env::var_os("PATH").unwrap_or_default(),
+                installed(&home),
                 &home,
             )
-            .ok_or(NO_BROWSER)?;
+            .ok_or(missing)?;
             let mut command = nexus_workbench::process::async_command(&program);
             command
                 .args(arguments(&profile))
@@ -84,6 +100,10 @@ impl Launch for Chromium {
 }
 
 pub(crate) const NO_BROWSER: &str = "This cloud machine has no Chrome or Chromium for the browser tools.";
+/// On the person's computer, while the app that has a browser of its own is closed.
+pub(crate) const NO_BROWSER_HERE: &str = "The Nexus app is closed, and this computer has no Chrome or Chromium for \
+                                          the browser tools. Go on without the browser, or ask the person to open \
+                                          Nexus.";
 
 /// The browser's flags: headless, the profile, a loopback DevTools port the browser picks, and a fixed viewport.
 pub(crate) fn arguments(profile: &Path) -> Vec<String> {
@@ -98,13 +118,22 @@ pub(crate) fn arguments(profile: &Path) -> Vec<String> {
         "--disable-background-networking".into(),
         "--disable-sync".into(),
         "--disable-dev-shm-usage".into(),
+        // The profile is empty and goes with the browser: it needs no key from the person's keychain.
+        "--password-store=basic".into(),
+        "--use-mock-keychain".into(),
         "about:blank".into(),
     ]
 }
 
-/// The program to start: `named` (the variable's) when it is a file, else the first of [`ON_PATH`] on `path`, else
+/// The program to start: `named` (the variable's) when it is a file, else the first of [`ON_PATH`] on `path`, else an
+/// [`installed`] one, else
 /// Playwright's Chromium under `home`'s `.nexus/browsers/` (the newest).
-pub(crate) fn program(named: Option<PathBuf>, path: std::ffi::OsString, home: &Path) -> Option<PathBuf> {
+pub(crate) fn program(
+    named: Option<PathBuf>,
+    path: std::ffi::OsString,
+    installed: Vec<PathBuf>,
+    home: &Path,
+) -> Option<PathBuf> {
     if let Some(named) = named.filter(|named| named.is_file()) {
         return Some(named);
     }
@@ -115,6 +144,9 @@ pub(crate) fn program(named: Option<PathBuf>, path: std::ffi::OsString, home: &P
         {
             return Some(found);
         }
+    }
+    if let Some(found) = installed.into_iter().find(|candidate| candidate.is_file()) {
+        return Some(found);
     }
     let mut builds: Vec<PathBuf> = std::fs::read_dir(home.join(".nexus/browsers"))
         .ok()?
@@ -133,6 +165,34 @@ pub(crate) fn program(named: Option<PathBuf>, path: std::ffi::OsString, home: &P
             .map(|inner| build.join(inner))
             .find(|candidate| candidate.is_file())
     })
+}
+
+/// Where Chrome and Chromium install on a Mac or on Windows, which put neither on `PATH`.
+fn installed(home: &Path) -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let apps = [
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Chromium.app/Contents/MacOS/Chromium",
+        ];
+        return [PathBuf::from("/Applications"), home.join("Applications")]
+            .iter()
+            .flat_map(|folder| apps.map(|app| folder.join(app)))
+            .collect();
+    }
+    if cfg!(windows) {
+        return ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|folder| {
+                [
+                    "Google/Chrome/Application/chrome.exe",
+                    "Chromium/Application/chrome.exe",
+                ]
+                .map(|program| Path::new(&folder).join(program))
+            })
+            .collect();
+    }
+    Vec::new()
 }
 
 /// The DevTools address in `DevToolsActivePort`'s text: the port on its first line, the browser's path on its second.

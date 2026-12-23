@@ -1089,6 +1089,53 @@ pub fn read_for_update(path: &Path) -> Result<Settings, &'static str> {
     Ok(settings)
 }
 
+/// Changes the settings at `path` under the caller's write lock, and writes only what `change` changed: every other
+/// value stays as the file has it, those this build does not know too. The background service may be older or newer
+/// than the app whose file it is. A file that cannot be read is left alone.
+pub fn change_only(path: &Path, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let mut settings = read_settings(path)?;
+    let mut file = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|error| error.to_string())?,
+        Err(_) => serde_json::json!({}),
+    };
+    let value = |settings: &Settings| serde_json::to_value(settings).map_err(|error| error.to_string());
+    let before = value(&settings)?;
+    change(&mut settings);
+    let after = value(&settings)?;
+    if before == after {
+        return Ok(settings);
+    }
+    put_changes(&mut file, &before, &after);
+    if let Some(dir) = path.parent() {
+        nexus_client::config::create_private_dir(dir).map_err(|error| error.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
+    crate::atomic_file::write_atomic_private(path, format!("{text}\n").as_bytes())
+        .map_err(|error| format!("Could not save the settings: {error}"))?;
+    Ok(settings)
+}
+
+/// Puts into `file` what differs between `before` and `after`, object by object.
+fn put_changes(file: &mut serde_json::Value, before: &serde_json::Value, after: &serde_json::Value) {
+    use serde_json::Value;
+    let (Value::Object(file), Value::Object(before), Value::Object(after)) = (&mut *file, before, after) else {
+        *file = after.clone();
+        return;
+    };
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        file.remove(key);
+    }
+    for (key, value) in after {
+        match (file.get_mut(key), before.get(key)) {
+            (_, Some(old)) if old == value => {}
+            (Some(kept), Some(old)) => put_changes(kept, old, value),
+            _ => {
+                file.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
 fn read_settings(path: &Path) -> Result<Settings, &'static str> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
@@ -1172,6 +1219,46 @@ pub fn ui_url(settings: &Settings, managed: Option<&ManagedConfig>, gateway: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The background service may be older than the app whose settings it changes.
+    #[test]
+    fn a_change_keeps_what_this_build_does_not_know_and_leaves_a_broken_file_alone() {
+        let dir = std::env::temp_dir().join(format!("nexus-change-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("folder");
+        let file = path(&dir);
+        let text = r#"{"org":"acme","aNewerSetting":{"kept":1},"pullRequestWakes":{"t1":{"on":true,"newer":"kept"}}}"#;
+        std::fs::write(&file, text).expect("settings");
+
+        // Nothing changed: nothing is written.
+        change_only(&file, |_| {}).expect("read");
+        assert_eq!(std::fs::read_to_string(&file).expect("settings"), text);
+
+        change_only(&file, |settings| {
+            settings.pull_request_wakes.entry("t1".into()).or_default().agent = true;
+            settings.pull_request_wakes.entry("t2".into()).or_default().agent = true;
+        })
+        .expect("saved");
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).expect("settings")).expect("json");
+        assert_eq!(saved["org"], "acme");
+        assert_eq!(saved["aNewerSetting"]["kept"], 1);
+        assert_eq!(saved["pullRequestWakes"]["t1"]["newer"], "kept");
+        assert_eq!(saved["pullRequestWakes"]["t1"]["agent"], true);
+        assert_eq!(saved.as_object().expect("an object").len(), 3, "no default was written");
+
+        change_only(&file, |settings| {
+            settings.pull_request_wakes.remove("t2");
+        })
+        .expect("saved");
+        assert!(load(&file).pull_request_wakes.contains_key("t1"));
+        assert!(!load(&file).pull_request_wakes.contains_key("t2"));
+
+        std::fs::write(&file, "{ broken").expect("settings");
+        assert!(change_only(&file, |settings| settings.org = None).is_err());
+        assert_eq!(std::fs::read_to_string(&file).expect("settings"), "{ broken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A choice made before organizations kept picks moves to the first organization entered, once.
     #[test]

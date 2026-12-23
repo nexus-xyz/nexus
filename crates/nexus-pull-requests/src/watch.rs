@@ -750,6 +750,8 @@ struct Registry {
     sweeping: HashSet<String>,
     /// Sessions whose agent the watch told of a merge: they settle once its next turn ends.
     acks: settling::Acks,
+    /// The saved links ([`saw_links`]) the watch was asked to read, as `session\nurl`: each once a run.
+    asked: HashSet<String>,
 }
 
 /// The watches, as the app keeps them ([`Shell::watches`]).
@@ -1421,6 +1423,52 @@ pub fn linked(shell: &impl Shell, thread_id: &str) {
             shell.spawn(Box::pin(async move { read_once(&later, &id).await }));
         }
     }
+}
+
+/// A session's summary changed: when it saved a pull request the watch has not read yet (its agent's `gh pr create`
+/// printed one, nexus-workbench's `created_pulls`), the watch reads it now, not at the turn's end. Each link is asked
+/// for once a run, so a read that keeps failing does not run `gh` at every change of the session.
+pub fn saw_links(shell: &impl Shell, thread: &ThreadSummary) {
+    let pulls = thread.pulls();
+    if pulls.is_empty() {
+        return;
+    }
+    let asked = registry(shell).is_some_and(|mut registry| {
+        let registry = &mut *registry;
+        let read = registry
+            .states
+            .get(&thread.id)
+            .map_or(&[][..], |state| state.pulls.as_slice());
+        let before = registry.asked.len();
+        registry.asked.extend(
+            pulls
+                .into_iter()
+                .filter(|url| !read.iter().any(|status| status.url == *url))
+                .map(|url| format!("{}\n{url}", thread.id)),
+        );
+        registry.asked.len() > before
+    });
+    if asked {
+        linked(shell, &thread.id);
+    }
+}
+
+/// Whether a task watches a pull request that an agent (`watch_pull_request`) or the person ("Watch this one") asked
+/// for by name: the background service stays up for it.
+pub fn armed(shell: &impl Shell) -> bool {
+    let running: Vec<String> = registry(shell)
+        .map(|registry| registry.running.keys().cloned().collect())
+        .unwrap_or_default();
+    if running.is_empty() {
+        return false;
+    }
+    let settings = shell.settings();
+    running.iter().any(|thread| {
+        settings.pull_request_wakes.get(thread).is_some_and(|saved| {
+            let wake = in_force(&settings, saved.clone());
+            wake.agent || wake.watch
+        })
+    })
 }
 
 /// What a turn's end does for a session no task watches.
