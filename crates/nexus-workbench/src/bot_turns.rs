@@ -13,6 +13,10 @@
 //!
 //! Any other session is untouched: no receipt, no mark, no extra event.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use nexus_task::SpawnBoxed;
 use serde_json::{Map, Value, json};
 
 use crate::event::{StoredEvent, TurnStatus, WbEvent};
@@ -273,12 +277,40 @@ impl Workbench {
         }
     }
 
-    /// The sessions with a cut turn waiting to resume.
-    pub(crate) fn threads_with_cut_turns(&self) -> Vec<String> {
-        self.store().threads_with_cut_receipts().unwrap_or_else(|error| {
+    /// The sessions with a cut turn waiting to resume, each with when its turn was cut.
+    pub(crate) fn cut_turns(&self) -> Vec<(String, i64)> {
+        self.store().cut_receipts().unwrap_or_else(|error| {
             eprintln!("nexus-workbench: could not read cut turns: {error}");
             Vec::new()
         })
+    }
+
+    /// Settles each cut turn, in any scope, that was cut longer than `within` ago: no pass resumes it any more, and a
+    /// turn of a scope the host never enters again would otherwise wait for its last end forever. Looks again when the
+    /// next one comes due.
+    pub(crate) fn settle_stale_cut_turns(&self, within: Duration) {
+        let now = now_ms();
+        let within_ms = i64::try_from(within.as_millis()).unwrap_or(i64::MAX);
+        let mut next: Option<i64> = None;
+        for (thread_id, cut_at) in self.cut_turns() {
+            let due = cut_at.saturating_add(within_ms);
+            if due <= now {
+                self.settle_cut(&thread_id, NOT_RESUMED);
+            } else {
+                next = Some(next.map_or(due, |next| next.min(due)));
+            }
+        }
+        let (Some(due), Ok(runtime)) = (next, tokio::runtime::Handle::try_current()) else {
+            return;
+        };
+        let wait = Duration::from_millis(u64::try_from(due - now).unwrap_or(0));
+        let weak = Arc::downgrade(&self.inner);
+        runtime.spawn_boxed(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(inner) = weak.upgrade() {
+                Workbench { inner }.settle_stale_cut_turns(within);
+            }
+        });
     }
 
     /// `wb_message_status`: where input `message_id` of Gateway-owned session `thread_id` stands. With

@@ -358,6 +358,47 @@ async fn a_cut_turn_waits_for_its_own_scope_to_resume() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A cut turn of a scope the host never enters gets its input's last end once it is too old to resume; a fresh one
+/// still waits for its own scope.
+#[tokio::test]
+async fn a_cut_turn_too_old_to_resume_settles_in_any_scope() {
+    let (s, workbench) = Setup::new("cut-stale");
+    let old = s.owned(&workbench).await;
+    let fresh = s.owned(&workbench).await;
+    send(&workbench, &old, "slow", false, "m_old").await.expect("send");
+    send(&workbench, &fresh, "slow", false, "m_fresh").await.expect("send");
+    for id in [&old, &fresh] {
+        wait_for(&s, id, |rows| of_kind(rows, "turnStart").len() == 2).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    workbench.shutdown_machine().await;
+    drop(workbench);
+    // The old turn was cut three hours ago.
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("connection");
+    db.execute(
+        "update message_receipts set updated_at = updated_at - ?2 where thread_id = ?1",
+        rusqlite::params![old, 3 * 60 * 60 * 1000],
+    )
+    .expect("age the cut");
+    drop(db);
+
+    let workbench = s.open_in("local", true);
+    let rows = wait_for(&s, &old, |rows| ends(rows).len() == 3).await;
+    assert_eq!(
+        marks(&rows)[2..],
+        [
+            mark("turnEnd", "m_old", Some(true), None),
+            mark("turnEnd", "m_old", Some(false), Some("not_resumed")),
+        ]
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ends(&s.rows(&fresh)).len(), 2, "the fresh cut turn has no last end yet");
+    let waiting = workbench.input_status(&fresh, "m_fresh", false).expect("status");
+    assert_eq!(waiting["cut"], json!(true), "{waiting}");
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A crash mid-turn resumes by itself: the resumed turn carries the input on.
 #[tokio::test]
 async fn a_crashed_turn_keeps_its_input_id_when_it_resumes() {
