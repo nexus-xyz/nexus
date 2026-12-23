@@ -405,6 +405,7 @@ mod active_secrets;
 pub mod app_hooks;
 pub(crate) mod engine_start;
 mod local_commands;
+mod local_log;
 mod local_rows;
 mod local_shells;
 mod mcp_setup;
@@ -1695,6 +1696,9 @@ impl CodeRunner {
     pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
         let logs = self.session_logs();
         self.ask(move |api| async move {
+            if let Some(read) = logs.read_call(name, &args).await {
+                return Ok(read);
+            }
             match logs.call(name, &args).await {
                 Some(done) => done.map(|()| Value::Null),
                 None => api.call(name, args).await,
@@ -1867,7 +1871,13 @@ impl CodeRunner {
 
     /// Rewind the conversation to before the person's message `seq` (`wb_rewind_message`); files stay as they are.
     pub fn rewind(&self, thread_id: String, seq: i64) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        self.ask(move |api| async move { api.rewind_message(&thread_id, seq).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.rewind(&thread_id, seq).await {
+                Some(done) => done,
+                None => api.rewind_message(&thread_id, seq).await,
+            }
+        })
     }
 
     /// How many files [`CodeRunner::revert_to_turn`] would change (`wb_revert_preview`), for the person to confirm.
@@ -2164,10 +2174,8 @@ impl CodeRunner {
         let host = self.host.clone();
         let marker = host.token().as_deref().map(nexus_desktop_core::secrets::marker);
         let sessions = self.local_sessions();
-        // A saved provider and a custom agent are this app's own: the engine starts neither.
-        let engine = (new.provider.is_none() && profile.is_none())
-            .then(|| self.engine_to_start(&authority))
-            .flatten();
+        // A custom agent is this app's own: the engine does not start it.
+        let engine = profile.is_none().then(|| self.engine_to_start(&authority)).flatten();
         self.run(move |api| async move {
             let made = async move {
                 let current: crate::services::browser_calls::Guard = Arc::new(move || {
@@ -2184,6 +2192,9 @@ impl CodeRunner {
                         !new.attachments.files.is_empty(),
                     )?;
                 }
+                if new.provider.is_some() && !new.attachments.files.is_empty() {
+                    return Err("This build cannot save shared files for a local provider session.".into());
+                }
                 let mut request = None;
                 if let Some(engine) = engine {
                     match engine.start(&new, engine_start::For::Here(&source)).await? {
@@ -2198,9 +2209,6 @@ impl CodeRunner {
                         .await?;
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
                     new.base = rules::usual_base(&bases).cloned();
-                }
-                if new.provider.is_some() && !new.attachments.files.is_empty() {
-                    return Err("This build cannot save shared files for a local provider session.".into());
                 }
                 // Larger files go up first, in pieces, for the session this request makes; a retry sends them again.
                 let asked = request.is_some();
@@ -2822,6 +2830,10 @@ impl Host for GpuiHost {
 
     fn saved_server_models(&self, provider: &nexus_workbench::provider::InstanceId) -> Result<Vec<String>, String> {
         nexus_desktop_core::provider_settings::saved_server_models(provider)
+    }
+
+    fn saved_providers(&self) -> Result<nexus_workbench::provider::ProviderSettings, String> {
+        nexus_desktop_core::provider_settings::read_saved_providers()
     }
 
     fn while_saved_provider_allowed(&self, action: &mut dyn FnMut()) -> Result<(), String> {

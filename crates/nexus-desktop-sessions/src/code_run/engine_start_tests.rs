@@ -46,6 +46,14 @@ fn the_engine_gets_each_value_the_form_showed() {
     assert_eq!((&review["model"], &review["effort"]), (&json!("opus"), &json!("high")));
     // A review works on the pull request's own branch.
     assert_eq!((&review["review"], review.get("base")), (&json!("7"), None));
+    // A saved provider pays, and works in the project's folder.
+    new.provider = Some(nexus_workbench::provider::InstanceId::new("key:mine".into()));
+    let saved = asked(&new);
+    assert_eq!(
+        (&saved["provider"], &saved["worktree"]),
+        (&json!("key:mine"), &json!(false))
+    );
+    assert_eq!((saved.get("review"), saved.get("base")), (None, None));
 }
 
 #[tokio::test]

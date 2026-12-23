@@ -1,8 +1,8 @@
 //! Nexus as the app sees it: one connection that speaks the core protocol (`docs/protocol`), the chat list, and the
 //! chats opened last. Everything the app shows of a chat comes from here, and nothing asks again on a timer.
 //!
-//! Two calls are still Gateway's REST API, because the protocol has none for them: making a chat ([`MakeChat`]), and
-//! who is signed in (`gateway::account`).
+//! A new Code session is the protocol's own `createSession`. Two calls are still Gateway's REST API, because the
+//! protocol has none for them: making a chat ([`MakeChat`]), and who is signed in (`gateway::account`).
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -14,8 +14,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
 use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
-use nexus_protocol::ops::{DeleteSession, Operation, UpdateSession};
-use nexus_protocol::rows::{PlaceKind, Project, SessionKind, SessionRow};
+use nexus_protocol::hello::ServerHello;
+use nexus_protocol::ops::{CreateSession, DeleteSession, Operation, UpdateSession};
+use nexus_protocol::rows::{Place, PlaceKind, Project, SessionKind, SessionRow};
+use nexus_protocol::start::{CreateSessionArgs, StartIntent};
 use nexus_protocol_client::{CallError, Client, Status};
 
 use crate::conversation::{self, Conversation, Told};
@@ -66,6 +68,8 @@ pub struct Cloud {
     start: web_time::Instant,
     /// The cloud chats, as the server's list has them. New ones each time the list changes.
     rows: Rc<[SessionRow]>,
+    /// The Code sessions started here that the server's list does not have yet.
+    started: Vec<SessionRow>,
     /// The sessions of the list that do not show here.
     elsewhere: HashSet<String>,
     loaded: bool,
@@ -97,6 +101,7 @@ impl Cloud {
             health: Health::new(Duration::ZERO),
             start: cx.background_executor().now(),
             rows: Rc::default(),
+            started: Vec::new(),
             elsewhere: HashSet::new(),
             loaded: false,
             list: None,
@@ -228,6 +233,11 @@ impl Cloud {
         self.rows.iter().find(|row| row.id == id)
     }
 
+    /// What the server last said it offers. None: there was no connection yet.
+    pub fn hello(&self) -> Option<ServerHello> {
+        self.client.as_ref()?.hello()
+    }
+
     /// The person's projects, as far as the server tells them.
     pub fn projects<'a>(&self, cx: &'a App) -> &'a [Project] {
         match &self.account {
@@ -282,7 +292,9 @@ impl Cloud {
         } else if feed.list().loaded() {
             let (shown, elsewhere): (Vec<_>, Vec<_>) = feed.list().rows().iter().partition(|row| shows(row));
             self.elsewhere = elsewhere.into_iter().map(|row| row.id.clone()).collect();
-            self.rows = shown.into_iter().cloned().collect();
+            self.started
+                .retain(|row| feed.list().rows().iter().all(|listed| listed.id != row.id));
+            self.rows = self.started.iter().chain(shown).cloned().collect();
             self.loaded = true;
             self.health.listed();
             self.refused = None;
@@ -386,6 +398,7 @@ impl Cloud {
     /// Deletes a chat and its messages.
     pub fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
         self.kept.retain(|kept| kept.chat.read(cx).id(cx) != Some(id));
+        self.started.retain(|row| row.id != id);
         let args = SessionCommandArgs {
             session: id.to_owned(),
             idempotency_key: Client::new_key(),
@@ -413,8 +426,15 @@ impl Cloud {
         .detach();
     }
 
-    /// Sends `message` in `chat`, and makes the chat first when it is a new one.
-    pub fn send(&mut self, chat: &Entity<Conversation>, message: Message, cx: &mut Context<Self>) {
+    /// Sends `message` in `chat`, and makes the chat first when it is a new one: a Code session when there is a
+    /// `project` for it.
+    pub fn send(
+        &mut self,
+        chat: &Entity<Conversation>,
+        message: Message,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let make = chat.update(cx, |chat, cx| {
             // The first message asks for the chat. One after it waits for the same answer.
             let first = chat.is_unborn() && !chat.has_unsent();
@@ -424,6 +444,9 @@ impl Cloud {
         let (true, Some(make_chat), Some(client)) = (make, &self.make_chat, self.client.clone()) else {
             return;
         };
+        if let Some(project) = project {
+            return self.start_code(chat, client, project, cx);
+        }
         let made = make_chat();
         let chat = chat.clone();
         cx.spawn(async move |this, cx| {
@@ -438,6 +461,63 @@ impl Cloud {
             .ok();
         })
         .detach();
+    }
+
+    /// Starts the Code session that the first message of `chat` asks for.
+    fn start_code(&mut self, chat: &Entity<Conversation>, client: Client, project: String, cx: &mut Context<Self>) {
+        let Some((key, text)) = chat.read(cx).first_message() else {
+            return;
+        };
+        let args = CreateSessionArgs {
+            intent: in_the_cloud(project, text),
+            account: None,
+            idempotency_key: key,
+        };
+        let started = conversation::change::<CreateSession>(&client, args);
+        let chat = chat.clone();
+        cx.spawn(async move |this, cx| {
+            let started = started.await;
+            this.update(cx, |this, cx| match started {
+                Ok(started) => {
+                    let id = started.row.id.clone();
+                    // The page opens it as a Code session at once: the list can hear of it later.
+                    if this.row(&id).is_none() {
+                        this.rows = std::iter::once(&started.row).chain(this.rows.iter()).cloned().collect();
+                        this.started.push(started.row);
+                    }
+                    chat.update(cx, |chat, cx| chat.started(client, &id, started.turn, cx));
+                    cx.notify();
+                }
+                Err(error) => chat.update(cx, |chat, cx| chat.not_born(notice::refused(&error), cx)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// A start in `project`, on a cloud machine of its own. The server picks the rest.
+fn in_the_cloud(project: String, text: String) -> StartIntent {
+    StartIntent {
+        project,
+        text,
+        place: Some(Place {
+            kind: PlaceKind::Cloud,
+            machine: None,
+            name: None,
+            online: None,
+        }),
+        agent: None,
+        model: None,
+        effort: None,
+        mode: None,
+        provider: None,
+        worktree: None,
+        base: None,
+        branch: None,
+        branch_prefix: None,
+        review: None,
+        attachments: Vec::new(),
     }
 }
 

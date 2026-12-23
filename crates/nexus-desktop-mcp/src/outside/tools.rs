@@ -531,7 +531,7 @@ pub fn turns(events: &[StoredEvent], count: usize) -> Vec<Value> {
 }
 
 fn collect_turns(events: &[StoredEvent]) -> Vec<ShownTurn> {
-    shown_turns::collect(events.iter().map(|stored| &stored.event))
+    shown_turns::collect(events.iter().map(|stored| (stored.seq, &stored.event)))
 }
 
 /// The project a start or a list names: the workbench's lookup, shared with `start_session`'s `project`.

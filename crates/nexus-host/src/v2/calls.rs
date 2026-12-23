@@ -158,6 +158,7 @@ impl Client {
             name if name == ops::ListAppActions::INFO.name => self.list_actions(call),
             name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
             name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
+            name if name == ops::ListAgentInputs::INFO.name => self.agent_inputs(call).await,
             name if super::workspace::is_read(name) => self.read_workspace(call).await,
             name => Err(ErrorObject::new(
                 "unknown_call",

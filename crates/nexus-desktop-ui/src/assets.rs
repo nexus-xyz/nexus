@@ -393,6 +393,8 @@ pub mod web_icons {
         ArrowUpRight, Circle, CircleDot, CirclePause, Image, ListChecks, SquareCheck,
         // Its side pane.
         FileDiff, Files, GitBranch,
+        // What starts one.
+        Cloud, MessageSquare,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.

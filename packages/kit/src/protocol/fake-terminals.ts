@@ -17,6 +17,8 @@ export class FakeTerminal {
   private endedAt?: string;
   /** Closed after it ended. `restore` brings it back. */
   offTheList = false;
+  /** What the agent typed in it. */
+  agentInputs: string[] = [];
   private kept = new Uint8Array();
   /** The bytes before `kept` that are gone. */
   private dropped = 0;
@@ -90,6 +92,7 @@ export class FakeTerminal {
     if (this.command !== undefined) view.command = this.command;
     if (this.startedAt !== undefined) view.startedAt = this.startedAt;
     if (this.endedAt !== undefined) view.endedAt = this.endedAt;
+    if (this.agentInputs.length > 0) view.agentInputs = this.agentInputs.length;
     if (this.background) view.background = true;
     if (this.shared) view.shared = true;
     return view;

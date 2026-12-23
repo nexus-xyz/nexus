@@ -25,10 +25,10 @@ use gpui_kit::*;
 use nexus_desktop_ui::menu::{menu_box, menu_row, menu_row_still};
 use nexus_desktop_ui::pane_parts::INSET;
 use nexus_desktop_ui::terminal_grid::{self, Frame, PADDING, Place, Scrollbar, TermColors, Wheel};
-use nexus_protocol::args::SessionArgs;
 use nexus_protocol::ops::{ListTerminals, OpenTerminal, ResizeTerminal, WriteTerminal};
 use nexus_protocol::terminals::{
-    OpenTerminalArgs, ResizeTerminalArgs, TerminalKind, TerminalOutput, TerminalPush, TerminalState, WriteTerminalArgs,
+    ListTerminalsArgs, OpenTerminalArgs, ResizeTerminalArgs, TerminalKind, TerminalOutput, TerminalPush, TerminalState,
+    WriteTerminalArgs,
 };
 use nexus_protocol::wire::Bytes;
 use nexus_protocol_client::{CallError, Client, WatchItem};
@@ -550,8 +550,9 @@ impl Terminal {
 /// The shell to show: the last one that runs, or a new one.
 async fn shell(client: &Client, session: &str, fresh: bool, cols: u16, rows: u16) -> Result<String, CallError> {
     if !fresh {
-        let listed = client.call::<ListTerminals>(&SessionArgs {
+        let listed = client.call::<ListTerminals>(&ListTerminalsArgs {
             session: session.to_owned(),
+            ..ListTerminalsArgs::default()
         });
         let runs = listed.await?.terminals.into_iter().rev().find(|terminal| {
             terminal.kind == TerminalKind::Shell

@@ -25,7 +25,7 @@ fn args(name: &str, session: &str) -> Value {
         "watchTerminal" => json!({"terminal": "tm_1", "after": 0}),
         "writeTerminal" => json!({"terminal": "tm_1", "data": "eA=="}),
         "resizeTerminal" => json!({"terminal": "tm_1", "cols": 1, "rows": 1}),
-        "closeTerminal" => json!({"terminal": "tm_1"}),
+        "closeTerminal" | "listAgentInputs" => json!({"terminal": "tm_1"}),
         "changeTerminal" => json!({"terminal": "tm_1", "change": {"kind": "rename", "title": "x"}}),
         name => panic!("{name} is new: say here what it takes"),
     };

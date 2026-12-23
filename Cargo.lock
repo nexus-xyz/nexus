@@ -6135,6 +6135,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-channels"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "gpui",
+ "gpui-kit",
+ "log",
+ "nexus-board-client",
+ "nexus-client",
+ "nexus-desktop-core",
+ "nexus-desktop-gateway",
+ "nexus-desktop-models",
+ "nexus-desktop-services",
+ "nexus-desktop-ui",
+ "nexus-task",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "nexus-desktop-chat-bar"
 version = "0.1.0"
 dependencies = [
@@ -6293,6 +6318,7 @@ dependencies = [
  "nexus-cloud",
  "nexus-credentials",
  "nexus-desktop-agents",
+ "nexus-desktop-channels",
  "nexus-desktop-chat-bar",
  "nexus-desktop-code-view",
  "nexus-desktop-command-tray",
@@ -6425,6 +6451,7 @@ dependencies = [
  "nexus-desktop-sessions",
  "nexus-desktop-sidebar",
  "nexus-desktop-ui",
+ "nexus-desktop-values",
  "nexus-providers",
  "nexus-workbench",
  "serde_json",
@@ -6639,6 +6666,7 @@ dependencies = [
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-desktop-values",
  "nexus-desktop-web",
  "nexus-host",
  "nexus-protocol",
@@ -7199,6 +7227,7 @@ dependencies = [
  "log",
  "nexus-client-core",
  "nexus-desktop-command-tray",
+ "nexus-desktop-new-session",
  "nexus-desktop-protocol",
  "nexus-desktop-sidebar",
  "nexus-desktop-transcript",
