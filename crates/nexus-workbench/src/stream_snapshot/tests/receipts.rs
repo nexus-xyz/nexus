@@ -198,7 +198,7 @@ const OWN_RESULT: Out = Out::OwnTurnResult {
 async fn an_own_result_leaves_the_persons_turn_open() {
     let (wb, _, live) = fixture();
     live.state().initialized = true;
-    let cause = crate::steered_notices::TurnCause::Message(crate::StartKind::Person, None);
+    let cause = crate::steered_notices::TurnCause::Message(&crate::StartTurn::PERSON);
     assert!(
         wb.begin_turn("side", &live, false, None, true, cause)
             .expect("person's turn")

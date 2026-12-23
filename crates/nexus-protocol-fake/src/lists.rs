@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use nexus_protocol::args::WatchSessionsArgs;
+use nexus_protocol::error::ErrorObject;
 use serde_json::{Value, json};
 
 use crate::{FakeServer, Follows, Watch, text};
@@ -36,7 +37,32 @@ impl FakeServer {
             }
             row
         });
-        rows.filter(|row| takes(filter, row)).collect()
+        rows.filter(|row| takes(filter, row) && self.is_within(filter, row))
+            .collect()
+    }
+
+    /// Refuses a `within` that names no session here.
+    pub(crate) fn has_within(&self, filter: &WatchSessionsArgs) -> Result<(), ErrorObject> {
+        let top = filter.within.as_deref().map(|top| self.session(top));
+        top.transpose().map(drop)
+    }
+
+    /// Whether the row is `within`'s session, or below it. A row names its parent, so this walks up.
+    fn is_within(&self, filter: &WatchSessionsArgs, row: &Value) -> bool {
+        let Some(top) = &filter.within else { return true };
+        let mut at = Some(text(row, "id"));
+        for _ in 0..=self.sessions.len() {
+            let Some(id) = at else { return false };
+            if id == *top {
+                return true;
+            }
+            at = self
+                .sessions
+                .get(&id)
+                .and_then(|session| session.row["parent"].as_str())
+                .map(str::to_owned);
+        }
+        false
     }
 
     /// The first push of a watch on the account: all of it.

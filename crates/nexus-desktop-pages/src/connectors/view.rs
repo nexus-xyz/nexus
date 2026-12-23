@@ -83,7 +83,7 @@ impl ConnectorsPage {
         head.child(div().flex_1()).child(toggle)
     }
 
-    /// One group of rows: its heading, then its card and footnote unless it is folded.
+    /// One group: its heading, then its tiles and footnote unless it is folded.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_group(
         &mut self,
@@ -108,90 +108,13 @@ impl ConnectorsPage {
         if folded {
             return page;
         }
-        if self.side == Side::Mine {
-            return page
-                .child(self.render_grid(cards, rights, palette, cx))
-                .when(!footnote.is_empty(), |page| page.child(ui::footnote(footnote, palette)));
-        }
-        let rows: Vec<Option<AnyElement>> = cards
-            .iter()
-            .enumerate()
-            .map(|(ix, card)| {
-                let edge = ui::CardEdge::of(ix, cards.len());
-                Some(self.render_card(card, rights, edge, palette, cx).into_any_element())
-            })
-            .collect();
-        let page = page.child(ui::group(rows, palette));
-        if footnote.is_empty() {
-            page
-        } else {
-            page.child(ui::footnote(footnote, palette))
-        }
+        page.child(self.render_grid(cards, rights, palette, cx))
+            .when(!footnote.is_empty(), |page| page.child(ui::footnote(footnote, palette)))
     }
 
-    /// One connector inside its group's card, at `edge` of it: the row, and under it the open row's well. Open, the
-    /// row and its well share one fill.
-    fn render_card(
-        &self,
-        card: &Card,
-        rights: Rights,
-        edge: ui::CardEdge,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let name = card.connector.name.clone();
-        let open = self.open.as_deref() == Some(name.as_str());
-        let toggle_card = card.clone();
-        let dim = !card.connector.offered || matches!(card.group(), Group::Unavailable | Group::Off);
-        let compact = self.columns == 1;
-        let end = org_status(card).map(|state| ui::status(state.label, tone_color(state.tone, palette), palette));
-        let lines = ui::two_lines(card.name.clone(), card.line.clone(), palette)
-            .min_w_0()
-            .when(dim, |lines| lines.opacity(0.6));
-        let mut identity = v_flex().flex_1().min_w_0().gap(px(4.)).child(lines);
-        let mut trailing = end;
-        if compact && let Some(status) = trailing.take() {
-            identity = identity.child(status.max_w_full());
-        }
-        let head = ui::focusable(
-            ui::card_edge(ui::card_row(), edge.above(open)).id(SharedString::from(format!("connector-{name}"))),
-            palette,
-        )
-        .cursor_pointer()
-        .when(!open, |row| row.hover(|style| style.bg(palette.hover)))
-        .active(|style| style.opacity(0.8))
-        .on_click(cx.listener(move |this, _, window, cx| this.toggle(&toggle_card, window, cx)))
-        .child(service_tile(card, palette))
-        .child(identity)
-        .children(trailing)
-        .child(ui::icon(
-            if open {
-                Lucide::ChevronDown
-            } else {
-                Lucide::ChevronRight
-            },
-            palette.icon,
-        ));
-        let mut block = ui::card_edge(v_flex(), edge)
-            .when(open, |block| block.bg(ui::inset(palette)))
-            .child(head);
-        if open {
-            block = block.child(self.render_org_details(card, rights, palette, cx));
-        }
-        // A setup line opens Settings on this row (`Fix::open_at`).
-        match super::row_anchor(&name) {
-            Some(anchor) => self.ctx.settings_fields.card_field(anchor, block, None, edge, cx),
-            None => block,
-        }
-    }
-
-    /// An open row's well, lined up with the row's text: the card's 16px inset, the 28px tile and the row's 16px gap.
-    /// Its fill is the open row's (`render_card`).
+    /// The top of a connector's details: the last action's result.
     pub(super) fn well(&self, card: &Card, palette: Palette) -> Div {
-        let mut details = v_flex().gap(px(20.)).when(self.side == Side::Org, |details| {
-            let left = if self.columns == 1 { 16. } else { 60. };
-            details.pl(px(left)).pr(px(16.)).pt(px(2.)).pb(px(16.)).gap(px(16.))
-        });
+        let mut details = v_flex().gap(px(20.));
         if let Some((key, result)) = &self.notice
             && *key == card.connector.name
         {
@@ -599,7 +522,11 @@ impl ConnectorsPage {
             this.load(cx)
         }));
         let search = toolbar(&self.filter, refresh, false, palette);
-        if self.side == Side::Org || self.gallery.shelves.is_empty() {
+        let nothing = match self.side {
+            Side::Mine => self.gallery.shelves.is_empty(),
+            Side::Org => !matches!(&self.catalog, Load::Ready(items) if !items.is_empty()),
+        };
+        if nothing {
             return search;
         }
         h_flex()
@@ -651,13 +578,6 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
 /// letter where the app has no mark.
 pub(super) fn service_mark(id: &str) -> Option<(SharedString, Option<Hsla>)> {
     crate::assets::connector_named(id).or_else(|| crate::assets::connector(&connector_name(id)))
-}
-
-fn service_tile(card: &Card, palette: Palette) -> Div {
-    match service_mark(&card.connector.name) {
-        Some((path, color)) => ui::mark_tile(path, color, palette),
-        None => ui::letter_tile(&card.name, palette),
-    }
 }
 
 /// A block of an open row: its title, an optional note, then its body.
@@ -727,6 +647,7 @@ impl Render for ConnectorsPage {
                     });
                 }
                 self.render_org_page(palette, cx)
+                    .children(self.render_drawer(palette, window, cx))
             }
         }
     }

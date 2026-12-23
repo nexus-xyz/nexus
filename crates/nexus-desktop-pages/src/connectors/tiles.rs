@@ -1,4 +1,4 @@
-//! Native tiles for the personal catalog. Measure the Settings column, not the window.
+//! Native tiles for both catalogs. Measure the Settings column, not the window.
 
 use super::*;
 
@@ -87,16 +87,22 @@ impl ConnectorsPage {
             .child(card.name.clone());
         let header = h_flex().gap(px(12.)).child(mark(card, palette));
         let group = shelf(card, rights);
-        if group == Some(Shelf::Connected)
-            && let Some(state) = row_status(card, rights)
-        {
-            let ok = state.tone == Tone::On;
-            let color = tone_color(state.tone, palette);
-            let subtitle = if ok {
-                owners_label(card, &self.org_words())
-            } else {
-                state.label
-            };
+        let held = match self.side {
+            Side::Mine => row_status(card, rights)
+                .filter(|_| group == Some(Shelf::Connected))
+                .map(|state| match state.tone {
+                    Tone::On => (state.tone, owners_label(card, &self.org_words())),
+                    _ => (state.tone, state.label),
+                }),
+            // On for some teams is on. Every other status that is not on asks for a step.
+            Side::Org => org_status(card).map(|state| match state.tone {
+                Tone::On | Tone::Some => (Tone::On, state.label),
+                _ => (Tone::Warn, state.label),
+            }),
+        };
+        if let Some((tone, subtitle)) = held {
+            let ok = tone == Tone::On;
+            let color = tone_color(tone, palette);
             return base.min_h(px(88.)).justify_center().child(
                 header
                     .child(
@@ -120,6 +126,7 @@ impl ConnectorsPage {
             );
         }
         let action = match group {
+            _ if self.side == Side::Org => "Manage",
             Some(Shelf::Ready) if card.connector.oauth || card.connector.keyed => "Connect",
             Some(Shelf::Unavailable) => "Request access",
             Some(Shelf::Preview) => "Preview",

@@ -125,8 +125,10 @@ impl Workspace {
         let groups = group_catalog(&rows);
 
         let chip = |id: SharedString, label: String, picked: bool| {
+            let debug = id.clone();
             div()
                 .id(id)
+                .debug_selector(move || debug.to_string())
                 .flex_none()
                 .h(px(28.))
                 .flex()
@@ -146,7 +148,9 @@ impl Workspace {
         // one maker onto a second line.
         let filters = h_flex()
             .id("models-makers")
-            .flex_none()
+            .debug_selector(|| "models-makers".into())
+            .w_full()
+            .min_w(px(0.))
             .overflow_x_scroll()
             .track_scroll(&state.makers_scroll)
             .p(px(2.))
@@ -172,6 +176,7 @@ impl Workspace {
                 }))
             }));
         let filters = div()
+            .debug_selector(|| "models-filters".into())
             .relative()
             .flex_1()
             .min_w(px(0.))
@@ -196,9 +201,11 @@ impl Workspace {
                     )),
             );
         let search = h_flex()
+            .debug_selector(|| "models-search".into())
             .flex_none()
             .w(px(220.))
             .max_w_full()
+            .min_w(px(0.))
             .h(px(32.))
             .px(px(10.))
             .gap(px(8.))
@@ -337,6 +344,7 @@ impl Workspace {
                 .into_any_element()
         };
         let tabs = h_flex()
+            .debug_selector(|| "models-tabs".into())
             .flex_none()
             .max_w_full()
             .flex_wrap()
@@ -376,6 +384,46 @@ impl Workspace {
             }
         };
         let count = catalog_count(models, providers);
+        let header = v_flex()
+            .debug_selector(|| "models-header".into())
+            .w_full()
+            .gap(px(4.))
+            .mb(px(18.))
+            .child(
+                div()
+                    .debug_selector(|| "models-title".into())
+                    .text_size(px(28.))
+                    .line_height(px(34.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.strong)
+                    .child("Models"),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "models-count".into())
+                    .text_size(px(13.))
+                    .text_color(palette.faint)
+                    .child(count),
+            );
+        let toolbar = h_flex()
+            .debug_selector(|| "models-toolbar".into())
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(12.))
+            .gap_y(px(8.))
+            .mb(px(12.))
+            .child(tabs)
+            .when(!providers, |row| {
+                row.child(
+                    h_flex()
+                        .flex_basis(px(220.))
+                        .flex_grow(1.)
+                        .min_w(px(0.))
+                        .justify_end()
+                        .child(search),
+                )
+            });
         // Measure the scroll viewport, not its content. A tracked scroller keeps its child bounds for itself.
         let pane = div()
             .size_full()
@@ -409,32 +457,8 @@ impl Workspace {
                         .px(px(if stacked { 8. } else { 48. }))
                         .pt(px(28.))
                         .pb(px(40.))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .flex_wrap()
-                                .gap_x(px(24.))
-                                .gap_y(px(8.))
-                                .mb(px(18.))
-                                .child(
-                                    v_flex()
-                                        .flex_basis(px(200.))
-                                        .flex_grow(1.)
-                                        .min_w(px(0.))
-                                        .gap(px(4.))
-                                        .child(
-                                            div()
-                                                .text_size(px(28.))
-                                                .line_height(px(34.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(palette.strong)
-                                                .child("Models"),
-                                        )
-                                        .child(div().text_size(px(13.)).text_color(palette.faint).child(count)),
-                                )
-                                .when(!providers, |header| header.child(search)),
-                        )
-                        .child(h_flex().w_full().mb(px(12.)).child(tabs))
+                        .child(header)
+                        .child(toolbar)
                         .when(!providers, |page| {
                             page.child(h_flex().w_full().mb(px(12.)).child(filters))
                         })
@@ -628,11 +652,18 @@ fn numbers(model: Option<&CatalogModel>, stacked: bool, palette: Palette) -> Div
 
 fn message(title: &str, detail: &str, palette: Palette) -> Div {
     v_flex()
+        .w_full()
         .items_center()
         .py(px(64.))
         .gap(px(6.))
         .child(
             div()
+                .debug_selector(|| "models-message-title".into())
+                .max_w_full()
+                .min_w(px(0.))
+                .line_clamp(2)
+                .text_ellipsis()
+                .text_center()
                 .text_size(px(15.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.strong)
@@ -641,7 +672,9 @@ fn message(title: &str, detail: &str, palette: Palette) -> Div {
         .when(!detail.is_empty(), |column| {
             column.child(
                 div()
+                    .w_full()
                     .max_w(px(420.))
+                    .min_w(px(0.))
                     .text_center()
                     .text_size(px(13.))
                     .text_color(palette.faint)

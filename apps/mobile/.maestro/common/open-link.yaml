@@ -1,0 +1,11 @@
+# Opens LINK in the app. The iOS Simulator first asks "Open in “Nexus”?" for a custom scheme: this answers Open.
+# A subflow: `maestro test` runs only the flows at the top of the folder it is given, not this one.
+appId: ${APP_ID}
+---
+- openLink: ${LINK}
+- runFlow:
+    when:
+      platform: iOS
+      visible: "Open"
+    commands:
+      - tapOn: "Open"

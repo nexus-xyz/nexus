@@ -574,9 +574,11 @@ pub fn machines(fake: &Arc<Fake>) -> Arc<Machines> {
     Machines::new(links, fast, tokio::runtime::Handle::current())
 }
 
-/// Waits up to five seconds for `done`.
+/// Waits for `done`. The limit is for a test that hangs, not for speed: the slowest of these takes over 4 s on a busy
+/// 4 vCPU runner.
 pub async fn until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..500 {
+    let limit = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < limit {
         if done() {
             return;
         }

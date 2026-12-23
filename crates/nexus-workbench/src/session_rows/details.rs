@@ -27,6 +27,7 @@ impl Workbench {
         self.fill_live_fields(&mut summary);
         let worktree = summary.worktree.as_ref();
         SessionDetails {
+            machine_session: None,
             status: status(summary.status),
             provider: match &summary.provider {
                 Some(saved) => saved.as_str().to_owned(),
@@ -79,6 +80,7 @@ impl Workbench {
         self.fill_live_fields(&mut side);
         let limited: Option<Limited> = side.limited.map(limited);
         SideChat {
+            machine_session: None,
             status: status(side.status),
             updated_at: wire_time(side.updated_at),
             attention_at: side.listed_at.map(wire_time),
