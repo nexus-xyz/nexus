@@ -1430,7 +1430,7 @@ pub fn subjects(dir: &Path, range: &str, limit: usize) -> Vec<String> {
 }
 
 /// Where GitHub looks for a repository's pull request template, in its order.
-const PR_TEMPLATES: &[&str] = &[
+pub const PR_TEMPLATES: &[&str] = &[
     ".github/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "pull_request_template.md",

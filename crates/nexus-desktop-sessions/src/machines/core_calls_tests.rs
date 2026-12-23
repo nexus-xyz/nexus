@@ -2,7 +2,7 @@ use nexus_protocol_client::transport::{Incoming, ServerSide};
 use nexus_workbench::event::ThreadStatus;
 use serde_json::json;
 
-use super::super::core_log::tests::{connect, greeted_with, live, opened, watched, watching};
+use super::super::core_log::tests::{connect, live, opened, watched, watched_with};
 use super::super::tests::until;
 use super::*;
 
@@ -103,8 +103,7 @@ async fn answers_to_questions_go_to_a_server_that_reads_them() {
     let machines = opened("calls5");
     let (_client, mut connections) = connect(&machines);
     machines.transcript("calls5", "t1", false);
-    let side = greeted_with(&mut connections, &json!(["sessions", "fullWorkspace"])).await;
-    let mut side = watching(side, 2).await;
+    let mut side = watched_with(&mut connections, 2, &["sessions", "fullWorkspace"]).await;
     live(&side, 2, &json!([]));
     let read = |server: &mut super::super::Server| server.followed["t1"].streams_over_core();
     until("the session", || machines.with_server("calls5", read) == Some(true)).await;
