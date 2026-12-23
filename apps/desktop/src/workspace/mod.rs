@@ -344,6 +344,7 @@ mod session_export;
 pub(crate) mod session_keys;
 mod session_menu;
 mod session_menu_offer;
+mod session_menu_restart;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
