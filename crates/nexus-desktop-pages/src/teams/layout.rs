@@ -52,6 +52,7 @@ fn place(rows: &[TreeRow], start: usize, end: usize, top: usize, folded: &HashSe
     while at < end {
         let under = below(rows, at);
         let depth = rows[at].depth.saturating_sub(top);
+        let next = at + 1 + under;
         out.push(Line {
             row: at,
             kind: match depth {
@@ -62,7 +63,7 @@ fn place(rows: &[TreeRow], start: usize, end: usize, top: usize, folded: &HashSe
             },
             fold: fold(rows, at, under, folded),
             indent: depth,
-            last: at + 1 >= end || rows[at + 1].depth < rows[at].depth,
+            last: next >= end || rows[next].depth < rows[at].depth,
         });
         at += if under > 0 && folded.contains(&rows[at].slug) {
             1 + under

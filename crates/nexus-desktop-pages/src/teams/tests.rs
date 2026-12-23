@@ -116,7 +116,7 @@ fn leaves_hang_off_a_guide_that_stops_at_the_last_one() {
         ]
     );
     let leaves: Vec<(usize, bool)> = lines[3..].iter().map(|line| (line.indent, line.last)).collect();
-    assert_eq!(leaves, [(3, false), (3, false), (4, true)]);
+    assert_eq!(leaves, [(3, false), (3, true), (4, true)]);
 }
 
 #[test]
