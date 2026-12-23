@@ -14,9 +14,12 @@
 //!   first ([`sendable_files`], as `attachment-upload.ts`).
 
 use nexus_desktop_ui::format::attachment_size;
+use nexus_desktop_ui::message_image;
+pub use nexus_desktop_ui::message_image::{
+    IMAGE_BYTES, IMAGE_COUNT, IMAGE_TOTAL_BYTES, IMAGE_TYPES, SEND_SIDE, fitted, is_image_type,
+};
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,14 +37,6 @@ use crate::artifact_refs::{self, ArtifactRef};
 
 const MB: usize = 1024 * 1024;
 
-/// What Gateway takes in one question (`CHAT_IMAGE_LIMITS`): images, bytes each, bytes in all.
-pub const IMAGE_COUNT: usize = 8;
-pub const IMAGE_BYTES: usize = 5 * MB;
-pub const IMAGE_TOTAL_BYTES: usize = 20 * MB;
-/// Longer than this on a side, an image is drawn smaller before it is sent (`SEND_SIDE` in `images.tsx`).
-pub const SEND_SIDE: u32 = 2048;
-/// The image types a message takes (`IMAGE_TYPES` in `images.tsx`).
-pub const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /// The data files Gateway reads in a chat, by extension (`CHAT_FILE_LIMITS.types` in `api.ts`).
 const DATA_FILE_TYPES: [(&str, &str); 7] = [
     ("csv", "text/csv"),
@@ -55,9 +50,6 @@ const DATA_FILE_TYPES: [(&str, &str); 7] = [
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ),
 ];
-/// The side of a chip's thumbnail, drawn at up to 4x for sharp displays.
-const THUMBNAIL_SIDE: u32 = 64;
-
 /// Where the composer sends: a chat through Gateway, or a Code session through its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -254,8 +246,7 @@ pub fn persisted_attachment(name: String, media_type: Option<&str>, bytes: Arc<V
     });
     let thumbnail = media_type
         .filter(|mime| IMAGE_TYPES.contains(mime))
-        .and_then(|mime| ::image::load_from_memory_with_format(&bytes, format_of(mime)).ok())
-        .and_then(|decoded| image_thumbnail(&decoded));
+        .and_then(|mime| message_image::thumbnail(mime, &bytes));
     Attachment {
         artifact: None,
         id: next_id(),
@@ -304,10 +295,6 @@ pub fn data_file_type(name: &str) -> Option<&'static str> {
         .map(|(_, media_type)| *media_type)
 }
 
-fn is_image_type(media_type: Option<&str>) -> bool {
-    media_type.is_some_and(|media_type| IMAGE_TYPES.contains(&media_type))
-}
-
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -347,14 +334,9 @@ pub fn pasted(item: &ClipboardItem) -> Pasted {
     for entry in item.entries() {
         match entry {
             ClipboardEntry::Image(image) => {
-                let media_type = image.format.mime_type();
-                let extension = media_type
-                    .trim_start_matches("image/")
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .next()
-                    .unwrap_or("png");
+                let (name, media_type) = message_image::pasted(image);
                 pasted.files.push(Incoming {
-                    name: format!("Pasted image.{extension}"),
+                    name,
                     media_type: Some(media_type.to_string()),
                     size: image.bytes.len() as u64,
                     source: Source::Bytes(Arc::new(image.bytes.clone())),
@@ -472,18 +454,15 @@ pub fn prepare(files: Vec<Incoming>) -> Prepared {
     let mut prepared = Prepared::default();
     let mut problems = Vec::new();
     for picture in pictures {
-        if prepared.images.len() >= IMAGE_COUNT {
-            problems.push(format!("A message takes at most {IMAGE_COUNT} images."));
+        let total: usize = prepared.images.iter().map(Attachment::size).sum();
+        if let Some(problem) = message_image::no_room(prepared.images.len(), total) {
+            problems.push(problem);
             break;
         }
         match read(&picture).and_then(|bytes| prepare_image(&picture, &bytes)) {
             Ok(image) => {
-                let total: usize = prepared.images.iter().map(Attachment::size).sum::<usize>() + image.size();
-                if total > IMAGE_TOTAL_BYTES {
-                    problems.push(format!(
-                        "A message's images may total at most {} MB.",
-                        IMAGE_TOTAL_BYTES / MB
-                    ));
+                if let Some(problem) = message_image::no_room(prepared.images.len(), total + image.size()) {
+                    problems.push(problem);
                     break;
                 }
                 prepared.images.push(image);
@@ -541,102 +520,16 @@ fn fit_files(files: Vec<Incoming>) -> (Vec<Incoming>, Vec<String>) {
     (fit, errors)
 }
 
-/// Fitted to `side` on its longer side, keeping its shape, never larger (`fitted` in `images.tsx`).
-pub fn fitted(width: u32, height: u32, side: u32) -> (u32, u32) {
-    let scale = (side as f64 / width.max(height).max(1) as f64).min(1.);
-    (
-        ((width as f64 * scale).round() as u32).max(1),
-        ((height as f64 * scale).round() as u32).max(1),
-    )
-}
-
-fn format_of(media_type: &str) -> ::image::ImageFormat {
-    match media_type {
-        "image/jpeg" => ::image::ImageFormat::Jpeg,
-        "image/gif" => ::image::ImageFormat::Gif,
-        "image/webp" => ::image::ImageFormat::WebP,
-        _ => ::image::ImageFormat::Png,
-    }
-}
-
-fn encode(image: &::image::DynamicImage, media_type: &str, quality: u8) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    match media_type {
-        "image/jpeg" => {
-            let encoder = ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-            image.to_rgb8().write_with_encoder(encoder).ok()?;
-        }
-        "image/webp" => {
-            let encoder = ::image::codecs::webp::WebPEncoder::new_lossless(&mut out);
-            image.to_rgba8().write_with_encoder(encoder).ok()?;
-        }
-        _ => image
-            .write_to(&mut Cursor::new(&mut out), ::image::ImageFormat::Png)
-            .ok()?,
-    }
-    Some(out)
-}
-
-fn image_thumbnail(decoded: &::image::DynamicImage) -> Option<Arc<gpui_kit::Image>> {
-    let (w, h) = fitted(decoded.width(), decoded.height(), THUMBNAIL_SIDE);
-    encode(
-        &decoded.resize_exact(w, h, ::image::imageops::FilterType::Triangle),
-        "image/png",
-        0,
-    )
-    .map(|png| Arc::new(gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png)))
-}
-
-/// One image to send, or why not (`prepareImage` in `images.tsx`). A GIF goes as it is (it may move); any other image
-/// larger than [`SEND_SIDE`] on a side, or than Gateway takes, is drawn smaller in its own type, and as a JPEG when
-/// that is still too large.
+/// One image to send, or why not ([`message_image::prepare`]).
 fn prepare_image(file: &Incoming, bytes: &[u8]) -> Result<Attachment, String> {
-    let name = if file.name.is_empty() {
-        "image"
-    } else {
-        file.name.as_str()
-    };
-    let Some(media_type) = file
-        .media_type
-        .as_deref()
-        .and_then(|media_type| IMAGE_TYPES.iter().find(|known| **known == media_type))
-    else {
-        return Err(format!("{name} is not a PNG, JPEG, GIF or WebP image."));
-    };
-    let mut media_type: &'static str = media_type;
-    let decoded = ::image::load_from_memory_with_format(bytes, format_of(media_type))
-        .or_else(|_| ::image::load_from_memory(bytes))
-        .map_err(|_| "not an image this browser can read".to_string())?;
-    let (width, height) = (decoded.width(), decoded.height());
-    let mut sent = bytes.to_vec();
-    let too_large = bytes.len() > IMAGE_BYTES || width.max(height) > SEND_SIDE;
-    if too_large && media_type != "image/gif" {
-        let (w, h) = fitted(width, height, SEND_SIDE);
-        let smaller = decoded.resize_exact(w, h, ::image::imageops::FilterType::Lanczos3);
-        if let Some(own) = encode(&smaller, media_type, 92) {
-            sent = own;
-        }
-        if sent.len() > IMAGE_BYTES
-            && let Some(jpeg) = encode(&smaller, "image/jpeg", 85)
-        {
-            sent = jpeg;
-            media_type = "image/jpeg";
-        }
-    }
-    if sent.len() > IMAGE_BYTES {
-        return Err(format!(
-            "{name} is too large: an image may be at most {} MB.",
-            IMAGE_BYTES / MB
-        ));
-    }
-    let thumbnail = image_thumbnail(&decoded);
+    let image = message_image::prepare(&file.name, file.media_type.as_deref(), bytes)?;
     Ok(Attachment {
         artifact: None,
         id: next_id(),
-        name: name.to_string(),
-        bytes: Arc::new(sent),
-        media_type: Some(media_type),
-        thumbnail,
+        name: image.name,
+        bytes: Arc::new(image.bytes),
+        media_type: Some(image.media_type),
+        thumbnail: image.thumbnail,
     })
 }
 
@@ -645,15 +538,9 @@ fn prepare_image(file: &Incoming, bytes: &[u8]) -> Result<Attachment, String> {
 pub fn merge(draft: &mut Draft, prepared: Prepared) -> Option<String> {
     let mut image_problem = None;
     for image in prepared.images {
-        if draft.images.len() >= IMAGE_COUNT {
-            image_problem = Some(format!("A message takes at most {IMAGE_COUNT} images."));
-            break;
-        }
-        if draft.images.iter().map(Attachment::size).sum::<usize>() + image.size() > IMAGE_TOTAL_BYTES {
-            image_problem = Some(format!(
-                "A message's images may total at most {} MB.",
-                IMAGE_TOTAL_BYTES / MB
-            ));
+        let total: usize = draft.images.iter().map(Attachment::size).sum();
+        image_problem = message_image::no_room(draft.images.len(), total + image.size());
+        if image_problem.is_some() {
             break;
         }
         draft.images.push(image);
