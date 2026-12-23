@@ -6,7 +6,8 @@
 // style lints below are the app's, left for follow-ups so this move stays a move.
 #![allow(clippy::manual_split_once, clippy::unnecessary_sort_by)]
 
-pub mod agent;
+/// The Assistant's conversation, which the browser app shares.
+pub use nexus_assistant::pane as agent;
 pub use nexus_desktop_transcript::agent_questions;
 pub mod attached_files;
 pub mod bot_cron;

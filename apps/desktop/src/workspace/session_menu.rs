@@ -1600,39 +1600,12 @@ impl Workspace {
                 }
             }
             MenuPage::RestartOrchestration => {
-                body = body
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .child("Restart the agent to add the subsession tools?"),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .pb(px(6.))
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child("Your next message resumes the conversation in the new process."),
-                    )
-                    .child(
-                        item("restart-later", None, "Later".into()).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            cx.notify();
-                        })),
-                    )
-                    .child(item("restart-agent", None, "Restart agent".into()).on_click({
-                        let id = id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.overlay.close_session_menu();
-                            if let Some(runs) = this.runs(&id) {
-                                runs.stop(id.clone());
-                            }
-                            cx.notify();
-                        })
-                    }));
+                body = body.children(super::session_menu_restart::rows(
+                    session,
+                    |key, label| item(key, None, label),
+                    palette,
+                    cx,
+                ));
             }
             MenuPage::MoveWorktree => {
                 let project = self

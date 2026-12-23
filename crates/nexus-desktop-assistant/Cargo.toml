@@ -1,0 +1,30 @@
+# What the Assistant's conversation is drawn with (`apps/desktop/ARCHITECTURE.md`, step 8): its bubbles, time lines and
+# cards. It builds for a browser too, so both apps draw one conversation. It holds no app state and makes no call: the
+# page that shows it does. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-assistant"
+description = "The pieces Nexus Desktop's Assistant conversation is drawn with."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+# Without `web-threads` (on by default), as nexus-desktop-ui: the browser build stays on stable Rust.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+nexus-assistant.workspace = true
+# The settings pages' buttons, tiles and notes, which the cards use too.
+nexus-desktop-settings = { path = "../nexus-desktop-settings" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The browser's clock for `Utc::now`: std's `SystemTime::now` panics on wasm32-unknown-unknown.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std", "wasmbind"] }
+
+[dev-dependencies]
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }

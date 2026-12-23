@@ -39,7 +39,7 @@ pub mod transcript_block;
 pub mod transcript_lines;
 pub mod turn_footer;
 pub mod user_message;
-pub mod voice_summary;
+pub use nexus_session_types::voice_summary;
 pub mod watched_row;
 
 pub use nexus_desktop_ui::status_marks;
