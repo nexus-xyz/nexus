@@ -156,6 +156,15 @@ fn each_question_takes_its_own_answer() {
         )
         .await;
         assert_eq!(unknown["error"]["param"], "answers", "{unknown}");
+        let partial = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("allow", json!({"colours": ["red"]})),
+        )
+        .await;
+        assert_eq!(partial["error"]["param"], "answers", "{partial}");
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"][0]["requestId"], "rq", "still open: {now}");
         let given = json!({"Which one?": ["The first", "The second"], "colours": ["red", "blue"]});
         let answered = command(&mut host, "answerSessionPrompt", args("allow", given)).await;
         assert_eq!(answered["ok"], json!({}), "{answered}");

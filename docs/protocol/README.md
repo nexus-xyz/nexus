@@ -473,6 +473,8 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
   The server gives `answers` to the agent in the form the agent reads: a question with an `id` takes the list, and one
   without takes the entries joined by a comma. `message` is what the log keeps for people.
 - `answers` with any other decision than `allow` gets `invalid_request`.
+  So do `answers` that leave a question out, give it no words, or name a question the prompt does not have.
+  The prompt then stays open. To answer none, deny it.
 - Any app may answer. The first answer wins. A later one gets `prompt_not_open`.
 
 ## Remote control

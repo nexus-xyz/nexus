@@ -194,8 +194,11 @@ fn the_list_has_the_cloud_chats_and_follows_them(cx: &mut TestAppContext) {
         "the last used first"
     );
     assert_eq!(shown(&app, cx), ["What is new?", "Not much."]);
-    // Another app writes in the older chat, and renames it.
+    // Another app writes in the older chat, and its answer ends.
+    server.fake.advance(3_600_000);
     server.emit(json!({"kind": "user", "text": "From my phone"}), cx);
+    server.emit(json!({"kind": "turnStart", "turnId": "tu_2"}), cx);
+    server.emit(end("tu_2", "completed", None), cx);
     assert_eq!(listed(&app, cx), ["Release plan", "Trip to Lisbon"]);
     assert_eq!(shown(&app, cx), ["What is new?", "Not much.", "From my phone"]);
 }
