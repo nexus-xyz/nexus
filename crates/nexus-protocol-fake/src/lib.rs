@@ -192,6 +192,7 @@ impl FakeServer {
                 Feature::ChatSettings,
                 Feature::FullWorkspace,
                 Feature::SharedCommands,
+                Feature::CommandHistory,
                 Feature::SessionLifecycle,
             ],
             limits: self.limits,
@@ -363,6 +364,7 @@ impl Target for FakeServer {
                 let state = open.state.as_deref().unwrap_or("running");
                 let mut terminal = Terminal::new(&open.id, &open.kind, state, (80, 24), &at);
                 terminal.runs(open.command.as_deref());
+                terminal.agent_inputs.clone_from(&open.agent_inputs);
                 terminal.print(
                     open.output.as_bytes(),
                     workspace_calls::most(self.limits.terminal_kept_bytes),

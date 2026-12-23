@@ -203,6 +203,11 @@ impl LocalSessions {
             self.custom_enabled().ok_or(LOCAL_ONLY)?;
             return Ok(project::events(&id, after, events));
         }
+        if let Some(core) = &self.core
+            && let Some(events) = core.log_after(&id, after).await
+        {
+            return Ok(events);
+        }
         self.engine.thread_events(id, after).await
     }
 
@@ -359,8 +364,9 @@ impl LocalSessions {
             return acp.decide(id, request, decision == Decision::Allow).await;
         }
         if let Some(core) = &self.core
-            && answers.is_none()
-            && let Some(answered) = core.answer(&id, &request, decision, message.clone(), suggestion).await
+            && let Some(answered) = core
+                .answer(&id, &request, decision, message.clone(), suggestion, answers.as_ref())
+                .await
         {
             return answered;
         }

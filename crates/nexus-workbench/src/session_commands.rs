@@ -371,6 +371,10 @@ impl Api {
             }
             tokio::time::sleep(AGENT_ANSWERS.0).await;
         }
+        // A change stops waiting a moment before it is saved, under this lock.
+        if let Some(live) = self.wb.live(&args.session) {
+            drop(live.status_lock());
+        }
         Ok(())
     }
 
@@ -418,15 +422,5 @@ impl Api {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_position_counts_the_other_messages() {
-        let waiting = [10, 11, 12];
-        assert_eq!(before(&waiting, 12, 1), Some(10));
-        assert_eq!(before(&waiting, 10, 2), Some(12));
-        assert_eq!(before(&waiting, 10, 3), None, "last");
-        assert_eq!(before(&waiting, 10, 9), None, "past the end is last too");
-    }
-}
+#[path = "session_commands_tests.rs"]
+mod tests;

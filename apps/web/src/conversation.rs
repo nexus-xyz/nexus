@@ -139,6 +139,26 @@ impl Conversation {
         cx.notify();
     }
 
+    /// Nexus started a Code session with the first message, which is its turn `turn`. The ones after it go out now.
+    pub fn started(&mut self, client: Client, id: &str, turn: String, cx: &mut Context<Self>) {
+        self.source = Self::watch(client, id, cx);
+        let mut keys = self.outbox.keys().into_iter();
+        if let Some(first) = keys.next() {
+            self.outbox.accepted(&first, turn, false);
+        }
+        for key in keys {
+            self.post(key, cx);
+        }
+        cx.notify();
+    }
+
+    /// The key and the words of the message that a new session starts with.
+    pub fn first_message(&self) -> Option<(String, String)> {
+        let key = self.outbox.keys().into_iter().next()?;
+        let text = self.outbox.get(&key)?.text.to_string();
+        Some((key, text))
+    }
+
     /// Nexus did not make the new chat: what the person sent comes back to the composer.
     pub fn not_born(&mut self, why: String, cx: &mut Context<Self>) {
         self.trouble = Some(why.into());

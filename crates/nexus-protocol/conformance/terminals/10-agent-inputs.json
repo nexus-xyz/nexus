@@ -1,0 +1,25 @@
+{
+  "name": "terminal-agent-inputs",
+  "about": "The owner reads what the agent typed in a shared shell. What the person types is not in it.",
+  "covers": ["terminals"],
+  "needs": ["terminals"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "terminals": [{"id": "tm_1", "kind": "command", "agentInputs": ["ls\n", "cd src\n"]}, {"id": "tm_2", "kind": "command", "command": "npm test"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "listTerminals", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "ok": {"terminals": [{"id": "tm_1", "agentInputs": 2}, {"id": "tm_2", "agentInputs": "$absent"}], "next": "$absent"}}},
+    {"send": {"id": 2, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "take"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"terminal": {"driver": "person"}}}},
+    {"send": {"id": 3, "call": "writeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "data": "cHdkCg==", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {}}},
+    {"send": {"id": 4, "call": "listAgentInputs", "args": {"session": "cs_a", "terminal": "tm_1"}}},
+    {"expect": {"id": 4, "ok": {"inputs": [{"text": "ls\n"}, {"text": "cd src\n"}], "truncated": false}}},
+    {"send": {"id": 5, "call": "listAgentInputs", "args": {"session": "cs_a", "terminal": "tm_2"}}},
+    {"expect": {"id": 5, "ok": {"inputs": [], "truncated": false}}},
+    {"send": {"id": 6, "call": "listAgentInputs", "args": {"session": "cs_a", "terminal": "tm_9"}}},
+    {"expect": {"id": 6, "error": {"type": "not_found", "code": "terminal_not_found", "param": "terminal"}}},
+    {"expectQuiet": null}
+  ]
+}

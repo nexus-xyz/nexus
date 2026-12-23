@@ -131,6 +131,7 @@ const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
 const TERMINALS: Option<&str> = Some("terminals");
+const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
 
 operations! {
     /// Answers `{now}`.
@@ -330,7 +331,7 @@ operations! {
         pushes: []
     }
     /// The session's terminals: the person's shells and the shared commands.
-    ListTerminals = "listTerminals" (SessionArgs => ListTerminalsAnswer) {
+    ListTerminals = "listTerminals" (ListTerminalsArgs => ListTerminalsAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: false,
         pushes: []
     }
@@ -362,6 +363,11 @@ operations! {
     /// Runs, stops, takes, returns, shares, hides, declines, renames, moves, asks again or restores a shared command.
     ChangeTerminal = "changeTerminal" (ChangeTerminalArgs => TerminalAnswer) {
         scope: None, level: Internal, servers: Both, feature: TERMINALS, changes_state: true,
+        pushes: []
+    }
+    /// What the agent typed in a shared shell, as the engine recorded it.
+    ListAgentInputs = "listAgentInputs" (ListAgentInputsArgs => ListAgentInputsAnswer) {
+        scope: None, level: Internal, servers: Both, feature: COMMAND_HISTORY, changes_state: false,
         pushes: []
     }
 }

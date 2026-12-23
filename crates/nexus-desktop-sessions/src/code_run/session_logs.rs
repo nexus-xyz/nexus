@@ -540,7 +540,7 @@ fn forget_text(id: &str) {
     }
 }
 
-fn millis(time: &Time) -> i64 {
+pub(super) fn millis(time: &Time) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&time.0).map_or(0, |time| time.timestamp_millis())
 }
 
