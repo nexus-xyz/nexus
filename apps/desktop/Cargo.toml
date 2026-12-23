@@ -19,8 +19,8 @@ name = "nexus-desktop-gpui-helper"
 path = "src/helper.rs"
 
 [features]
-# Offer Grok on the person's subscription.
-default = ["grok"]
+# Offer Grok and Muse Code on the person's subscription.
+default = ["grok", "muse"]
 grok = ["nexus-desktop-sessions/grok", "nexus-desktop-pages/grok", "nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
 copilot = ["nexus-desktop-sessions/copilot", "nexus-desktop-pages/copilot", "nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
 vibe = ["nexus-desktop-sessions/vibe", "nexus-desktop-pages/vibe", "nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
@@ -29,9 +29,9 @@ muse = ["nexus-desktop-sessions/muse", "nexus-desktop-pages/muse", "nexus-workbe
 [dependencies]
 nexus-task = { path = "../../crates/nexus-task" }
 nexus-board-client = { path = "../../crates/nexus-board-client" }
-nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions" }
+nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", default-features = false }
 # The native pages: Settings, Overview, Usage and the pull request page (`src/pages` before step 8).
-nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages" }
+nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", default-features = false }
 # The side pane tools: Changes, Files, Terminal and Browser (`src/side` before step 8).
 nexus-desktop-side = { path = "../../crates/nexus-desktop-side" }
 nexus-credentials.workspace = true
@@ -184,8 +184,8 @@ tempfile = "=3.27.0"
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` and
 # `/v1/sessions` in memory.
 [dev-dependencies]
-nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", features = ["test-support"] }
-nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", features = ["test-support"] }
+nexus-desktop-sessions = { path = "../../crates/nexus-desktop-sessions", default-features = false, features = ["test-support"] }
+nexus-desktop-pages = { path = "../../crates/nexus-desktop-pages", default-features = false, features = ["test-support"] }
 nexus-desktop-side = { path = "../../crates/nexus-desktop-side", features = ["test-support"] }
 # The contrast rule themes must pass, for the text colours the app sets itself.
 nexus-theme-rules = { path = "../../crates/nexus-theme-rules" }

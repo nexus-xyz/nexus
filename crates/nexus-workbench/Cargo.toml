@@ -45,6 +45,7 @@ opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 grok = ["nexus-agents/grok", "nexus-session-types/grok"]
 copilot = ["nexus-agents/copilot", "nexus-session-types/copilot"]
 vibe = ["nexus-local-agents/vibe", "nexus-client/mcp", "nexus-session-types/vibe"]
+# Muse Code sessions. Desktop and the CLI enable this feature by default.
 muse = ["nexus-agents/muse", "nexus-session-types/muse"]
 memory-mcp = ["nexus-client/mcp"]
 # Let Desktop CI run the Workbench ACP tests on macOS without making the launcher available.

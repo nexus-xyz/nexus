@@ -55,7 +55,7 @@ nexus-desktop-agents = { path = "../nexus-desktop-agents", optional = true }
 # Where the folds and the detached sessions are kept (`paths::sidebar_folds`, `paths::detached_sessions`).
 nexus-desktop-services = { path = "../nexus-desktop-services", optional = true }
 # The repositories the project list groups (`project_list.rs`).
-nexus-desktop-sessions = { path = "../nexus-desktop-sessions", optional = true }
+nexus-desktop-sessions = { path = "../nexus-desktop-sessions", default-features = false, optional = true }
 # A dropped session's update (`session_drop.rs`).
 nexus-workbench = { path = "../nexus-workbench", optional = true, features = ["opencode"] }
 # The person's projects and sections file (`project_groups.rs`), written whole or not at all.
