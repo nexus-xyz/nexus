@@ -584,7 +584,7 @@ impl NexusWeb {
     }
 
     /// What the next page of this tab needs of this one.
-    pub(crate) fn kept(&self, cx: &App) -> Kept {
+    pub(crate) fn to_keep(&self, cx: &App) -> Kept {
         Kept {
             texts: self
                 .drafts
@@ -595,7 +595,7 @@ impl NexusWeb {
 
     /// Keeps what the composers hold in the tab's storage: sign-in loads the page again.
     fn keep_drafts(&self, cx: &App) {
-        let kept = self.kept(cx);
+        let kept = self.to_keep(cx);
         #[cfg(target_family = "wasm")]
         if let Some(org) = &self.org {
             browser::keep_drafts(org, kept.json().as_deref());

@@ -168,7 +168,7 @@ fn escape_closes_the_project_menu(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_reload_gives_back_the_project_and_what_did_not_go_out(cx: &mut TestAppContext) {
     let (app, mut server, _, cx) = open(None, cx);
-    let kept = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.kept(cx));
+    let kept = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.to_keep(cx));
     pick(&mut server, cx);
     assert_eq!(kept(cx).project.as_deref(), Some("pr_1"));
     server.drop_connection(cx);
