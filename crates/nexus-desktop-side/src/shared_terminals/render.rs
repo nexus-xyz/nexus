@@ -61,8 +61,13 @@ impl SharedTerminals {
                                     "Review",
                                     palette,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .debug_selector({
+                                    let id = id.clone();
+                                    move || format!("native-review-{id}")
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.pending_rows.expand(&review);
+                                    this.inline_focus.focus(window, cx);
                                     cx.notify();
                                 })),
                             )
@@ -70,6 +75,10 @@ impl SharedTerminals {
                         .when(matches!(closed, None | Some(PendingAction::RunOnRow)), |actions| {
                             actions.child(
                                 ui::primary_button(SharedString::from(format!("native-run-{id}")), "Run", palette)
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || format!("native-run-{id}")
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let command = input
                                             .as_ref()

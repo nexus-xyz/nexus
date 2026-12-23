@@ -50,7 +50,18 @@ fn answer_list(lists: &Arc<Mutex<Vec<Answer>>>, value: Value) {
     answer.send(Ok(value)).unwrap();
 }
 
-fn draw_short_pending_command(cx: &mut TestAppContext, in_pane: bool) -> (&mut VisualTestContext, tempfile::TempDir) {
+const SHORT_COMMAND: &str = r"printf '%s\n' one two three four five six seven eight nine ten";
+
+fn pending_command(id: &str, command: &str) -> Value {
+    json!({"id":id, "name":"", "command":command, "cwd":"/fixture",
+        "status":"awaitingUser", "owner":"agent", "private":false})
+}
+
+fn draw_pending_commands(
+    cx: &mut TestAppContext,
+    in_pane: bool,
+    entries: Vec<Value>,
+) -> (Entity<SharedTerminals>, &mut VisualTestContext, tempfile::TempDir) {
     cx.update(gpui_kit::init);
     let data = tempfile::tempdir().expect("commands test folder");
     let (runner, _events) = crate::code_run::test_runner(data.path().into(), "scope");
@@ -76,24 +87,16 @@ fn draw_short_pending_command(cx: &mut TestAppContext, in_pane: bool) -> (&mut V
         Host(view, px(280.))
     });
     cx.run_until_parked();
-    answer_list(
-        &lists,
-        json!([{"id":"short", "name":"", "command":"printf '%s\\n' one two three four five six seven eight nine ten",
-            "cwd":"/fixture", "status":"awaitingUser", "owner":"agent", "private":false}]),
-    );
+    answer_list(&lists, Value::Array(entries));
     cx.run_until_parked();
     let view = host.read_with(cx, |host, _| host.0.clone());
-    view.update(cx, |view, cx| {
-        view.collapsed.insert("short".into());
-        cx.notify();
-    });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    (cx, data)
+    (view, cx, data)
 }
 
 #[gpui_kit::test]
 fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
-    let (cx, _data) = draw_short_pending_command(cx, true);
+    let (_, cx, _data) = draw_pending_commands(cx, true, vec![pending_command("short", SHORT_COMMAND)]);
     let row = cx
         .debug_bounds("command-row-short")
         .expect("the command row is visible");
@@ -106,11 +109,88 @@ fn a_short_pending_command_wraps_in_a_narrow_pane(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_short_pending_command_wraps_in_a_narrow_tray(cx: &mut TestAppContext) {
-    let (cx, _data) = draw_short_pending_command(cx, false);
+    let (_, cx, _data) = draw_pending_commands(cx, false, vec![pending_command("short", SHORT_COMMAND)]);
     let row = cx
         .debug_bounds("pending-command-short")
         .expect("the closed request is visible");
     assert!(row.size.height > px(28.), "the whole command wraps in the tray");
+    assert!(cx.debug_bounds("native-run-short").is_some(), "Run stays on the row");
+}
+
+fn review_long_command(cx: &mut TestAppContext, in_pane: bool) {
+    let command = format!("printf '{}'\nprintf second\nprintf third", "one ".repeat(26));
+    let (view, cx, _data) = draw_pending_commands(cx, in_pane, vec![pending_command("long", &command)]);
+    let (review, run, code) = if in_pane {
+        ("row-review-long", "row-run-long", "command-text")
+    } else {
+        ("native-review-long", "native-run-long", "pending-command-code")
+    };
+    let button = cx.debug_bounds(review).expect("Review is visible on the closed row");
+    assert!(cx.debug_bounds(run).is_none(), "Run waits for review");
+    assert!(cx.debug_bounds(code).is_none(), "the command details are closed");
+
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds(review).is_none());
+    assert!(cx.debug_bounds(run).is_some(), "Run is available in the open request");
+    let command = cx.debug_bounds(code).expect("the full command block is visible");
+    assert!(command.size.height >= px(54.), "the block shows every command line");
+    if !in_pane {
+        assert!(cx.update(|window, cx| view.read(cx).inline_focus.is_focused(window)));
+    }
+}
+
+#[gpui_kit::test]
+fn review_opens_the_command_and_run_in_the_pane(cx: &mut TestAppContext) {
+    review_long_command(cx, true);
+}
+
+#[gpui_kit::test]
+fn review_opens_the_command_and_run_in_the_tray(cx: &mut TestAppContext) {
+    review_long_command(cx, false);
+}
+
+#[gpui_kit::test]
+fn run_all_requires_every_waiting_command_to_be_listed(cx: &mut TestAppContext) {
+    let (view, cx, _data) = draw_pending_commands(
+        cx,
+        false,
+        vec![
+            pending_command("first", "echo first"),
+            pending_command("second", "echo second"),
+        ],
+    );
+    assert!(
+        cx.debug_bounds("commands-run-all").is_some(),
+        "both waiting rows are listed"
+    );
+    for (open, limit) in [(false, 300.), (true, crate::command_tray::REVIEW_MIN - 1.)] {
+        view.update(cx, |view, cx| {
+            view.inline_open = open;
+            view.inline_limit = limit;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("commands-run-all").is_none());
+        assert!(cx.debug_bounds("commands-decline-all").is_some());
+    }
+
+    view.update(cx, |view, cx| {
+        view.history_allowed = true;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("commands-run-all").is_some());
+    view.update(cx, |view, cx| {
+        view.query = "first".into();
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("command-row-first").is_some());
+    assert!(cx.debug_bounds("command-row-second").is_none());
+    assert!(cx.debug_bounds("commands-run-all").is_none());
+    assert!(cx.debug_bounds("commands-decline-all").is_some());
 }
 
 #[gpui_kit::test]

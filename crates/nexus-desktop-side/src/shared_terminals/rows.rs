@@ -31,7 +31,8 @@ pub(super) fn pending_preview(line: &str) -> Cow<'_, str> {
 }
 
 pub(super) fn pending_action(entry: &Entry, shown: &str, open: bool, editing: bool) -> PendingAction {
-    if entry.interactive || (!editing && shows_whole_line(&entry.command, shown)) {
+    let command = entry.command.trim_end_matches(['\r', '\n']);
+    if entry.interactive || (!editing && shows_whole_line(command, shown)) {
         PendingAction::RunOnRow
     } else if open {
         PendingAction::RunInDetails
@@ -875,6 +876,10 @@ mod tests {
         let long = format!("printf {}", "a".repeat(COMMAND_PREVIEW_CHARS));
         for (command, closed, open) in [
             ("cargo check", RunOnRow, RunOnRow),
+            ("cargo check\n", RunOnRow, RunOnRow),
+            ("cargo check\r\n\n", RunOnRow, RunOnRow),
+            (" cargo check", Review, RunInDetails),
+            ("cargo check \n", Review, RunInDetails),
             ("cargo check\ncargo fmt", Review, RunInDetails),
             (&long, Review, RunInDetails),
         ] {
@@ -888,6 +893,9 @@ mod tests {
         let edited = entry(json!({"command": "cargo check", "status": "awaitingUser"}));
         assert_eq!(pending_action(&edited, &edited.command, false, true), Review);
         assert_eq!(pending_action(&edited, &edited.command, true, true), RunInDetails);
+
+        let shell = entry(json!({"command": "", "status": "awaitingUser", "interactive": true}));
+        assert_eq!(pending_action(&shell, "", false, false), RunOnRow);
     }
 
     #[test]

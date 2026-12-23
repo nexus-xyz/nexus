@@ -58,6 +58,7 @@ impl SharedTerminals {
             body = body.child(
                 div()
                     .id("pending-command-code")
+                    .debug_selector(|| "pending-command-code".into())
                     .w_full()
                     .min_w(px(0.))
                     .overflow_x_scroll()

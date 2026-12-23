@@ -77,15 +77,19 @@ impl SharedTerminals {
                 let editing = self.editing.as_ref().map(|(id, _)| id.as_str());
                 actions = actions
                     .child(
-                        ui::ghost_button("commands-decline-all", "Decline all", palette).on_click(cx.listener(
-                            move |this, _, _, cx| this.perform_pending_batch("decline", declined.clone(), cx),
-                        )),
+                        ui::ghost_button("commands-decline-all", "Decline all", palette)
+                            .debug_selector(|| "commands-decline-all".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.perform_pending_batch("decline", declined.clone(), cx)
+                            })),
                     )
                     .when(can_run_all(&self.entries, visibility, editing), |actions| {
                         actions.child(
-                            ui::primary_button("commands-run-all", "Run all", palette).on_click(cx.listener(
-                                move |this, _, _, cx| this.perform_pending_batch("execute", pending.clone(), cx),
-                            )),
+                            ui::primary_button("commands-run-all", "Run all", palette)
+                                .debug_selector(|| "commands-run-all".into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.perform_pending_batch("execute", pending.clone(), cx)
+                                })),
                         )
                     });
             }
