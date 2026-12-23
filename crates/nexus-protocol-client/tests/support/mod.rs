@@ -15,7 +15,7 @@ use nexus_protocol::machines::MachinesChanged;
 use nexus_protocol::projects::ProjectsChanged;
 use nexus_protocol::pull_requests::PullRequestPush;
 use nexus_protocol::session::{AccountChanged, SessionPush, SessionsChanged, SubscriptionEnded};
-use nexus_protocol::terminals::TerminalPush;
+use nexus_protocol::terminals::{TerminalPush, TerminalsChanged};
 use nexus_protocol::wire::{Bytes, Seq};
 use nexus_protocol::workspace::SessionChanges;
 use nexus_protocol_client::transport::{Incoming, MemoryServer, ServerSide, Socket, Transport, pair};
@@ -84,6 +84,7 @@ enum Watching {
     Machines(Watch<MachinesChanged>),
     Projects(Watch<ProjectsChanged>),
     PullRequests(Watch<PullRequestPush>),
+    Terminals(Watch<TerminalsChanged>),
     Terminal(Watch<TerminalPush>),
 }
 
@@ -121,6 +122,7 @@ impl Watching {
             Watching::Account(watch) => list(watch, "accountChanged", cx),
             Watching::Machines(watch) => list(watch, "machinesChanged", cx),
             Watching::Projects(watch) => list(watch, "projectsChanged", cx),
+            Watching::Terminals(watch) => list(watch, "terminalsChanged", cx),
             Watching::PullRequests(watch) => watch.poll_next_unpin(cx).map(|item| {
                 Some(named(item?, |push| match push {
                     PullRequestPush::Changed(changed) => ("pullRequestsChanged", json!(changed)),
@@ -330,6 +332,7 @@ impl<T: Transport> ClientTarget<T> {
                             let filter = serde_json::from_value(real.clone()).expect("a filter");
                             Watching::Sessions(running.client.watch_sessions(filter))
                         }
+                        "watchTerminals" => Watching::Terminals(running.client.watch_terminals(named("session"))),
                         "watchAccount" => Watching::Account(running.client.watch_account()),
                         "watchMachines" => Watching::Machines(running.client.watch_machines()),
                         "watchProjects" => Watching::Projects(running.client.watch_projects()),

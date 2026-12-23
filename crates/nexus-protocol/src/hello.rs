@@ -107,6 +107,7 @@ open_enum! {
         PullRequestWatch = "pullRequestWatch",
         Machines = "machines",
         GitSetup = "gitSetup",
+        TerminalList = "terminalList",
     }
 }
 

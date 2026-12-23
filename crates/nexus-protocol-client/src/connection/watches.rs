@@ -253,6 +253,7 @@ impl Subject {
             Subject::Machines { .. } => ("watchMachines", Map::new()),
             Subject::PullRequests { .. } => ("watchPullRequests", Map::new()),
             Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
+            Subject::Terminals { session, .. } => ("watchTerminals", object(json!({"session": session}))),
             Subject::Terminal {
                 session,
                 terminal,
@@ -274,6 +275,7 @@ impl Subject {
             Subject::Machines { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::PullRequests { items } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Terminals { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
                 after: Seq(after.0),
                 head,
@@ -290,6 +292,7 @@ impl Subject {
             Subject::Machines { items } => items.send(WatchItem::Ended(error)),
             Subject::PullRequests { items } => items.send(WatchItem::Ended(error)),
             Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::Terminals { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
     }
@@ -325,6 +328,7 @@ impl Subject {
                 _ => list_push_as(items, "pullRequestsChanged", push, bytes, PullRequestPush::Changed),
             },
             Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
+            Subject::Terminals { items, .. } => list_push(items, "terminalsChanged", push, bytes),
             Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
     }
@@ -339,6 +343,7 @@ impl Subject {
             Subject::Machines { items } => items.behind(),
             Subject::PullRequests { items } => items.behind(),
             Subject::Changes { items, .. } => items.behind(),
+            Subject::Terminals { items, .. } => items.behind(),
             Subject::Terminal { items, .. } => items.behind(),
         }
     }

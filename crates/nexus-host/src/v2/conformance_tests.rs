@@ -33,6 +33,11 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 const SKIPPED: &[(&str, &str)] = &[
     ("watch-projects", "this engine does not have the `projects` feature yet"),
     ("clone-project", "this engine does not have the `projects` feature yet"),
+    #[cfg(not(unix))]
+    (
+        "terminal-idle",
+        "nothing says here whether a shell runs something, so `idle` is missing (`terminals_tests.rs`)",
+    ),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",
