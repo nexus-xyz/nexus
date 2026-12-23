@@ -6160,6 +6160,7 @@ dependencies = [
  "gpui-kit",
  "nexus-assistant",
  "nexus-desktop-settings",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "serde_json",
 ]

@@ -24,6 +24,13 @@ export class Assistant {
       { role: "user", text: "Where is the team meeting?", at: at(95) },
       { role: "agent", text: "In the **large room**, at 10:00.", model: "auto", at: at(94) },
     ]]]);
+    /** The saved model, those the organization allows, and what `@` may pick. */
+    this.model = "auto";
+    this.models = [{ id: "openai/gpt-5.5", name: "GPT-5.5", maker: "openai" }, { id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5", maker: "anthropic" }];
+    this.items = [
+      { kind: "connector", id: "linear", label: "Linear", detail: "Connected" },
+      { kind: "note", id: "n6", label: "Vendor contracts" },
+    ];
     /** What a person who never opened the Assistant is greeted with. */
     this.intro = { firstOpen: false };
   }
@@ -36,6 +43,11 @@ export class Assistant {
       if (req.method === "POST") this.intro = { firstOpen: false };
       return json(200, this.intro);
     }
+    if (path === "/model") {
+      if (req.method === "PUT") this.model = body.model;
+      return json(200, { model: this.model, models: this.models });
+    }
+    if (path === "/context") return json(200, { items: this.items });
     if (path === "/writes" && req.method === "POST") {
       const decision = query.get("decision");
       this.decided.push({ card: query.get("card"), decision, body });

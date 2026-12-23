@@ -96,6 +96,7 @@ use nexus_assistant::{reactions, thread_layout};
 pub use nexus_desktop_assistant::thread::*;
 pub use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes};
 use nexus_desktop_assistant::thread_cards::{first_open, starters};
+use nexus_desktop_assistant::thread_composer::{ComposerBox, Composes as _};
 use nexus_desktop_assistant::thread_links;
 use nexus_desktop_assistant::thread_message::{self, Thread};
 use nexus_desktop_core::agent_cards::Decision;
@@ -136,9 +137,8 @@ pub struct AgentPage {
     ctx: Ctx,
     pane: Pane,
     composer: Entity<TextareaState>,
-    composer_empty: bool,
     /// The Auto chip, the `@` and `/` menus and the chips they leave in the box (A24·c, `composer.rs`).
-    boxed: composer::ComposerBox,
+    boxed: ComposerBox,
     /// The Runs on chip beside the Auto chip (`runs_on.rs`).
     runs_on: runs_on::RunsOnChip,
     /// The Markdown of each answer, by entry and message, and of the answer being written.
@@ -260,14 +260,9 @@ impl AgentPage {
             cx.subscribe_in(
                 &composer,
                 window,
-                |this, state, event: &InputEvent, window, cx| match event {
+                |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     InputEvent::Change => {
-                        let empty = state.read(cx).value().trim().is_empty();
-                        if empty != this.composer_empty {
-                            this.composer_empty = empty;
-                            cx.notify();
-                        }
                         this.composer_changed(window, cx);
                     }
                     _ => {}
@@ -302,7 +297,7 @@ impl AgentPage {
                         let key = keystroke.key.as_str();
                         if (menu_key || escape)
                             && (in_composer || escape)
-                            && this.composer_wants(key, this.composer_empty)
+                            && this.composer_wants(key, this.typed(cx).trim().is_empty())
                         {
                             // The picker's Esc works from anywhere on the page; the rest only from the field.
                             if in_composer || key == "escape" {
@@ -344,8 +339,7 @@ impl AgentPage {
             ctx,
             pane,
             composer,
-            composer_empty: true,
-            boxed: composer::ComposerBox::default(),
+            boxed: ComposerBox::default(),
             runs_on: runs_on::RunsOnChip::default(),
             answers: HashMap::new(),
             draft: None,
@@ -574,7 +568,6 @@ impl AgentPage {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        self.composer_empty = false;
         if !self.pane.busy() {
             self.send(window, cx);
         }
