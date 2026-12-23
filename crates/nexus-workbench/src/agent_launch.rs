@@ -308,12 +308,9 @@ pub async fn prepare_with_auto(
     let agent = request.agent;
     let entry = agent.coding().map(|coding| coding.entry());
     let through_gateway = entry.is_none_or(|entry| entry.billing.gateway.is_some());
-    #[cfg(feature = "muse")]
-    if agent == SessionAgent::Muse {
-        crate::muse::launch_refusal(request.via, request.provider.is_some())?;
-        crate::muse::check_payer(request.required_payer)?;
-    }
-    crate::harness::harness(agent).launch_refusal(request.via, home)?;
+    let behavior = crate::harness::harness(agent);
+    behavior.refuse_request(request)?;
+    behavior.launch_refusal(request.via, home)?;
     if request.via == Via::Subscription && !nexus_client::agent_setup::subscriptions_allowed(client).await? {
         return Err(if through_gateway {
             "Your organization does not allow sessions on a personal subscription. Start a new session \
@@ -334,8 +331,7 @@ pub async fn prepare_with_auto(
     }
     let path_env = env.get("PATH").cloned().unwrap_or_default();
     let mut routed_effort = None;
-    // Muse checks the effective login on the prepared spawn in Workbench.
-    if agent.coding() != Some(nexus_agents::Agent::Muse) {
+    if behavior.payer_check() == crate::harness::PayerCheck::Shared {
         crate::computer::settings::check_launch_payer(request, program.to_path_buf(), env).await?;
     }
     // agy's model is its own id, as `agy models` lists it. The session sets it as it opens

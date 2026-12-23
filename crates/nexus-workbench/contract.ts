@@ -1523,8 +1523,17 @@ export interface Commands {
    */
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
   wb_project_rename: { args: { projectId: string; name: string }; result: Project };
-  /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
-  wb_project_links_set: { args: { gateway: string; links: ProjectLink[]; drops?: LinkDrop[] }; result: null };
+  /**
+   * Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved.
+   * `token`: the window's, revoked with `wb_project_links_revoke` when it leaves the account; the write asks for it under
+   * the store's lock and writes nothing once it is revoked.
+   */
+  wb_project_links_set: {
+    args: { gateway: string; links: ProjectLink[]; drops?: LinkDrop[]; token?: string };
+    result: null;
+  };
+  /** The window behind `token` left the account: its write, if it has not run yet, writes nothing. */
+  wb_project_links_revoke: { args: { token: string }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */

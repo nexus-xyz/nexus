@@ -14,6 +14,7 @@ turns on, and the ones its own tests use. Standard library only (tomllib, Python
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 import sys
 from pathlib import Path
@@ -57,17 +58,15 @@ NATIVE_CRATES = {
     "nexus-workbench",
 }
 
-# Screen code of pull requests that were open when the limit was set (12-23). Take a line out once its pull request is
-# on main or closed, then run `architecture_check.py --update`.
-OPEN_PULL_REQUESTS = {
-    "#2706, the Inbox": 401,
-    "#2709, #2713 and #2714, the Assistant": 913,
-    "#2724, the theme": 63,
-}
+# The limit of web_screen_lines, one line per file of apps/web/src, so pull requests that change different files change
+# different lines here. Only the sum counts: code may move between files. A `#` line holds room for a pull request that
+# was open when the limit was set. When it lands, rename the line to the path of its new file: the sum stays the same.
+LINES_FILE = "web_screen_lines.json"
+# Lines the web app may be above that sum: a new agent or event in a shared type makes its `match` a line longer.
+SPARE = 20
 
-# How far above today's count `--update` sets a limit; it never raises one. 20 lines: a new agent or event in a shared
-# type makes the web app's `match` a line longer.
-ROOM = {"web_screen_lines": 20 + sum(OPEN_PULL_REQUESTS.values()), "screen_platform_branches": 0}
+# How far above today's count `architecture_check.py --update` sets a limit of its own baseline; it never raises one.
+ROOM = {"screen_platform_branches": 0}
 
 ADVICE = {
     "web_screen_lines": "Desktop and the web app draw the same screens. Put the screen in a shared crate "
@@ -276,3 +275,26 @@ def grown(now: dict[str, int], before: dict[str, int]) -> list[str]:
     """The files that hold more screen code than before, the most first."""
     more = sorted(((n - before.get(path, 0), path) for path, n in now.items()), reverse=True)
     return [f"{path}: {n} more lines" for n, path in more if n > 0]
+
+
+def read_limits(path: Path) -> dict[str, int]:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def held_open(limits: dict[str, int]) -> dict[str, int]:
+    """The lines that hold room for an open pull request."""
+    return {name: n for name, n in limits.items() if name.startswith("#")}
+
+
+def lowered_limits(lines: dict[str, int], limits: dict[str, int]) -> dict[str, int]:
+    """What `--update` writes: today's lines per file, or `limits` as they are when the sum would rise."""
+    held = held_open(limits)
+    if limits and sum(lines.values()) + sum(held.values()) > sum(limits.values()):
+        return limits
+    return held | {path.removeprefix(f"{WEB}/src/"): n for path, n in sorted(lines.items())}
+
+
+def write_limits(path: Path, limits: dict[str, int]) -> None:
+    """An empty line between two files: git can't merge two changes to neighboring lines."""
+    rows = ",\n\n".join(f"  {json.dumps(name)}: {n}" for name, n in limits.items())
+    path.write_text(f"{{\n{rows}\n}}\n", encoding="utf-8")

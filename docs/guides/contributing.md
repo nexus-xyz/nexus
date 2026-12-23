@@ -88,6 +88,7 @@ If a count must grow, raise the baseline with `--update` and say why in the pull
 The check also limits the size of the session engine, `crates/nexus-workbench`.
 `--update` only lowers those limits. Raise one by hand in `architecture_baseline.json`.
 It limits the browser app's own screen code the same way. Desktop and the browser draw the same screens, from shared crates.
+That limit is the sum of `web_screen_lines.json`, one line per file. `--update` lowers it too.
 
 ## Run and write tests
 

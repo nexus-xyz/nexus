@@ -261,6 +261,42 @@ pub fn request_gone(error: &str) -> bool {
     error.contains(REQUEST_GONE)
 }
 
+/// The approval offers only Deny.
+pub const DENY_ONLY_APPROVAL_FEATURE: &str = "deny-only-approval";
+
+/// Show the full input before offering Allow.
+pub const REVIEW_FULL_APPROVAL_FEATURE: &str = "review-full-approval";
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalReview {
+    #[default]
+    Standard,
+    Full,
+    DenyOnly,
+}
+
+impl ApprovalReview {
+    pub fn for_request(tool: &str, input: &serde_json::Value, feature: Option<&str>) -> Self {
+        use crate::tool_rows::{can_allow_request, needs_full_approval};
+
+        if !can_allow_request(tool, input, feature) {
+            Self::DenyOnly
+        } else if needs_full_approval(tool, input, feature) {
+            Self::Full
+        } else {
+            Self::Standard
+        }
+    }
+
+    pub fn allows(self, full_view: bool) -> bool {
+        match self {
+            Self::Standard => true,
+            Self::Full => full_view,
+            Self::DenyOnly => false,
+        }
+    }
+}
+
 /// Claude Code's `--permission-mode`. On screen: Ask first, Auto, Auto-accept edits, Plan only, Full access. Each agent
 /// maps the mode to its own setting. That setting decides what the agent runs without asking. Who answers an ask that
 /// still comes: `nexus_workbench::driver::answers_ask`.

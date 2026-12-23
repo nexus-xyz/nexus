@@ -313,6 +313,7 @@ impl CodeSession {
                 summary: &summary,
                 description: description.as_deref(),
                 input,
+                review: Default::default(),
                 cwd,
                 busy: queue.is_busy(request_id),
                 choices: self.asks.choices(request_id),

@@ -67,7 +67,7 @@ export default function Archived() {
           if (signal.aborted) return;
           changeQueue(queue.current.filter((chat) => chat.id !== item.id));
           if (result === "restored") removeCached(item.id);
-          else setRestoreError("This chat changed. Swipe it again to unarchive.");
+          else setRestoreError("This session changed. Swipe it again to unarchive.");
         } catch (failure) {
           if (signal.aborted) return;
           if (transientError(failure)) {
@@ -75,7 +75,7 @@ export default function Archived() {
             return;
           }
           changeQueue(queue.current.filter((chat) => chat.id !== item.id));
-          setRestoreError(failure instanceof Error ? failure.message : "Couldn't unarchive this chat.");
+          setRestoreError(failure instanceof Error ? failure.message : "Couldn't unarchive this session.");
         } finally {
           restoring.current.delete(item.id);
         }
@@ -160,7 +160,7 @@ export default function Archived() {
         enqueue(chat);
         setOffline(true);
       } else {
-        setRestoreError(failure instanceof Error ? failure.message : "Couldn't unarchive this chat.");
+        setRestoreError(failure instanceof Error ? failure.message : "Couldn't unarchive this session.");
         haptic("error");
       }
     } finally {
@@ -170,7 +170,7 @@ export default function Archived() {
   const cancelRestore = (id: string) => {
     if (restoring.current.has(id)) {
       setQueueMenu(null);
-      setRestoreError("The chat is being restored.");
+      setRestoreError("The session is being restored.");
       return;
     }
     haptic("tap");
@@ -221,7 +221,7 @@ export default function Archived() {
             <LargeTitle>Archived</LargeTitle>
             {offline && savedAt ? <Footnote>Offline. Showing the list saved at {new Date(savedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.</Footnote> : null}
             {queued.length ? (
-              <Footnote>{queued.length === 1 ? "One chat is waiting to unarchive." : `${queued.length} chats are waiting to unarchive.`}</Footnote>
+              <Footnote>{queued.length === 1 ? "One session is waiting to unarchive." : `${queued.length} sessions are waiting to unarchive.`}</Footnote>
             ) : null}
             {restoreError ? <Footnote tone="danger">{restoreError}</Footnote> : null}
             {error && chats.length > 0 && !offline ? <Footnote tone="danger">{error}</Footnote> : null}
@@ -249,7 +249,7 @@ export default function Archived() {
       />
       <Stack.Screen options={{ headerTitle: "", headerStyle: { backgroundColor: theme.grouped }, contentStyle: { backgroundColor: theme.grouped } }} />
       <Sheet visible={queueMenu !== null} onClose={() => setQueueMenu(null)}>
-        <SheetTitle>{queueMenu?.title || "Archived chat"}</SheetTitle>
+        <SheetTitle>{queueMenu?.title || "Archived session"}</SheetTitle>
         {menuQueued && queueMenu ? (
           <SheetRow label="Cancel queued unarchive" onPress={() => cancelRestore(queueMenu.id)} />
         ) : queueMenu ? (

@@ -12,14 +12,18 @@ fn driver(mode: PermissionMode) -> Driver {
 }
 
 fn configured(mode: PermissionMode, resume: bool, trusted: bool) -> Driver {
-    let mut d = Driver::new(&start(mode, resume));
+    let mut d = Driver::new(&start(mode, resume), Arc::default());
     d.cwd = std::env::temp_dir().to_string_lossy().into_owned();
     let trust = if trusted {
         super::super::ProjectTrust::Trusted
     } else {
         super::super::ProjectTrust::Limited
     };
-    d.project_trusted(ProjectCheck::new(trust, d.cwd.clone().into(), &HashMap::new()));
+    d.project = Arc::new(OnceLock::from(ProjectCheck::new(
+        trust,
+        d.cwd.clone().into(),
+        &HashMap::new(),
+    )));
     attach_tools(&mut d, &[], &Values::new(), true);
     d
 }

@@ -114,6 +114,7 @@ pub enum Block {
         input: Value,
         /// The rules the agent offers to allow calls like it from now on ("Always allow" sends one by its index).
         suggestions: Vec<PermissionSuggestion>,
+        review: nexus_session_types::event::ApprovalReview,
         answer: Option<Decision>,
         /// Denied because the plan went to a new session (the app's `read::MOVED_ON`), not because the person refused it.
         moved: bool,

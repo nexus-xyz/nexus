@@ -75,7 +75,6 @@ pub fn build(
     })
 }
 
-mod brief;
 mod child_cards;
 mod composer;
 mod contact_card;
@@ -83,7 +82,6 @@ mod remembered;
 mod runs_on;
 mod sign_in;
 mod text_card;
-mod watch_card;
 #[cfg(any(test, feature = "test-support"))]
 pub use contact_card::{ACCOUNTS_PATH as CARD_ACCOUNTS, SETTINGS_WEB as CARD_SETTINGS};
 /// The rules, and the drawing the browser app shares, at the paths they had here.
@@ -94,10 +92,13 @@ pub use nexus_assistant::reactions::{Reactions, Tapback};
 pub use nexus_assistant::thread_layout::{Item, label as time_label};
 use nexus_assistant::{reactions, thread_layout};
 pub use nexus_desktop_assistant::thread::*;
+use nexus_desktop_assistant::thread_brief::{self, BriefState, Briefed};
 pub use nexus_desktop_assistant::thread_cards::{Decides, EditBoxes};
 use nexus_desktop_assistant::thread_cards::{first_open, starters};
+use nexus_desktop_assistant::thread_composer::{ComposerBox, Composes as _};
 use nexus_desktop_assistant::thread_links;
 use nexus_desktop_assistant::thread_message::{self, Thread};
+use nexus_desktop_assistant::thread_watch::{Watches, Watching};
 use nexus_desktop_core::agent_cards::Decision;
 
 /// Who the first open greets: the first word of their name, and whether this is their Personal account.
@@ -136,9 +137,8 @@ pub struct AgentPage {
     ctx: Ctx,
     pane: Pane,
     composer: Entity<TextareaState>,
-    composer_empty: bool,
     /// The Auto chip, the `@` and `/` menus and the chips they leave in the box (A24·c, `composer.rs`).
-    boxed: composer::ComposerBox,
+    boxed: ComposerBox,
     /// The Runs on chip beside the Auto chip (`runs_on.rs`).
     runs_on: runs_on::RunsOnChip,
     /// The Markdown of each answer, by entry and message, and of the answer being written.
@@ -190,9 +190,8 @@ pub struct AgentPage {
     open_view: Option<crate::assistant_views::Open>,
     /// How a desktop session card's `nexus://new?` link opens: a New session draft, never sent (A1·5).
     open_draft: Option<OpenDraft>,
-    /// Where each watch proposal in the thread stands (A3·b, `watch_card.rs`), and the Keep calls in flight.
-    watch_stands: HashMap<(usize, usize), watch_card::Stand>,
-    _watch_keeps: Vec<Task<()>>,
+    /// Where each watch proposal in the thread stands (A3·b, `thread_watch.rs`), and the Keep calls in flight.
+    watches: Watches,
     /// The texts Nexus prepared, each a card that finds the contact and opens Messages (`text_card.rs`). The Mac only.
     texts: text_card::TextCards,
     /// The thread's quick replies and link cards, read when the thread changes (`thread_links.rs`).
@@ -206,8 +205,8 @@ pub struct AgentPage {
     step: Entity<thread_links::StepLine>,
     /// Voice mode's pane while a call is open, and until an answer still coming has landed.
     voice: Option<(Entity<crate::voice::VoicePane>, Subscription)>,
-    /// Today's morning brief (A1), at the top of the thread (`brief.rs`).
-    brief: brief::BriefState,
+    /// Today's morning brief (A1), at the top of the thread (`thread_brief.rs`).
+    brief: BriefState,
     /// A login Nexus asks to use waits over the chat for the person's answer (A8·b), as on Passwords and payments.
     vault: Entity<crate::assistant_views::VaultPage>,
     _subscriptions: Vec<Subscription>,
@@ -260,14 +259,9 @@ impl AgentPage {
             cx.subscribe_in(
                 &composer,
                 window,
-                |this, state, event: &InputEvent, window, cx| match event {
+                |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                     InputEvent::Change => {
-                        let empty = state.read(cx).value().trim().is_empty();
-                        if empty != this.composer_empty {
-                            this.composer_empty = empty;
-                            cx.notify();
-                        }
                         this.composer_changed(window, cx);
                     }
                     _ => {}
@@ -302,7 +296,7 @@ impl AgentPage {
                         let key = keystroke.key.as_str();
                         if (menu_key || escape)
                             && (in_composer || escape)
-                            && this.composer_wants(key, this.composer_empty)
+                            && this.composer_wants(key, this.typed(cx).trim().is_empty())
                         {
                             // The picker's Esc works from anywhere on the page; the rest only from the field.
                             if in_composer || key == "escape" {
@@ -344,8 +338,7 @@ impl AgentPage {
             ctx,
             pane,
             composer,
-            composer_empty: true,
-            boxed: composer::ComposerBox::default(),
+            boxed: ComposerBox::default(),
             runs_on: runs_on::RunsOnChip::default(),
             answers: HashMap::new(),
             draft: None,
@@ -375,8 +368,7 @@ impl AgentPage {
             window_id: window.window_handle().window_id(),
             open_view: None,
             open_draft: None,
-            watch_stands: HashMap::new(),
-            _watch_keeps: Vec::new(),
+            watches: Watches::default(),
             texts: text_card::TextCards::default(),
             links: thread_links::Links::default(),
             arcs: HashMap::new(),
@@ -384,7 +376,7 @@ impl AgentPage {
             _forgetting: HashMap::new(),
             step: cx.new(|_| thread_links::StepLine::default()),
             voice: None,
-            brief: brief::BriefState::default(),
+            brief: BriefState::default(),
             _subscriptions: subscriptions,
         };
         page.read_brief(window, cx);
@@ -574,7 +566,6 @@ impl AgentPage {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        self.composer_empty = false;
         if !self.pane.busy() {
             self.send(window, cx);
         }
@@ -709,6 +700,8 @@ impl AgentPage {
             VoiceEvent::SwitchToText => self.composer.update(cx, |state, cx| state.focus(window, cx)),
             // The Assistant's call asks the agent API itself: it relays nothing.
             VoiceEvent::Relay { .. } => {}
+            // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`).
+            VoiceEvent::Card { .. } => {}
         }
         cx.notify();
     }
@@ -722,11 +715,7 @@ impl AgentPage {
     /// The thread changed: its time lines again (`thread_layout.rs`), and its quick replies and link cards
     /// (`thread_links.rs`).
     fn relayout(&mut self, cx: &mut Context<Self>) {
-        // One slot per entry, so an entry without a time still draws.
-        let times: Vec<_> = (0..self.pane.entries.len())
-            .map(|ix| self.pane.times.get(ix).copied().flatten())
-            .collect();
-        self.items = thread_layout::layout(&times, chrono::Local::now());
+        self.items = thread_layout::of(&self.pane);
         self.links = thread_links::Links::of(&self.pane.entries);
         self.keep_arcs(cx);
         self.start_text_cards(cx);
@@ -837,7 +826,7 @@ impl AgentPage {
         self._resend = None;
         self.arrivals = Arrivals::default();
         self.picking = None;
-        self.watch_stands.clear();
+        self.watches.clear();
         self.texts.clear();
         // The cards of the conversation left go, with their poll; this one's load beside its read-back.
         self.children = child_cards::ChildCards::default();
@@ -859,6 +848,11 @@ impl AgentPage {
     }
 
     /// Put the keys in the message box: the page shows again, ready for typing.
+    /// The person came back to the page: a brief an hour old is read again.
+    pub fn brief_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Briefed::brief_on_return(self, window, cx);
+    }
+
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |state, cx| state.focus(window, cx));
     }
@@ -1122,22 +1116,25 @@ impl Thread for AgentPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // A watch Nexus proposes (A3·b): its line, then the card. Nothing is kept until Keep.
-        if let (Message::Notice { text, .. }, Some(proposal)) =
-            (message, nexus_desktop_core::agent_watches::notice_proposal(message))
-        {
-            let line = bubble(palette, false).child(text.clone());
-            let column = v_flex()
-                .w_full()
-                .items_start()
-                .gap(px(4.))
-                .child(self.nexus_bubble(key, line, palette, cx))
-                .child(self.watch_card(key, &proposal, palette, cx));
-            return Some(column.into_any_element());
+        // A watch Nexus proposes (A3·b): its line, then the card.
+        if let Some(proposal) = self.proposal(key, message, palette, cx) {
+            return Some(proposal);
         }
         // "Remembered" with its note: only the quiet row, with Undo.
         self.remembered_rows(key, palette, cx)
             .map(IntoElement::into_any_element)
+    }
+}
+
+impl Briefed for AgentPage {
+    fn brief_state(&mut self) -> &mut BriefState {
+        &mut self.brief
+    }
+}
+
+impl Watching for AgentPage {
+    fn watches(&mut self) -> &mut Watches {
+        &mut self.watches
     }
 }
 
@@ -1159,14 +1156,14 @@ impl Render for AgentPage {
                 self.scope.clone(),
                 busy,
                 palette,
-                cx.listener(|this, _, _, cx| this.toggle_card(cx)),
+                Some(Box::new(cx.listener(|this, _, _, cx| this.toggle_card(cx)))),
             ));
         if self.pane.loading {
             thread = thread.child(ui::note("Loading the conversation…", palette));
         }
         // Nexus writes first (A1·A): today's brief opens the thread.
         if let Some(shown) = &self.brief.shown {
-            thread = thread.child(brief::row(shown, palette));
+            thread = thread.child(thread_brief::row(shown, palette));
         }
         // The sessions this conversation started: one live card each, above everything else in the thread.
         if !self.pane.loading {
@@ -1331,19 +1328,7 @@ impl Render for AgentPage {
         // is text, Stop while Nexus answers.
         let in_call = self.in_call(cx);
         let send_enabled = !busy && !in_call && self.boxed.wire(self.composer.read(cx).value().as_ref()).is_some();
-        let composer = v_flex()
-            .relative()
-            .w_full()
-            .max_w(px(widths.composer))
-            .gap(px(10.))
-            .pt(px(12.))
-            .pr(px(12.))
-            .pb(px(10.))
-            .pl(px(16.))
-            .rounded(px(16.))
-            .bg(palette.raised)
-            .border_1()
-            .border_color(palette.border)
+        let composer = composer_box(widths.composer, palette)
             .children(self.composer_menu(palette, cx))
             .children(self.composer_chips(palette, cx))
             .child(
@@ -1366,34 +1351,12 @@ impl Render for AgentPage {
                         bar.child(voice_button(in_call, palette, cx))
                     })
                     .child(if busy {
-                        round_button("agent-stop", palette)
-                            .border_1()
-                            .border_color(palette.border)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(palette.hover))
+                        stop_button(palette)
                             .tip_icon_keys("Stop", "escape")
                             .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .rounded(px(2.))
-                                    .border(px(1.5))
-                                    .border_color(palette.muted),
-                            )
                     } else {
-                        round_button("agent-send", palette)
-                            .bg(palette.primary)
-                            .when(!send_enabled, |button| button.opacity(0.4))
-                            .when(send_enabled, |button| {
-                                button.cursor_pointer().hover(|style| style.opacity(0.88))
-                            })
-                            .aria_label("Send")
+                        send_button(send_enabled, palette)
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-                            .child(
-                                Icon::new(Lucide::ArrowUp)
-                                    .size(px(16.))
-                                    .text_color(palette.primary_foreground),
-                            )
                     }),
             );
         let card = self

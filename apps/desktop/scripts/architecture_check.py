@@ -27,7 +27,8 @@ lowers them to today's count plus that room, and never raises them. Raise one by
 
 What keeps the browser app and Desktop one app (web_guard.py says how each is read; a limit with room too):
 
-  web_screen_lines         lines of screen code in apps/web/src, which only the web app would have
+  web_screen_lines         lines of screen code in apps/web/src, which only the web app would have; its limit is the sum
+                           of web_screen_lines.json, one line per file, so pull requests don't clash there
   screen_platform_branches lines in the shared screen crates that ask for the target
 
 It also fails when the browser app's build holds a crate that needs a real computer, and when web.yml's path lists miss
@@ -191,7 +192,7 @@ def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
     lines = {p: code_lines(p) for p in files}
     workspace_impl = {p: any(re.search(r"\bimpl\s+Workspace\b", line) for line in lines[p]) for p in files}
     shown = lambda p: "apps/desktop/src/" + p.relative_to(src).as_posix()
-    items: dict[str, list[Item]] = {k: [] for k in ADVICE if k not in ROOM}
+    items: dict[str, list[Item]] = {k: [] for k in ADVICE if k not in ROOM and k not in web_guard.ADVICE}
     mod = src / "workspace" / "mod.rs"
     items["workspace_fields"] = [(n, shown(mod), ln) for n, ln in struct_fields(lines.get(mod, []), "Workspace")]
     seen_env: set[str] = set()
@@ -433,10 +434,19 @@ def main(
             print("Note: Python 3.11 or newer also checks the browser app's crates. CI does.")
 
     baseline = json.loads(baseline_path.read_text()) if baseline_path.exists() else {}
+    limits_path = baseline_path.with_name(web_guard.LINES_FILE)
+    limits = web_guard.read_limits(limits_path)
     if args.update:
-        baseline = baseline | lowered(counts, baseline)
+        baseline = baseline | lowered({k: n for k, n in counts.items() if k != "web_screen_lines"}, baseline)
         baseline_path.write_text(json.dumps(baseline, indent=2) + "\n")
-        print(f"Wrote {baseline_path.name}.")
+        limits = web_guard.lowered_limits(lines, limits)
+        web_guard.write_limits(limits_path, limits)
+        print(f"Wrote {baseline_path.name} and {limits_path.name}.")
+    room = ROOM
+    if lines:
+        baseline["web_screen_lines"] = sum(limits.values()) + web_guard.SPARE
+        # Below the files' own lines by more than the spare ones: time to lower them.
+        room = ROOM | {"web_screen_lines": sum(web_guard.held_open(limits).values()) + 2 * web_guard.SPARE}
 
     width = max(map(len, counts))
     print(f"{'count':<{width}}  {'now':>6}  baseline")
@@ -458,8 +468,9 @@ def main(
             if name == "web_screen_lines" and lines_before:
                 for more in web_guard.grown(lines, lines_before)[:20]:
                     print(f"  {more}")
-            print("  If the growth is truly needed, raise the baseline in this PR and say why in the PR body.")
-        elif now + ROOM.get(name, 0) < base:
+            where = f"that file's line in {web_guard.LINES_FILE}" if name == "web_screen_lines" else "the baseline"
+            print(f"  If the growth is truly needed, raise {where} in this PR and say why in the PR body.")
+        elif now + room.get(name, 0) < base:
             print(
                 f"\nNote: {name} went down ({now}, baseline {base}). Nice. Run "
                 "`python3 apps/desktop/scripts/architecture_check.py --update` and commit the new baseline."

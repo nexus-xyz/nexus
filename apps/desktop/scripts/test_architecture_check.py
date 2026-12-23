@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -269,10 +270,12 @@ nexus-host = { path = "../nexus-host" }
     return root
 
 
-def run_web(root, screen=1, branches=0):
+def run_web(root, *args, screen=1, branches=0):
+    """`screen`: the most lines of screen code the web app may have."""
     old, ac.base_items = ac.base_items, lambda desktop, build: None
     try:
-        return run(root, BASELINE | {"web_screen_lines": screen, "screen_platform_branches": branches})
+        web_guard.write_limits(root / web_guard.LINES_FILE, {"chat.rs": screen - web_guard.SPARE})
+        return run(root, BASELINE | {"screen_platform_branches": branches}, *args)
     finally:
         ac.base_items = old
 
@@ -352,9 +355,27 @@ nexus-desktop-ui = { path = "../../crates/nexus-desktop-ui", default-features = 
         code, out = run_web(make_web({".github/workflows/web.yml": "on: push\n"}))
         self.assertEqual((code, out.count("misses 4 crate(s)")), (1, 2))
 
-    def test_update_never_raises_the_web_limit(self):
-        self.assertEqual(ac.lowered({"web_screen_lines": 5}, {"web_screen_lines": 9})["web_screen_lines"], 9)
-        self.assertEqual(ac.lowered({"web_screen_lines": 5}, {})["web_screen_lines"], 5 + web_guard.ROOM["web_screen_lines"])
+    def test_update_lowers_the_web_limits_and_never_raises_the_sum(self):
+        was = {"#7, a new screen": 30, "chat.rs": 9, "old.rs": 4}
+        now = {"apps/web/src/chat.rs": 10, "apps/web/src/new.rs": 2}
+        self.assertEqual(web_guard.lowered_limits(now, was), {"#7, a new screen": 30, "chat.rs": 10, "new.rs": 2})
+        self.assertEqual(web_guard.lowered_limits(now | {"apps/web/src/new.rs": 4}, was), was)
+
+    def test_a_screen_that_left_the_web_app_asks_for_a_lower_limit(self):
+        self.assertIn("Note: web_screen_lines went down", run_web(make_web(), screen=100)[1])
+        self.assertNotIn("Note:", run_web(make_web(), screen=30)[1])
+        root = make_web()
+        self.assertEqual(run_web(root, "--update", screen=100)[0], 0)
+        self.assertEqual(web_guard.read_limits(root / web_guard.LINES_FILE), {"chat.rs": 1})
+
+    def test_two_pull_requests_change_neighboring_files_without_a_conflict(self):
+        folder = Path(tempfile.mkdtemp())
+        base = {"a.rs": 10, "b.rs": 10, "c.rs": 10}
+        for name, change in {"base": {}, "ours": {"a.rs": 5}, "theirs": {"b.rs": 3}}.items():
+            web_guard.write_limits(folder / name, base | change)
+        done = subprocess.run(["git", "merge-file", "ours", "base", "theirs"], cwd=folder)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(web_guard.read_limits(folder / "ours"), {"a.rs": 5, "b.rs": 3, "c.rs": 10})
 
 
 if __name__ == "__main__":
