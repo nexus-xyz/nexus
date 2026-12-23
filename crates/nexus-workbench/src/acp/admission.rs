@@ -60,7 +60,7 @@ impl Admission {
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
-        if self.interruption_pending() {
+        if self.interruption_pending() || self.pending().is_some_and(|pending| pending.awaiting.is_empty()) {
             return Some(Instant::now());
         }
         self.pending().map(|pending| pending.until)
@@ -169,7 +169,8 @@ impl Driver {
         {
             pending.replies.push((probe, result));
         }
-        if pending.awaiting.is_empty() || Instant::now() >= pending.until {
+        let ready = pending.awaiting.is_empty() || Instant::now() >= pending.until;
+        if ready && !self.admission.interruption_pending() {
             self.complete_admission()
         } else {
             Vec::new()
@@ -184,12 +185,11 @@ impl Driver {
     }
 
     pub(super) fn interrupt_admission(&mut self) -> bool {
-        let Some(pending) = self.take_admission() else {
+        let Some(pending) = self.admission.pending() else {
             return false;
         };
-        if matches!(pending.next, Next::Open | Next::Opened(_)) {
-            self.closed = true;
-            self.waiting.clear();
+        if matches!(pending.next, Next::Prompt) {
+            self.take_admission();
         }
         true
     }

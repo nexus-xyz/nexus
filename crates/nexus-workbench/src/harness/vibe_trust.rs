@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::{self, ErrorKind, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -50,41 +50,110 @@ pub(super) fn check(
     spawn: &mut Spawn,
     instructions: Option<&Path>,
 ) -> Result<(Box<dyn Checks>, tempfile::TempDir), String> {
-    let base = super::launch::instructions_base(instructions, &root, &spawn.cwd)?;
+    let env = |name| {
+        spawn.env.iter().find_map(|(key, value)| {
+            (crate::local_provider::same_env_name(key, name) && !value.is_empty()).then_some(value)
+        })
+    };
+    let account_home = std::env::home_dir();
+    let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(|home| spawn.cwd.join(home))
+        .or_else(|| account_home.clone());
+    let custom = env("VIBE_HOME").map(Path::new);
+    let configured = match custom {
+        Some(custom) if custom.starts_with("~") => home
+            .as_ref()
+            .map(|home| home.join(custom.strip_prefix("~").unwrap_or(custom))),
+        Some(custom) if custom.as_os_str().as_encoded_bytes().starts_with(b"~") => None,
+        Some(custom) => Some(spawn.cwd.join(custom)),
+        None => home.map(|home| home.join(".vibe")),
+    };
+    let resolved_home = configured
+        .as_deref()
+        .map(resolve_home)
+        .transpose()
+        .map_err(|_| home_refusal(configured.as_deref().unwrap_or(Path::new("VIBE_HOME"))))?;
+    if let Some(custom) = custom
+        && resolved_home.is_none()
+    {
+        return Err(home_refusal(custom));
+    }
+    let cwd = resolved(&spawn.cwd);
+    let root = resolved(&root);
+    if let Some(profile) = &resolved_home {
+        if profile_inside_project(profile, &root, &cwd, account_home.as_deref()) {
+            return Err(format!(
+                "Mistral Vibe could not start because its home folder {} is inside the project. Set VIBE_HOME to a folder outside the project or trust the project in Nexus.",
+                profile.display()
+            ));
+        }
+        if custom.is_some()
+            && let Some((_, value)) = spawn
+                .env
+                .iter_mut()
+                .find(|(name, value)| crate::local_provider::same_env_name(name, "VIBE_HOME") && !value.is_empty())
+        {
+            *value = profile.to_str().ok_or_else(|| home_refusal(profile))?.to_owned();
+        }
+    }
+
+    let base = super::launch::instructions_base(instructions, &root, &cwd)?;
     let directory = tempfile::Builder::new()
         .prefix("vibe-start-")
         .tempdir_in(base)
         .map_err(|error| format!("Could not prepare Mistral Vibe's working directory: {error}"))?;
-    let env = |key| {
-        spawn.env.iter().find_map(|(name, value)| {
-            (crate::local_provider::same_env_name(name, key) && !value.is_empty()).then_some(value)
-        })
-    };
-    let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    let home = if let Some(custom) = env("VIBE_HOME") {
-        let custom = Path::new(custom);
-        if let Ok(relative) = custom.strip_prefix("~") {
-            home.map(|home| Path::new(home).join(relative))
-        } else {
-            Some(spawn.cwd.join(custom))
-        }
-    } else {
-        home.map(|home| Path::new(home).join(".vibe"))
-    };
-    if let Some(home) = home.as_deref()
-        && let Some((_, value)) = spawn
-            .env
-            .iter_mut()
-            .find(|(name, value)| crate::local_provider::same_env_name(name, "VIBE_HOME") && !value.is_empty())
-    {
-        *value = resolved(home).to_string_lossy().into_owned();
-    }
     let check = ProjectSettings {
-        cwd: resolved(&spawn.cwd),
-        root: resolved(&root),
-        homes: home.into_iter().flat_map(|path| [resolved(&path), path]).collect(),
+        cwd,
+        root,
+        homes: resolved_home.into_iter().chain(configured).collect(),
     };
     Ok((Box::new(check), directory))
+}
+
+fn home_refusal(path: &Path) -> String {
+    format!(
+        "Mistral Vibe could not resolve its home folder {}. Set VIBE_HOME to an absolute folder outside the project.",
+        path.display()
+    )
+}
+
+fn profile_inside_project(profile: &Path, root: &Path, cwd: &Path, account_home: Option<&Path>) -> bool {
+    if !profile.starts_with(root) && !profile.starts_with(cwd) {
+        return false;
+    }
+    let Some(account_home) = account_home.map(resolved) else {
+        return true;
+    };
+    let default = account_home.join(".vibe");
+    let ordinary_home = resolve_home(&default).is_ok_and(|home| home == profile)
+        && (root == account_home || cwd == account_home)
+        && (cwd == account_home || !profile.starts_with(cwd));
+    !ordinary_home
+}
+
+fn resolve_home(path: &Path) -> io::Result<PathBuf> {
+    let mut result = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                result.pop();
+            }
+            Component::Normal(_) => {
+                result.push(part);
+                match result.canonicalize() {
+                    Ok(existing) => result = existing,
+                    Err(error) if error.kind() == ErrorKind::NotFound => {
+                        if result.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
+                            return Err(error);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => result.push(part),
+        }
+    }
+    Ok(result)
 }
 
 impl Checks for ProjectSettings {
@@ -387,5 +456,64 @@ mod tests {
         };
         let refusal = project.admit(&[]).expect_err("settings link");
         assert!(refusal.contains(&file.display().to_string()));
+    }
+}
+
+#[cfg(test)]
+mod profiles {
+    use super::*;
+
+    fn limited_profile(root: &Path, profile: &Path, startup: &Path) -> String {
+        let mut spawn = Spawn {
+            program: "unused".into(),
+            args: Vec::new(),
+            cwd: root.to_path_buf(),
+            env: [("VIBE_HOME".to_owned(), profile.to_string_lossy().into_owned())].into(),
+        };
+        let Err(refusal) = check(root.to_path_buf(), &mut spawn, Some(startup)) else {
+            panic!("profile inside the project passed startup");
+        };
+        assert!(!startup.exists(), "refusal must precede process preparation");
+        refusal
+    }
+
+    #[test]
+    fn a_relative_profile_inside_the_project_refuses_before_preparation() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let root = temp.path().canonicalize().expect("fixture path");
+        let project = root.join("repo");
+        fs::create_dir(&project).expect("fixture project");
+        let refusal = limited_profile(&project, Path::new(".vibe"), &root.join("startup"));
+        assert!(refusal.contains(&project.join(".vibe").display().to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_outside_profile_alias_into_the_project_refuses_before_preparation() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let root = temp.path().canonicalize().expect("fixture path");
+        let project = root.join("repo");
+        let profile = project.join("profile");
+        fs::create_dir_all(&profile).expect("fixture profile");
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&profile, &alias).expect("fixture alias");
+        let refusal = limited_profile(&project, &alias, &root.join("startup"));
+        assert!(refusal.contains(&profile.display().to_string()));
+    }
+
+    #[test]
+    fn the_account_profile_is_allowed_when_the_project_is_the_home_folder() {
+        let temp = tempfile::tempdir().expect("fixture");
+        let home = temp.path().canonicalize().expect("fixture home");
+        let profile = home.join(".vibe");
+        fs::create_dir(&profile).expect("fixture profile");
+        fs::write(profile.join(CONFIG), "active_model = 'test'\n").expect("fixture settings");
+        assert!(!profile_inside_project(&profile, &home, &home, Some(&home)));
+        let check = ProjectSettings {
+            cwd: home.clone(),
+            root: home,
+            homes: vec![profile],
+        };
+        assert!(check.admit(&[]).is_ok());
     }
 }

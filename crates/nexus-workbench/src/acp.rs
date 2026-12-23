@@ -2324,11 +2324,7 @@ impl Protocol for Driver {
                 }
                 out.extend(ack(request));
                 if interrupted_admission {
-                    if self.closed {
-                        out.push(Out::Close);
-                    } else {
-                        self.running = true;
-                    }
+                    self.running = true;
                     return self.admission.defer_interrupt(out);
                 }
                 out
