@@ -649,6 +649,139 @@
       }
     },
     {
+      "name": "changeTask",
+      "summary": "Stops a sub-agent or a command of the agent, or moves its command to the background.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentWork",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeTaskArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ChangeTaskAnswer"
+      }
+    },
+    {
+      "name": "readTaskOutput",
+      "summary": "The latest output of a command that the agent runs in the background.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentWork",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ReadTaskOutputArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ReadTaskOutputAnswer"
+      }
+    },
+    {
+      "name": "compactSession",
+      "summary": "Makes the agent sum up the conversation, so its context has room.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentWork",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/CompactSessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "getSessionConnection",
+      "summary": "What the agent's process says of itself now: model, payer, account, MCP servers and skills.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentWork",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/GetSessionConnectionAnswer"
+      }
+    },
+    {
+      "name": "stopSessionSetup",
+      "summary": "Stops the project's setup script. The messages that wait then go to the agent.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentWork",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SessionCommandArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "restoreSessionFiles",
+      "summary": "Puts the files back as they were at the end of a turn, or counts them.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentWork",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/RestoreSessionFilesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RestoreSessionFilesAnswer"
+      }
+    },
+    {
+      "name": "changeSessionWorktree",
+      "summary": "Moves the session to a worktree of its own, or removes its worktree.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "agentWork",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ChangeSessionWorktreeArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/RowAnswer"
+      }
+    },
+    {
       "name": "listAppActions",
       "summary": "The action catalog this server offers.",
       "level": "beta",
@@ -2009,6 +2142,25 @@
         "idempotencyKey"
       ]
     },
+    "ChangeSessionWorktreeArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/WorktreeChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "change",
+        "idempotencyKey"
+      ]
+    },
     "ChangeStatus": {
       "type": "string",
       "enum": [
@@ -2018,6 +2170,37 @@
         "renamed"
       ],
       "x-nexus-open": true
+    },
+    "ChangeTaskAnswer": {
+      "type": "object",
+      "properties": {
+        "backgrounded": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "After `background`: false when the agent did not move the command."
+        }
+      }
+    },
+    "ChangeTaskArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/TaskChange"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "change",
+        "idempotencyKey"
+      ]
     },
     "ChangeTerminalArgs": {
       "type": "object",
@@ -2214,6 +2397,28 @@
         "subject",
         "author",
         "at"
+      ]
+    },
+    "CompactSessionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the summary must keep. Absent: the agent decides."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "idempotencyKey"
       ]
     },
     "ConfigureSessionArgs": {
@@ -2635,7 +2840,8 @@
         "relatedSessions",
         "sessionCards",
         "workspaceExtras",
-        "sessionRequests"
+        "sessionRequests",
+        "agentWork"
       ],
       "x-nexus-open": true
     },
@@ -2906,6 +3112,19 @@
       "required": [
         "session",
         "against"
+      ]
+    },
+    "GetSessionConnectionAnswer": {
+      "type": "object",
+      "properties": {
+        "connection": {
+          "type": "object",
+          "description": "What the agent's process reports now, as in the `connection` event: its model, who pays, its account, MCP servers, skills and plugins.",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "connection"
       ]
     },
     "GetSessionDiffAnswer": {
@@ -4665,6 +4884,44 @@
       ],
       "description": "A read of a file that an answer of the session names, wherever it is on the session's computer."
     },
+    "ReadTaskOutputAnswer": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string",
+          "description": "The end of what the command wrote, at most 8 KiB."
+        },
+        "totalBytes": {
+          "$ref": "#/$defs/Bytes",
+          "description": "All that it wrote so far."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "`output` does not have all of it."
+        }
+      },
+      "required": [
+        "output",
+        "totalBytes",
+        "truncated"
+      ]
+    },
+    "ReadTaskOutputArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string",
+          "description": "The id of a command in the background."
+        }
+      },
+      "required": [
+        "session",
+        "task"
+      ]
+    },
     "RefreshAuthAnswer": {
       "type": "object",
       "properties": {
@@ -4848,6 +5105,44 @@
       "required": [
         "start",
         "choices"
+      ]
+    },
+    "RestoreSessionFilesAnswer": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files changed, or would change."
+        }
+      },
+      "required": [
+        "files"
+      ]
+    },
+    "RestoreSessionFilesArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "after": {
+          "$ref": "#/$defs/Seq",
+          "description": "The `turnEnd` event whose files come back: its `seq`."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "Only counts the files."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "after",
+        "idempotencyKey"
       ]
     },
     "RewindSessionArgs": {
@@ -6414,6 +6709,47 @@
       ],
       "description": "`subscriptionEnded`: the server ended one subscription and keeps the connection open. Drop its state, and do\nnot watch again unless the person asks. Codes: `access_revoked`, `session_deleted`, and any code an app does not\nknow."
     },
+    "TaskChange": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stop"
+            },
+            "task": {
+              "type": "string",
+              "description": "The task's id in the session's events."
+            }
+          },
+          "required": [
+            "kind",
+            "task"
+          ],
+          "description": "Stops it. One that ended already is no error."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "background"
+            },
+            "toolCall": {
+              "type": "string",
+              "description": "The command's tool call: its id in the session's events."
+            }
+          },
+          "required": [
+            "kind",
+            "toolCall"
+          ],
+          "description": "The agent goes on while the command runs."
+        }
+      ],
+      "description": "What happens to a task of the agent: a sub-agent, or a command it runs."
+    },
     "Terminal": {
       "type": "object",
       "properties": {
@@ -7406,6 +7742,14 @@
       "required": [
         "person"
       ]
+    },
+    "WorktreeChange": {
+      "type": "string",
+      "enum": [
+        "move",
+        "remove"
+      ],
+      "x-nexus-open": true
     },
     "WriteSessionFileAnswer": {
       "type": "object",
