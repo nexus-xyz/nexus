@@ -6,6 +6,7 @@
 //! - `<base>/<org>`: the workspace, with a new chat open.
 //! - `<base>/<org>/sessions/<id>`: chat `<id>`.
 //! - `<base>/<org>/board`: Channels, as they were last open.
+//! - `<base>/<org>/agent`: the Assistant, and `?c=<id>` one conversation with it.
 //!
 //! The base is empty when the app owns the origin's root (`nexus.inc/acme/sessions/cs_1`). The page sets it with
 //! `<meta name="nexus-base" content="/app/gpui">`, so the same bundle also works under a path. The preview with
@@ -20,6 +21,10 @@ pub const PREVIEW_ORG: &str = "preview";
 /// The page of Channels, at nexus.inc's own address for them.
 const BOARD: &str = "board";
 
+/// The Assistant's page, at nexus.inc's own address for it. The conversation is its one parameter, as there.
+const AGENT: &str = "agent";
+pub const CONVERSATION: &str = "c";
+
 /// Where the app is.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Route {
@@ -29,12 +34,15 @@ pub struct Route {
     pub chat: Option<String>,
     /// Channels are open, over whatever chat.
     pub board: bool,
+    /// The Assistant is open, over whatever chat, at this conversation. None in it: a new one.
+    pub agent: Option<Option<String>>,
 }
 
 impl Route {
-    /// Reads `path` (the URL's path, without query or fragment) under `base`. A path outside `base` is the root.
+    /// Reads `path` (the URL's path, with at most the Assistant's conversation after it) under `base`. A path outside `base` is the root.
     pub fn parse(base: &str, path: &str) -> Route {
         let base = base.trim_end_matches('/');
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let Some(rest) = path.strip_prefix(base) else {
             return Route::default();
         };
@@ -51,12 +59,17 @@ impl Route {
             [org, sessions, id, ..] if sessions == "sessions" => Route {
                 org: Some(org.clone()),
                 chat: Some(id.clone()),
-                board: false,
+                ..Route::default()
+            },
+            [org, agent] if agent == AGENT => Route {
+                org: Some(org.clone()),
+                agent: Some(conversation(query)),
+                ..Route::default()
             },
             [org, rest @ ..] => Route {
                 org: Some(org.clone()),
-                chat: None,
                 board: rest.first().is_some_and(|page| page == BOARD),
+                ..Route::default()
             },
         }
     }
@@ -67,10 +80,23 @@ impl Route {
         match (&self.org, &self.chat) {
             (None, _) => format!("{base}/"),
             (Some(org), _) if self.board => format!("{base}/{}/{BOARD}", encode(org)),
+            (Some(org), _) if self.agent.is_some() => {
+                let page = format!("{base}/{}/{AGENT}", encode(org));
+                match self.agent.iter().flatten().next() {
+                    Some(id) => format!("{page}?{CONVERSATION}={}", encode(id)),
+                    None => page,
+                }
+            }
             (Some(org), None) => format!("{base}/{}", encode(org)),
             (Some(org), Some(chat)) => format!("{base}/{}/sessions/{}", encode(org), encode(chat)),
         }
     }
+}
+
+/// The conversation the Assistant's address names.
+fn conversation(query: &str) -> Option<String> {
+    let name = |pair: &str| Some(decode(pair.strip_prefix(CONVERSATION)?.strip_prefix('=')?));
+    query.split('&').find_map(name).filter(|id| !id.is_empty())
 }
 
 /// The document title for an open chat.
@@ -109,6 +135,8 @@ pub struct Boot {
     /// Where the Board of the organization in the address answers, a path on this page's origin that ends with the
     /// organization's id. None: the organization has no Channels.
     pub board: Option<String>,
+    /// Where nexus.inc serves the person's Assistant, a path on this page's origin. None: it has none here.
+    pub agent: Option<String>,
 }
 
 impl Boot {
@@ -200,9 +228,12 @@ impl Links {
     /// The organization's Board on `origin`, this page's origin. The person's token goes there, so an address anywhere
     /// else counts as none.
     pub fn board(&self, origin: &str) -> Option<String> {
-        let path = self.boot.board.as_deref()?;
-        let plain = !path.contains(['?', '#', '\\']);
-        (path.starts_with('/') && !path.starts_with("//") && plain).then(|| format!("{origin}{path}"))
+        own(self.boot.board.as_deref()).map(|path| format!("{origin}{path}"))
+    }
+
+    /// Where the person's Assistant answers, a path on this page's origin. Any other address counts as none.
+    pub fn agent(&self) -> Option<&str> {
+        own(self.boot.agent.as_deref())
     }
 
     /// nexus.inc's sign-in, coming back to `here` (path, query and fragment of this page). From the bundle's own host
@@ -248,6 +279,11 @@ impl Links {
     pub fn invite(&self) -> String {
         self.page(INVITE)
     }
+}
+
+/// `path` when it is a plain path on this page's origin.
+fn own(path: Option<&str>) -> Option<&str> {
+    path.filter(|path| path.starts_with('/') && !path.starts_with("//") && !path.contains(['?', '#', '\\']))
 }
 
 /// `value` as one query parameter value. `/` stays readable; a URL parser reads it either way.
@@ -343,6 +379,7 @@ mod tests {
             org: org.map(String::from),
             chat: chat.map(String::from),
             board: false,
+            agent: None,
         }
     }
 
@@ -526,5 +563,21 @@ mod tests {
         reloaded.moved(2);
         reloaded.moved(1);
         assert!(reloaded.forward());
+    }
+
+    #[test]
+    fn the_assistant_has_nexus_incs_address() {
+        for path in ["/acme/agent", "/acme/agent?c=c-1"] {
+            let route = Route::parse("", path);
+            assert_eq!(route.agent, Some(path.strip_prefix("/acme/agent?c=").map(String::from)));
+            assert_eq!(route.path(""), path);
+        }
+        assert_eq!(Route::parse("", "/acme/agent?at=need").agent, Some(None));
+        assert_eq!(Route::parse("", "/acme?c=c-1").agent, None);
+        let links = |agent: &str| Links::new(Boot::read(&format!(r#"{{"agent":"{agent}"}}"#)), "", true);
+        assert_eq!(links("/app/api/agent").agent(), Some("/app/api/agent"));
+        for other in ["https://other.test/agent", "//other.test", "/a?b"] {
+            assert_eq!(links(other).agent(), None, "the page's own origin only");
+        }
     }
 }

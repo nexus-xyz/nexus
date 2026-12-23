@@ -19,6 +19,8 @@ use crate::app::{NexusWeb, Phase};
 use crate::gateway::{Failure, Session};
 use crate::route::Route;
 
+#[path = "assistant_tests.rs"]
+mod assistant;
 #[path = "skill_tests.rs"]
 mod skill;
 
@@ -215,6 +217,7 @@ fn signed_in_with<'a>(
         org: Some("acme".into()),
         chat: chat.map(str::to_owned),
         board: false,
+        agent: None,
     };
     app.update(cx, |app, cx| {
         let cloud = app.cloud.clone();

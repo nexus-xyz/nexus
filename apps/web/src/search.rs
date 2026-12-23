@@ -471,7 +471,7 @@ impl NexusWeb {
     /// Whether the caret may go to the message. On a phone it would raise the keyboard over the chat, and Channels has no
     /// message field of a chat.
     fn takes_caret(&self, window: &Window) -> bool {
-        !narrow(window) && !self.channels.active()
+        !narrow(window) && !self.chat_covered()
     }
 
     /// `back`: the focus returns to where it was. Else it goes to the message.

@@ -124,6 +124,9 @@ pub use browser::*;
 mod browser {
     use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
     use js_sys::Uint8Array;
+    use nexus_assistant::agent as rules;
+    use nexus_assistant::pane::{Asks, Call, Chunk, Stream};
+    use nexus_assistant::web;
     use nexus_client_core::http::{Bytes, call};
     use nexus_client_core::{Exchange, Http, Method, Result, Streamed, Transport, chat};
     use nexus_protocol_client::{BoxFuture, Tokens};
@@ -169,6 +172,18 @@ mod browser {
             extra: &[(String, String)],
             body: Option<Bytes>,
         ) -> Result<Response> {
+            self.send_until(method, path, extra, body, None).await
+        }
+
+        /// [`Fetch::send`], which `signal` stops.
+        async fn send_until(
+            &self,
+            method: Method,
+            path: &str,
+            extra: &[(String, String)],
+            body: Option<Bytes>,
+            signal: Option<&web_sys::AbortSignal>,
+        ) -> Result<Response> {
             let headers = Headers::new().map_err(js_error)?;
             headers.set("x-nexus-client", CLIENT).map_err(js_error)?;
             if let Some(token) = &self.token {
@@ -181,6 +196,7 @@ mod browser {
             }
             let init = RequestInit::new();
             init.set_method(method.as_str());
+            init.set_signal(signal);
             init.set_credentials(RequestCredentials::SameOrigin);
             if let Some(body) = body {
                 if !extra.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
@@ -395,6 +411,104 @@ mod browser {
             let sign_in = self.clone();
             Box::pin(async move { sign_in.token(fresh).await.map_err(|failure| failure.to_string()) })
         }
+    }
+
+    /// The person's Assistant, which nexus.inc serves below `base` for each organization. The page's own sign-in goes
+    /// with each call, and no token.
+    pub fn assistant(base: &str) -> crate::assistant_place::Server {
+        let base = base.to_string();
+        Rc::new(move |org| {
+            Rc::new(Assistant {
+                base: base.clone(),
+                org: org.to_string(),
+            })
+        })
+    }
+
+    struct Assistant {
+        base: String,
+        org: String,
+    }
+
+    impl Asks for Assistant {
+        fn ask(&self, call: Call) -> Stream {
+            let (told, chunks) = unbounded();
+            let (stop, stopped) = futures::channel::oneshot::channel::<()>();
+            let request = web::request(&self.base, &self.org, &call);
+            wasm_bindgen_futures::spawn_local(async move {
+                let Some(request) = request else {
+                    log::warn!("the browser does not make this call to the Assistant");
+                    return fail(&told);
+                };
+                let Ok(abort) = web_sys::AbortController::new() else {
+                    return fail(&told);
+                };
+                let signal = abort.signal();
+                let answer = std::pin::pin!(answer(request, &signal, &told));
+                // The page let the call go: the server hears it too, and stops the answer.
+                if let futures::future::Either::Right(_) = futures::future::select(answer, stopped).await {
+                    abort.abort();
+                }
+            });
+            Stream {
+                chunks,
+                _stop: Some(Box::new(stop)),
+            }
+        }
+    }
+
+    /// The answer Desktop's shell gives when nothing answers: the page then says that it is offline.
+    fn fail(told: &UnboundedSender<Chunk>) {
+        let (status, error, detail) = rules::UNREACHABLE;
+        let body = serde_json::json!({ "error": error, "detail": detail }).to_string();
+        let head = Chunk::Head {
+            status,
+            content_type: "application/json".into(),
+        };
+        for chunk in [head, Chunk::Data(body.into_bytes()), Chunk::End] {
+            told.unbounded_send(chunk).ok();
+        }
+    }
+
+    async fn answer(
+        (method, address, body): web::Request,
+        signal: &web_sys::AbortSignal,
+        told: &UnboundedSender<Chunk>,
+    ) {
+        let sent = Fetch::default()
+            .send_until(method, &address, &[], body.map(Bytes::from), Some(signal))
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                log::warn!("assistant: {error}");
+                return fail(told);
+            }
+        };
+        let kind = response.headers().get("content-type").ok().flatten();
+        told.unbounded_send(Chunk::Head {
+            status: response.status(),
+            content_type: kind.unwrap_or_default(),
+        })
+        .ok();
+        let reader = response.body().and_then(|body| {
+            body.get_reader()
+                .dyn_into::<web_sys::ReadableStreamDefaultReader>()
+                .ok()
+        });
+        while let Some(reader) = &reader {
+            let Ok(piece) = JsFuture::from(reader.read()).await else {
+                told.unbounded_send(Chunk::Broken).ok();
+                return;
+            };
+            // `{ done: true }` has no value.
+            let value = js_sys::Reflect::get(&piece, &"value".into()).unwrap_or(JsValue::UNDEFINED);
+            let Ok(bytes) = value.dyn_into::<Uint8Array>() else {
+                break;
+            };
+            told.unbounded_send(Chunk::Data(bytes.to_vec())).ok();
+        }
+        told.unbounded_send(Chunk::End).ok();
     }
 
     async fn orgs(token: &str) -> std::result::Result<serde_json::Value, Failure> {

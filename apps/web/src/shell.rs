@@ -187,6 +187,7 @@ impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewSession => self.new_chat(window, cx),
+            SidebarEvent::OpenAssistant => self.open_assistant(cx),
             SidebarEvent::OpenChannels => self.open_channels(cx),
             _ => {}
         }
@@ -331,7 +332,8 @@ impl NexusWeb {
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
         let heading = self.channels.heading().filter(|_| !covers);
-        let chat = !covers && !self.channels.active();
+        let assistant = self.render_assistant_head(palette, cx).filter(|_| !covers);
+        let chat = !covers && !self.chat_covered();
         let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
@@ -339,6 +341,7 @@ impl NexusWeb {
                 .text_color(palette.foreground)
                 .child(head)
                 .children(heading)
+                .children(assistant)
                 .when(titled, |content| {
                     content.child(
                         window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
@@ -367,7 +370,7 @@ impl NexusWeb {
 
     /// The side pane of the open session, while it is open.
     fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
-        let code = self.code.as_ref().filter(|_| !self.channels.active())?;
+        let code = self.code.as_ref().filter(|_| !self.chat_covered())?;
         code.read(cx).side()
     }
 
@@ -457,7 +460,7 @@ impl NexusWeb {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let new_selected = self.open().id.is_none() && !self.channels.active();
+        let new_selected = self.open().id.is_none() && !self.chat_covered();
         let new_session = place_row(
             "new-session",
             Lucide::SquarePen,
@@ -470,7 +473,9 @@ impl NexusWeb {
             .on_click(sb.ask(SidebarEvent::NewSession))
             .into_any_element();
         let board = self.channels.row(sb, narrow(window), palette);
-        let places = std::iter::once(new_session).chain(board).collect();
+        // First, as on Desktop.
+        let assistant = self.assistant.row(sb, palette, cx);
+        let places = assistant.into_iter().chain([new_session]).chain(board).collect();
         let Names {
             person,
             organization,
@@ -558,16 +563,16 @@ impl NexusWeb {
 
 /// The names the sidebar shows.
 #[derive(Debug, PartialEq)]
-struct Names {
+pub(crate) struct Names {
     person: SharedString,
-    organization: SharedString,
+    pub(crate) organization: SharedString,
     /// The person's own account, which wears a person's mark for a company's initials.
-    personal: bool,
+    pub(crate) personal: bool,
 }
 
 /// Who is signed in, and where. Until Gateway has said who this is, and when that read failed, the person is "You" and
 /// the organization has its name from the sign-in. Without a sign-in, the preview's sample names.
-fn names(session: Option<&Session>) -> Names {
+pub(crate) fn names(session: Option<&Session>) -> Names {
     let Some(session) = session else {
         return Names {
             person: "Preview".into(),

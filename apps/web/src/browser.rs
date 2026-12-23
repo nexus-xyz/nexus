@@ -8,11 +8,16 @@ use nexus_desktop_ui::message_image::{IMAGE_TYPES, fitted};
 
 use crate::images::{Files, Offered};
 
-/// The URL's path, such as `/acme/sessions/cs_1`.
+/// The URL's path, such as `/acme/sessions/cs_1`. It keeps the conversation the URL names, the one parameter that
+/// `route::Route` reads.
 pub fn path() -> String {
-    web_sys::window()
+    let path = web_sys::window()
         .and_then(|window| window.location().pathname().ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match crate::gateway::query(crate::route::CONVERSATION) {
+        Some(id) => format!("{path}?{}={id}", crate::route::CONVERSATION),
+        None => path,
+    }
 }
 
 /// The `content` of the page's `<meta name="nexus-base">`, if it has one.
