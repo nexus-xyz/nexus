@@ -33,6 +33,7 @@ fn refused<T>(not: Not) -> Option<Result<T, String>> {
 fn started(data: &Path, id: &str) -> Result<ThreadSummary, String> {
     crate::local_store::open_in(data)?
         .and_then(|store| store.thread(id).transpose())
+        .map(|found| found.map(|record| record.summary))
         .unwrap_or_else(|| Err("Nexus started the session but cannot show it yet. Look in the sidebar.".into()))
 }
 

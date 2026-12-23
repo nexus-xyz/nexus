@@ -18,11 +18,10 @@ async fn a_side_chat_starts_and_closes_over_the_protocol() {
     let app = App::new(id);
     app.serves(ReplyStreaming::Word);
     app.opens();
-    let logs = app.logs();
+    let (logs, folder) = (app.logs(), app.folder());
     until("the engine", || logs.client().is_some()).await;
     let call = |name: &'static str, thread: String| async move {
-        logs.related_call(name, &json!({"threadId": thread}), app.folder())
-            .await
+        logs.related_call(name, &json!({"threadId": thread}), folder).await
     };
 
     let side = call("wb_side_chat", id.into())

@@ -330,7 +330,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "relatedSessions" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -366,6 +366,21 @@ export type FileMatch = {
   mark?: TextRange | null;
   /** Git ignores the file. Only the owner gets such matches. */
   ignored?: boolean;
+};
+
+export type FinishSessionAnswer = {
+  /** What the merge did. After `merge` and `keep`. */
+  merge?: SessionMerge | null;
+  /** The sessions that went to the archive. */
+  discarded?: string[];
+  /** The session is gone. After `close`. */
+  deleted?: boolean;
+};
+
+export type FinishSessionArgs = {
+  session: string;
+  how: SessionFinish;
+  idempotencyKey: string;
 };
 
 export type GetSessionAnswer = {
@@ -907,6 +922,22 @@ export type RefreshAuthArgs = {
   token: string;
 };
 
+/** What the new session is to the one it comes from. */
+export type RelatedStart = {
+  kind: "fork";
+  /** The `turnEnd` event to go on from: its `seq`. Absent: the latest turn. */
+  at?: Seq | null;
+  /** Go on with this agent, on the person's own plan. Absent: the same agent, and the same payer. */
+  agent?: string | null;
+  /** The plan account that pays. It needs `agent`. Absent: the agent's own sign-in. */
+  account?: string | null;
+} | {
+  kind: "sideChat";
+} | {
+  kind: "child";
+  text: string;
+};
+
 /** A repository inside a session's folder. */
 export type Repository = {
   /** Relative to the session's folder: the `repo` of other calls. */
@@ -1100,6 +1131,8 @@ export type SessionEvents = {
   events: StoredEvent[];
 };
 
+export type SessionFinish = "sendBack" | "merge" | "keep" | "discard" | "close" | (string & {});
+
 /** A session's folder as git sees it, or the repository that `repo` names. */
 export type SessionGit = {
   /** False: the folder has no git repository, and the other fields are empty. */
@@ -1147,6 +1180,20 @@ export type SessionLive = {
    */
   queue?: QueuedMessage[] | null;
 };
+
+export type SessionMerge = {
+  kind: SessionMergeKind;
+  /** The session's branch. */
+  branch: string;
+  /** The branch of its parent. */
+  into: string;
+  /** The merge commit. After `merged`. */
+  commit?: string | null;
+  /** The files that conflict. After `conflict`. */
+  paths?: string[];
+};
+
+export type SessionMergeKind = "merged" | "upToDate" | "conflict" | (string & {});
 
 /** `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`. */
 export type SessionQueue = {
@@ -1295,6 +1342,13 @@ export type StartChoices = {
 export type StartFlag = {
   value: boolean;
   from: StartSource;
+};
+
+export type StartFromSessionArgs = {
+  /** The session that the new one comes from. */
+  session: string;
+  start: RelatedStart;
+  idempotencyKey: string;
 };
 
 /**
@@ -1736,6 +1790,10 @@ export interface Operations {
 
   deleteSession: { args: SessionCommandArgs; answer: Empty };
 
+  startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
+
+  finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
+
   listAppActions: { args: Empty; answer: ListAppActionsAnswer };
 
   runAppAction: { args: RunAppActionArgs; answer: RunAppActionAnswer };
@@ -2134,6 +2192,30 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "startFromSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "relatedSessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "finishSession",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "relatedSessions",
     "idempotencyKey": true,
     "pushes": []
   },
