@@ -27,7 +27,7 @@ pub trait Checks: Send {
 }
 
 #[derive(Clone, Copy)]
-pub struct OpenCheck {
+pub struct FirstPromptCheck {
     pub method: &'static str,
     pub decide: fn(Option<&Value>) -> Result<(), String>,
 }
@@ -35,14 +35,14 @@ pub struct OpenCheck {
 pub(super) enum Next {
     Open,
     Opened(Value),
-    CheckedOpen(Value, OpenCheck),
     Prompt,
+    CheckedPrompt(FirstPromptCheck),
 }
 
 #[derive(Default)]
 pub(super) struct Admission {
     project: Option<Project>,
-    opened: Option<OpenCheck>,
+    first_prompt: Option<FirstPromptCheck>,
     pending: Option<Pending>,
     interrupted: Option<Vec<Out>>,
 }
@@ -95,7 +95,7 @@ impl Admission {
     pub(super) fn opening(&self) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|pending| matches!(pending.next, Next::Opened(_) | Next::CheckedOpen(..)))
+            .is_some_and(|pending| matches!(pending.next, Next::Opened(_)))
     }
 }
 
@@ -105,9 +105,23 @@ impl Driver {
         self
     }
 
-    pub fn with_open_check(mut self, check: OpenCheck) -> Self {
-        self.admission.opened = Some(check);
+    pub fn with_first_prompt_check(mut self, check: FirstPromptCheck) -> Self {
+        self.admission.first_prompt = Some(check);
         self
+    }
+
+    pub(super) fn admit_prompt(&mut self) -> Vec<Out> {
+        if self.admission.pending.is_some() {
+            return Vec::new();
+        }
+        let Some((check, session)) = self.admission.first_prompt.zip(self.session.as_deref()) else {
+            return self.admit_project_settings(Next::Prompt);
+        };
+        let probe = Probe {
+            method: check.method,
+            params: serde_json::json!({ "sessionId": session }),
+        };
+        self.request_admission(Next::CheckedPrompt(check), vec![probe])
     }
 
     pub(super) fn admit_project_settings(&mut self, next: Next) -> Vec<Out> {
@@ -141,7 +155,7 @@ impl Driver {
                 out
             })
             .collect();
-        if matches!(pending.next, Next::Prompt) {
+        if matches!(pending.next, Next::Prompt | Next::CheckedPrompt(_)) {
             requests.push(Out::ProtocolWake);
         }
         self.admission.pending = Some(pending);
@@ -152,12 +166,12 @@ impl Driver {
         let Some(pending) = self.admission.pending.as_mut() else {
             return Vec::new();
         };
-        if let Some(probe) = pending.awaiting.remove(&id)
-            && Instant::now() < pending.until
-        {
-            if let Next::CheckedOpen(_, check) = &pending.next {
+        if let Some(probe) = pending.awaiting.remove(&id) {
+            if let Next::CheckedPrompt(check) = &pending.next {
                 pending.decision = Some((check.decide)(result.as_ref()));
-            } else if let Some(result) = result {
+            } else if Instant::now() < pending.until
+                && let Some(result) = result
+            {
                 pending.replies.push((probe, result));
             }
         }
@@ -180,7 +194,7 @@ impl Driver {
         let Some(pending) = self.admission.pending.as_ref() else {
             return false;
         };
-        if matches!(pending.next, Next::Prompt) {
+        if matches!(pending.next, Next::Prompt | Next::CheckedPrompt(_)) {
             self.take_admission();
         }
         true
@@ -210,7 +224,7 @@ impl Driver {
             return Vec::new();
         };
         let result = match (&pending.next, &self.admission.project) {
-            (Next::CheckedOpen(_, check), _) => pending.decision.unwrap_or_else(|| (check.decide)(None)),
+            (Next::CheckedPrompt(check), _) => pending.decision.unwrap_or_else(|| (check.decide)(None)),
             (_, Some(Project::Limited(checks))) => checks.admit(&pending.replies),
             _ => Ok(()),
         };
@@ -231,19 +245,12 @@ impl Driver {
     fn after_admission(&mut self, next: Next) -> Vec<Out> {
         match next {
             Next::Open => vec![self.send_open()],
-            Next::Opened(result) => {
-                let Some(check) = self.admission.opened else {
-                    return self.opened(&result);
-                };
-                let session = super::reported_session_id(&result).unwrap_or(&self.native_id);
-                let probe = Probe {
-                    method: check.method,
-                    params: serde_json::json!({ "sessionId": session }),
-                };
-                self.request_admission(Next::CheckedOpen(result, check), vec![probe])
-            }
-            Next::CheckedOpen(result, _) => self.opened(&result),
+            Next::Opened(result) => self.opened(&result),
             Next::Prompt => self.send_checked_deferred(),
+            Next::CheckedPrompt(_) => {
+                self.admission.first_prompt = None;
+                self.send_deferred()
+            }
         }
     }
 }

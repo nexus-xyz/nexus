@@ -1,8 +1,8 @@
 use serde_json::Value;
 
-use crate::acp::admission::OpenCheck;
+use crate::acp::admission::FirstPromptCheck;
 
-pub(super) const CHECK: OpenCheck = OpenCheck {
+pub(super) const CHECK: FirstPromptCheck = FirstPromptCheck {
     method: "_account/read",
     decide,
 };

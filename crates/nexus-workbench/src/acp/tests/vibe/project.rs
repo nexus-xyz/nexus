@@ -115,8 +115,8 @@ fn a_clear_answer_allows_open_and_prompt() {
     let out = reply(driver.as_mut(), &sent(&out)[0], opened_result());
     assert_eq!(methods(&out), ["_trust/status"]);
     let out = trust(driver.as_mut(), &sent(&out)[0], "untrusted");
-    let out = allow_account(driver.as_mut(), &out);
     assert!(out.iter().any(|out| matches!(out, Out::Init { .. })));
+    let out = allow_account(driver.as_mut(), &out);
     assert_eq!(methods(&out), ["_trust/status"]);
     let out = trust(driver.as_mut(), &sent(&out)[0], "untrusted");
     assert_eq!(methods(&out), ["session/prompt"]);
@@ -172,7 +172,7 @@ fn instructions_open_and_a_file_that_appears_during_open_is_checked() {
 }
 
 #[test]
-fn trusted_projects_open_without_a_project_check() {
+fn a_trusted_session_opens_without_an_account_read_until_its_first_prompt() {
     let fixture = tempfile::tempdir().expect("project");
     let cwd = fixture.path().canonicalize().expect("fixture path");
     create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
@@ -180,9 +180,25 @@ fn trusted_projects_open_without_a_project_check() {
     let out = begin(driver.as_mut(), true);
     assert_eq!(methods(&out), ["session/new"]);
     let out = reply(driver.as_mut(), &sent(&out)[0], opened_result());
-    let out = allow_account(driver.as_mut(), &out);
     assert!(out.iter().any(|out| matches!(out, Out::Init { .. })));
-    assert_eq!(methods(&say(driver.as_mut())), ["session/prompt"]);
+    assert!(methods(&out).is_empty());
+    let out = say(driver.as_mut());
+    assert_eq!(methods(&allow_account(driver.as_mut(), &out)), ["session/prompt"]);
+}
+
+#[test]
+fn project_settings_added_during_the_account_read_still_block_the_prompt() {
+    let fixture = tempfile::tempdir().expect("project");
+    let cwd = fixture.path().canonicalize().expect("fixture path");
+    let mut driver = setup(&cwd, &cwd, None, false);
+    assert!(say(driver.as_mut()).is_empty());
+    let open = begin(driver.as_mut(), true);
+    let account = reply(driver.as_mut(), &request(&open, "session/new"), opened_result());
+    let file = cwd.join(".vibe/config.toml");
+    create(&file, "active_model = 'test'\n");
+    let out = allow_account(driver.as_mut(), &account);
+    assert_eq!(methods(&out), ["_trust/status"]);
+    refused(&trust(driver.as_mut(), &sent(&out)[0], "trusted"), &file);
 }
 
 fn interrupt_check(driver: &mut dyn Protocol) {
@@ -248,8 +264,8 @@ fn replacing_stopped_input_keeps_the_opening_and_sends_only_the_replacement() {
         } else {
             continued
         };
+        assert!(account.iter().any(|out| matches!(out, Out::Init { .. })));
         let checking_prompt = allow_account(driver.as_mut(), &account);
-        assert!(checking_prompt.iter().any(|out| matches!(out, Out::Init { .. })));
         replacement_prompt(driver.as_mut(), &checking_prompt);
         fs::remove_file(&path).expect("clear fixture settings");
     }
@@ -277,11 +293,11 @@ fn stop_during_the_prompt_check_cannot_send_the_cancelled_input() {
     let cwd = fixture.path().canonicalize().expect("fixture path");
     let mut driver = setup(&cwd, &cwd, None, false);
     let open = begin(driver.as_mut(), true);
-    let out = reply(driver.as_mut(), &request(&open, "session/new"), opened_result());
-    allow_account(driver.as_mut(), &out);
+    reply(driver.as_mut(), &request(&open, "session/new"), opened_result());
     create(&cwd.join(".vibe/config.toml"), "active_model = 'test'\n");
 
-    let checking = say(driver.as_mut());
+    let account = say(driver.as_mut());
+    let checking = allow_account(driver.as_mut(), &account);
     interrupt_check(driver.as_mut());
     replacement(driver.as_mut());
     assert!(trust(driver.as_mut(), &request(&checking, "_trust/status"), "untrusted").is_empty());
@@ -332,7 +348,6 @@ fn opening_updates_are_available_after_the_check() {
     }});
     assert!(driver.read(&update.to_string()).is_empty());
     let out = trust(driver.as_mut(), &request(&post, "_trust/status"), "untrusted");
-    let out = allow_account(driver.as_mut(), &out);
     assert!(
         out.iter()
             .any(|out| matches!(out, Out::Event(WbEvent::Commands { commands }) if commands == &["example"]))

@@ -123,7 +123,7 @@ impl Harness for Vibe {
             Driver::new(start, profile())
                 .with_local_model_selection()
                 .with_project_admission(trust::check)
-                .with_open_check(plan::CHECK),
+                .with_first_prompt_check(plan::CHECK),
         )
     }
 

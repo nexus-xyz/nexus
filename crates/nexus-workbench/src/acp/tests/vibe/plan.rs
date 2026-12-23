@@ -63,6 +63,8 @@ fn plans_and_unknown_kinds_allow_the_first_prompt() {
         };
         let out = reply(driver.as_mut(), &check, account);
         assert_eq!(methods(&out), ["session/prompt"]);
+        reply(driver.as_mut(), &sent(&out)[0], json!({"stopReason": "end_turn"}));
+        assert_eq!(methods(&say(driver.as_mut(), "next prompt")), ["session/prompt"]);
     }
 }
 
@@ -84,6 +86,42 @@ async fn an_account_read_timeout_allows_the_first_prompt_and_ignores_a_late_repl
     assert!(reply(driver.as_mut(), &check, json!({"plan": {"kind": "api"}})).is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn api_access_refuses_until_the_driver_releases_the_timeout() {
+    let (mut driver, check) = checking(false);
+    let now = tokio::time::Instant::now();
+    let until = driver.wake_at(now).expect("account read deadline");
+    tokio::time::advance(until - now).await;
+    let out = reply(driver.as_mut(), &check, json!({"plan": {"kind": "api"}}));
+    assert!(matches!(
+        out.as_slice(),
+        [Out::Event(WbEvent::Error { .. }), Out::Terminate]
+    ));
+}
+
+#[test]
+fn mode_updates_during_the_account_read_are_applied_on_new_and_resumed_sessions() {
+    for resume in [false, true] {
+        let (mut driver, check) = checking(resume);
+        let update = json!({"jsonrpc":"2.0", "method":"session/update", "params": {
+            "sessionId": SESSION, "update": {
+                "sessionUpdate": "current_mode_update", "currentModeId": "ask",
+                "modes": {"availableModes": [{"id": "ask"}]}
+            }
+        }});
+        assert!(driver.read(&update.to_string()).is_empty());
+        let mode = driver.say(Say::Mode {
+            request: "change".into(),
+            mode: PermissionMode::AcceptEdits,
+        });
+        assert!(matches!(mode.as_slice(), [Out::Ack { error: Some(_), .. }]));
+        assert_eq!(
+            methods(&reply(driver.as_mut(), &check, json!({"plan": {"kind": "chat"}}))),
+            ["session/prompt"]
+        );
+    }
+}
+
 #[test]
 fn stop_during_the_account_read_sends_only_the_replacement_prompt() {
     let (mut driver, check) = checking(false);
@@ -102,8 +140,10 @@ fn stop_during_the_account_read_sends_only_the_replacement_prompt() {
             .iter()
             .any(|out| matches!(out, Out::Result { interrupted: true, .. }))
     );
-    assert!(methods(&stopped).is_empty());
-    let out = driver.quiet();
+    assert!(!methods(&stopped).iter().any(|method| method == "session/prompt"));
+    let replacement = request(&stopped, "_account/read");
+    assert_ne!(check["id"], replacement["id"]);
+    let out = reply(driver.as_mut(), &replacement, json!({"plan": {"kind": "chat"}}));
     assert_eq!(methods(&out), ["session/prompt"]);
     assert_eq!(sent(&out)[0]["params"]["prompt"][0]["text"], "replacement");
 }
