@@ -52,7 +52,8 @@ impl Turns {
                     status: "running",
                     error: None,
                 });
-                if self.open.is_empty() && !self.started && self.waiting.is_empty() {
+                // Some agents log a turn's start before its message.
+                if self.open.is_empty() && self.waiting.is_empty() {
                     self.open.push(seq);
                 } else {
                     self.waiting.push_back(seq);
@@ -68,7 +69,19 @@ impl Turns {
                     self.open.extend(self.guessed);
                 }
             }
-            WbEvent::QueueDelivered { seq } | WbEvent::QueueSteer { seq } | WbEvent::Read { seq } => self.join(*seq),
+            WbEvent::QueueDelivered { seq } => {
+                // It came while a turn nobody wrote ran, and got that turn's end.
+                if !self.waiting.contains(seq)
+                    && !self.open.contains(seq)
+                    && let Some(turn) = self.all.iter_mut().find(|turn| turn.seq == *seq)
+                {
+                    (turn.status, turn.error) = ("running", None);
+                    turn.answer.clear();
+                    self.waiting.push_back(*seq);
+                }
+                self.join(*seq);
+            }
+            WbEvent::QueueSteer { seq } | WbEvent::Read { seq } => self.join(*seq),
             WbEvent::QueueEdit { seq, text } => {
                 if let Some(turn) = self.all.iter_mut().find(|turn| turn.seq == *seq) {
                     turn.prompt.clone_from(text);
@@ -265,6 +278,22 @@ mod tests {
             end("b", "completed"),
         ];
         assert_eq!(shown(&log), [turn("go", "done", "completed")]);
+    }
+
+    #[test]
+    fn a_start_can_come_before_its_message() {
+        let log = [start("a"), user("go"), says("done"), end("a", "completed")];
+        assert_eq!(shown(&log), [turn("go", "done", "completed")]);
+        // The same order, but the turn was a wake-up and the message had to wait.
+        let log = [
+            start("a"),
+            user("go"),
+            says("woke up"),
+            end("a", "completed"),
+            start("b"),
+            on("queueDelivered", 2),
+        ];
+        assert_eq!(shown(&log), [turn("go", "", "running")]);
     }
 
     #[test]
