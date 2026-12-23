@@ -215,6 +215,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
 | `startFromSession` | Starts a fork, a side chat or a subsession of a session. | both | none | internal |
 | `finishSession` | Sends back, merges, keeps, discards or closes a session that comes from another one. | both | none | internal |
+| `answerSessionRequest` | Answers an agent's request to start a session or to run an app action. | both | none | internal |
+| `undoSessionAction` | Undoes an app action that a session's agent ran. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |

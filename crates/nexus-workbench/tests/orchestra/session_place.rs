@@ -261,8 +261,8 @@ async fn the_protocols_answers_do_what_the_card_does() {
     let mut stream = open_call(&lead.at, &start_at("protocol-dismiss", "cloud")).await;
     let card = pending_choice(&lead).await;
     assert_eq!(answers(&card.id, SessionRequestAnswer::Dismiss).await, Ok(()));
-    let closed = read_answer(&mut stream).await;
-    assert!(closed.contains("dismissed"), "{closed}");
+    let closed = stream_result(&read_answer(&mut stream).await);
+    assert!(closed.to_string().contains("dismissed"), "{closed}");
 
     let mut stream = open_call(&lead.at, &start_at("protocol-remember", "local")).await;
     let card = pending_choice(&lead).await;

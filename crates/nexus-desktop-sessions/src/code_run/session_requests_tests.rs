@@ -1,7 +1,6 @@
 //! On an engine that the test plays: what goes to it, and what each of its answers means here.
 
 use nexus_protocol_client::transport::{Incoming, ServerSide};
-use nexus_workbench::reply_stream::ReplyStreaming;
 use serde_json::{Value, json};
 
 use super::super::draft_admission::LOCAL_DRAFT_TEST;
