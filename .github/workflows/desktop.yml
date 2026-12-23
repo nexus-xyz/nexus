@@ -66,6 +66,7 @@ jobs:
     permissions:
       contents: read
       actions: read # the merge queue's run on this commit, read by the decision on a push
+      pull-requests: read # whether a draft is still one, read by the decision
     outputs:
       run: ${{ steps.paths.outputs.run }}
       draft: ${{ steps.paths.outputs.draft }}
