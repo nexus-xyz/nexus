@@ -135,7 +135,7 @@ mod tests {
         entries.iter().map(|text| text.to_string()).collect()
     }
 
-    fn user(text: &str, from: Option<nexus_workbench::event::Sender>) -> Block {
+    fn user(text: &str, from: Option<nexus_session_types::event::Sender>) -> Block {
         Block::User {
             seq: 0,
             at: 0,
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn the_history_is_what_the_person_sent_in_the_session_once_each_newest_place() {
-        let linked = nexus_workbench::event::Sender::Session {
+        let linked = nexus_session_types::event::Sender::Session {
             thread_id: "parent".into(),
             title: "Parent".into(),
         };
