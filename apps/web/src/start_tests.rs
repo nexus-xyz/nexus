@@ -190,7 +190,8 @@ fn a_reload_gives_back_the_project_and_what_did_not_go_out(cx: &mut TestAppConte
 fn with_no_project_a_server_that_offers_it_starts_a_session(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let mut setup = projects();
-    setup.start.projects.insert(String::new(), serde_json::Map::new());
+    let start = setup.start.as_mut().expect("a start");
+    start.projects.insert(String::new(), serde_json::Map::new());
     let (app, mut server, made, cx) = signed_in_with(&setup, None, cx);
     assert_eq!(project(&app, cx), None);
     assert!(drawn("launch-machine", cx), "it runs on a machine of its own");
