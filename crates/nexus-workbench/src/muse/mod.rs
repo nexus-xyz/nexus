@@ -13,7 +13,7 @@ pub(crate) use driver::Driver;
 pub use initialize::initialize;
 pub(crate) use redact::Redactor;
 pub use trust::ProjectCheck;
-pub(crate) use trust::{ProjectTrust, hooks_refusal, scan, turned_on};
+pub(crate) use trust::{ProjectTrust, scan, turned_on};
 pub use wire::{Connection, Id, Message, RpcError};
 
 use std::time::{Duration, Instant};
