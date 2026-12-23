@@ -205,7 +205,11 @@ fn a_finished_worker_card_says_the_first_line_of_what_the_bot_said_of_its_end() 
     };
     let said = vec![
         text(1, "a sub-agent's note", Some("task_1")),
-        text(2, "\nPR #2241 is green.\nDetails follow.", None),
+        text(
+            2,
+            "\nOUTCOME: checked CI on #2241\nPR #2241 is green.\nDetails follow.",
+            None,
+        ),
     ];
     let chat = blocks(
         true,

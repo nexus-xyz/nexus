@@ -79,13 +79,14 @@ struct WorkerEnd<'a> {
 }
 
 /// The first line of the bot's answer in a turn's `events`: its first top-level text, past the turn's own prompt. An
-/// answer that opens with a tool call gives the first text after it.
+/// answer that opens with a tool call gives the first text after it. The bot's `OUTCOME:` line is for its memory, not
+/// the person, so it is skipped, as the run's own answer skips it.
 pub fn result_line(events: &[RunEvent]) -> Option<String> {
     events.iter().find_map(|(_, _, event)| match event {
         Some(WbEvent::Text { text, parent: None, .. }) => text
             .lines()
             .map(str::trim)
-            .find(|line| !line.is_empty())
+            .find(|line| !line.is_empty() && !line.starts_with("OUTCOME:"))
             .map(str::to_string),
         _ => None,
     })
