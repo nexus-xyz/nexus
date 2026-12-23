@@ -65,7 +65,7 @@ const WORK: &str = "How you work:\n\
 
 /// The map of Nexus. Each topic in brackets is one `nexus_docs` reads; a test holds the two lists equal.
 const NEXUS: &str = "What Nexus has. The words in brackets are its topics in nexus_docs:\n\
-- Models: every model the organization allows, through one API. nexus/auto lets Nexus choose. [models]\n\
+- Models: every allowed model, through one API. nexus/auto lets Nexus choose. [models]\n\
 - Spend: budgets, a limit for each person, and a record of every call. [spend]\n\
 - Pages: a file published as a private page, a design canvas or a slide deck, then shared. [pages, design]\n\
 - Chat sessions with any allowed model. [chat]\n\

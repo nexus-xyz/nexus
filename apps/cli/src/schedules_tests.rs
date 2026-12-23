@@ -130,6 +130,25 @@ fn run_is_the_persons_and_a_delete_without_a_terminal_needs_yes() {
     assert!(message(run(&piped, "delete s_1")).contains("Add --yes"));
 }
 
+/// `show` says what a run does while the last still works, and its time limit, when the app gives them.
+#[test]
+fn show_names_the_overlap_and_the_time_limit() {
+    let names = |schedule: Value| -> Vec<(&'static str, String)> {
+        facts(&schedule, "UTC", "off")
+            .into_iter()
+            .filter(|(name, _)| matches!(*name, "If busy" | "Time limit"))
+            .collect()
+    };
+    assert_eq!(
+        names(json!({"overlap": "queue", "timeoutMinutes": 30})),
+        [
+            ("If busy", "queue one run until the last ends".to_string()),
+            ("Time limit", "30 minutes".to_string())
+        ]
+    );
+    assert!(names(json!({})).is_empty());
+}
+
 /// An agent may have written the prompt: a control character in it cannot redraw the terminal.
 #[test]
 fn the_prompt_prints_without_control_characters() {

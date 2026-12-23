@@ -216,6 +216,16 @@ fn agent_text(schedule: &Value) -> String {
     }
 }
 
+/// What a timed run does while the last run still works (`overlap`). None: an app too old to say.
+fn overlap_text(overlap: &Value) -> Option<&'static str> {
+    match overlap.as_str()? {
+        "skip" => Some("skip the run"),
+        "queue" => Some("queue one run until the last ends"),
+        "allow" => Some("start it beside the last run"),
+        _ => None,
+    }
+}
+
 /// The lines `show` and `resume` print about a schedule. `next` is its next run in words.
 fn facts(schedule: &Value, zone: &str, next: &str) -> Vec<(&'static str, String)> {
     let mut facts = vec![
@@ -232,6 +242,12 @@ fn facts(schedule: &Value, zone: &str, next: &str) -> Vec<(&'static str, String)
             format!("{} runs", schedule["maxRunsPerDay"].as_u64().unwrap_or_default()),
         ),
     ];
+    if let Some(overlap) = overlap_text(&schedule["overlap"]) {
+        facts.push(("If busy", overlap.into()));
+    }
+    if let Some(minutes) = schedule["timeoutMinutes"].as_u64() {
+        facts.push(("Time limit", format!("{minutes} minutes")));
+    }
     if let Some(by) = schedule["createdBy"].as_str() {
         facts.push(("Added by", format!("the agent of session {by}")));
     }
