@@ -2405,6 +2405,7 @@ impl Workspace {
         self.cloud_panel_follow(cx);
         cloud_saved::SavedStarts::go_on(self);
         cloud_saved::SavedStarts::sync(self);
+        self.place_going_starts();
         self.cloud_ui.codex_pages.open_once(&self.view, cx);
         self.refresh_code(cx);
         cx.notify();

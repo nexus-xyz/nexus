@@ -1371,6 +1371,21 @@ impl Workspace {
         }
     }
 
+    /// Each project start that names its machine places it in its project's group now, not only once the start
+    /// succeeds: a session that runs while its start waits (a sign-in), or whose start failed, shows in its project
+    /// with its row, not in a group of its own under "On this computer".
+    pub(super) fn place_going_starts(&mut self) {
+        let open = self.starting_cloud().cloned();
+        let groups = &mut self.groups.groups;
+        let mut placed = false;
+        for start in self.cloud_ui.starts.iter().map(|one| &one.start).chain(open.as_ref()) {
+            placed |= super::cloud_default::place_project_start(groups, start);
+        }
+        if placed {
+            self.save_groups();
+        }
+    }
+
     /// The open view's cloud session while it starts.
     pub(super) fn starting_cloud(&self) -> Option<&CloudStart> {
         match &self.view {

@@ -389,6 +389,30 @@ async fn a_start_gateway_runs_says_gateways_deadline_reason() {
     assert_eq!(said, Err(DEADLINE.to_string()));
 }
 
+/// The agent's sign-in failed on a machine that runs (its code expired): the start says the sign-in's own words, not
+/// that the machine could not start. A failure to reach the machine, which the sign-in never said, stays the machine's.
+#[test]
+fn a_failed_sign_in_says_why_not_a_machine_failure() {
+    let expired = "The ChatGPT code expired. Start the session again.";
+    let login = serde_json::json!({"machine": "cm_1", "state": "failed", "error": expired});
+    assert!(sign_in_said(Some(&login), expired));
+    assert!(
+        !sign_in_said(Some(&login), "The machine could not be reached."),
+        "not what it said"
+    );
+    let shown = serde_json::json!({"machine": "cm_1", "state": "code", "code": "ABCD-12345"});
+    assert!(!sign_in_said(Some(&shown), expired), "it had not failed");
+    assert!(!sign_in_said(None, expired), "it never ran");
+    let start = reopened(None);
+    let machine = "The cloud machine could not start. Try again.";
+    assert_eq!(
+        words::start_failure(&start, "The machine could not be reached."),
+        machine
+    );
+    start.run.with(|state| state.sign_in = Some(expired.into()));
+    assert_eq!(words::start_failure(&start, expired), expired);
+}
+
 /// Gateway's deadline ended the session while Nexus was closed: the reopened start says Gateway's reason, not that it
 /// stopped when Nexus closed. A reopened start whose session already runs keeps Gateway's note.
 #[tokio::test]

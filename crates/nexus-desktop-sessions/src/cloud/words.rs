@@ -388,6 +388,10 @@ pub fn start_failure(start: &super::CloudStart, error: &str) -> String {
     if let Some(reason) = start.run.timed_out() {
         return reason;
     }
+    // The agent's sign-in failed on a machine that runs: its own words say what to do.
+    if let Some(reason) = start.run.sign_in_failed() {
+        return reason;
+    }
     if error == stuck_error(Step::Booting) || error == stuck_error(Step::Connecting) {
         return error.into();
     }

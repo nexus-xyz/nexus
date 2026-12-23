@@ -100,6 +100,9 @@ struct RunState {
     local_host_error: Option<LocalHostError>,
     /// Gateway's readable reason when it ended the start at its deadline (`start_timed_out`): the start says it as is.
     timed_out: Option<String>,
+    /// Why the agent's sign-in on the machine failed, in the person's words (an expired or declined code): the
+    /// machine is fine, so the start says this, not a machine failure.
+    sign_in: Option<String>,
     /// Gateway's note on the start while it goes on (`startNote`), for its row.
     note: Option<String>,
     /// The start's files as its first message, made once per session: Try again does not send them again, and a
@@ -281,6 +284,11 @@ impl ProjectRun {
         self.with(|state| state.timed_out = Some(reason.into()));
     }
 
+    /// Why the agent's sign-in on the machine failed, when that ended the start.
+    pub fn sign_in_failed(&self) -> Option<String> {
+        self.with(|state| state.sign_in.clone())
+    }
+
     /// Why Gateway refused the start. Read once: Try again starts clean.
     pub fn take_refused(&self) -> Option<String> {
         self.with(|state| state.refused.take())
@@ -390,6 +398,7 @@ async fn start_run(
     run.with(|state| {
         state.local_host_error = None;
         state.timed_out = None;
+        state.sign_in = None;
         state.note = None;
     });
     let mut clock = StartClock::new();
@@ -499,7 +508,13 @@ async fn start_run(
                 unless_gateway_ends(start, run, GATEWAY_LOOK, cloud.codex_sign_in(&machine, &ended), || {
                     cloud.gateway_session(&session.id)
                 });
-            clock.step("codex", signed_in.await)?;
+            let signed_in = clock.step("codex", signed_in.await);
+            if let Err(error) = &signed_in
+                && sign_in_said(machines.codex_login(&machine).as_ref(), error)
+            {
+                run.with(|state| state.sign_in = Some(error.clone()));
+            }
+            signed_in?;
         }
         // Gateway waits for the app's first message, with its attachments: the app starts the thread itself.
         if let (Some(creation), None) = (creation, &session.thread_id) {
@@ -663,6 +678,12 @@ async fn session_then_machines(
         machines.await?;
     }
     Ok(session)
+}
+
+/// Whether the sign-in on the machine itself said `error` (`cloud:codex`'s last word, `login`): an expired or declined
+/// code, in the person's words. A failure to reach the machine says nothing there, and stays a machine failure.
+pub(super) fn sign_in_said(login: Option<&serde_json::Value>, error: &str) -> bool {
+    login.is_some_and(|login| login["state"] == "failed" && login["error"] == error)
 }
 
 fn refuse(run: &ProjectRun, line: String) -> String {
