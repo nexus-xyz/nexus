@@ -16,6 +16,8 @@
 //! The API answers 503 `vault_off` while it has no vault source, and an older API answers 404: both read as off.
 
 use chrono::{DateTime, Datelike as _, TimeZone, Timelike as _, Utc};
+use std::collections::HashSet;
+
 use nexus_client_core::Method;
 use serde_json::{Map, Value, json};
 
