@@ -1965,6 +1965,10 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("sessions name --clear", "Remove the session's name"),
     (
+        "sessions answer --request",
+        "Which question to answer, when several wait; nexus sessions show <id> --json lists them",
+    ),
+    (
         "sessions send --key",
         "In a session: the same key again within 24 hours sends nothing again; default: a key from the sender, target and text",
     ),

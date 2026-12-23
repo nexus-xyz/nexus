@@ -4382,7 +4382,13 @@
           "name": "sessions answer",
           "usage": "nexus sessions answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]",
           "description": "Answer what a session asks before a tool runs: a cloud session, or one here when no desktop app is installed. show prints the question; --request names one when several wait. In the app, answer it there",
-          "flags": [],
+          "flags": [
+            {
+              "name": "--request",
+              "value": "<ID>",
+              "description": "Which question to answer, when several wait; nexus sessions show <id> --json lists them"
+            }
+          ],
           "examples": []
         },
         {
