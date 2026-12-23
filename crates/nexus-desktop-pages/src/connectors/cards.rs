@@ -111,7 +111,13 @@ pub(super) fn level_label(level: &str) -> &'static str {
 /// What an answer means, in one sentence under the choice. `org` is the organization's name.
 pub(super) fn level_consequence(availability: &Availability, org: &str) -> String {
     let what = match availability.level.as_str() {
+        "available" if !availability.teams.is_empty() => {
+            "Only the selected teams can use it. Each person connects their own account.".to_string()
+        }
         "available" => "Each person connects their own account, and agents use only that.".to_string(),
+        "enabled_for_all" if !availability.teams.is_empty() => {
+            format!("Only the selected teams can use it. Members without a personal account use {org}'s account.")
+        }
         "enabled_for_all" => format!(
             "Everyone can use it. People without their own account, and runs for no person, use {org}'s account."
         ),
@@ -497,9 +503,10 @@ pub(super) fn plain(error: &str) -> String {
 
 /// `web, data` as team slugs. None means the whole organization.
 pub(super) fn team_list(text: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     text.split(',')
         .map(str::trim)
-        .filter(|team| !team.is_empty())
+        .filter(|team| !team.is_empty() && seen.insert(*team))
         .map(String::from)
         .collect()
 }

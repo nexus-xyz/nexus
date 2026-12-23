@@ -266,12 +266,13 @@ mod browser {
         Ok(nexus_client_core::account::read(&Fetch::signed_in(token)).await?)
     }
 
-    /// Whether the server at `socket`, the core protocol's address, has no core protocol. A browser does not say why a
-    /// WebSocket did not open, so this asks with a plain GET. A server that does not answer tells nothing.
-    pub async fn lacks_protocol(socket: &str) -> bool {
-        // `ws` to `http`, and `wss` to `https`.
-        let url = socket.replacen("ws", "http", 1);
-        let answer = Fetch::default().exchange(Method::GET, &url, &[], None).await;
+    /// Whether this page's Gateway has no core protocol. A browser does not say why a WebSocket did not open, so this asks
+    /// with a plain GET. It goes to the page's own address, as every other request does, also when the socket is
+    /// elsewhere: a browser hides what another address answers. A server that does not answer tells nothing.
+    pub async fn lacks_protocol() -> bool {
+        let answer = Fetch::default()
+            .exchange(Method::GET, crate::route::CORE, &[], None)
+            .await;
         answer.is_ok_and(|answer| crate::health::is_unsupported(answer.status, &answer.body))
     }
 

@@ -29,6 +29,11 @@ impl Workspace {
             _ => None,
         }
     }
+    /// The background service's commands work in this window only ([`crate::code_run::CodeRunner::commands_in_process`]).
+    pub(super) fn commands_can_move(&self) -> bool {
+        let here = || self.runner.as_ref().is_some_and(|runner| runner.commands_in_process());
+        self.side.server.is_some() || here()
+    }
     pub(in crate::workspace) fn detach_commands(
         &mut self,
         window: &mut Window,
@@ -52,6 +57,9 @@ impl Workspace {
         // Focusing an already-qualified retained owner needs no replacement runner.
         // New ownership still requires concrete matching local Runs, or the session's machine.
         let origin = self.commands_origin(&session, window.window_handle().window_id(), cx)?;
+        if !self.commands_can_move() {
+            return Err("While agents keep running in the background, Commands stay in this window.".into());
+        }
         let key = origin.key.clone();
         if self.side.shared_keys.get(&session) != Some(&key) {
             return Err("Open this session's Commands first.".into());
