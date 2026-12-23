@@ -144,7 +144,6 @@ fn signed_in_with<'a>(
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::composer::bind_keys(cx);
-        crate::code::bind_keys(cx);
     });
     let mut app = None;
     let (_, cx) = cx.add_window_view(|window, cx| {

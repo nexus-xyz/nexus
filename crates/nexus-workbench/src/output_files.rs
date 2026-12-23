@@ -18,11 +18,6 @@ pub const MAX_TEXT: u64 = 1024 * 1024;
 /// What a save over the connection refuses: text over [`MAX_TEXT`], which no read gives whole.
 pub const WRITE_TOO_LARGE: &str = "This file is over the 1 MB editing limit. Open it on its machine to save it.";
 
-/// What a save refuses: a file outside the session's folder.
-pub const NOT_IN_PROJECT: &str = "Only files in the project can be saved here.";
-/// What a save refuses: the file no longer holds the text that was opened.
-pub const CHANGED_ON_DISK: &str = "This file changed on disk since it opened. Read it again, then make your edit.";
-
 /// Whether a preview shows: `ready`, or why not. The wire names are the Nexus app's (`FilePreview["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,11 +118,11 @@ pub fn read(root: &Path, path: &str) -> Result<Preview, String> {
 pub fn write(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
     let full = resolve(root, path)?;
     if root.canonicalize().map_or(true, |root| !full.starts_with(root)) {
-        return Err(NOT_IN_PROJECT.into());
+        return Err("Only files in the project can be saved here.".into());
     }
     // The check and the rename are not atomic: a write in that gap is lost. A lock would need the agent to take it too.
     if std::fs::read(&full).map_err(read_error)? != expected.as_bytes() {
-        return Err(CHANGED_ON_DISK.into());
+        return Err("This file changed on disk since it opened. Read it again, then make your edit.".into());
     }
     let name = full.file_name().unwrap_or_default().to_string_lossy();
     let next = full.with_file_name(format!(".{name}.nexus-save-{}", std::process::id()));
@@ -242,8 +237,7 @@ where
     })
 }
 
-/// What a copy or "Open in default app" refuses: a file that another app could run.
-pub const NOT_OPENED: &str = "Open this file from your file manager. Nexus only launches document and image formats.";
+const NOT_OPENED: &str = "Open this file from your file manager. Nexus only launches document and image formats.";
 
 /// The file "Open in default app" opens: a document or image format only ([`can_open`]), never an executable.
 pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {

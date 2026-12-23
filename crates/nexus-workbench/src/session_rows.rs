@@ -23,10 +23,6 @@ use crate::store::{Reader, ThreadRecord};
 use crate::turn_results::wire_time;
 use crate::{Result, Workbench, driver, open_prompts};
 
-mod facts;
-
-pub use facts::SessionFacts;
-
 /// The most rows in one page of `listSessions`, and the page when the app names none.
 const ROWS: (usize, usize) = (200, 100);
 

@@ -76,8 +76,6 @@ pub use identity::UnknownThread;
 
 #[path = "store/deleted_copies.rs"]
 pub(crate) mod deleted_copies;
-#[path = "store/layout.rs"]
-pub(crate) mod layout;
 #[path = "store/mcp_commands.rs"]
 mod mcp_commands;
 #[path = "store/pushed_branches.rs"]
@@ -850,11 +848,6 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Store> {
-        Ok(Store::open_to(path, layout::STEPS)?)
-    }
-
-    /// [`Store::open`] for an app that knows `steps` (`store/layout.rs`), with why it did not open.
-    pub(crate) fn open_to(path: &Path, steps: &[layout::Step]) -> std::result::Result<Store, layout::OpenError> {
         // Only the person may read it: it holds whole conversations, project paths and webhook tokens.
         if let Some(dir) = path.parent() {
             crate::private_fs::create_dir_all(dir).map_err(sql)?;
@@ -863,17 +856,15 @@ impl Store {
         let db = Connection::open(path).map_err(sql)?;
         db.pragma_update(None, "journal_mode", "wal").map_err(sql)?;
         db.pragma_update(None, "synchronous", "normal").map_err(sql)?;
-        Store::init_to(db, None, true, Target::File(path.to_path_buf()), steps)
+        Store::init(db, None, true, Target::File(path.to_path_buf()))
     }
 
     /// The store's file for reads only: no schema work and no write, so it never waits for the write lock that a
     /// running session holds. The file must have been made by [`Store::open`].
     pub fn open_reading(path: &Path) -> Result<Store> {
         let target = Target::File(path.to_path_buf());
-        let db = target.open_reader()?;
-        layout::admit(&db, layout::STEPS)?;
         Ok(Store {
-            db,
+            db: target.open_reader()?,
             target: Arc::new(target),
             ledger: None,
             persistent: true,
@@ -905,25 +896,8 @@ impl Store {
     }
 
     fn init(db: Connection, ledger: Option<Connection>, persistent: bool, target: Target) -> Result<Store> {
-        Ok(Store::init_to(db, ledger, persistent, target, layout::STEPS)?)
-    }
-
-    fn init_to(
-        db: Connection,
-        ledger: Option<Connection>,
-        persistent: bool,
-        target: Target,
-        steps: &[layout::Step],
-    ) -> std::result::Result<Store, layout::OpenError> {
         // Wait a moment for a lock instead of failing at once.
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
-        let file = match &target {
-            Target::File(path) => Some(path.as_path()),
-            Target::Memory(_) => None,
-        };
-        let updating = layout::prepare(&db, file, steps)?;
-        // This set-up is layout 1, and it runs at every open. A change to the layout is a new step in
-        // `store/layout.rs`, not a line here.
         db.execute_batch(SCHEMA).map_err(sql)?;
         db.execute_batch(session_sync::SCHEMA).map_err(sql)?;
         custom::initialize(&db)?;
@@ -1091,8 +1065,6 @@ impl Store {
         db.execute_batch(crate::page::LASTING_INDEX).map_err(sql)?;
         db.execute_batch(SETUP_INDEX).map_err(sql)?;
         db.execute_batch(LEDGER).map_err(sql)?;
-        layout::finish(&db, steps)?;
-        drop(updating);
         Ok(Store {
             db,
             target: Arc::new(target),

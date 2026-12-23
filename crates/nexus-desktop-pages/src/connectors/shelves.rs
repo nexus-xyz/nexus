@@ -20,7 +20,7 @@ pub(super) enum Shelf {
 
 pub(super) const SHELVES: [(Shelf, &str, &str); 6] = [
     (Shelf::Connected, "Connected", ""),
-    (Shelf::Ready, "Not connected yet", ""),
+    (Shelf::Ready, "Discover", ""),
     (
         Shelf::Shared,
         "Through your organization",

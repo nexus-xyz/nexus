@@ -8,7 +8,6 @@
 mod changes;
 mod files;
 mod git_panel;
-mod listing;
 mod path;
 
 pub use changes::{ChangesFeed, total};

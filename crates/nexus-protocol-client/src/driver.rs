@@ -271,8 +271,8 @@ impl Driver {
                 }
                 Event::App(AppEvent::Command(Some(command))) => self.obey(command),
                 Event::Incoming(Some(Incoming::Text(text))) => {
-                    if let Err(end) = self.connection.frame(&text, now) {
-                        return Served::Ended(end);
+                    if self.connection.frame(&text, now).is_err() {
+                        return Served::Ended(End::default());
                     }
                 }
                 Event::Incoming(Some(Incoming::Activity)) => self.connection.heard(now),

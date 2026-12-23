@@ -431,17 +431,7 @@ async fn an_older_app_and_the_service_take_turns_and_the_saved_sign_in_stays() {
             "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
             "effort": null, "via": "nexus", "text": "hello", "images": [], "worktree": null,
         });
-        client.call("wb_thread_create", session).await.expect("a session")["id"].clone()
-    };
-    // A turn that a stop cuts goes on at the next start, with a sign-in of its own: each turn here ends first.
-    let ended = async |client: &Connection, thread: Value| {
-        eventually("the end of the turn", Duration::from_secs(20), async || {
-            let args = json!({ "threadId": thread, "afterSeq": 0 });
-            let events = client.call("wb_thread_events", args).await.expect("the log");
-            let ends = |event: &Value| event["event"]["kind"] == "turnEnd";
-            events.as_array().is_some_and(|all| all.iter().any(ends)).then_some(())
-        })
-        .await
+        client.call("wb_thread_create", session).await.expect("a session");
     };
     let last_open = async |count: usize| {
         eventually("the session's sign-in", Duration::from_secs(20), async || {
@@ -453,9 +443,8 @@ async fn an_older_app_and_the_service_take_turns_and_the_saved_sign_in_stays() {
 
     local.start().await.expect("the service starts");
     let cli = plain_client(&local).await;
-    let thread = start(&cli).await;
+    start(&cli).await;
     assert_eq!(last_open(1).await, format!("Bearer {SAVED_TOKEN}"));
-    ended(&cli, thread).await;
     cli.close();
     assert_eq!(saved(), before);
 
@@ -464,18 +453,16 @@ async fn an_older_app_and_the_service_take_turns_and_the_saved_sign_in_stays() {
         "gateway": gateway.url, "token": OLDER_APPS_TOKEN, "scope": format!("{}|acme", gateway.url),
     });
     let app = connect(&local, Some(&sign_in)).await;
-    let thread = start(&app).await;
+    start(&app).await;
     assert_eq!(last_open(2).await, format!("Bearer {OLDER_APPS_TOKEN}"));
-    ended(&app, thread).await;
     app.close();
     assert_eq!(local.stop().await, Ok(true));
     assert_eq!(saved(), before);
 
     local.start().await.expect("the service starts again");
     let cli = plain_client(&local).await;
-    let thread = start(&cli).await;
+    start(&cli).await;
     assert_eq!(last_open(3).await, format!("Bearer {SAVED_TOKEN}"));
-    ended(&cli, thread).await;
     cli.close();
     assert_eq!(local.stop().await, Ok(true));
     assert_eq!(saved(), before);

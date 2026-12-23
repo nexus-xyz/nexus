@@ -391,8 +391,6 @@ pub mod web_icons {
         Trash, Wallet, Wrench, X,
         // A Code session's transcript and dock.
         ArrowUpRight, Circle, CircleDot, CirclePause, Image, ListChecks, SquareCheck,
-        // Its side pane.
-        FileDiff, Files, GitBranch,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
@@ -450,8 +448,7 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app and the shared Code session views name: a missing one draws
-    /// nothing there.
+    /// The browser build has every icon the shared Code session views name: a missing one draws nothing there.
     #[test]
     fn the_browser_has_the_code_session_icons() {
         let listed = include_str!("assets.rs")
@@ -461,7 +458,7 @@ mod tests {
         let listed = listed.split("]);").next().expect("the end of the list");
         let known: Vec<&str> = listed.split(|c: char| !c.is_alphanumeric()).collect();
         let mut named = 0;
-        for (path, text) in sources(&["../nexus-desktop-transcript/src", "../../apps/web/src"]) {
+        for (path, text) in sources(&["../nexus-desktop-transcript/src"]) {
             for part in text.split("Lucide::").skip(1) {
                 let icon = part.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
                 named += 1;

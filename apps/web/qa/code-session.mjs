@@ -58,10 +58,3 @@ export const codeSession = (events, row = {}) => ({
 });
 
 export const PROJECTS = [{ id: "pr_1", name: "website", org: "acme" }, { id: "pr_2", name: "with no session", org: "acme" }];
-
-/** The folder of the session, with what the agent changed since the last commit. */
-export const FOLDER = { files: {
-  "src/session.ts": { git: "tracked", was: "export function start() {\n  const token = read();\n  renewToken();\n}\n", text: "export function start() {\n  renewToken();\n  const token = read();\n}\n" },
-  "src/session.test.ts": { git: "untracked", text: "test(\"stays signed in\", () => {\n  clock.tick(61_000);\n  expect(signedIn()).toBe(true);\n});\n" },
-  "README.md": { git: "tracked", text: "# Website\n" },
-} };

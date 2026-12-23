@@ -11,9 +11,6 @@
     reason = "an error is what the client is told, built once for its call and sent at once"
 )]
 
-mod actions;
-#[cfg(test)]
-mod actions_tests;
 mod calls;
 mod commands;
 #[cfg(test)]
@@ -32,8 +29,6 @@ mod played_folder;
 mod row_facts_tests;
 #[cfg(test)]
 mod security_tests;
-#[cfg(test)]
-mod session_facts_tests;
 mod terminals;
 #[cfg(test)]
 mod terminals_tests;
@@ -172,16 +167,14 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
     }
 }
 
-/// A hello that this host takes: its answer, the features the app offers, and the app's name.
-struct Welcome {
-    ours: ServerHello,
-    offers: Vec<Feature>,
-    name: String,
-}
-
-/// Reads the client's hello. `Err`: what the client is told before
+/// Reads the client's hello: this host's answer, and the features the app offers. `Err`: what the client is told before
 /// it is let go.
-fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> Result<Welcome, ErrorObject> {
+fn hello(
+    first: Option<Frame>,
+    server: &Server,
+    peer: Peer,
+    limits: Limits,
+) -> Result<(ServerHello, Vec<Feature>), ErrorObject> {
     let not_a_hello = || ErrorObject::new("invalid_request", "The first message is a hello.").with_param("hello");
     let Some(Ok(Message::Text(text))) = first else {
         return Err(not_a_hello());
@@ -214,14 +207,7 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
             .and_then(|features| serde_json::from_value(features.clone()).ok())
             .unwrap_or_default(),
     };
-    if actions::offered(server, peer) {
-        ours.features.push(Feature::Actions);
-    }
-    Ok(Welcome {
-        ours,
-        offers,
-        name: actions::named(&frame),
-    })
+    Ok((ours, offers))
 }
 
 fn text(frame: &ServerFrame) -> Message {
@@ -291,7 +277,7 @@ pub(crate) async fn serve<Si, St>(
     Si: Sink<Message> + Unpin,
     St: Stream<Item = Frame> + Unpin,
 {
-    let Welcome { ours, offers, name } = match hello(source.next().await, &server, peer, limits) {
+    let (hello, offers) = match hello(source.next().await, &server, peer, limits) {
         Ok(hello) => hello,
         Err(error) => {
             let _ = sink.send(text(&ServerFrame::Error { id: None, error })).await;
@@ -299,7 +285,7 @@ pub(crate) async fn serve<Si, St>(
             return;
         }
     };
-    if sink.send(text(&ServerFrame::Hello { hello: ours })).await.is_err() {
+    if sink.send(text(&ServerFrame::Hello { hello })).await.is_err() {
         return;
     }
     let (joined, mut requests) = server.hub.v2.joins(offers.clone());
@@ -312,7 +298,6 @@ pub(crate) async fn serve<Si, St>(
         server,
         peer,
         limits,
-        name,
         running: commands::Running::new(),
         offers,
     });

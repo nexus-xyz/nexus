@@ -8,15 +8,12 @@
 //! [`session::SessionView`] is one session: its state in words and the replies that stream, held back by "Show replies".
 //! It follows a [`nexus_session_store::SessionStore`].
 //!
-//! [`patch::text`] is one file's changes as a git patch, which diff views read.
-//!
 //! No UI toolkit and no I/O. `fixtures/` holds the rules as JSON: README.md there describes the format.
 
 pub mod families;
 pub mod find;
 pub mod limit;
 pub mod lists;
-pub mod patch;
 mod row;
 pub mod sections;
 pub mod session;

@@ -6799,7 +6799,6 @@ dependencies = [
 name = "nexus-desktop-ui"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "anyhow",
  "chrono",
  "gpui",
@@ -7187,8 +7186,6 @@ dependencies = [
 name = "nexus-web-gpui"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
- "base64 0.23.1",
  "futures",
  "getrandom 0.3.4",
  "gpui",

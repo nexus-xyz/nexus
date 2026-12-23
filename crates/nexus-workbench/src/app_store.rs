@@ -1,15 +1,13 @@
 //! The store a desktop app opens in its data folder, as the managed policy allows (`AllowLocalCache`). Nexus GPUI
 //! opens it here.
 //!
-//! - Allowed: the event log on disk (`workbench.sqlite3`). When it does not open, the sessions stay in memory. A file
-//!   from a newer app, or one that could not be updated, is an error instead: the person's sessions are in it.
+//! - Allowed: the event log on disk (`workbench.sqlite3`). When it does not open, the sessions stay in memory.
 //! - Not allowed: everything in memory. Only the open Nexus sessions' ids are written down
 //!   (`workbench-sessions.sqlite3`, no content), so a crash can still end them in Gateway at the next launch.
 
 use std::path::Path;
 
 use crate::reader::STORE_FILE;
-use crate::store::layout::{OpenError, STEPS};
 use crate::store::{Result, Store};
 
 /// The ledger of open Nexus sessions, beside the store, while the store is in memory.
@@ -20,12 +18,9 @@ pub fn open(data: &Path, allow_local_cache: bool) -> Result<Store> {
     if !allow_local_cache {
         return in_memory(data);
     }
-    Store::open_to(&data.join(STORE_FILE), STEPS).or_else(|error| match error {
-        OpenError::Refused(error) => Err(error),
-        OpenError::Failed(error) => {
-            eprintln!("nexus-workbench: workbench store: {error}; keeping sessions in memory");
-            in_memory(data)
-        }
+    Store::open(&data.join(STORE_FILE)).or_else(|error| {
+        eprintln!("nexus-workbench: workbench store: {error}; keeping sessions in memory");
+        in_memory(data)
     })
 }
 
