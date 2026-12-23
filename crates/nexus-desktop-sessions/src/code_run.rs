@@ -80,6 +80,7 @@ use crate::app_socket::AppSocket;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
+use nexus_protocol::args::QueueChange;
 use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{LocalLaunch, admit_local_launch};
 use nexus_workbench::provider::LocalProvidersOptIn;
@@ -402,6 +403,7 @@ where
 
 mod active_secrets;
 pub mod app_hooks;
+mod local_commands;
 mod local_shells;
 mod mcp_setup;
 mod projects;
@@ -1678,6 +1680,17 @@ impl CodeRunner {
         self.ask(command)
     }
 
+    /// The older call `name`: over the core protocol when it has the words (`local_commands.rs`).
+    pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.call(name, &args).await {
+                Some(done) => done.map(|()| Value::Null),
+                None => api.call(name, args).await,
+            }
+        })
+    }
+
     /// Whether this build runs the sessions' commands itself. Over the background service, Commands work in this window
     /// ([`CodeRunner::terminal`]), but cannot move to another one.
     pub fn commands_in_process(&self) -> bool {
@@ -1826,8 +1839,10 @@ impl CodeRunner {
     /// Implement a plan: approve it, then switch the session to `mode` (named `mode_name` in the error), as Claude Code's
     /// own answers to a plan do. The plan stays approved when the switch fails; the error says so.
     pub fn implement_plan(&self, thread_id: String, request_id: String, mode: PermissionMode, mode_name: &'static str) {
+        let sessions = self.local_sessions();
         self.run(move |api| async move {
-            api.approve(thread_id.clone(), request_id, Decision::Allow, None, None, None)
+            sessions
+                .approve(thread_id.clone(), request_id, Decision::Allow, None, None, None)
                 .await?;
             api.thread_update(UpdateArgs {
                 thread_id,
@@ -1873,18 +1888,42 @@ impl CodeRunner {
         self.run(move |api| async move { api.receipt(thread_id, receipt).await.map(|()| None) });
     }
 
+    /// A change to a message that waits: over the core protocol (`local_commands.rs`), else the older way.
+    fn change_queue<C, F, O>(&self, change: C, older: impl FnOnce(Engine) -> O + Send + 'static)
+    where
+        C: FnOnce(Arc<SessionLogs>) -> F + Send + 'static,
+        F: Future<Output = local_commands::Did> + Send,
+        O: Future<Output = Result<(), String>> + Send,
+    {
+        let logs = self.session_logs();
+        self.run(move |api| async move {
+            let done = match change(logs).await {
+                Some(done) => done,
+                None => older(api).await,
+            };
+            done.map(|()| None)
+        });
+    }
+
     /// Take back a message queued behind the running turn (`seq`: its event) before the agent reads it.
     pub fn queue_cancel(&self, thread_id: String, seq: i64) {
-        self.run(move |api| async move { api.queue_cancel(thread_id, seq).await.map(|()| None) });
+        let id = thread_id.clone();
+        let done =
+            move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, QueueChange::Cancel, None).await };
+        self.change_queue(done, move |api| async move { api.queue_cancel(thread_id, seq).await });
     }
 
     /// Rewrite a queued message before the agent reads it.
     pub fn queue_edit(&self, thread_id: String, seq: i64, text: String) {
         let authority = self.host.mcp_setup.authority();
-        self.run(move |api| async move {
-            nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text))
-                .await
-                .map(|()| None)
+        let (id, edit, typed) = (
+            thread_id.clone(),
+            QueueChange::Edit { text: text.clone() },
+            authority.clone(),
+        );
+        let done = move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, edit, typed).await };
+        self.change_queue(done, move |api| async move {
+            nexus_workbench::app_actions::mcp::with_desktop_input(authority, api.queue_edit(thread_id, seq, text)).await
         });
     }
 
@@ -1908,17 +1947,27 @@ impl CodeRunner {
 
     /// Move a queued message just before the queued message `before`, or last when `before` is None.
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
-        self.run(move |api| async move { api.queue_move(thread_id, seq, before).await.map(|()| None) });
+        let id = thread_id.clone();
+        let done = move |logs: Arc<SessionLogs>| async move { logs.move_queued(&id, seq, before).await };
+        self.change_queue(
+            done,
+            move |api| async move { api.queue_move(thread_id, seq, before).await },
+        );
     }
 
     /// Hold the queue while the person rewrites a queued message (`on`), or let it go.
     pub fn queue_hold(&self, thread_id: String, seq: i64, on: bool) {
-        self.run(move |api| async move { api.queue_hold(thread_id, seq, on).await.map(|()| None) });
+        let (id, hold) = (thread_id.clone(), QueueChange::Hold { held: on });
+        let done = move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, hold, None).await };
+        self.change_queue(done, move |api| async move { api.queue_hold(thread_id, seq, on).await });
     }
 
     /// Send a queued message into the running turn now ("Send now"): the agent reads it at its next step.
     pub fn queue_steer(&self, thread_id: String, seq: i64) {
-        self.run(move |api| async move { api.queue_steer(thread_id, seq).await.map(|()| None) });
+        let id = thread_id.clone();
+        let done =
+            move |logs: Arc<SessionLogs>| async move { logs.change_queue(&id, seq, QueueChange::SendNow, None).await };
+        self.change_queue(done, move |api| async move { api.queue_steer(thread_id, seq).await });
     }
 
     /// Change what the session's menu changes (`wb_thread_update`): its title, pin, archive, snooze or "Keep in
