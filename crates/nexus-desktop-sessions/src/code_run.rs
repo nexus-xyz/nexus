@@ -402,7 +402,6 @@ where
 
 mod active_secrets;
 pub mod app_hooks;
-pub mod local_workspace;
 mod mcp_setup;
 mod projects;
 pub mod secret_request;
@@ -412,6 +411,8 @@ pub mod session_logs;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
 pub use service_handoff::State as ServiceHandoff;
+
+pub mod local_workspace;
 
 /// Outside access over `api`: the Nexus app's socket and grants, listening when its switch is on.
 fn outside_access(
