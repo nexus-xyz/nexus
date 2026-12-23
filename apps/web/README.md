@@ -136,6 +136,8 @@ Desktop's own screens (`nexus-desktop-channels`), in the places Desktop gives th
 in the sidebar, the channel's name in the head, and its messages where the chat is. Reading, writing, threads,
 reactions, direct messages, files, search, groups and unread marks work as in Desktop (`src/channels.rs`).
 
+- Type `@` and part of a handle. Press Enter to select a teammate, then Enter again to send.
+- Paste an image into a message or reply to attach it.
 - The groups, the marks of what is read, and the width of the thread are kept in this browser. Desktop keeps its own.
 - Escape goes back to the chat, which kept its place.
 - "Start session" on a message opens a new chat with the message as a quote.

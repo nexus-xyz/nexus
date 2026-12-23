@@ -10,6 +10,7 @@ mod navigation;
 #[cfg(feature = "native")]
 mod nexus;
 mod parts;
+mod picker;
 mod resize;
 
 use super::conversations::Mode;

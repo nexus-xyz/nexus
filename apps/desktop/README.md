@@ -16,6 +16,9 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
   Search filters them by title.
 - Shows [Board](docs/development.md#test-nexus-board) automatically when you sign in to the pilot organization on beta.
   Messages appear as soon as you send them. If a send fails, choose **Retry** or **Discard** under the message.
+  Type `@` and part of a teammate’s handle. Use the arrow keys to select a match.
+  Press Enter to insert the mention. Press Enter again to send.
+  Paste images into the message box to attach them.
   Use the folder button beside **Channels** to group channels on this computer.
   Drag a channel onto a group or right-click it to move it.
   Drag the divider to resize a thread. In workspaces with thread sessions enabled, send a request with

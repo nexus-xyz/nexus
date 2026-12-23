@@ -1,9 +1,19 @@
 //! Board resolves a typed @handle to an exact actor. Keep that identity in storage,
 //! but show a readable label in the transcript, clipboard, results and composer.
-use super::Channels;
+use super::{Channels, TextareaState};
 use crate::palette::Palette;
+use gpui_kit::component::input::{InlineToken, InputContent};
 use regex::Regex;
 use std::sync::LazyLock;
+
+/// Only a pick carries an identity. Plain text, including @nexus, keeps its existing meaning.
+pub(super) fn message_text(input: &TextareaState) -> String {
+    let mut text = input.value().to_string();
+    for span in input.tokens().iter().rev() {
+        text.replace_range(span.range(), &format!("@[{}]", span.token().id()));
+    }
+    text
+}
 
 /// Match Board's inline and fenced code exclusion before looking for actor references.
 /// Unknown IDs are never used as names. In an edit we must keep an unresolved ID intact.
@@ -11,7 +21,7 @@ fn render<'a>(
     source: &str,
     lookup: impl Fn(&str) -> Option<&'a str>,
     style: Option<(Palette, &str)>,
-    editing: bool,
+    mut editing: Option<&mut Vec<(usize, InlineToken)>>,
 ) -> String {
     if !source.contains("@[") {
         return source.to_owned();
@@ -32,7 +42,7 @@ fn render<'a>(
         let handle = lookup(actor.as_str()).filter(|s| {
             !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_alphanumeric() || "._-+/".contains(c))
         });
-        if editing && handle.is_none() {
+        if editing.is_some() && handle.is_none() {
             continue;
         }
         output.push_str(&source[start..full.start()]);
@@ -43,6 +53,12 @@ fn render<'a>(
             let rgb = u32::from(fill.to_rgb()) >> 8;
             output.push_str(&format!("<mark color=\"#{rgb:06x}\">@{name}</mark>"));
         } else {
+            if let Some(tokens) = editing.as_deref_mut() {
+                tokens.push((
+                    output.len(),
+                    InlineToken::new(actor.as_str().to_owned(), format!("@{name}")),
+                ));
+            }
             output.push('@');
             output.push_str(name);
         }
@@ -69,12 +85,12 @@ impl Channels {
     }
 
     pub(super) fn readable(&self, source: &str) -> String {
-        render(source, |id| self.mention_handle(id), None, false)
+        render(source, |id| self.mention_handle(id), None, None)
     }
 
     pub(super) fn markdown(&self, source: &str, p: Palette) -> String {
         let me = self.session.as_ref().map_or("", |s| s.actor.as_str());
-        let mut body = render(source, |id| self.mention_handle(id), Some((p, me)), false);
+        let mut body = render(source, |id| self.mention_handle(id), Some((p, me)), None);
         if self.session_channel()
             && let Some(range) = super::sessions::tag_range(&body)
         {
@@ -86,8 +102,18 @@ impl Channels {
         body
     }
 
-    pub(super) fn editable(&self, source: &str) -> String {
-        render(source, |id| self.mention_handle(id), None, true)
+    pub(super) fn editable(&self, source: &str) -> InputContent {
+        let mut tokens = Vec::new();
+        let text = render(source, |id| self.mention_handle(id), None, Some(&mut tokens));
+        let mut content = InputContent::new(text);
+        for (start, token) in tokens {
+            let Ok(next) = content.with_token(start..start + token.text().len(), token) else {
+                // Keep the exact IDs if unusual Unicode text prevents a valid token boundary.
+                return InputContent::new(source.to_owned());
+            };
+            content = next;
+        }
+        content
     }
 }
 
@@ -110,19 +136,19 @@ mod tests {
         let example = "`@[nexus:user:usr_2]`\n```ts\n@[nexus:user:usr_1]\n```";
         let source = format!("Olá **@[nexus:user:usr_1]**, @[slack:user:U2] & @[nexus:user:bad].\n{example}");
         assert_eq!(
-            render(&source, lookup, None, false),
+            render(&source, lookup, None, None),
             format!("Olá **@ana**, @sam & @member.\n{example}")
         );
         let html = render(
             &source,
             lookup,
             Some((Palette::solid_for(false), "nexus:user:usr_1")),
-            false,
+            None,
         );
         assert!(html.contains(">@ana</mark>") && html.contains(">@sam</mark>"));
         assert!(html.ends_with(example) && !html.contains("<img"));
         assert_eq!(
-            render("@[nexus:user:absent]", lookup, None, true),
+            render("@[nexus:user:absent]", lookup, None, Some(&mut Vec::new())),
             "@[nexus:user:absent]"
         );
     }

@@ -1,6 +1,5 @@
 use super::*;
 use gpui_kit::component::input::Textarea;
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -48,136 +47,6 @@ impl Format {
 }
 
 impl Channels {
-    fn choices(&self, picker: char) -> Vec<String> {
-        if picker != '@' {
-            return ["👍", "👀", "❤️", "🎉", "✅", "🙂", "🚀", "🔥", "👏", "😂"]
-                .into_iter()
-                .map(String::from)
-                .chain(self.directory.emoji.keys().map(|s| format!(":{s}:")))
-                .collect();
-        }
-        let mut handles = BTreeSet::new();
-        let room = self
-            .destination
-            .path
-            .as_deref()
-            .and_then(|path| self.directory.room(path));
-        if let Some(s) = &self.session {
-            for (id, handle) in &s.handles {
-                if s.people.contains_key(id) && room.is_none_or(|room| room.members.contains(id)) {
-                    handles.insert(format!("@{handle}"));
-                }
-            }
-        }
-        for message in self.roots.iter().map(|r| &r.message).chain(self.thread.iter()) {
-            if let Some(a) = &message.author
-                && !a.handle.is_empty()
-                && self.session.as_ref().is_none_or(|s| s.actor != message.by.actor)
-            {
-                handles.insert(format!("@{}", a.handle));
-            }
-        }
-        if self.session_channel() {
-            handles.retain(|handle| !handle.eq_ignore_ascii_case("@nexus"));
-            std::iter::once("@nexus".to_owned()).chain(handles).collect()
-        } else {
-            handles.into_iter().collect()
-        }
-    }
-
-    fn picker(&self, pane: Pane, picker: char, width: f32, p: Palette, cx: &Context<Self>) -> Div {
-        let mut choices = self.choices(picker);
-        if picker == '@' {
-            let field = self.pane(pane);
-            let input = field.input.read(cx);
-            let prefix = composer::mention_prefix(&input.value(), input.selected_range().end);
-            if let Some(start) = prefix {
-                let filter = input.value()[start..input.selected_range().end].to_lowercase();
-                choices.retain(|s| s.to_lowercase().starts_with(&filter));
-            }
-            if field.editor.edit.is_some() {
-                choices.retain(|s| s != "@nexus");
-            }
-        }
-        let columns = if picker == '@' || !self.directory.emoji.is_empty() {
-            1
-        } else {
-            ((width - 60.) / 38.).floor().clamp(1., 10.) as usize
-        };
-        let n = choices.len().div_ceil(columns);
-        let view = cx.weak_entity();
-        let list = uniform_list("board-picker", n, move |range, _, cx| {
-            view.update(cx, |this, cx| {
-                range
-                    .map(|i| {
-                        let mut row = h_flex().h(px(32.)).gap(px(2.));
-                        for (j, label) in choices.iter().skip(i * columns).take(columns).enumerate() {
-                            let label = label.clone();
-                            let image = feed::emoji_image(&this.directory.emoji, label.trim_matches(':'))
-                                .map(|url| crate::ui::logo::logo(url.to_owned(), 16.));
-                            row = row.child(
-                                action(format!("pick-{i}-{j}"), label.clone(), p)
-                                    .when(label == "@nexus", |button| {
-                                        button.debug_selector(|| "board-pick-nexus".into())
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .h(px(30.))
-                                    .children(image)
-                                    .when(label == "@nexus" && this.session_channel(), |button| {
-                                        button.child(super::parts::label("Thread session", p).ml(px(4.)))
-                                    })
-                                    .when(columns == 1, |a| a.w_full().truncate().text_size(px(13.5)))
-                                    .when(columns > 1, |a| a.text_size(px(16.)).w(px(36.)).justify_center())
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        if this.writing.is_some() {
-                                            return;
-                                        }
-                                        this.pane(pane).input.update(cx, |input, cx| {
-                                            let selection = input.selected_range();
-                                            let cursor = selection.end;
-                                            if picker == '@'
-                                                && selection.is_empty()
-                                                && let Some(start) = composer::mention_prefix(&input.value(), cursor)
-                                            {
-                                                input.set_selected_range(start..cursor, cx);
-                                            }
-                                            input.replace(format!("{label} "), w, cx);
-                                            input.focus(w, cx)
-                                        });
-                                        let editor = &mut this.pane_mut(pane).editor;
-                                        editor.picker = None;
-                                        editor.completing = false;
-                                        cx.notify();
-                                    })),
-                            );
-                        }
-                        row
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-        });
-        div()
-            .absolute()
-            .bottom(relative(1.))
-            .left_0()
-            .mb(px(6.))
-            .occlude()
-            .w_full()
-            .max_w(px(if picker == '@' { 310. } else { 404. }))
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(tokens::ROW_RADIUS))
-            .bg(p.pop)
-            .shadow(p.pop_shadow(p.pop_ring()))
-            .when(n == 0, |d| d.child(label("No teammates available to mention.", p)))
-            .when(n != 0, |d| {
-                d.child(div().h(px(32. * n.min(3) as f32)).child(list.size_full()))
-            })
-    }
-
     fn formats(&self, pane: Pane, p: Palette, cx: &Context<Self>) -> Div {
         let mut bar = h_flex()
             .h(px(36.))
@@ -264,8 +133,10 @@ impl Channels {
                             return;
                         }
                         this.reacting = None;
-                        this.pane_mut(pane).editor.picker =
-                            (this.pane_mut(pane).editor.picker != Some(kind)).then_some(kind);
+                        let editor = &mut this.pane_mut(pane).editor;
+                        editor.picker = (editor.picker != Some(kind)).then_some(kind);
+                        editor.completing = false;
+                        editor.reset_highlight();
                         this.pane(pane).input.update(cx, |state, cx| state.focus(w, cx));
                         cx.notify();
                     })),
@@ -302,7 +173,7 @@ impl Channels {
                 "Message only"
             };
             bar = bar.child(label(hint, p).min_w_0().mr(px(6.)).text_size(px(11.5)));
-        } else if width >= 490. {
+        } else if width >= 490. && self.pane(pane).editor.picker != Some('@') {
             bar = bar.child(
                 label("Enter to send · Shift+Enter for a new line", p)
                     .text_size(px(11.5))
@@ -368,11 +239,12 @@ impl Channels {
                 s.child(label("Editing message", p).mx(px(12.)).mt(px(5.)))
             })
             .child(
-                div()
-                    .px(px(5.))
-                    .py(px(4.))
-                    .min_h(px(38.))
-                    .child(Textarea::new(&self.pane(pane).input).appearance(false).disabled(busy)),
+                self.picker_keys(pane, cx).px(px(5.)).py(px(4.)).min_h(px(38.)).child(
+                    Textarea::new(&self.pane(pane).input)
+                        .appearance(false)
+                        .disabled(busy)
+                        .on_paste(self.paste_handler(pane, cx)),
+                ),
             )
             .children(
                 self.pane(pane)
@@ -382,7 +254,8 @@ impl Channels {
                     .map(|s| div().mx(px(12.)).text_size(px(12.)).text_color(p.destructive).child(s)),
             );
         let mut panel = panel;
-        if !self.pane(pane).editor.draft.files.is_empty() {
+        let editor = &self.pane(pane).editor;
+        if editor.uploading || !editor.draft.files.is_empty() {
             let mut files = h_flex()
                 .id("attached-files")
                 .overflow_x_scroll()
@@ -390,7 +263,7 @@ impl Channels {
                 .pb(px(6.))
                 .gap(px(5.))
                 .flex_none();
-            for (index, file) in self.pane(pane).editor.draft.files.iter().enumerate() {
+            for (index, file) in editor.draft.files.iter().enumerate() {
                 files = files.child(
                     action(format!("remove-file-{index}"), format!("{}  ×", file.name), p)
                         .aria_label(format!("Remove {}", file.name))
@@ -405,6 +278,9 @@ impl Channels {
                             }
                         })),
                 );
+            }
+            if editor.uploading {
+                files = files.child(label("Uploading…", p).flex_none());
             }
             panel = panel.child(files);
         }

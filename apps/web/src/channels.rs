@@ -174,6 +174,15 @@ impl ChannelsOpen {
             .update(cx, |channels, cx| channels.key(key, window, cx))
     }
 
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn paste_images(&self, files: Vec<crate::images::Offered>, window: &mut Window, cx: &mut App) {
+        let Some(open) = self.open.as_ref().filter(|_| self.place == Place::Shown) else {
+            return;
+        };
+        open.channels
+            .update(cx, |channels, cx| channels.paste_images(files, window, cx));
+    }
+
     /// Desktop's Board row. A press opens Channels, and folds their list while they are open.
     pub(crate) fn row(&self, sb: &Sidebar, narrow: bool, palette: Palette) -> Option<AnyElement> {
         self.open.as_ref()?;

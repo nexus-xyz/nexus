@@ -163,35 +163,36 @@ mod place {
 
 pub(crate) use place::*;
 
-/// A file the person picked to send.
-#[cfg_attr(
-    all(not(feature = "native"), not(target_family = "wasm")),
-    expect(dead_code, reason = "the browser app's tests on Linux have no files to pick")
-)]
+/// A file the person picked or pasted to send.
 pub(crate) enum Picked {
     #[cfg(feature = "native")]
     Path(std::path::PathBuf),
-    #[cfg(not(feature = "native"))]
-    File { name: String, bytes: Vec<u8> },
-    #[cfg(not(feature = "native"))]
+    File {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    #[cfg(target_family = "wasm")]
+    Clipboard(nexus_desktop_ui::message_file::Offered),
     Problem(&'static str),
 }
 
 impl Picked {
     /// Its name and what is in it. Inside [`start`] only.
-    #[cfg(feature = "native")]
-    pub(crate) async fn read(self) -> Result<(String, Vec<u8>), String> {
-        let Self::Path(path) = self;
-        let name = path.file_name().ok_or("Select a file.")?.to_string_lossy().into_owned();
-        let data = nexus_task::spawn_blocking(move || read_file(path))
-            .await
-            .map_err(|_| "Could not read the file.")??;
-        Ok((name, data))
-    }
-
-    #[cfg(not(feature = "native"))]
     pub(crate) async fn read(self) -> Result<(String, Vec<u8>), String> {
         match self {
+            #[cfg(feature = "native")]
+            Self::Path(path) => {
+                let name = path.file_name().ok_or("Select a file.")?.to_string_lossy().into_owned();
+                let data = nexus_task::spawn_blocking(move || read_file(path))
+                    .await
+                    .map_err(|_| "Could not read the file.")??;
+                Ok((name, data))
+            }
+            #[cfg(target_family = "wasm")]
+            Self::Clipboard(image) => Ok((
+                image.name,
+                image.bytes.await.map_err(|_| "Could not read the pasted image.")?,
+            )),
             Self::File { name, bytes } => Ok((name, bytes)),
             Self::Problem(problem) => Err(problem.into()),
         }

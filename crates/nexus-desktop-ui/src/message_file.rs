@@ -5,6 +5,14 @@ use crate::message_image::Prepared;
 
 const MB: usize = 1024 * 1024;
 
+/// A file from a browser paste, drop or file picker. The field takes the bytes after the event ends.
+pub struct Offered {
+    pub name: String,
+    pub media_type: String,
+    pub size: usize,
+    pub bytes: std::pin::Pin<Box<dyn Future<Output = Result<Vec<u8>, String>>>>,
+}
+
 /// What Gateway takes in one question (`CHAT_FILE_LIMITS`): files, and bytes each. Images and files share
 /// [`crate::message_image::IMAGE_TOTAL_BYTES`].
 pub const FILE_COUNT: usize = 8;

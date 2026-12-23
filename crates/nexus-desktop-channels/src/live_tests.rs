@@ -259,6 +259,88 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 #[ignore = "needs the disposable Board on BOARD_TEST_PORT"]
+fn typed_mention_and_pasted_image_reach_the_board(cx: &mut TestAppContext) {
+    use gpui_kit::{ClipboardItem, Image, ImageFormat};
+
+    let (view, cx, url) = board_window(cx);
+    let board = Board::new(&url, "local-fixture").expect("local board");
+    view.update_in(cx, |v, w, cx| {
+        v.session
+            .as_mut()
+            .unwrap()
+            .handles
+            .insert("usr_peer".into(), "sam.rivera".into());
+        v.select(
+            Destination {
+                path: Some("composer-test".into()),
+                root: None,
+            },
+            w,
+            cx,
+        );
+        w.activate_window();
+    });
+    type_text(cx, &view, "Olá @sam");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.channel_box.input.read(cx).value().as_ref(), "Olá @sam.rivera ");
+        assert!(v.channel_box.editor.picker.is_none());
+        assert!(v.local_posts(Pane::Channel).is_empty() && v.roots.is_empty());
+    });
+
+    // A transparent one-pixel PNG, sent through the platform clipboard.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\
+                \0\0\0\x0bIDATx\xdac\x60\x60\0\0\0\x03\0\x01\x2b\x09\x4d\x84\0\0\0\0IEND\xae\x42\x60\x82";
+    let paste = |cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            png.to_vec(),
+        )));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+    };
+    paste(cx);
+    wait_for(cx, "clipboard upload", |cx| {
+        view.read_with(cx, |v, _| v.channel_box.editor.draft.files.len() == 1)
+    });
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, "one saved message", |cx| {
+        view.read_with(cx, |v, _| v.roots.len() == 1 && v.local_posts(Pane::Channel).is_empty())
+    });
+    let id = view.read_with(cx, |v, _| {
+        let message = &v.roots[0].message;
+        assert_eq!(message.text, "Olá @[nexus:user:usr_peer]");
+        assert_eq!(v.readable(&message.text), "Olá @sam.rivera");
+        assert_eq!(message.attachments.len(), 1);
+        assert_eq!(message.attachments[0].content_type, "image/png");
+        message.attachments[0].id.clone()
+    });
+    assert_eq!(runtime().block_on(board.download(&id)).unwrap().bytes, png);
+
+    type_text(cx, &view, "Next channel draft");
+    click(cx, "board-open-thread");
+    wait_for(cx, "thread", |cx| view.read_with(cx, |v, _| v.thread.len() == 1));
+    view.update_in(cx, |v, w, cx| v.focus_current(w, cx));
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    paste(cx);
+    paste(cx);
+    wait_for(cx, "consecutive reply uploads", |cx| {
+        view.read_with(cx, |v, _| v.reply_box.editor.draft.files.len() == 2)
+    });
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, "image-only reply", |cx| {
+        view.read_with(cx, |v, _| v.thread.len() == 2)
+    });
+    view.read_with(cx, |v, cx| {
+        assert!(v.thread[1].text.is_empty());
+        assert_eq!(v.thread[1].attachments.len(), 2);
+        assert!(v.channel_box.editor.draft.files.is_empty());
+        assert_eq!(v.channel_box.input.read(cx).value().as_ref(), "Next channel draft");
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the disposable Board on BOARD_TEST_PORT"]
 fn unsent_post_retries_in_place_without_replacing_the_next_draft(cx: &mut TestAppContext) {
     let (view, cx, url) = board_window(cx);
     let original = view.read_with(cx, |v, _| v.board().expect("local board"));

@@ -64,6 +64,10 @@ Check live updates from a second client, then reply, react, and save a small att
 Send a message with a slow connection. Check that it appears at once and the composer clears.
 Disconnect, send another message, and type a new draft. Reconnect and choose **Retry** under the failed message.
 Check that the message appears once and the new draft stays in the composer.
+Type `@` and part of a teammate’s handle. Choose a match with the arrow keys.
+Press Enter and check that the full mention stays in the message box.
+Paste an image and press Enter again after the upload. Check the mention in the recipient’s inbox.
+Paste an image into a reply and check that the channel draft stays unchanged.
 Refresh while drafting a reply and check that the same thread and draft return.
 Reply to an older post and verify that it keeps its place in the channel.
 Open the reply count beneath a message. The channel stays selected in the sidebar
@@ -129,7 +133,8 @@ It then opens a matching reply and refreshes the private thread.
 The Channels service's desktop fixture provides a local Gateway for thread sessions.
 The next test clicks a partial mention, sends a request and a follow-up, and verifies
 that only one session and one receipt exist. Use a new fixture for each run or run
-all four live tests serially with the empty-workspace test first.
+all five live tests serially with the empty-workspace test first.
+The composer test selects a teammate with Enter. It checks the saved actor ID and the bytes of a pasted image.
 The retry test uses an invalid test credential for one send.
 It then saves the post and its file directly on the fixture to simulate a lost confirmation.
 It restores the fixture credential and clicks **Retry**. Check that Board keeps one copy and the next draft stays intact.

@@ -1,11 +1,22 @@
 use super::*;
+use gpui_kit::component::input::InputContent;
 use nexus_board_client::Attachment;
 use platform::Picked;
 
-#[derive(Default)]
+pub(super) const MAX_FILES: usize = 10;
+
 pub(super) struct Draft {
-    text: String,
+    content: InputContent,
     pub files: Vec<Attachment>,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            content: InputContent::new(""),
+            files: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -14,7 +25,18 @@ pub(super) struct Editor {
     pub draft: Draft,
     pub edit: Option<(String, u64)>,
     pub picker: Option<char>,
+    pub highlighted: usize,
+    pub scroll: UniformListScrollHandle,
+    pub uploading: bool,
+    uploads: std::collections::VecDeque<Picked>,
     pub problem: Option<String>,
+}
+
+impl Editor {
+    pub fn reset_highlight(&mut self) {
+        self.highlighted = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,11 +92,14 @@ impl Composer {
                 InputEvent::Change => {
                     let input = input.read(cx);
                     let range = input.selected_range();
-                    let prefix = range.is_empty() && mention_prefix(&input.value(), range.end).is_some();
+                    let prefix = range.is_empty()
+                        && mention_prefix(&input.value(), range.end).is_some()
+                        && !input.tokens().iter().any(|span| span.range().end == range.end);
                     let editor = &mut this.pane_mut(pane).editor;
                     if prefix && editor.picker != Some(':') {
                         editor.picker = Some('@');
                         editor.completing = true;
+                        editor.reset_highlight();
                     } else if editor.completing {
                         if editor.picker == Some('@') {
                             editor.picker = None;
@@ -110,23 +135,24 @@ enum Written {
     Updated,
 }
 
+async fn upload(board: &Board, picked: Picked) -> Result<Attachment, String> {
+    let (name, data) = picked.read().await?;
+    if data.len() as u64 > nexus_board_client::MAX_ATTACHMENT_BYTES {
+        return Err("Files can be up to 4 MB.".into());
+    }
+    let mime = nexus_desktop_ui::message_file::image_type(&name)
+        .or_else(|| nexus_desktop_ui::message_file::data_file_type(&name))
+        .unwrap_or("application/octet-stream");
+    board.upload(&name, mime, data).await.map_err(|e| e.to_string())
+}
+
 async fn run(board: Board, action: Action) -> Result<Written, String> {
     let result = match action {
         Action::Edit(id, revision, text) => board.edit(&id, &text, Some(revision)).await,
         Action::Delete(id, revision) => board.delete(&id, Some(revision)).await,
         Action::React(id, emoji, true) => board.unreact(&id, &emoji).await,
         Action::React(id, emoji, false) => board.react(&id, &emoji).await,
-        Action::Upload(picked) => {
-            let (name, data) = picked.read().await?;
-            let mime = nexus_desktop_ui::message_file::image_type(&name)
-                .or_else(|| nexus_desktop_ui::message_file::data_file_type(&name))
-                .unwrap_or("application/octet-stream");
-            return board
-                .upload(&name, mime, data)
-                .await
-                .map(Written::Uploaded)
-                .map_err(|e| e.to_string());
-        }
+        Action::Upload(file) => return upload(&board, file).await.map(Written::Uploaded),
     };
     result.map(|_| Written::Updated).map_err(|e| e.to_string())
 }
@@ -173,8 +199,8 @@ impl Channels {
         let field = self.pane_mut(pane);
         if field.editor.edit.is_none() {
             let mut draft = std::mem::take(&mut field.editor.draft);
-            draft.text = field.input.read(cx).value().to_string();
-            if !draft.text.is_empty() || !draft.files.is_empty() {
+            draft.content = field.input.read(cx).content();
+            if !draft.content.text().is_empty() || !draft.files.is_empty() {
                 self.drafts.insert(self.target(pane), draft);
             }
         }
@@ -191,7 +217,7 @@ impl Channels {
         let field = self.pane_mut(pane);
         field.input.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx);
-            state.set_value(draft.text.clone(), window, cx);
+            state.set_value(draft.content.clone(), window, cx);
         });
         field.editor = Editor {
             draft,
@@ -232,7 +258,7 @@ impl Channels {
             return;
         }
         let field = self.pane_mut(pane);
-        let text = field.input.read(cx).value().to_string();
+        let text = mentions::message_text(field.input.read(cx));
         if text.chars().count() > 10000 {
             field.editor.problem = Some("Limit messages to 10,000 characters.".into());
             cx.notify();
@@ -277,9 +303,43 @@ impl Channels {
         );
     }
 
+    pub(super) fn attach_files(&mut self, pane: Pane, files: Vec<Picked>, w: &mut Window, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        let editor = &self.pane(pane).editor;
+        let count = editor.draft.files.len() + editor.uploads.len() + usize::from(editor.uploading);
+        let problem = if editor.edit.is_some() {
+            "Attachments can only be added to a new message."
+        } else if count + files.len() > MAX_FILES {
+            "A message can have up to 10 files."
+        } else if self.writing.is_some() && !editor.uploading {
+            "Wait for the current change to finish, then try again."
+        } else {
+            // Consecutive pastes belong to this same draft, even when the first file is still uploading.
+            let editor = &mut self.pane_mut(pane).editor;
+            editor.uploads.extend(files);
+            if !editor.uploading {
+                editor.problem = None;
+                self.upload_next(pane, w, cx);
+            }
+            return;
+        };
+        self.pane_mut(pane).editor.problem = Some(problem.into());
+        cx.notify();
+    }
+
+    fn upload_next(&mut self, pane: Pane, w: &mut Window, cx: &mut Context<Self>) {
+        let editor = &mut self.pane_mut(pane).editor;
+        editor.uploading = false;
+        if let Some(file) = editor.uploads.pop_front() {
+            self.write(pane, Action::Upload(file), w, cx);
+        }
+    }
+
     pub(super) fn attach(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &self.pane(pane).editor;
-        if self.writing.is_some() || editor.edit.is_some() || editor.draft.files.len() >= 10 {
+        if self.writing.is_some() || editor.edit.is_some() || editor.draft.files.len() >= MAX_FILES {
             return;
         }
         let picked = platform::files::pick(cx);
@@ -289,7 +349,7 @@ impl Channels {
             if this
                 .update_in(cx, |this, w, cx| {
                     if this.target(pane) == to && this.pane(pane).editor.edit.is_none() {
-                        this.write(pane, Action::Upload(picked), w, cx)
+                        this.attach_files(pane, vec![picked], w, cx)
                     }
                 })
                 .is_err()
@@ -304,16 +364,39 @@ impl Channels {
         if self.writing.is_some() {
             return;
         }
-        let Some(board) = self.board() else { return };
         let editing = matches!(action, Action::Edit(..));
+        let uploading = matches!(action, Action::Upload(_));
+        let Some(board) = self.board() else {
+            if uploading {
+                let editor = &mut self.pane_mut(pane).editor;
+                editor.uploads.clear();
+                editor.problem = Some("Check your sign-in and attach the file again.".into());
+                cx.notify();
+            }
+            return;
+        };
+        let to = self.target(pane);
         let job = start(run(board, action));
-        self.pane_mut(pane).editor.problem = None;
+        let editor = &mut self.pane_mut(pane).editor;
+        if uploading {
+            editor.uploading = true;
+        } else {
+            editor.problem = None;
+        }
         self.deleting = None;
         self.writing = Some(cx.spawn_in(window, async move |this, cx| {
             let result = job.await.unwrap_or_else(|_| Err("The request stopped.".into()));
             if this
                 .update_in(cx, |this, window, cx| {
                     this.writing = None;
+                    // A directory refresh can change the visible destination while a file is in flight.
+                    if uploading && this.target(pane) != to {
+                        if let Ok(Written::Uploaded(file)) = result {
+                            this.drafts.entry(to).or_default().files.push(file);
+                        }
+                        cx.notify();
+                        return;
+                    }
                     match result {
                         Err(error) => this.pane_mut(pane).editor.problem = Some(error),
                         Ok(Written::Uploaded(file)) => this.pane_mut(pane).editor.draft.files.push(file),
@@ -326,6 +409,9 @@ impl Channels {
                             }
                             this.refresh(window, cx);
                         }
+                    }
+                    if uploading {
+                        this.upload_next(pane, window, cx);
                     }
                     cx.notify();
                 })

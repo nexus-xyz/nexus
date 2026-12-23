@@ -93,6 +93,28 @@ export default {
     await app.wait(500); await app.quiet(); await t.shot("mine");
   },
 
+  async "complete a mention and paste an image"(t) {
+    const app = await open(t);
+    await holds(app, "New icons");
+    await field(app);
+    await app.page.keyboard.type("Thanks @gra");
+    await app.page.keyboard.press("Enter");
+    await app.quiet();
+    const posts = () => asked(t, "POST", /^\/messages$/);
+    t.check(posts().length === 0, "Enter picks the teammate and leaves the draft in place");
+    await app.pasteImage(64, 64, "look here");
+    await app.until(() => t.gateway.board.files.size === 1, 5000);
+    await app.quiet();
+    const [file] = t.gateway.board.files.values();
+    t.check(file?.view.type === "image/png" && file.bytes.length > 0, "the Board gets the pasted PNG");
+    await app.page.keyboard.press("Enter");
+    await app.until(() => posts().length > 0, 5000);
+    const sent = posts()[0]?.body;
+    t.check(posts().length === 1 && sent?.text === "Thanks @[nexus:user:usr_grace] look here",
+      `the second Enter sends one exact mention with the pasted words, got ${JSON.stringify(sent)}`);
+    t.check(sent?.attachments?.length === 1 && sent.attachments[0] === file?.view.id, "the same post carries the image");
+  },
+
   async "attach a file"(t) {
     const app = await open(t);
     await holds(app, "New icons");

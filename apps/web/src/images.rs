@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures::future::LocalBoxFuture;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClipboardEntry, ClipboardItem, Context, ElementId, Entity, SharedString, Window, div, px};
@@ -142,13 +141,7 @@ pub async fn upload(client: Client, session: String, images: Vec<Attached>) -> R
     Ok(ids)
 }
 
-/// A file a person pasted, dropped or picked, before it is read.
-pub struct Offered {
-    pub name: String,
-    pub media_type: String,
-    pub size: usize,
-    pub bytes: LocalBoxFuture<'static, Result<Vec<u8>, String>>,
-}
+pub use nexus_desktop_ui::message_file::Offered;
 
 /// The images on the clipboard as GPUI gives them.
 pub fn on_clipboard(item: &ClipboardItem) -> Vec<Offered> {
@@ -295,7 +288,9 @@ impl NexusWeb {
             handle
                 .update(&mut cx.clone(), |_, window, cx| {
                     view.update(cx, |this, cx| {
-                        if this.composer.focus_handle(cx).is_focused(window) {
+                        if this.channels.active() {
+                            this.channels.paste_images(files, window, cx);
+                        } else if this.composer.focus_handle(cx).is_focused(window) {
                             this.attach(files, words, window, cx);
                         }
                     })

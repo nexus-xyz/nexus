@@ -10,6 +10,7 @@ mod members;
 mod mentions;
 mod nexus;
 mod outbox;
+mod paste;
 mod platform;
 mod position;
 mod posting;
@@ -17,6 +18,9 @@ mod sessions;
 mod spoken;
 mod unread;
 mod view;
+
+#[cfg(test)]
+mod composer_tests;
 
 #[cfg(all(test, feature = "native"))]
 mod live_tests;
