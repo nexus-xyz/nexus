@@ -130,8 +130,9 @@ async fn a_change_answers_with_the_command_as_the_older_list_has_it() {
         let answer = app.does(op, args).await;
         let listed = app.listed("c1").await;
         for (field, value) in answer.as_object().expect("a command") {
-            let older = listed.get(field).cloned().unwrap_or(Value::Null);
-            // The older list leaves these out while they are false.
+            // The older list leaves it out while the agent waits, and the pane then reads true.
+            let left_out = if field == "waits" { json!(true) } else { Value::Null };
+            let older = listed.get(field).cloned().unwrap_or(left_out);
             assert_eq!(&older, value, "{field} after {op}");
         }
     }
