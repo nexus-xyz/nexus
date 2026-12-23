@@ -150,7 +150,7 @@ fn a_sleeping_session_shows_its_model_and_lists_what_it_can_change_to(cx: &mut T
 
         // A server that does not say how the agent works does not take a change of it either.
         told(workspace, None);
-        assert!(workspace.code_session().is_none() && workspace.picker_harness_waiting());
+        assert!(workspace.code_session().is_none() && !workspace.picker_machine_away());
 
         told(workspace, Some("default"));
         let session = workspace.code_session().expect("the session, from its row");
