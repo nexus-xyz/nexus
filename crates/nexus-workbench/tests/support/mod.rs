@@ -59,6 +59,7 @@ pub struct TestHost {
     /// The summaries the workbench sent (`wb:thread`), in order.
     pub summaries: Mutex<Vec<ThreadSummary>>,
     pub turn_end_events: Mutex<Vec<StoredEvent>>,
+    pub events_changed: tokio::sync::Notify,
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
@@ -314,6 +315,7 @@ impl Host for TestHost {
     }
 
     fn emit(&self, emit: Emit) {
+        let events_changed = matches!(&emit, Emit::Event(_) | Emit::Thread(_));
         match emit {
             #[cfg(feature = "grok")]
             Emit::Plan(report) if report.agent == SessionAgent::Grok => {
@@ -331,6 +333,9 @@ impl Host for TestHost {
             }
             _ => {}
         }
+        if events_changed {
+            self.events_changed.notify_waiters();
+        }
     }
 }
 
@@ -339,6 +344,24 @@ pub struct Setup {
     pub workbench: Workbench,
     pub project: String,
     pub root: PathBuf,
+}
+
+impl Setup {
+    /// Waits for the log or session summary to change until the predicate holds.
+    pub async fn wait_for_event(&self, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let changed = self.host.events_changed.notified();
+                let events = self.workbench.events(id, 0).expect("events");
+                if done(&events) {
+                    return events;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out; events: {:#?}", self.workbench.events(id, 0)))
+    }
 }
 
 pub fn git(dir: &Path, args: &[&str]) {
@@ -493,7 +516,7 @@ pub fn new_root(project: &str, text: &str) -> NewThread {
 /// A root with orchestration on whose first turn has ended.
 pub async fn root(s: &Setup, new: NewThread) -> ThreadSummary {
     let created = s.workbench.create_thread(new).await.unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &created.id, |e| turn_ends(e).len() == 1).await;
+    s.wait_for_event(&created.id, |e| turn_ends(e).len() == 1).await;
     thread(&s.workbench, &created.id)
 }
 
@@ -518,7 +541,7 @@ pub async fn finished_child(s: &Setup, parent: &str, start: StartChild) -> Threa
         .start_child(parent, start)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &started.id, |e| turn_ends(e).len() == 1).await;
+    s.wait_for_event(&started.id, |e| turn_ends(e).len() == 1).await;
     thread(&s.workbench, &started.id)
 }
 

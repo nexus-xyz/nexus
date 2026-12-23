@@ -5,8 +5,8 @@
 //! The service's agents outlive the app, and the app may come back as another process on another port. So the
 //! service binds the socket and hands out the credentials, one per agent run, ended with the run. It passes each
 //! granted call to the app over the app's connection ([`CALL_EVENT`]). The app answers it as a call on its own socket
-//! (`nexus_workbench::app_socket::REPLY_CALL`). With no app connected, the call answers at once that the app is not
-//! open.
+//! (`nexus_workbench::app_socket::REPLY_CALL`). With no app connected, the service answers the pull request tools and
+//! the browser itself ([`crate::alone`]). Any other call answers at once that the app is not open.
 //!
 //! A person's own server and a cloud machine relay their agents' calls the same way, over the app's SSH connection or
 //! Gateway's relay. On a cloud machine, several of the person's apps may be connected: the first answer wins.
@@ -112,6 +112,8 @@ pub struct AppRelay {
     current: Current,
     /// On a cloud machine: the machine's own browser, which answers the browser's calls here ([`AppRelay::browse_here`]).
     browser: std::sync::OnceLock<Arc<crate::cloud_browser::Browsers>>,
+    /// In the app's own service: what it answers itself while no app is connected ([`AppRelay::work_alone`]).
+    alone: std::sync::OnceLock<crate::alone::Alone>,
     /// On a cloud machine: the note changes made while no app is connected ([`AppRelay::keep_memory`]).
     memory: std::sync::OnceLock<Arc<crate::memory_queue::MemoryQueue>>,
     /// On a cloud machine made for a project: its shared memory at Gateway ([`AppRelay::keep_project_memory`]).
@@ -160,6 +162,7 @@ impl AppRelay {
             current,
             secret_files: std::sync::OnceLock::new(),
             browser: std::sync::OnceLock::new(),
+            alone: std::sync::OnceLock::new(),
             memory: std::sync::OnceLock::new(),
             project_memory: std::sync::OnceLock::new(),
             written: Arc::default(),
@@ -253,6 +256,15 @@ impl AppRelay {
         let _ = self.browser.set(browsers);
     }
 
+    /// In the app's own service: `alone` answers the calls that need no app while none is connected.
+    pub(crate) fn work_alone(&self, alone: crate::alone::Alone) {
+        let _ = self.alone.set(alone);
+    }
+
+    pub(crate) fn alone(&self) -> Option<&crate::alone::Alone> {
+        self.alone.get()
+    }
+
     /// The machine's own browser, when it has one ([`AppRelay::browse_here`]).
     pub fn browsers(&self) -> Option<&Arc<crate::cloud_browser::Browsers>> {
         self.browser.get()
@@ -321,7 +333,12 @@ impl AppRelay {
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
-                _ => self.ask(grant, &input),
+                _ => self
+                    .alone
+                    .get()
+                    .filter(|_| !self.hub.app_here())
+                    .and_then(|alone| alone.answer(&grant.thread, &input))
+                    .unwrap_or_else(|| self.ask(grant, &input)),
             },
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())

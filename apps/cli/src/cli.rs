@@ -344,6 +344,9 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         if words.first().map(String::as_str) == Some("start") && args.has("cloud") {
             return crate::sessions::start_cloud(words, ctx, config, args, json, style);
         }
+        if let Some(code) = crate::sessions::cloud_command(words, ctx, config, args, json, style)? {
+            return Ok(code);
+        }
         return crate::sessions::sessions_command(words, ctx, args, json, style);
     }
 

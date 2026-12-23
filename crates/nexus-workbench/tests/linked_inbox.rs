@@ -1,7 +1,8 @@
 //! The agent inbox (agent inbox spec, §4): another session's message waits in the recipient's inbox, never in the
 //! person's queue, and reaches the agent exactly once, after the person's own queued messages.
 use crate::support;
-use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, StoredEvent, WbEvent};
+use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, WbEvent};
+use nexus_workbench::linked::results::framed;
 use nexus_workbench::queued_delivery::Queue;
 use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};
 use support::*;
@@ -25,9 +26,13 @@ fn starts(events: &[StoredEvent]) -> usize {
 
 /// Starts a slow turn on `id`, and waits until it runs.
 async fn busy(s: &Setup, id: &str) {
+    busy_with(s, id, "slow work").await;
+}
+
+async fn busy_with(s: &Setup, id: &str, prompt: &str) {
     let before = starts(&s.workbench.events(id, 0).expect("events"));
-    s.workbench.send(id, "slow work").await.expect("start a long turn");
-    wait_for(&s.workbench, id, |events| starts(events) > before).await;
+    s.workbench.send(id, prompt).await.expect("start a long turn");
+    s.wait_for_event(id, |events| starts(events) > before).await;
 }
 
 /// The seqs of the `User` rows that carry inbox message `id`.
@@ -62,6 +67,131 @@ fn queue(events: &[StoredEvent]) -> Queue {
 
 fn turns_left(s: &Setup, id: &str) -> Option<u32> {
     s.workbench.list_children(id).expect("list").limits.turns_left
+}
+
+/// Waits for the child's result to be ready, including its worktree measurement.
+async fn wait_for_child_result(s: &Setup, parent: &str, child: &str) {
+    s.wait_for_event(parent, |_| {
+        s.workbench
+            .list_children(parent)
+            .expect("children")
+            .sessions
+            .iter()
+            .any(|session| session.session_id == child && session.has_result && session.diff.is_some())
+    })
+    .await;
+}
+
+/// Every automatic turn has one carrier. Verify its payload and the turn that takes it.
+fn automatic_carriers(events: &[StoredEvent], child: &str, inbox: &[i64]) -> (Vec<i64>, Vec<i64>) {
+    let results = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            WbEvent::User { text, .. } if framed(text).iter().any(|(id, _)| id == child) => Some(event.seq),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 1, "child result carriers");
+    let mut inbox_carriers = Vec::new();
+    for &id in inbox {
+        let rows = carriers(events, id);
+        assert_eq!(rows.len(), 1, "inbox carriers for {id}");
+        assert_eq!(states(events, id), [(InboxStatus::Delivered, None)]);
+        inbox_carriers.push(rows[0]);
+    }
+    let mut turns = Vec::new();
+    let mut carrier = None;
+    for event in events {
+        if results.contains(&event.seq) || inbox_carriers.contains(&event.seq) {
+            assert!(carrier.replace(event.seq).is_none(), "two carriers before one turn");
+        } else if matches!(event.event, WbEvent::TurnStart { .. })
+            && let Some(seq) = carrier.take()
+        {
+            turns.push(seq);
+        }
+    }
+    assert!(carrier.is_none(), "a carrier has no turn");
+    (turns, [inbox_carriers, results].concat())
+}
+
+#[tokio::test]
+async fn an_archive_notice_goes_before_a_waiting_child_result() {
+    let s = setup("inbox-before-result", bounded());
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let recipient = root(&s, new_root(&s.project, "Worker")).await;
+    busy_with(&s, &parent.id, "relay work").await;
+    busy(&s, &recipient.id).await;
+    let child = finished_child(&s, &parent.id, child(SessionAgent::Claude, "Build it")).await;
+    wait_for_child_result(&s, &parent.id, &child.id).await;
+
+    let sent = s
+        .workbench
+        .message_session(&parent.id, &recipient.id, "Check this.")
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    s.workbench
+        .update(
+            &recipient.id,
+            nexus_workbench::ThreadPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("archive");
+    let events = s.workbench.events(&parent.id, 0).expect("events");
+    let notices = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            WbEvent::InboxSent {
+                inbox_id,
+                relation: InboxRelation::Notice,
+                ..
+            } => Some(*inbox_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+    assert!(carriers(&events, notices[0]).is_empty(), "the parent is busy");
+
+    trigger_with(&s, "relay", "END");
+    let events = s
+        .wait_for_event(&parent.id, |events| turn_ends(events).len() >= 4)
+        .await;
+    let (turns, expected) = automatic_carriers(&events, &child.id, &notices);
+    assert_eq!(turns, expected, "the archive notice must take the first automatic turn");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn a_waiting_child_result_goes_between_inbox_turns() {
+    let s = setup("result-between-inbox-turns", bounded());
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let first = root(&s, new_root(&s.project, "First")).await;
+    let second = root(&s, new_root(&s.project, "Second")).await;
+    busy_with(&s, &parent.id, "relay work").await;
+    let child = finished_child(&s, &parent.id, child(SessionAgent::Claude, "Build it")).await;
+    wait_for_child_result(&s, &parent.id, &child.id).await;
+    let mut inbox = Vec::new();
+    for sender in [&first, &second] {
+        let sent = s
+            .workbench
+            .message_session(&sender.id, &parent.id, "Check this.")
+            .await
+            .expect("send");
+        assert_eq!(sent.status, MessageStatus::Queued);
+        inbox.push(sent.message_id.expect("id"));
+    }
+
+    trigger_with(&s, "relay", "END");
+    let events = s
+        .wait_for_event(&parent.id, |events| turn_ends(events).len() >= 5)
+        .await;
+    let (turns, rows) = automatic_carriers(&events, &child.id, &inbox);
+    assert_eq!(turns, [rows[0], rows[2], rows[1]]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
 }
 
 /// Invariant 1: No chip: whatever the person queues, edits, moves or cancels around another session's messages, no agent
