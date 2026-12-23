@@ -151,28 +151,63 @@ fn native_shell_approval_shows_the_command_fields_and_the_run_folder() {
 
     let mut driver = approval_driver(PermissionMode::Default, &[]);
     driver.agent_working_directory(std::path::Path::new("/work/worktree"));
-    for (id, input, expected) in [
+    for (id, title, input, expected) in [
         (
             "recorded",
+            "touch preview-check",
             json!({"command":"touch preview-check","commands":["touch"]}),
             json!({"command":"touch preview-check","commands":["touch"],"cwd":"/work/worktree"}),
         ),
         (
             "different-folder",
+            "make",
             json!({"command":"make","args":["check"],"env":{"MODE":"test"},"cwd":"/elsewhere"}),
             json!({"command":"make","args":["check"],"env":{"MODE":"test"},"cwd":"/elsewhere"}),
+        ),
+        (
+            "title-is-a-label",
+            "Build the project",
+            json!({"command":"make check"}),
+            json!({"command":"make check","cwd":"/work/worktree"}),
         ),
     ] {
         let result = ask(
             &mut driver,
             id,
-            json!({"toolCallId":id,"title":input["command"],"kind":"execute","rawInput":input}),
+            json!({"toolCallId":id,"title":title,"kind":"execute","rawInput":input}),
         );
-        assert_eq!(
-            approval(&result),
-            ("Copilot tool", &expected, input["command"].as_str())
-        );
+        assert_eq!(approval(&result), ("Copilot tool", &expected, Some(title)));
         assert_eq!(approval_feature(&result), Some(REVIEW_FULL_APPROVAL_FEATURE));
+    }
+}
+
+#[test]
+fn an_execute_approval_needs_a_command_and_a_folder() {
+    use crate::event::DENY_ONLY_APPROVAL_FEATURE;
+
+    let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
+    for (id, title, input) in [
+        ("missing-command", "Build", json!({"cwd":"/work"})),
+        (
+            "named-tool-without-command",
+            "nexus_app-terminal_run",
+            json!({"cwd":"/work"}),
+        ),
+        ("blank-command", "Build", json!({"command":" ","cwd":"/work"})),
+        ("missing-folder", "Build", json!({"command":"make"})),
+        ("blank-folder", "Build", json!({"command":"make","cwd":" "})),
+        (
+            "different-folders",
+            "Build",
+            json!({"command":"make","workdir":"/one","cwd":"/two"}),
+        ),
+    ] {
+        let result = ask(
+            &mut driver,
+            id,
+            json!({"toolCallId":id,"title":title,"kind":"execute","rawInput":input}),
+        );
+        assert_eq!(approval_feature(&result), Some(DENY_ONLY_APPROVAL_FEATURE), "{id}");
     }
 }
 
@@ -257,17 +292,24 @@ fn missing_input_does_not_take_the_earlier_calls_arguments() {
 fn genuine_app_actions_use_the_configured_name_and_current_masking() {
     let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
     let input = json!({"id":"mcp.add","args":{"definition":{"headers":{"Authorization":"fixture"}}}});
-    tool_update(
-        &mut driver,
-        "retained",
-        json!({"title":"nexus_app-do_app_action","kind":"other","rawInput":{}}),
-    );
-    for (id, title) in [("retained", "do_app_action"), ("first", "nexus_app-do_app_action")] {
-        let result = ask(
-            &mut driver,
-            id,
-            json!({"toolCallId":id,"title":title,"kind":"other","rawInput":input}),
-        );
+    for (id, title, prior_update, report_kind) in [
+        ("retained", "do_app_action", true, true),
+        ("bare-without-kind", "do_app_action", true, false),
+        ("qualified-without-kind", "nexus_app-do_app_action", true, false),
+        ("first", "nexus_app-do_app_action", false, true),
+    ] {
+        if prior_update {
+            tool_update(
+                &mut driver,
+                id,
+                json!({"title":"nexus_app-do_app_action","kind":"other","rawInput":{}}),
+            );
+        }
+        let mut frame = json!({"toolCallId":id,"title":title,"rawInput":input});
+        if report_kind {
+            frame["kind"] = json!("other");
+        }
+        let result = ask(&mut driver, id, frame);
         assert_eq!(
             approval(&result),
             (

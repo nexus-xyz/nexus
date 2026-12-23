@@ -133,9 +133,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
 
 const APP_ACTION: &str = "mcp__nexus_app__do_app_action";
 
-fn app_action_input(frame: &Value) -> bool {
-    let raw = &frame["rawInput"];
-    frame["kind"] == "other"
+fn app_action_input(kind: &str, raw: &Value) -> bool {
+    kind == "other"
         && raw["id"].as_str().is_some_and(|id| !id.trim().is_empty())
         && raw.get("args").is_none_or(Value::is_object)
         && raw
@@ -175,7 +174,7 @@ fn configured_tool(frame: &Value, mcp: &SessionMcp) -> Option<String> {
         .find_map(|tool| match_tool(orchestra::SERVER, tool))
         .filter(|name| {
             name != APP_ACTION
-                || app_action_input(frame)
+                || app_action_input(frame["kind"].as_str().unwrap_or_default(), &frame["rawInput"])
                 || (frame["sessionUpdate"] == "tool_call"
                     && frame["kind"] == "other"
                     && frame["rawInput"].as_object().is_some_and(serde_json::Map::is_empty))
@@ -188,7 +187,16 @@ fn present_permission(call: ApprovalCall<'_>) -> ApprovalPresentation {
     let Some(title) = request["title"].as_str().filter(|title| !title.trim().is_empty()) else {
         return incomplete_permission();
     };
-    if matches!(raw, Value::Null)
+    let retained = call.retained_tool.filter(|name| {
+        name.strip_prefix("mcp__")
+            .and_then(|name| name.split_once("__"))
+            .is_some_and(|(server, tool)| tool == title || title == format!("{server}-{tool}"))
+    });
+    let tool = call
+        .identified_tool
+        .or(retained)
+        .filter(|name| *name != APP_ACTION || app_action_input(call.kind, raw));
+    if raw.is_null()
         || raw.as_object().is_some_and(serde_json::Map::is_empty)
         || raw.as_array().is_some_and(Vec::is_empty)
         || raw.as_str().is_some_and(|text| text.trim().is_empty())
@@ -196,30 +204,29 @@ fn present_permission(call: ApprovalCall<'_>) -> ApprovalPresentation {
         return incomplete_permission();
     }
 
-    let retained = call.retained_tool.filter(|name| {
-        name.strip_prefix("mcp__")
-            .and_then(|name| name.split_once("__"))
-            .is_some_and(|(_, tool)| tool == title)
-    });
-    let tool = call
-        .identified_tool
-        .or(retained)
-        .filter(|name| *name != APP_ACTION || app_action_input(request));
     let mut input = raw.clone();
     let has_field = |name| raw[name].as_str().is_some_and(|text| !text.trim().is_empty());
+    if call.kind == "execute" {
+        use crate::tool_rows::{RequestFolder, request_folder};
 
-    if tool.is_none() && request["kind"] == "execute" && raw["command"] == title {
-        if !["cwd", "workdir", "working_directory"]
-            .iter()
-            .any(|key| raw.get(key).is_some())
-        {
-            if let Some(folder) = call.working_directory.and_then(std::path::Path::to_str) {
-                input["cwd"] = json!(folder);
-            } else {
-                return incomplete_permission();
-            }
+        if !has_field("command") {
+            return incomplete_permission();
         }
-    } else if tool.is_none() && request["kind"] == "edit" && !(has_field("fileName") && has_field("diff")) {
+        match request_folder(raw) {
+            RequestFolder::Reported(folder) if !folder.trim().is_empty() => {}
+            RequestFolder::Absent => {
+                let Some(folder) = call
+                    .working_directory
+                    .and_then(std::path::Path::to_str)
+                    .filter(|p| !p.trim().is_empty())
+                else {
+                    return incomplete_permission();
+                };
+                input["cwd"] = json!(folder);
+            }
+            _ => return incomplete_permission(),
+        }
+    } else if tool.is_none() && call.kind == "edit" && !(has_field("fileName") && has_field("diff")) {
         return incomplete_permission();
     }
     ApprovalPresentation {
@@ -389,7 +396,7 @@ impl Harness for Copilot {
     }
 
     fn offers_local_plan(&self) -> bool {
-        false
+        true
     }
 
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
