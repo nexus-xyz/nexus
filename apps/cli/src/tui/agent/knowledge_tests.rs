@@ -90,12 +90,16 @@ fn the_export_is_what_every_customer_s_assistant_may_read() {
 
 /// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
 /// The file is the shipped build's export with its default agents.
-#[cfg(all(feature = "grok", feature = "muse", feature = "vibe", not(feature = "copilot")))]
 #[test]
 fn knowledge_json_is_fresh() {
+    let bless = std::env::var("NEXUS_WRITE_KNOWLEDGE").as_deref() == Ok("1");
+    if Agent::ALL.as_slice() != crate::agent_capabilities::SHIPPED_AGENTS {
+        assert!(!bless, "bless the fixture with the default CLI features");
+        return;
+    }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
     let generated = format!("{}\n", crate::json::pretty(&export()));
-    if std::env::var("NEXUS_WRITE_KNOWLEDGE").as_deref() == Ok("1") {
+    if bless {
         std::fs::write(&path, &generated).expect("write knowledge.json");
         return;
     }

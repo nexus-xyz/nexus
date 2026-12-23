@@ -1,5 +1,6 @@
 use futures::future::BoxFuture;
 
+use crate::claude_trust::Place;
 use crate::driver::{Protocol, Start};
 use crate::mcp_servers::SessionMcp;
 use crate::process::Spawn;
@@ -31,7 +32,8 @@ pub struct SpawnFacts<'a> {
 
 /// Owns resources for one run, through its final process cleanup.
 pub trait LaunchSteps: Send {
-    fn refuse_start(&self, _start: &Start) -> Result<(), String> {
+    /// Refuse before host launch. Read the project settings decision only when needed.
+    fn refuse_start<'a>(&self, _start: &Start, _project: &dyn Fn() -> Place<'a>) -> Result<(), String> {
         Ok(())
     }
 

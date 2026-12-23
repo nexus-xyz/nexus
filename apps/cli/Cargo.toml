@@ -29,7 +29,7 @@ test = false
 
 [features]
 # Use `--no-default-features` to build without the default optional agents.
-default = ["grok", "muse", "vibe"]
+default = ["grok", "muse", "vibe", "copilot"]
 # Staff-only commands, for Nexus's own people: `nexus triage` (`src/triage.rs`). The Gateway refuses anyone else.
 staff = []
 # Plans (`src/plans.rs`): `billing plans`, `billing plan` and the "Plan" row. Off: pricing v2.0 sells no plans.

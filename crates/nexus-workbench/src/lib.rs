@@ -7163,7 +7163,13 @@ impl Workbench {
 
         let launch_refusal = behavior
             .refuse_request(&request)
-            .and_then(|()| steps.as_ref().map_or(Ok(()), |steps| steps.refuse_start(&run)))
+            .and_then(|()| {
+                steps.as_ref().map_or(Ok(()), |steps| {
+                    steps.refuse_start(&run, &|| {
+                        self.project_trust_place(&project, &request.cwd, review, &thread_id)
+                    })
+                })
+            })
             .err();
 
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
