@@ -2380,7 +2380,7 @@ impl Protocol for Driver {
                 if self.admission.interruption_pending() {
                     return ack(request);
                 }
-                let interrupted_admission = self.interrupt_admission();
+                let defer_interruption = self.interrupt_admission() || self.pending_init;
                 let mut out = self.cancel();
                 let has_mode_option = self.profile.mode_option.is_some();
                 let stop_own_turn = self.own_turn
@@ -2406,12 +2406,12 @@ impl Protocol for Driver {
                         interrupted: true,
                         context_window: self.context_window,
                     });
-                    if !interrupted_admission && let Some((text, images)) = self.waiting.pop_front() {
+                    if !defer_interruption && let Some((text, images)) = self.waiting.pop_front() {
                         out.extend(self.prompt(text, images));
                     }
                 }
                 out.extend(ack(request));
-                if interrupted_admission {
+                if defer_interruption {
                     self.running = true;
                     return self.admission.defer_interrupt(out);
                 }

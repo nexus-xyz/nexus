@@ -175,3 +175,42 @@ fn stop_during_open_reports_init_without_an_account_read() {
     assert!(methods(&out).is_empty());
     assert_eq!(methods(&say(driver.as_mut(), "replacement")), ["_account/read"]);
 }
+
+#[test]
+fn stop_during_opening_settings_delivers_init_and_rechecks_the_replacement() {
+    let start = Start {
+        model: Some("fake2"),
+        ..start()
+    };
+    let mut driver = crate::driver::protocol(SessionAgent::Vibe, &start);
+    assert!(say(driver.as_mut(), "stopped prompt").is_empty());
+    let opening = request(&begin(driver.as_mut(), true), "session/new");
+    let mut state = config("ask", "fake", "off", &["off"]);
+    state["sessionId"] = json!(SESSION);
+    let out = reply(driver.as_mut(), &opening, state);
+    assert_eq!(methods(&out), ["session/set_config_option"]);
+    assert!(!out.iter().any(|out| matches!(out, Out::Init { .. })));
+    let setting = request(&out, "session/set_config_option");
+
+    assert_eq!(
+        driver.say(Say::Interrupt { request: "stop".into() }),
+        [Out::ProtocolWake]
+    );
+    assert!(matches!(
+        say(driver.as_mut(), "replacement").as_slice(),
+        [Out::TurnQueued(_)]
+    ));
+    let stopped = driver.quiet();
+    assert!(stopped.windows(2).any(|pair| matches!(
+        pair,
+        [Out::Init { native_id, .. }, Out::Result { interrupted: true, .. }] if native_id == SESSION
+    )));
+    assert_eq!(methods(&stopped), ["session/cancel"]);
+
+    let out = reply(driver.as_mut(), &setting, config("ask", "fake2", "off", &["off"]));
+    assert_eq!(methods(&out), ["_account/read"]);
+    let account = request(&out, "_account/read");
+    let out = reply(driver.as_mut(), &account, json!({"plan": {"kind": "chat"}}));
+    assert_eq!(methods(&out), ["session/prompt"]);
+    assert_eq!(sent(&out)[0]["params"]["prompt"][0]["text"], "replacement");
+}
