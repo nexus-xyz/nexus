@@ -23,6 +23,17 @@ async fn grok_sends_qualified_memory_on_new_only() {
     check_startup(SessionAgent::Grok, "nexus__").await;
 }
 
+#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn copilot_starts_on_subscription_with_its_own_provider_registry() {
+    let s = setup("copilot");
+    let started = root(&s, request(&s, SessionAgent::Copilot)).await;
+    assert_eq!(started.via, Via::Subscription);
+    assert_eq!(last_record(&s, "args"), json!(["--acp"]));
+    assert_eq!(last_record(&s, "copilot-registry"), json!({}));
+    cleanup(s).await;
+}
+
 #[cfg(feature = "opencode")]
 #[tokio::test]
 async fn opencode_loads_memory_from_a_store_owned_instruction_file() {
