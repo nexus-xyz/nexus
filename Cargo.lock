@@ -6144,6 +6144,7 @@ dependencies = [
  "gpui-kit",
  "log",
  "nexus-board-client",
+ "nexus-client",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
  "nexus-desktop-models",
