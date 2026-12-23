@@ -190,7 +190,8 @@ TestFlight ("TestFlight" below).
       writes (`src/core-session.ts`). Send, an answer to a request and Stop go the same way, with no stream to the
       machine. Files, and the answers to an agent's questions, still go to the machine.
     - The Changes screen (`src/cloud-changes.ts`) and Rename do too, on a short connection of their own
-      (`src/core-session-calls.ts`). What Gateway cannot do there goes to the machine, which wakes first.
+      (`src/core-session-calls.ts`). So do the background tasks, where Gateway offers `agentWork`.
+      What Gateway cannot do there goes to the machine, which wakes first.
     - A Gateway without it closes the connection. After three tries the screen reads the history as before.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
