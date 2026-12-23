@@ -117,10 +117,14 @@ fn native_shell_approval_keeps_the_full_command_with_no_shared_terminal() {
     for (id, raw, name) in [
         (
             "native",
-            json!({"command":"nexus-recall","commands":["nexus-recall"]}),
+            json!({"command":"nexus-recall","commands":["nexus-recall"],"args":["--help"]}),
             "Bash",
         ),
-        ("untyped", json!({"command":"nexus-recall"}), "nexus-recall"),
+        (
+            "untyped",
+            json!({"command":"nexus-recall","args":["--help"]}),
+            "nexus-recall",
+        ),
     ] {
         tool_update(
             &mut driver,

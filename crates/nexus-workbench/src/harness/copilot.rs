@@ -182,7 +182,7 @@ fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
         && update["kind"].as_str().is_none_or(|kind| kind == "execute")
         && input["command"].is_string()
     {
-        // A Copilot shell approval carries the command and its parsed commands.
+        // A Copilot shell approval carries its full input, including the parsed commands.
         let shell = input["commands"]
             .as_array()
             .is_some_and(|commands| !commands.is_empty() && commands.iter().all(Value::is_string));
