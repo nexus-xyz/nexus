@@ -39,6 +39,8 @@ pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
+    /// Gateway's bot routes, as a fake serves them (`tests/orchestra/schedule_cron.rs`).
+    pub bots: Mutex<Option<nexus_client::Client>>,
     /// Gateway's session routes for cloud children, as a fake gives them (`tests/orchestra/session_place.rs`).
     pub cloud: Mutex<Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
@@ -105,6 +107,35 @@ pub fn fake_acp_install(root: &Path) -> PathBuf {
     fake
 }
 
+/// Cron lines in IANA zones as the desktop app reads them (`nexus-desktop-sessions`' `crons.rs`), with `nexus-cron`.
+struct TestCrons;
+
+impl nexus_workbench::schedules::local_triggers::Crons for TestCrons {
+    fn check(
+        &self,
+        cron: &nexus_workbench::schedules::local_triggers::CronAt,
+    ) -> Result<nexus_workbench::schedules::local_triggers::CronAt, String> {
+        let line = nexus_cron::Cron::parse(&cron.line).map_err(|error| format!("cron: {}", error.line))?;
+        let zone = nexus_cron::zone(&cron.timezone).map_err(|error| format!("timezone: {error}"))?;
+        Ok(nexus_workbench::schedules::local_triggers::CronAt {
+            line: line.line().to_string(),
+            timezone: zone.name().to_string(),
+        })
+    }
+
+    fn next_runs(
+        &self,
+        cron: &nexus_workbench::schedules::local_triggers::CronAt,
+        after: chrono::DateTime<chrono::Utc>,
+        count: usize,
+    ) -> Vec<chrono::DateTime<chrono::FixedOffset>> {
+        match (nexus_cron::Cron::parse(&cron.line), nexus_cron::zone(&cron.timezone)) {
+            (Ok(line), Ok(zone)) => line.next_runs_in(&zone, after, count),
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl Host for TestHost {
     fn prepare_nexus_agent<'a>(
         &'a self,
@@ -159,6 +190,12 @@ impl Host for TestHost {
     }
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.bots.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn crons(&self) -> Option<Arc<dyn nexus_workbench::schedules::local_triggers::Crons>> {
+        Some(Arc::new(TestCrons))
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)

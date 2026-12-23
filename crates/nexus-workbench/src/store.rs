@@ -45,6 +45,9 @@ pub(crate) use session_server::{Kept, Served};
 #[path = "device_link/desktop_sessions_storage.rs"]
 mod desktop_sessions;
 
+#[path = "schedules/approved_triggers.rs"]
+mod approved_triggers;
+
 #[path = "cli_log/storage.rs"]
 mod cli_log;
 

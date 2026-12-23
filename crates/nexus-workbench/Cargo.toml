@@ -119,6 +119,9 @@ serde_json = "=1.0.157"
 # RustCrypto AES-GCM exercises encrypted replay in tests. Production crypto stays in the shared client core.
 aes-gcm = "=0.11.1"
 tokio = { version = "=1.53.3", features = ["test-util"] }
+# The test host reads cron lines as the desktop app's does (`Host::crons`). A test dependency only: the CLI, which
+# links this crate, carries no time zone database.
+nexus-cron = { path = "../nexus-cron" }
 
 [target.'cfg(unix)'.dependencies]
 # Signals to the agent's whole process group (its MCP servers and shells die with it), and a pseudo-terminal's

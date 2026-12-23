@@ -85,14 +85,25 @@ fn a_saved_schedule_opens_in_the_mode_that_wrote_it() {
 }
 
 #[test]
-fn the_reading_lists_three_runs_when_the_clock_is_known() {
+fn the_reading_lists_three_runs_in_the_schedule_zone_and_here() {
     let cron = ScheduleDraft::new("UTC").check(RUNS_PER_HOUR).expect("checks");
-    let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).and_then(|day| day.and_hms_opt(10, 42, 0));
-    let read = reading(&cron, now);
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T10:42:00Z")
+        .expect("a time")
+        .with_timezone(&chrono::Utc);
+    let read = reading(&cron, "UTC", "UTC", now);
     assert_eq!(read.title, "Weekdays at 09:00");
     assert_eq!(
         read.next,
         "Next: Wed, Dec 16, 09:00 · Thu, Dec 17, 09:00 · Fri, Dec 18, 09:00"
     );
-    assert_eq!(reading(&cron, None).next, "");
+    assert_eq!(read.here, "", "this computer is in the schedule's zone");
+    // A schedule in New York (05:42 there now), read on a computer in Lisbon: the same runs, five hours later on its
+    // clock.
+    let away = reading(&cron, "America/New_York", "Europe/Lisbon", now);
+    assert_eq!(away.next, "Next: Today 09:00 · Wed, Dec 16, 09:00 · Thu, Dec 17, 09:00");
+    assert_eq!(
+        away.here,
+        "Here (Europe/Lisbon): Today 14:00 · Wed, Dec 16, 14:00 · Thu, Dec 17, 14:00"
+    );
+    assert_eq!(reading(&cron, "Mars/Olympus", "UTC", now).next, "");
 }

@@ -13,9 +13,13 @@
 //! Each connected server's and cloud machine's own schedules list below, under the machine's name. The person turns
 //! them on or off, or deletes them, on that machine's host ([`on_machines`]).
 //!
+//! The local bots' triggers list under them, whole, while signed in ([`bot_triggers`]): a cron line in its IANA zone,
+//! its next runs, on or off and who added it. Turn off and Delete act on the trigger, on Gateway.
+//!
 //! The sidebar and the `schedule.open` app action open the page at one schedule ([`focus_schedule`]): it shows first,
 //! in a card of its own.
 
+mod bot_triggers;
 mod on_machines;
 pub(crate) mod rows;
 
@@ -34,8 +38,10 @@ use nexus_workbench::schedules::{
     DEFAULT_RUNS_PER_DAY, Run, RunStatus, Schedule, ScheduleInput, ScheduleView, Trigger, WebhookSecret, When,
 };
 
+use nexus_workbench::schedules::local_triggers::{self, Listed, LocalTrigger};
+
 use super::desktop_app::{off_thread, owned_note};
-use super::{Ctx, DeviceCtx, Load, palette, ui};
+use super::{Ctx, DeviceCtx, Load, Verb, palette, ui};
 use crate::code_run::{Answer, Schedules};
 use crate::palette::Palette;
 
@@ -389,6 +395,9 @@ pub(super) struct SchedulesSection {
     zone: String,
     /// Opens a bot's page: where a schedule that moved to a local bot runs, and is turned off or deleted, now.
     open_bot: Option<std::rc::Rc<dyn Fn(String, &mut App)>>,
+    /// The local bots' triggers, read through the account ([`bot_triggers`]). None: signed out, or not read yet.
+    /// Their busy state, problem and confirmation use the trigger's id (`<bot id>/<trigger id>`).
+    triggers: Option<Result<Listed, String>>,
     _refresh: Task<()>,
 }
 
@@ -431,6 +440,7 @@ impl SchedulesSection {
             scope: None,
             zone: nexus_workbench::schedules::to_bots::local_timezone(),
             open_bot: None,
+            triggers: None,
             _refresh: refresh,
         }
     }
@@ -494,6 +504,64 @@ impl SchedulesSection {
             });
         }
         self.read_machines(cx);
+        self.read_triggers(cx);
+    }
+
+    /// The local bots' triggers, through the signed-in account; the list on screen stays meanwhile.
+    fn read_triggers(&mut self, cx: &mut Context<Self>) {
+        let Some(gateway) = self.account.as_ref().map(|account| account.gateway.clone()) else {
+            self.triggers = None;
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let get = |path: String| gateway.request_detailed(Verb::Get, path, None);
+            let read = local_triggers::list_with(get).await;
+            this.update(cx, |this, cx| {
+                this.triggers = Some(read);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Turn trigger `trigger` off (`delete` false) or delete it, on Gateway; then read the list again.
+    fn act_on_trigger(&mut self, trigger: LocalTrigger, delete: bool, cx: &mut Context<Self>) {
+        let Some(gateway) = self.account.as_ref().map(|account| account.gateway.clone()) else {
+            return;
+        };
+        let key = trigger.id.clone();
+        self.busy = Some(Some(key.clone()));
+        self.problem = None;
+        self.started = None;
+        let path = nexus_client::bot_triggers::trigger(&trigger.bot_id, &trigger.trigger_id);
+        // Its own fields go back as Gateway sent them: only the switch changes.
+        let request = if delete {
+            gateway.request_detailed(Verb::Delete, path, None)
+        } else {
+            gateway.request_detailed(Verb::Put, path, Some(trigger.write_body(false)))
+        };
+        let company = trigger.company;
+        cx.spawn(async move |this, cx| {
+            let done = request.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match done
+                    .as_ref()
+                    .err()
+                    .and_then(|error| local_triggers::write_failure(error, company))
+                {
+                    // Done, or gone meanwhile: it runs no more either way.
+                    None => unfocus(&key),
+                    Some(problem) => this.problem = Some((Some(key), problem)),
+                }
+                this.read_triggers(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The servers' and cloud machines' schedules, read on their hosts; the list on screen stays meanwhile. Servers and
@@ -964,6 +1032,100 @@ impl SchedulesSection {
             .when_some(problem, |row, problem| row.child(ui::error_line(problem, palette)))
     }
 
+    /// A local bot's trigger: its line, zone, next runs, on or off and who added it; Turn off and Delete on Gateway.
+    fn render_trigger_row(&self, trigger: &LocalTrigger, cx: &mut Context<Self>) -> Div {
+        let palette = palette(cx);
+        let key = trigger.id.clone();
+        let busy = self.busy.is_some();
+        let mut actions = h_flex().flex_wrap().gap(px(6.));
+        for control in bot_triggers::controls(trigger, self.open_bot.is_some()) {
+            let target = trigger.clone();
+            let element = match control {
+                bot_triggers::Control::TurnOff if busy => {
+                    ui::disabled_button(id(&["trigger-off", &key]), "Turn off", palette)
+                }
+                bot_triggers::Control::TurnOff => ui::button(id(&["trigger-off", &key]), "Turn off", palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.act_on_trigger(target.clone(), false, cx))),
+                bot_triggers::Control::Delete if busy => {
+                    ui::disabled_button(id(&["trigger-delete", &key]), "Delete", palette)
+                }
+                bot_triggers::Control::Delete => {
+                    let confirming = self.confirm.as_deref() == Some(key.as_str());
+                    let confirm_key = key.clone();
+                    ui::danger_button(
+                        id(&["trigger-delete", &key]),
+                        if confirming { "Delete it" } else { "Delete" },
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.confirm.as_deref() != Some(confirm_key.as_str()) {
+                            this.confirm = Some(confirm_key.clone());
+                            cx.notify();
+                            return;
+                        }
+                        this.confirm = None;
+                        this.act_on_trigger(target.clone(), true, cx);
+                    }))
+                }
+                bot_triggers::Control::OpenBot => {
+                    let (open_bot, bot) = (self.open_bot.clone(), trigger.bot_id.clone());
+                    ui::button(id(&["trigger-bot", &key]), "Open its bot", palette).on_click(move |_, _, cx| {
+                        if let Some(open_bot) = &open_bot {
+                            open_bot(bot.clone(), cx);
+                        }
+                    })
+                }
+            };
+            actions = actions.child(element);
+        }
+        let problem = self
+            .problem
+            .as_ref()
+            .filter(|(at, _)| at.as_deref() == Some(key.as_str()))
+            .map(|(_, problem)| problem.clone());
+        v_flex()
+            .gap(px(6.))
+            .py(px(12.))
+            .child(ui::two_lines(
+                bot_triggers::heading(trigger),
+                bot_triggers::detail(trigger),
+                palette,
+            ))
+            .children(
+                bot_triggers::runs(trigger, chrono::Utc::now(), &self.zone)
+                    .into_iter()
+                    .map(|line| ui::note(line, palette).text_size(px(12.))),
+            )
+            .child(actions)
+            .when_some(problem, |row, problem| row.child(ui::error_line(problem, palette)))
+    }
+
+    /// A local bot whose schedules did not read: its name, why, and its page, where the person can still pause it.
+    fn render_failed_bot(&self, failed: &local_triggers::BotFailure, cx: &mut Context<Self>) -> Div {
+        let palette = palette(cx);
+        let (open_bot, bot) = (self.open_bot.clone(), failed.bot_id.clone());
+        v_flex()
+            .gap(px(6.))
+            .py(px(12.))
+            .child(ui::two_lines(
+                format!("{} · local bot", failed.bot_name),
+                bot_triggers::failed_detail(failed),
+                palette,
+            ))
+            .child(ui::error_line(failed.error.clone(), palette))
+            .when(open_bot.is_some(), |row| {
+                row.child(h_flex().child(
+                    ui::button(id(&["failed-bot", &failed.bot_id]), "Open its bot", palette).on_click(
+                        move |_, _, cx| {
+                            if let Some(open_bot) = &open_bot {
+                                open_bot(bot.clone(), cx);
+                            }
+                        },
+                    ),
+                ))
+            })
+    }
+
     /// A click that changes the form (`change`, given `at`), keeping what is typed in its fields.
     fn edit(
         cx: &mut Context<Self>,
@@ -1260,6 +1422,24 @@ impl Render for SchedulesSection {
             )),
             _ => section,
         };
+        // The local bots' triggers: never hidden. A bot that did not read says so, and the others stay listed.
+        let head = |section: Div| section.child(div().mt(px(16.)).child(ui::label("Local bots", palette)));
+        match self.triggers.clone() {
+            _ if self.account.is_none() => {
+                section = head(section).child(ui::note(bot_triggers::SIGNED_OUT, palette));
+            }
+            Some(Ok(listed)) if !listed.triggers.is_empty() || !listed.failed.is_empty() => {
+                section = head(section);
+                for trigger in &listed.triggers {
+                    section = section.child(self.render_trigger_row(trigger, cx));
+                }
+                for failed in &listed.failed {
+                    section = section.child(self.render_failed_bot(failed, cx));
+                }
+            }
+            Some(Err(error)) => section = head(section).child(ui::error_line(error, palette)),
+            _ => {}
+        }
         // Each machine's own, under this computer's. They run on that machine while it is awake.
         let machines = self.on_machines.clone();
         for on in &machines {

@@ -5122,6 +5122,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core 1.1.1",
  "jiff-static 1.1.1",
+ "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "js-sys",
  "log",
@@ -6139,6 +6140,14 @@ name = "nexus-credentials"
 version = "0.1.0"
 
 [[package]]
+name = "nexus-cron"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "jiff 1.1.1",
+]
+
+[[package]]
 name = "nexus-desktop-agents"
 version = "0.1.0"
 dependencies = [
@@ -6480,6 +6489,7 @@ dependencies = [
  "nexus-assistant",
  "nexus-client",
  "nexus-cloud",
+ "nexus-cron",
  "nexus-desktop-core",
  "nexus-desktop-inbox",
  "nexus-desktop-services",
@@ -6714,6 +6724,7 @@ dependencies = [
  "nexus-client",
  "nexus-cloud",
  "nexus-credentials",
+ "nexus-cron",
  "nexus-desktop-agents",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
@@ -7349,6 +7360,7 @@ dependencies = [
  "nexus-agents",
  "nexus-client",
  "nexus-credentials",
+ "nexus-cron",
  "nexus-importers",
  "nexus-link",
  "nexus-local-agents",

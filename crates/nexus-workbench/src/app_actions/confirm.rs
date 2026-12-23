@@ -322,9 +322,19 @@ impl Workbench {
             self.tell_agent(thread_id, request, &declined);
             return Ok(json!({"status": "declined"}));
         }
-        match self.turn_on_from_card(thread_id, id, approved) {
-            Ok(view) => {
-                let enabled = json!({"schedule_id": id, "status": "enabled", "next_run_at": view.schedule.next_run_at});
+        let turned_on = match crate::schedules::local_triggers::parse_reference(id) {
+            // A local bot's trigger is on Gateway. This runs on a blocking thread (`answer_app_action`).
+            Some((bot_id, trigger_id)) => match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => runtime.block_on(self.turn_on_trigger_from_card(bot_id, trigger_id, approved)),
+                Err(_) => Err("Nexus could not reach Gateway from here, so the schedule stays off.".to_string()),
+            },
+            None => self
+                .turn_on_from_card(thread_id, id, approved)
+                .map(|view| view.schedule.next_run_at),
+        };
+        match turned_on {
+            Ok(next_run_at) => {
+                let enabled = json!({"schedule_id": id, "status": "enabled", "next_run_at": next_run_at});
                 self.tell_agent(thread_id, request, &enabled);
                 Ok(enabled)
             }

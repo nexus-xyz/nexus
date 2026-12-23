@@ -2922,6 +2922,10 @@ impl Host for GpuiHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
+    /// Cron lines in IANA zones, as the bot editor reads them: an agent's cron schedules and local bots' next runs.
+    fn crons(&self) -> Option<Arc<dyn nexus_workbench::schedules::local_triggers::Crons>> {
+        Some(Arc::new(crate::crons::NexusCrons))
+    }
     /// The person's input and the screen's lock, as the OS says: a push to their phones waits while they are here.
     fn person_active(&self) -> Option<bool> {
         crate::services::phone_presence::person_active()

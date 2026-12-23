@@ -1,10 +1,10 @@
 //! What a bot's Overview says about each trigger: its title, when it runs next, and the note on missed runs. Plain
 //! functions; the page (`bots_overview.rs` in the pages crate) shows them.
 
-use chrono::{DateTime, TimeZone};
+use chrono::{DateTime, TimeZone, Utc};
 use nexus_client::bot_triggers::{BotTrigger, TriggerKind};
 
-use crate::bot_cron::{Cron, stamp};
+use crate::bot_cron::{Cron, stamp, zone};
 use crate::bot_schedule::ScheduleDraft;
 use crate::bot_trigger_edit::Known;
 use crate::{bot_linear, bot_slack};
@@ -63,8 +63,8 @@ pub fn title(trigger: &BotTrigger, known: Known) -> String {
 }
 
 /// When the trigger runs next, from `now` on this computer (`local_zone` is its IANA name): "Off" when it is off;
-/// Gateway's `nextRunAt` when it sent one; else, for a schedule in this computer's zone or UTC, the next time its line
-/// gives. Empty when none of these is known.
+/// Gateway's `nextRunAt` when it sent one; else the next time its line gives in its own zone, named after the time
+/// when it is not this computer's. Empty when none of these is known.
 pub fn when<Tz: TimeZone>(trigger: &BotTrigger, now: &DateTime<Tz>, local_zone: &str) -> String {
     if !trigger.enabled {
         return "Off".into();
@@ -80,19 +80,26 @@ pub fn when<Tz: TimeZone>(trigger: &BotTrigger, now: &DateTime<Tz>, local_zone: 
     let Some(schedule) = trigger.schedule.as_ref().filter(|_| trigger.kind == TriggerKind::Time) else {
         return String::new();
     };
-    let (base, suffix) = match schedule.timezone.as_str() {
-        zone if zone == local_zone => (here, ""),
-        "UTC" => (now.naive_utc(), " UTC"),
-        _ => return String::new(),
+    let Ok(zone) = zone(&schedule.timezone) else {
+        return String::new();
     };
+    let suffix = if schedule.timezone == local_zone {
+        String::new()
+    } else {
+        format!(" {}", zone.name())
+    };
+    let now = now.with_timezone(&Utc);
     let draft = ScheduleDraft::from_schedule(schedule);
     let next = draft
         .line()
         .ok()
         .and_then(|line| Cron::parse(&line).ok())
-        .and_then(|cron| cron.next_runs(base, 1).into_iter().next());
-    next.map(|run| format!("Next: {}{suffix}", stamp(run, base)))
-        .unwrap_or_default()
+        .and_then(|cron| cron.next_runs_in(&zone, now, 1).into_iter().next());
+    next.map(|run| {
+        let base = zone.at(now).naive_local();
+        format!("Next: {}{suffix}", stamp(run.naive_local(), base))
+    })
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

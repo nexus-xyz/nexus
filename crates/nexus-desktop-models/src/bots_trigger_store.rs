@@ -15,6 +15,22 @@ use super::{Bots, BotsEvent, Call, Load, WriteState};
 use crate::bot_github::{Upgrade, upgrade};
 use crate::bot_trigger_edit::TriggerWrite;
 
+/// The person turns an agent's trigger on here: it becomes theirs. Its `filter.workbench.createdBy` (the agent's
+/// session, which the local runner checks against an approval on a card) moves to `adoptedFrom`, which still says an
+/// agent added it.
+pub fn adopt(filter: &mut Option<serde_json::Value>) {
+    let Some(workbench) = filter
+        .as_mut()
+        .and_then(|filter| filter.get_mut("workbench"))
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    if let Some(session) = workbench.remove("createdBy") {
+        workbench.insert("adoptedFrom".into(), session);
+    }
+}
+
 /// What a write left: the trigger saved, or the one deleted.
 enum Done {
     Saved(Box<BotTrigger>),
@@ -89,6 +105,9 @@ impl Bots {
             .map(|trigger| {
                 let mut request = trigger.request();
                 request.enabled = Some(enabled);
+                if enabled {
+                    adopt(&mut request.filter);
+                }
                 TriggerWrite::Put(trigger.id.clone(), request)
             })
             .collect();

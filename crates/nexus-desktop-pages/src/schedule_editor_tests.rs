@@ -9,10 +9,3 @@ fn a_schedule_offers_this_computers_zone_utc_and_its_own() {
         ["Europe/Lisbon", "UTC", "America/New_York"]
     );
 }
-
-#[::core::prelude::v1::test]
-fn the_next_runs_are_known_only_for_this_computers_zone_and_utc() {
-    assert!(now_in("UTC", "Europe/Lisbon").is_some());
-    assert!(now_in("Europe/Lisbon", "Europe/Lisbon").is_some());
-    assert!(now_in("America/New_York", "Europe/Lisbon").is_none());
-}

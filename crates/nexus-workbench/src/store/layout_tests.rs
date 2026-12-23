@@ -259,7 +259,19 @@ fn a_step_that_fails_halfway_leaves_the_sessions_as_they_were() {
 #[test]
 fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
     let dir = tempfile::tempdir().expect("folder");
-    let newer = open(&dir.path().join("first.sqlite3"), &[BREAKS]);
+    // A newer app: this app's steps, then one this app may not write past.
+    let newer_steps: Vec<Step> = STEPS
+        .iter()
+        .map(|step| Step {
+            min_writer: step.min_writer,
+            run: step.run,
+        })
+        .chain([Step {
+            min_writer: newest(STEPS) + 1,
+            run: BREAKS.run,
+        }])
+        .collect();
+    let newer = open(&dir.path().join("first.sqlite3"), &newer_steps);
     newer.insert_thread(&test_record("a", "org")).expect("session");
     // As a stopped newer app leaves it: its last writes only in the write-ahead log, and nobody has it open.
     let file = dir.path().join("workbench.sqlite3");
@@ -283,7 +295,7 @@ fn an_app_too_old_for_the_file_changes_nothing_and_says_so() {
     let renamed = crate::scope_rename::rename(&file, "org", "other");
     assert!(renamed.is_err_and(|error| error.to_string() == said));
     assert!(before == bytes(), "the file or its log changed");
-    drop(open(&file, &[BREAKS]));
+    drop(open(&file, &newer_steps));
 }
 
 #[test]

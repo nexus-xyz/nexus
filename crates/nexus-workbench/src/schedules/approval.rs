@@ -8,12 +8,24 @@
 //! card appeared stays off. An agent's change to what the person approved turns the schedule off again
 //! ([`keep_approval`]). After Not now, no agent asks about the same schedule again for [`NOT_NOW_MS`], unless it
 //! changed: the person can still turn it on in Settings › Schedules.
+//!
+//! An agent's cron schedule is a local bot's trigger ([`super::local_triggers`]), and the same card covers it: it
+//! shows the cron line and its IANA zone, the snapshot the person approves holds them, and Turn on turns on only the
+//! trigger as the card showed it.
 
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::local_triggers::CronAt;
+#[cfg(doc)]
+use super::local_triggers::LocalTrigger;
 use super::{Schedule, ScheduleView, TurnedOn, TurnedOnFrom, When};
+pub use trigger::{of_trigger, trigger_card};
+
+/// An agent's cron schedule: a local bot's trigger, approved and checked ([`trigger`]).
+#[path = "approval_trigger.rs"]
+pub mod trigger;
 use crate::Workbench;
 use crate::event::{Effort, PermissionMode, SessionAgent, Via};
 use crate::linked::{OrchCode, OrchError};
@@ -35,8 +47,11 @@ pub const NOT_NOW: &str = "The person chose Not now. The schedule stays off and 
 const ASKED_ALREADY: &str = "The person chose Not now for this schedule less than an hour ago. Don't ask again: the \
                              person can turn it on in Settings › Schedules.";
 
-/// What the person approves when they turn a schedule on: everything its card shows, except the next run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the person approves when they turn a schedule on: everything its card shows, except the next run. For a
+/// local bot's trigger, also everything that runs: the trigger's whole write ([`LocalTrigger::spec`]) and its bot's
+/// config ([`LocalTrigger::bot_config`]), kept when the person turns it on ([`trigger`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Approved {
     project_id: String,
     title: String,
@@ -51,6 +66,16 @@ pub struct Approved {
     max_runs_per_day: u32,
     catch_up: bool,
     webhook: bool,
+    /// A local bot's trigger: its cron line and IANA zone, which say when it runs (`when` is unused then).
+    #[serde(default)]
+    cron: Option<CronAt>,
+    /// A local bot's trigger: its whole write but `enabled` (report target, notify, overlap, senders, the exact
+    /// catch-up and the rest).
+    #[serde(default)]
+    spec: Option<String>,
+    /// A local bot's trigger: its bot's config digest.
+    #[serde(default)]
+    bot_config: Option<String>,
 }
 
 impl Approved {
@@ -69,6 +94,9 @@ impl Approved {
             max_runs_per_day: schedule.max_runs_per_day,
             catch_up: schedule.catch_up,
             webhook: schedule.webhook,
+            cron: None,
+            spec: None,
+            bot_config: None,
         }
     }
 }
@@ -103,6 +131,10 @@ pub struct ScheduleCard {
     pub max_runs_per_day: u32,
     pub catch_up: bool,
     pub webhook: bool,
+    /// A local bot's trigger: its cron line and IANA zone, which say when it runs (`when` is unused then). Its
+    /// `next_run` is in that zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<CronAt>,
 }
 
 impl ScheduleCard {
@@ -139,6 +171,7 @@ where
         max_runs_per_day: schedule.max_runs_per_day,
         catch_up: schedule.catch_up,
         webhook: schedule.webhook,
+        cron: None,
     }
 }
 
@@ -148,12 +181,20 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let time = tz.timestamp_millis_opt(at).single()?;
+    Some(label(&time, zone))
+}
+
+/// `time` as a card says it, with zone `zone`'s name and its offset then.
+fn label<Tz: TimeZone>(time: &chrono::DateTime<Tz>, zone: &str) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let offset = time.format("UTC%:z");
     let zone = match zone.trim() {
         "" => offset.to_string(),
         name => format!("{name}, {offset}"),
     };
-    Some(format!("{} ({zone})", time.format("%a %-d %b %Y, %H:%M")))
+    format!("{} ({zone})", time.format("%a %-d %b %Y, %H:%M"))
 }
 
 /// This computer's time zone, by its IANA name; empty when the system does not say.
@@ -166,10 +207,15 @@ impl Workbench {
     /// The answer is `pending` with the card's request id, or `enabled` when it is on already. Only the person's Turn
     /// on turns it on ([`Self::answer_app_action`]). The caller must be allowed to schedule: no review session, no
     /// Plan mode, and the schedule must be on its project.
-    pub(crate) fn request_schedule_enable(&self, caller: &str, id: &str) -> Result<Value, OrchError> {
+    pub(crate) async fn request_schedule_enable(&self, caller: &str, id: &str) -> Result<Value, OrchError> {
         let record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_ENABLE)?;
         self.check_plan_mutation(&record, "turn schedules on")?;
+        if let Some((bot_id, trigger_id)) = super::local_triggers::parse_reference(id) {
+            return self
+                .request_trigger_enable(caller, &record.summary.project_id, bot_id, trigger_id)
+                .await;
+        }
         let schedule = self
             .schedule_in_scope(id)
             .ok()

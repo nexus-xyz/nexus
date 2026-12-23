@@ -115,11 +115,17 @@ fn gateways_next_run_shows_on_this_computers_clock() {
 }
 
 #[test]
-fn without_gateways_time_the_line_gives_it_where_the_clock_is_known() {
+fn without_gateways_time_the_line_gives_it_in_its_own_zone() {
     let local = schedule("0 9 * * 1-5", "Europe/Paris");
     assert_eq!(when(&local, &now(), "Europe/Paris"), "Next: Wed, Dec 16, 09:00");
     let utc = schedule("30 9 * * *", "UTC");
     assert_eq!(when(&utc, &now(), "Europe/Paris"), "Next: Today 09:30 UTC");
+    // 18:00 in Tokyo now: its 09:00 is tomorrow there.
     let elsewhere = schedule("0 9 * * *", "Asia/Tokyo");
-    assert_eq!(when(&elsewhere, &now(), "Europe/Paris"), "");
+    assert_eq!(
+        when(&elsewhere, &now(), "Europe/Paris"),
+        "Next: Wed, Dec 16, 09:00 Asia/Tokyo"
+    );
+    let unknown = schedule("0 9 * * *", "Mars/Olympus");
+    assert_eq!(when(&unknown, &now(), "Europe/Paris"), "");
 }

@@ -26,6 +26,8 @@ nexus-client = { path = "../nexus-client", features = ["mcp"] }
 # The Code sessions' store and events.
 nexus-agent-memory = { path = "../nexus-agent-memory" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
+# Cron lines in IANA zones for the workbench's local bot triggers (`crons.rs`, `Host::crons`).
+nexus-cron = { path = "../nexus-cron" }
 # The Nexus app's settings.json (read and written), its managed policy and keychain entries, the app's version and
 # crash capture (`crates/nexus-desktop-services/src/crash.rs`) and the notification rules (`src/notify.rs`).
 nexus-desktop-core = { path = "../nexus-desktop-core" }

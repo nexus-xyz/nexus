@@ -19,6 +19,7 @@ use crate::linked::{
 };
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
+use crate::schedules::local_triggers::CronAt;
 
 use super::inbox_tools;
 pub use super::inbox_tools::{EDIT as INBOX_EDIT, READ as INBOX_READ, SEND as INBOX_SEND, STATUS as INBOX_STATUS};
@@ -380,8 +381,10 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "title": "Schedule a session",
             "description": format!(
                 "Schedules a prompt on this session's project: a new session starts with it every so many minutes \
-                 (every_minutes) or at a local time on chosen weekdays (weekly_days and time), while Nexus is \
-                 running, each in a worktree of its own. It may run any of these agents: {labels}. {route} It never \
+                 (every_minutes), at a local time on chosen weekdays (weekly_days and time), or at the times a \
+                 five-field cron line names in an explicit IANA time zone (cron and timezone), while Nexus is \
+                 running, each in a worktree of its own. A cron schedule runs as a local bot's trigger; its id is \
+                 <bot id>/<trigger id>. It may run any of these agents: {labels}. {route} It never \
                  runs above this session's \
                  permission mode, and at most max_runs_per_day times a day. It starts off. To turn it on, call \
                  {REQUEST_ENABLE} with its id: the person sees the whole schedule on a card in this session and \
@@ -399,6 +402,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                     "weekly_days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "minItems": 1,
                         "description": "The days to run on: 0 is Sunday, 6 is Saturday."},
                     "time": {"type": "string", "description": "The local time on those days, HH:MM (24-hour)."},
+                    "cron": {"type": "string", "description": "A five-field cron line: minute, hour, day of month, month, day of week (0 or 7 is Sunday), such as \"0 9 * * 1-5\". When both day fields are set, a day matching either runs. Give it with timezone, instead of every_minutes or weekly_days."},
+                    "timezone": {"type": "string", "description": "The IANA time zone the cron line runs in, such as \"Europe/Lisbon\" or \"UTC\". The schedule keeps it when this computer's zone changes. A time that daylight saving skips runs once, right after the gap; a time it repeats runs once."},
                     "agent": {"type": "string", "enum": agents, "description": "Any agent above, on this session's route or the person's own sign-in to it. Default: this session's agent."},
                     "model": {"type": "string", "description": MODEL_DESCRIPTION},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "auto", "bypassPermissions"],
@@ -439,8 +444,8 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "name": REQUEST_ENABLE,
             "title": "Ask to turn a schedule on",
             "description": "Asks the person to turn on a schedule on this session's project. A card in this session \
-                            shows the whole schedule: title, prompt, agent, model, permission mode, worktree, times, \
-                            next run, daily limit, catch-up and webhook. Only the person's Turn on turns it on. \
+                            shows the whole schedule: title, prompt, agent, model, permission mode, worktree, times \
+                            (or the cron line and its time zone), next run, daily limit, catch-up and webhook. Only the person's Turn on turns it on. \
                             Answers pending with the card's request id, or enabled when it is on already. Then end \
                             your turn: the answer (enabled or declined) arrives as a message. A declined or \
                             unanswered schedule stays off and listed in Settings › Schedules. After Not now, a new \
@@ -618,19 +623,26 @@ pub(crate) async fn call(
             Err(error) => Err(error),
         },
         SCHEDULE => match schedule_args(args) {
-            Ok(request) => workbench
+            Ok((request, Some(cron))) => workbench.schedule_cron_for(caller, request, cron).await,
+            Ok((request, None)) => workbench
                 .schedule_for(caller, request)
                 .await
                 .and_then(|view| serde_json::to_value(view).map_err(|e| OrchError::from(e.to_string()))),
             Err(error) => Err(error),
         },
-        SCHEDULES => workbench.listed_for(caller),
-        UNSCHEDULE => string(args, "schedule_id").and_then(|id| {
-            workbench
-                .unschedule_for(caller, &id)
-                .map(|()| json!({"schedule_id": id, "status": "deleted"}))
-        }),
-        REQUEST_ENABLE => string(args, "schedule_id").and_then(|id| workbench.request_schedule_enable(caller, &id)),
+        SCHEDULES => workbench.listed_with_triggers_for(caller).await,
+        UNSCHEDULE => match string(args, "schedule_id") {
+            Ok(id) => match crate::schedules::local_triggers::parse_reference(&id) {
+                Some((bot, trigger)) => workbench.unschedule_trigger_for(caller, bot, trigger).await,
+                None => workbench.unschedule_for(caller, &id),
+            }
+            .map(|()| json!({"schedule_id": id, "status": "deleted"})),
+            Err(error) => Err(error),
+        },
+        REQUEST_ENABLE => match string(args, "schedule_id") {
+            Ok(id) => workbench.request_schedule_enable(caller, &id).await,
+            Err(error) => Err(error),
+        },
         _ => return None,
     };
     Some(Call::Now(result(answer)))
@@ -830,7 +842,8 @@ fn handoff_args(args: &Map<String, Value>) -> Result<HandOff, OrchError> {
     })
 }
 
-fn schedule_args(args: &Map<String, Value>) -> Result<AgentSchedule, OrchError> {
+/// `schedule_session`'s arguments, and its cron line in its zone when it gives one (checked later, with the rest).
+fn schedule_args(args: &Map<String, Value>) -> Result<(AgentSchedule, Option<CronAt>), OrchError> {
     let number = |name: &str| match args.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -851,20 +864,31 @@ fn schedule_args(args: &Map<String, Value>) -> Result<AgentSchedule, OrchError> 
         Some(_) => return Err(bad("weekly_days is a list of days, 0 (Sunday) to 6 (Saturday).")),
     };
     let time = optional(args, "time")?;
-    let when = match (every, days, time) {
-        (Some(minutes), None, None) => When::Interval { minutes },
-        (None, Some(days), Some(time)) => When::Weekly {
+    let cron = match (optional(args, "cron")?, optional(args, "timezone")?) {
+        (None, None) => None,
+        (Some(line), Some(timezone)) => Some(CronAt { line, timezone }),
+        _ => return Err(bad("Give cron with timezone, an IANA name such as Europe/Lisbon.")),
+    };
+    let when = match (every, days, time, &cron) {
+        (Some(minutes), None, None, None) => When::Interval { minutes },
+        (None, Some(days), Some(time), None) => When::Weekly {
             days,
             minute: clock_minute(&time).ok_or_else(|| bad("time is HH:MM, 00:00 to 23:59."))?,
         },
-        _ => return Err(bad("Give every_minutes, or weekly_days with time.")),
+        // A cron schedule is a local bot's trigger: its line says when.
+        (None, None, None, Some(_)) => When::Manual,
+        _ => {
+            return Err(bad(
+                "Give every_minutes, or weekly_days with time, or cron with timezone.",
+            ));
+        }
     };
     let catch_up = match args.get("catch_up") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(on)) => Some(*on),
         Some(_) => return Err(bad("catch_up is true or false.")),
     };
-    Ok(AgentSchedule {
+    let schedule = AgentSchedule {
         prompt: string(args, "prompt")?,
         title: optional(args, "title")?,
         when,
@@ -878,7 +902,8 @@ fn schedule_args(args: &Map<String, Value>) -> Result<AgentSchedule, OrchError> 
         )?,
         max_runs_per_day: number("max_runs_per_day")?,
         catch_up,
-    })
+    };
+    Ok((schedule, cron))
 }
 
 /// `HH:MM` as minutes after midnight.
@@ -1218,7 +1243,7 @@ mod tests {
             let child = start_args(&args(json!({"agent": agent.as_str(), "prompt": "Build it"})))
                 .unwrap_or_else(|e| panic!("{agent:?}: {e}"));
             assert_eq!(child.agent, agent);
-            let schedule = schedule_args(&args(
+            let (schedule, _) = schedule_args(&args(
                 json!({"agent": agent.as_str(), "prompt": "Build it", "every_minutes": 60}),
             ))
             .unwrap_or_else(|e| panic!("{agent:?}: {e}"));
@@ -1375,13 +1400,25 @@ mod tests {
 
     #[test]
     fn reads_a_schedule_at_an_interval_or_a_weekly_time() {
-        let every = schedule_args(&args(
+        let (every, no_cron) = schedule_args(&args(
             json!({"prompt": "Triage", "every_minutes": 60, "catch_up": false}),
         ))
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(every.when, When::Interval { minutes: 60 });
         assert_eq!(every.catch_up, Some(false));
-        let weekly = schedule_args(&args(
+        assert_eq!(no_cron, None);
+        let (_, cron) = schedule_args(&args(
+            json!({"prompt": "Triage", "cron": "0 9 * * 1-5", "timezone": "Europe/Lisbon"}),
+        ))
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            cron,
+            Some(CronAt {
+                line: "0 9 * * 1-5".into(),
+                timezone: "Europe/Lisbon".into()
+            })
+        );
+        let (weekly, _) = schedule_args(&args(
             json!({"prompt": "Report", "weekly_days": [1, 5], "time": "09:30",
             "permission_mode": "plan", "max_runs_per_day": 2}),
         ))
@@ -1404,6 +1441,9 @@ mod tests {
             json!({"prompt": "x", "weekly_days": [-1], "time": "09:00"}),
             json!({"prompt": "x", "every_minutes": -5}),
             json!({"prompt": "x", "every_minutes": 60, "catch_up": "yes"}),
+            json!({"prompt": "x", "cron": "0 9 * * *"}),
+            json!({"prompt": "x", "timezone": "UTC"}),
+            json!({"prompt": "x", "every_minutes": 60, "cron": "0 9 * * *", "timezone": "UTC"}),
         ] {
             let error = schedule_args(&args(bad.clone()))
                 .err()
