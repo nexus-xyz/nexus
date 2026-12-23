@@ -22,7 +22,7 @@ A path is relative to the crate named next to it: `src/lib.rs` in `nexus-agents`
   It reaches the implementation with `of!` or an exhaustive dispatch over `SessionAgent`.
 - **Not offered.** A domain cannot skip an agent.
   When an agent lacks a capability, its implementation returns a named value for that, such as `None`.
-  A trait has no default method bodies.
+  Only the Workbench launch hooks and restart policy have defaults. Every other method needs an implementation.
 - **Nexus's own agent.** The desktop's Nexus agent is a kind of session, not a coding agent.
   It is not in this crate.
 
@@ -87,6 +87,10 @@ A domain trait that `of!` reaches needs `Sync` as a supertrait, as `AgentT` has.
    Use the shared `acp::Driver` for ACP agents. Give the agent a profile when you enable launch.
    During registration, use `acp::Profile::generic` and refuse both routes in `Harness::launch_refusal`.
 3. Give unsupported capabilities explicit values. Test the agent's offered modes and launch behavior.
+   Use the default launch hooks for agents that take the shared launch path.
+   Override `refuse_request`, `payer_check`, `mode_refusal`, or `launch` when the agent needs its own steps.
+   Return `LaunchSteps` from `launch` for per-run setup, checks, or cleanup.
+   If `payer_check` returns `BeforeSpawn`, supply a `before_spawn` check on those steps.
 4. Leave `Harness::syncs` off until the server side accepts the agent's synced sessions (step 6).
 
 5. For ACP usage on a subscription, report counts from the agent's turn through the workbench.
@@ -138,7 +142,7 @@ Read `crates/nexus-credentials/ADDING-CREDENTIALS.md` when a sign-in reaches a c
    `nexus-workbench`'s `src/computer/settings.rs`. Keep the older readers' fallback for unknown agents.
    Check `nexus-host`'s `src/agent_files.rs` for the agent's config files.
 4. When you publish a CLI launcher, update `ALIASES` in `nexus-cli`'s `src/tui/agent/knowledge.rs` and its pinned topic lists.
-   Update the relevant `coding-agents.md` or `plan-agents.md` topic.
+   Update the agent's own topic or its section in `coding-agents.md` or `plan-agents.md`.
 
 ### 6. The server side, maintained by Nexus
 
