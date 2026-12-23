@@ -5,12 +5,13 @@
 //! unlinks the link. Each step syncs the folder it changed. A crash leaves the old copy or the new one on disk, never
 //! part of one. A copy in place (a host from before this layout) is swapped for the link in one step on Linux.
 //!
-//! A reader reads one version for a whole call ([`version`], `Store::pinned`). A publish keeps the version it
-//! replaced until the next one, so a reader that began on it still finds its files.
+//! A reader reads one version for a whole call ([`version`], `Store::pinned`). A publish records when it replaced a
+//! version and keeps it for [`READERS`], so a reader that began on it still finds its files.
 //!
 //! A removal first marks the copy it removes as withdrawing (`memory-copy.withdrawn`, [`withdrawing`]): until the
 //! removal is on disk, every reader finds that copy off (`Store::enabled`). The mark names the version it withdraws,
-//! so it never covers a copy published after it. A removal that cannot unlink the copy turns the copy off in place.
+//! so it never covers a copy published after it. A removal first turns off every version on disk, so a reader pinned to
+//! an older one finds it off too. A removal that cannot unlink the copy leaves it off in place.
 //!
 //! Elsewhere than Unix, the copy is rewritten in place, as before: cloud machines run Linux.
 
@@ -98,6 +99,7 @@ pub(crate) fn publish(root: &Path, write: impl FnOnce(&Path) -> io::Result<()>) 
     sync_folder(&versions)?;
 
     let name = version.file_name().expect("a version has a name").to_owned();
+    let replaced = linked(root);
     let link = sibling(root, "next");
     // A folder there is a copy in place that a swap took out before the host stopped.
     remove_all(&link)?;
@@ -112,6 +114,11 @@ pub(crate) fn publish(root: &Path, write: impl FnOnce(&Path) -> io::Result<()>) 
     }
     if let Err(error) = unmark(root) {
         eprintln!("nexus-agent-memory: an old withdrawing mark stays on disk: {error}");
+    }
+    if let Some(old) = replaced
+        && let Err(error) = File::create(record(&versions, &old))
+    {
+        eprintln!("nexus-agent-memory: the replaced version goes without a wait for its readers: {error}");
     }
     if let Err(error) = retire(&versions, &name) {
         eprintln!("nexus-agent-memory: an old version of the copy stays on disk: {error}");
@@ -150,13 +157,7 @@ pub(crate) fn remove(root: &Path) -> io::Result<()> {
     let _held = hold(root)?;
     let folder = parent(root)?;
     let versions = sibling(root, "v");
-    // The version itself first: a reader that pinned it finds it off too.
-    if let Err(error) = turn_off(root) {
-        eprintln!("nexus-agent-memory: a withdrawn copy could not be turned off: {error}");
-    }
-    if let Err(error) = mark(root) {
-        eprintln!("nexus-agent-memory: the copy is not marked as withdrawing: {error}");
-    }
+    withdraw(root, &versions);
     let unlinked = match fs::symlink_metadata(root) {
         Ok(found) if found.is_dir() => move_aside(root, &versions),
         Ok(_) => fs::remove_file(root).and_then(|()| sync_folder(folder)),
@@ -165,8 +166,38 @@ pub(crate) fn remove(root: &Path) -> io::Result<()> {
     };
     // The copy stays if it did not unlink: it reads as off all the same, also if the mark did not go on disk.
     unlinked?;
+    // A copy in place that a stopped swap took out holds old notes too.
+    let next = sibling(root, "next");
+    if fs::symlink_metadata(&next).is_ok() {
+        remove_all(&next)?;
+        sync_folder(folder)?;
+    }
     prune(&versions, &[])?;
     unmark(root)
+}
+
+/// The removal's first steps, before anything goes: every version on disk reads as off, so a reader that pinned any of
+/// them finds it off, and the copy is marked as withdrawing. A failed step is logged: the next one still runs.
+fn withdraw(root: &Path, versions: &Path) {
+    if let Err(error) = turn_off(root) {
+        eprintln!("nexus-agent-memory: a withdrawn copy could not be turned off: {error}");
+    }
+    let kept = match fs::read_dir(versions) {
+        Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            eprintln!("nexus-agent-memory: the old versions of a withdrawn copy could not be listed: {error}");
+            Vec::new()
+        }
+    };
+    for version in kept.iter().filter(|path| path.is_dir()) {
+        if let Err(error) = turn_off(version) {
+            eprintln!("nexus-agent-memory: an old version of a withdrawn copy could not be turned off: {error}");
+        }
+    }
+    if let Err(error) = mark(root) {
+        eprintln!("nexus-agent-memory: the copy is not marked as withdrawing: {error}");
+    }
 }
 
 /// The copy at `root` reads as off: its `enabled` goes, on disk.
@@ -177,24 +208,41 @@ fn turn_off(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes the versions in `versions` that no reader can hold any more: all but `current`, and those replaced within
-/// [`READERS`]. A version was replaced when the next one was made: a reader that pinned it began before that.
+/// The file that records when a publish replaced the version `name`: a reader that pinned it began before then.
+fn record(versions: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    let mut file = name.to_owned();
+    file.push(".replaced");
+    versions.join(file)
+}
+
+/// Deletes the versions in `versions` that no reader can hold any more: all but `current`, and those a publish
+/// replaced within [`READERS`]. A version no publish replaced (one staged and never published) has no reader.
 fn retire(versions: &Path, current: &std::ffi::OsStr) -> io::Result<()> {
-    let mut found = Vec::new();
+    let now = SystemTime::now();
     for entry in fs::read_dir(versions)? {
         let entry = entry?;
-        let made = fs::metadata(entry.path().join("copy.json"))
-            .or_else(|_| entry.metadata())?
-            .modified()?;
-        found.push((made, entry.file_name(), entry.path()));
+        let name = entry.file_name();
+        if name == current || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let record = record(versions, &name);
+        let held = fs::metadata(&record)
+            .and_then(|found| found.modified())
+            .is_ok_and(|replaced| now.duration_since(replaced).unwrap_or_default() < READERS);
+        if !held {
+            remove_all(&entry.path())?;
+            remove_any(&record)?;
+        }
     }
-    found.sort();
-    let now = SystemTime::now();
-    for (index, (_, name, path)) in found.iter().enumerate() {
-        let replaced = found.get(index + 1).map(|(made, ..)| *made);
-        let held = replaced.is_some_and(|made| now.duration_since(made).unwrap_or_default() < READERS);
-        if name != current && !held {
-            remove_all(path)?;
+    // Records of versions that are gone.
+    for entry in fs::read_dir(versions)? {
+        let path = entry?.path();
+        if let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_suffix(".replaced"))
+            && !versions.join(stem).exists()
+        {
+            remove_any(&path)?;
         }
     }
     sync_folder(versions)

@@ -220,6 +220,72 @@ fn a_folder_left_by_a_stopped_swap_does_not_block_a_publish() {
     assert!(!left.exists());
 }
 
+/// A version staged and never published (the host stopped before the swap) does not cut short the time a replaced
+/// version stays for its readers.
+#[test]
+fn a_version_never_published_does_not_retire_a_pinned_one() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Old shared", "Old repository"))
+        .expect("installed");
+    let ago = |seconds| SystemTime::now() - Duration::from_secs(seconds);
+    let published = version(machine.root()).expect("a published copy");
+    File::options()
+        .write(true)
+        .open(published.join("copy.json"))
+        .and_then(|file| file.set_modified(ago(200)))
+        .expect("an old publish");
+    let staged = sibling(machine.root(), "v").join("copy-staged");
+    fs::create_dir_all(&staged).expect("a staged version");
+    File::create(staged.join("copy.json"))
+        .and_then(|file| file.set_modified(ago(100)))
+        .expect("staged a while ago");
+    let pinned = machine.pinned().expect("a published copy");
+
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    assert_eq!(shown(&pinned), ["Old repository", "Old shared"]);
+    assert!(!staged.exists(), "a version never published has no reader");
+}
+
+/// A removal that stopped before the old versions went leaves no version that reads as on: a reader pinned to the
+/// version before the last publish finds it off too.
+#[test]
+fn a_removal_turns_off_a_version_an_older_reader_pinned() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "Plan Zeta", "Plan Theta"))
+        .expect("installed");
+    let pinned = machine.pinned().expect("a published copy");
+    machine
+        .install_copy(&copy(tmp.path(), "Plan Iota", "Plan Kappa"))
+        .expect("installed");
+
+    // The removal's first steps; the host stops before the copy goes.
+    withdraw(machine.root(), &sibling(machine.root(), "v"));
+    assert!(!pinned.enabled().expect("read"));
+    assert!(!machine.enabled().expect("read"));
+}
+
+/// A removal deletes the old copy in place that a stopped swap left beside the copy.
+#[test]
+fn a_removal_deletes_a_copy_left_by_a_stopped_swap() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let machine = Store::new(tmp.path().join("memory-copy"));
+    machine
+        .install_copy(&copy(tmp.path(), "New shared", "New repository"))
+        .expect("installed");
+    let left = sibling(machine.root(), "next");
+    fs::create_dir_all(left.join("shared")).expect("the folder left");
+    fs::write(left.join("shared").join("note.md"), b"Plan Zeta").expect("a note in it");
+
+    machine.remove_copy().expect("removed");
+    assert!(!left.exists());
+}
+
 /// A copy a host wrote in place, before this layout, is replaced the same way, and nothing of it stays.
 #[test]
 fn a_copy_written_in_place_is_replaced_whole() {
