@@ -1,5 +1,6 @@
 # Test the unsigned CLI on its own. The desktop app enables opencode, which changes the CLI catalog.
-# Check the CLI with and without its default features. The windows job tests the Windows-only phone control.
+# Check the CLI with its default features, and outside pull requests also without them. The windows job tests the
+# Windows-only phone control.
 name: cli
 
 on:
@@ -87,11 +88,13 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         with:
           tool: cargo-nextest@0.9.146
+      # A pull request tests the default features, which ship. The merge queue, and a push to main that runs the
+      # checks, also test without them: a break only there sends the pull request back from the queue.
       - name: cargo clippy
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
         run: cargo clippy --locked -p nexus-cli --no-default-features --all-targets -- -D warnings
       - name: cargo nextest
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
         run: cargo nextest run --locked -p nexus-cli --no-default-features
       - name: cargo clippy with default features
         if: ${{ steps.paths.outputs.run != 'false' }}
