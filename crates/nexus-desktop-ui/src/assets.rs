@@ -395,6 +395,9 @@ pub mod web_icons {
         FileDiff, Files, GitBranch,
         // What starts one.
         Cloud, MessageSquare,
+        // Channels.
+        AtSign, Bold, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
+        SquareArrowOutUpRight, Strikethrough, Users,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.
@@ -452,10 +455,10 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app and the shared Code session views name: a missing one draws
-    /// nothing there.
+    /// The browser build has every icon the browser app, the shared Code session views and Channels name: a missing
+    /// one draws nothing there.
     #[test]
-    fn the_browser_has_the_code_session_icons() {
+    fn the_browser_has_every_icon_its_views_name() {
         let listed = include_str!("assets.rs")
             .split("icon_assets!(")
             .nth(1)
@@ -463,7 +466,11 @@ mod tests {
         let listed = listed.split("]);").next().expect("the end of the list");
         let known: Vec<&str> = listed.split(|c: char| !c.is_alphanumeric()).collect();
         let mut named = 0;
-        for (path, text) in sources(&["../nexus-desktop-transcript/src", "../../apps/web/src"]) {
+        for (path, text) in sources(&[
+            "../nexus-desktop-transcript/src",
+            "../nexus-desktop-channels/src",
+            "../../apps/web/src",
+        ]) {
             for part in text.split("Lucide::").skip(1) {
                 let icon = part.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
                 named += 1;

@@ -178,8 +178,10 @@ impl Shell {
 
 impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let SidebarEvent::NewSession = event {
-            self.new_chat(window, cx);
+        match event {
+            SidebarEvent::NewSession => self.new_chat(window, cx),
+            SidebarEvent::OpenChannels => self.open_channels(cx),
+            _ => {}
         }
     }
 
@@ -195,6 +197,8 @@ impl NexusWeb {
         let open = self.sidebar_open(window);
         let width = sidebar_width(window);
         let beside = side_width(window, open);
+        self.channels
+            .sidebar_takes(if open { width + frost::GUTTER } else { 0. });
         let side = main.is_some().then(|| self.side(cx)).flatten().map(|side| {
             div()
                 .h_full()
@@ -223,6 +227,12 @@ impl NexusWeb {
                 if event.keystroke.key == "escape" && this.shell.close_menus() {
                     cx.stop_propagation();
                     cx.notify();
+                }
+            }))
+            // An open channel takes Escape and its find key first, as on Desktop.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.shell.has_menu() && this.channels.key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             .child(empty_frame(palette, open.then_some(width)))
@@ -303,12 +313,15 @@ impl NexusWeb {
             ));
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
-        let titled = !covers && !self.open().is_empty() && !(side && side_width(window, open).is_none());
+        let heading = self.channels.heading().filter(|_| !covers);
+        let chat = !covers && !self.channels.active();
+        let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
         window_head::bar().child(
             window_head::content()
                 .text_color(palette.foreground)
                 .child(head)
+                .children(heading)
                 .when(titled, |content| {
                     content.child(
                         window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
@@ -337,7 +350,8 @@ impl NexusWeb {
 
     /// The side pane of the open session, while it is open.
     fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
-        self.code.as_ref()?.read(cx).side()
+        let code = self.code.as_ref().filter(|_| !self.channels.active())?;
+        code.read(cx).side()
     }
 
     fn pick_side(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -426,7 +440,7 @@ impl NexusWeb {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let new_selected = self.open().id.is_none();
+        let new_selected = self.open().id.is_none() && !self.channels.active();
         let new_session = place_row(
             "new-session",
             Lucide::SquarePen,
@@ -435,11 +449,11 @@ impl NexusWeb {
             palette,
         );
         // Tab reaches each row, and Enter or Space presses it: the browser has none of Desktop's shortcuts yet.
-        let places = vec![
-            focusable(new_session, palette)
-                .on_click(sb.ask(SidebarEvent::NewSession))
-                .into_any_element(),
-        ];
+        let new_session = focusable(new_session, palette)
+            .on_click(sb.ask(SidebarEvent::NewSession))
+            .into_any_element();
+        let board = self.channels.row(sb, narrow(window), palette);
+        let places = std::iter::once(new_session).chain(board).collect();
         let Names {
             person,
             organization,
@@ -478,7 +492,12 @@ impl NexusWeb {
             below_list: Vec::new(),
             person: self.render_person(person, palette, window, cx).into_any_element(),
         }
-        .render(sb, palette, || self.render_chats(sb, palette, cx))
+        .render(sb, palette, || {
+            let mut groups = self.render_chats(sb, palette, cx);
+            // Over the sessions, as on Desktop.
+            groups.splice(0..0, self.channels.list(sb));
+            groups
+        })
     }
 
     /// The person at the foot, as Desktop's: their row opens their menu, which signs out. The browser has no settings
