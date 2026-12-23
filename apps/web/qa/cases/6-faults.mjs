@@ -45,7 +45,7 @@ Object.assign(cases, {
     const app = await t.open("/acme", { ctx, ready: false });
     await app.drawn();
     const text = await app.until((x) => x.alert !== "", 15_000);
-    t.check(text?.alert.startsWith("Your chats are taking a while"), `it still says that the chats take a while, got "${text?.alert}"`);
+    t.check(text?.alert.startsWith("Your sessions are taking a while"), `it still says that the sessions take a while, got "${text?.alert}"`);
   },
 
   async "500 on opening a chat"(t) {

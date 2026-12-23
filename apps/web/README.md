@@ -9,7 +9,7 @@ It is early. Today it does chats, the Code sessions that run on cloud machines, 
 sidebar lists them, one opens with its messages, and a message streams its answer from Gateway. Everything else in
 Desktop is not here yet ("Code sessions" and "What is left" below).
 
-Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample chats"
+Opened on its own, with no nexus.inc session, the bundle shows a sign-in screen. "Look around with sample sessions"
 shows the interface with made-up chats and a written answer, no account needed. "Build and run" below opens it this
 way.
 
@@ -73,7 +73,7 @@ apps/web/scripts/build.sh --dev    # faster, larger, readable panics
 python3 -m http.server -d apps/web/dist 8765   # open http://127.0.0.1:8765
 ```
 
-Served this way it has no nexus.inc session, so use "Look around with sample chats". To try it signed in, run
+Served this way it has no nexus.inc session, so use "Look around with sample sessions". To try it signed in, run
 nexus.inc's web app locally with `NEXUS_GPUI_WEB_URL=http://127.0.0.1:8765` and open a workspace, such as
 `http://localhost:3000/<org>`.
 
