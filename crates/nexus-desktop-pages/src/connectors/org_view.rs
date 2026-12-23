@@ -107,33 +107,37 @@ impl ConnectorsPage {
         let connector = &card.connector;
         let name = connector.name.clone();
         let mut details = self.well(card, palette);
-        match (&card.availability, connector.offered) {
-            (Some(availability), true) => {
-                details = details.child(self.render_access(card, availability, palette, cx));
-            }
-            (Some(availability), false) => {
-                let mut row = h_flex().gap(px(10.)).child(ui::note(
-                    format!(
-                        "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
-                        card.name,
-                        level_label(&availability.level)
-                    ),
-                    palette,
-                ));
-                if availability.level != "disabled" {
-                    let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
-                    let target = name.clone();
-                    row = row.child(if busy {
-                        ui::disabled_button(("turn-off", 0usize), "Turn off", palette)
-                    } else {
-                        ui::button(("turn-off", 0usize), "Turn off", palette).on_click(
-                            cx.listener(move |this, _, _, cx| this.set_availability(target.clone(), "disabled", cx)),
-                        )
-                    });
+        if let Some(review) = self.render_access_review(palette, cx) {
+            details = details.child(review);
+        } else {
+            match (&card.availability, connector.offered) {
+                (Some(availability), true) => {
+                    details = details.child(self.render_access(card, availability, palette, cx));
                 }
-                details = details.child(block("Who can use it", None, row, palette));
+                (Some(availability), false) => {
+                    let mut row = h_flex().gap(px(10.)).child(ui::note(
+                        format!(
+                            "In preview: this Gateway does not offer {} yet. Chosen here: {}.",
+                            card.name,
+                            level_label(&availability.level)
+                        ),
+                        palette,
+                    ));
+                    if availability.level != "disabled" {
+                        let busy = self.busy.is_some() || !self.refresh_errors.is_empty();
+                        let target = name.clone();
+                        row = row.child(if busy {
+                            ui::disabled_button(("turn-off", 0usize), "Turn off", palette)
+                        } else {
+                            ui::button(("turn-off", 0usize), "Turn off", palette).on_click(
+                                cx.listener(move |this, _, _, cx| this.review_access(target.clone(), "disabled", cx)),
+                            )
+                        });
+                    }
+                    details = details.child(block("Who can use it", None, row, palette));
+                }
+                (None, _) => {}
             }
-            (None, _) => {}
         }
         let takes_org = connector.connects.iter().any(|scope| scope == "org");
         if takes_org || !card.org.is_empty() {
@@ -191,7 +195,7 @@ impl ConnectorsPage {
                 let target = name.clone();
                 let level: &'static str = level;
                 ui::tab(("level", ix), *label, picked, palette).when(!picked && !busy, |tab| {
-                    tab.on_click(cx.listener(move |this, _, _, cx| this.set_availability(target.clone(), level, cx)))
+                    tab.on_click(cx.listener(move |this, _, _, cx| this.review_access(target.clone(), level, cx)))
                 })
             }),
         ));
@@ -209,16 +213,16 @@ impl ConnectorsPage {
                             .gap(px(8.))
                             .child(field_box(input, Some(300.), busy, palette))
                             .child(if busy {
-                                ui::disabled_button("teams-save", "Save", palette)
+                                ui::disabled_button("teams-save", "Review", palette)
                             } else {
-                                ui::button("teams-save", "Save", palette).on_click(cx.listener(
+                                ui::button("teams-save", "Review", palette).on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         let level = LEVELS
                                             .iter()
                                             .map(|(id, _)| *id)
                                             .find(|id| *id == current)
                                             .unwrap_or("disabled");
-                                        this.set_availability(target.clone(), level, cx)
+                                        this.review_access(target.clone(), level, cx)
                                     },
                                 ))
                             }),

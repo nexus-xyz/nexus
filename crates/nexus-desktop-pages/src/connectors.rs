@@ -70,6 +70,7 @@ pub fn build(ctx: Ctx, side: Side, window: &mut Window, cx: &mut App) -> Option<
             catalog: Load::Loading,
             connections: Load::Loading,
             availability: None,
+            access_review: None,
             chat: None,
             open: None,
             inputs: HashMap::new(),
@@ -127,6 +128,7 @@ pub fn row_anchor(connector: &str) -> Option<&'static str> {
     }
 }
 
+mod access_review;
 /// Discover (`assistant_views/discover.rs`) reads its `short_line` too.
 pub(super) mod cards;
 mod gallery;

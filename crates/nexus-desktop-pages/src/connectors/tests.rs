@@ -422,6 +422,7 @@ fn short_lines_names_and_refusals() {
     assert_eq!(connector_name("acme_wiki-tool"), "Acme Wiki Tool");
     assert_eq!(segment("git/hub"), "git%2Fhub");
     assert_eq!(team_list(" web, ,data "), vec!["web", "data"]);
+    assert_eq!(team_list("web, web"), vec!["web"]);
     assert_eq!(
         plain("only the org's owners or admins can change connectors (policy.manage)"),
         ADMINS_ONLY
@@ -506,6 +507,9 @@ fn each_answer_says_what_it_means() {
         "Everyone can use it. People without their own account, and runs for no person, use Acme's account."
     );
     assert!(level_consequence(&chosen("disabled", true), "Acme").starts_with("Nobody chose yet"));
+    let mut scoped = chosen("available", false);
+    scoped.teams = vec!["web".into()];
+    assert!(level_consequence(&scoped, "Acme").contains("selected teams"));
     assert_eq!(
         availability_status(&chosen("available", false)).label,
         "People connect their own"
