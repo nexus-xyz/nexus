@@ -6880,6 +6880,7 @@ impl Workbench {
         let antigravity_launch =
             is_agy.then(|| harness::antigravity::LaunchSettings::new(run.mode, sandbox, agy_auto_offered));
         let behavior = harness::harness(agent);
+        debug_assert_eq!(run.mode, record.summary.permission_mode);
         let harness::Launching { protocol, steps } = behavior.launch(&run);
         let payer_check = behavior.payer_check();
         #[cfg(test)]

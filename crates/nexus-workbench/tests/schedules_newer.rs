@@ -24,6 +24,8 @@ fn input(project: &str) -> ScheduleInput {
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     }
 }
 

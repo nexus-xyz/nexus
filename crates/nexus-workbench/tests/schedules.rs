@@ -53,6 +53,8 @@ fn input(project: &str, when: When) -> ScheduleInput {
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     }
 }
 
@@ -507,6 +509,8 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         permission_mode: Some(PermissionMode::BypassPermissions),
         max_runs_per_day: Some(3),
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
     };
     let view = s
         .workbench
@@ -577,6 +581,8 @@ async fn scheduling_opencode_in_auto_lists_the_available_modes() {
         permission_mode: Some(PermissionMode::Auto),
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
     };
     let refused = s
         .workbench
@@ -612,6 +618,8 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
     };
     let schedule = async |agent| {
         s.workbench
