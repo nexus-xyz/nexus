@@ -411,6 +411,7 @@ mod local_projects;
 mod local_rows;
 pub(crate) mod local_shells;
 mod mcp_setup;
+mod named_calls;
 mod projects;
 mod related_sessions;
 pub mod secret_request;
@@ -1699,6 +1700,9 @@ impl CodeRunner {
 
     /// The older call `name`: over the core protocol when it has the words (`local_commands.rs`).
     pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
+        if let Some(answer) = self.named_call(name, &args) {
+            return answer;
+        }
         let (logs, data) = (self.session_logs(), self.host.data.clone());
         self.ask(move |api| async move {
             if let Some(done) = logs.related_call(name, &args, &data).await {

@@ -43,6 +43,7 @@ mod samples;
 pub mod saved;
 mod search;
 mod session_rows;
+mod settings;
 mod shell;
 mod skills;
 mod start;

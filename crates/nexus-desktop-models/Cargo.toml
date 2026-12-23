@@ -29,6 +29,7 @@ nexus-assistant.workspace = true
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-values = { path = "../nexus-desktop-values" }
 nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 # A bot run's events from Gateway's stored history (`bots_runs.rs`), read with its page type.
 nexus-cloud = { path = "../nexus-cloud" }

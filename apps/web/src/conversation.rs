@@ -24,7 +24,6 @@ use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client};
 use nexus_session_store::{Phase, SessionStore};
 use nexus_session_types::event::PermissionMode;
-use nexus_session_types::reply_reveal::ReplyStreaming;
 use nexus_view_models::session::{Input, SessionView, Status};
 
 use crate::images::{self, Message};
@@ -562,12 +561,13 @@ impl Conversation {
     /// The store changed: reads what is new in it.
     fn read(&mut self, cx: &mut Context<Self>) {
         let now = self.now(cx.background_executor());
+        let replies = crate::settings::replies(cx);
         let store = match &self.source {
             Source::Unborn => return,
             Source::Live { feed, .. } => feed.read(cx).store(),
             Source::Sample(store) => store,
         };
-        self.view.update(&Input::from(store), ReplyStreaming::default(), now);
+        self.view.update(&Input::from(store), replies, now);
         self.lines.read(store.events());
         self.outbox.settle(store.events());
         self.outbox.queued(store.queue());
