@@ -129,7 +129,7 @@ export class App {
 
   get url() { return new URL(this.page.url()).pathname; }
 
-  /** What a screen reader gets: title, chats, messages, alert. */
+  /** What a screen reader gets: title, chats, messages, what is attached, alert. */
   text() {
     return this.page.evaluate(() => {
       const root = document.querySelector("#nexus-a11y");
@@ -137,6 +137,7 @@ export class App {
         title: root.querySelector("h1")?.textContent ?? "",
         chats: [...root.querySelectorAll("nav[aria-label=Chats] li a")].map((a) => a.textContent),
         messages: [...root.querySelectorAll("[role=log] article")].map((a) => ({ who: a.querySelector("h2")?.textContent, text: a.querySelector("p")?.textContent })),
+        attached: root.querySelector("main [role=status]")?.textContent ?? "",
         alert: root.querySelector("[role=alert]")?.textContent ?? "",
       };
     });
@@ -218,6 +219,18 @@ export class App {
   async send(text) { await this.type(text); await this.page.keyboard.press("Enter"); }
 
   async paste(text) { await this.page.evaluate((text) => navigator.clipboard.writeText(text), text); await this.command("v"); }
+
+  /** Copies a picture of noisy stripes, with `text` when given, and pastes it. */
+  async pasteImage(width, height, text) {
+    await this.page.evaluate(async ([width, height, text]) => {
+      const canvas = new OffscreenCanvas(width, height); const draw = canvas.getContext("2d");
+      for (let y = 0; y < height; y += 4) { draw.fillStyle = `hsl(${(y * 7) % 360} 60% 50%)`; draw.fillRect((y * 13) % 40, y, width, 4); }
+      const item = { "image/png": await canvas.convertToBlob({ type: "image/png" }) };
+      if (text) item["text/plain"] = new Blob([text], { type: "text/plain" });
+      await navigator.clipboard.write([new ClipboardItem(item)]);
+    }, [width, height, text]);
+    await this.command("v");
+  }
 
   clipboard() { return this.page.evaluate(() => navigator.clipboard.readText()); }
 

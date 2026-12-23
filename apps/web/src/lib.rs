@@ -22,6 +22,7 @@ mod direction;
 pub mod fonts;
 pub mod gateway;
 pub mod health;
+pub mod images;
 pub mod lines;
 mod mac_keys;
 pub mod notice;

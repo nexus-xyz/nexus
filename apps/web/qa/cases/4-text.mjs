@@ -104,20 +104,56 @@ export default {
     await app.quiet(); await t.shot("sent");
   },
 
-  "paste an image": { missing: true, async run(t) {
+  async "paste an image"(t) {
     const app = await t.open("/acme/sessions/cs_1");
-    await app.focusComposer(); await app.quiet(700);
-    // Lines and not pixels: the caret blinks.
-    const count = async () => (await app.lines({ x: 420, y: 600, width: 660, height: 199 })).length;
-    const before = await count();
-    await app.page.evaluate(async () => {
-      const canvas = new OffscreenCanvas(64, 64); canvas.getContext("2d").fillRect(0, 0, 64, 64);
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": await canvas.convertToBlob({ type: "image/png" }) })]);
-    });
-    await app.command("v"); await app.quiet(700);
-    await t.shot("image");
-    t.check((await count()) !== before, "the image shows as an attachment, or the app says it can't take one; nothing happens");
-  } },
+    await app.focusComposer(); await app.quiet();
+    await app.pasteImage(64, 64);
+    const one = await app.until((text) => text.attached !== "", 5000); await app.quiet(); await t.shot("attached");
+    t.check(one.attached === "Attached: Pasted image.png", `its card shows, got "${one.attached}"`);
+    await app.page.keyboard.type("What is this?");
+    await app.pasteImage(640, 400, "Copied with words. ");
+    const two = await app.until((text) => /, /.test(text.attached), 5000); await app.quiet(); await t.shot("two");
+    t.check(two.attached.split(", ").length === 2, `and the next one's, got "${two.attached}"`);
+    await app.page.keyboard.press("Enter");
+    await app.until(() => t.gateway.sent.length > 0); await app.quiet(); await t.shot("sent");
+    const { core } = t.gateway;
+    const uploads = core.calls.filter(({ call }) => call === "uploadAttachment").map(({ args }) => args);
+    t.check(uploads.length === 2 && uploads.every((one) => one.done && one.mediaType === "image/png" && one.data.startsWith("iVBOR")), "both go up, whole");
+    const message = core.calls.find(({ call }) => call === "sendSessionMessage")?.args;
+    t.check(message?.attachments.length === 2 && message.text === "What is this?Copied with words.", `with the words, got ${JSON.stringify(message)}`);
+    t.check((await app.text()).attached === "", "the composer is empty again");
+  },
+
+  async "an image alone, and a large one"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.focusComposer(); await app.quiet();
+    // How long the page stands still after the paste, and when the message goes.
+    await app.page.evaluate(() => addEventListener("paste", () => {
+      let last = performance.now(); window.still = 0; window.pastedAt = Date.now();
+      setInterval(() => { const now = performance.now(); window.still = Math.max(window.still, now - last); last = now; }, 10);
+    }, true));
+    await app.pasteImage(3840, 2400);
+    await app.page.keyboard.press("Enter");
+    await app.until(() => t.gateway.sent.length > 0, 60_000);
+    const [still, pastedAt] = await app.page.evaluate(() => [window.still, window.pastedAt]);
+    const { at } = t.gateway.core.calls.find(({ call }) => call === "sendSessionMessage");
+    t.note({ stillMs: Math.round(still), sentAfterMs: at - pastedAt });
+    await app.quiet(); await t.shot("sent");
+    const uploads = t.gateway.core.calls.filter(({ call }) => call === "uploadAttachment").map(({ args }) => args);
+    const bytes = Buffer.concat(uploads.map(({ data }) => Buffer.from(data, "base64")));
+    t.check(bytes.readUInt32BE(16) === 2048 && bytes.readUInt32BE(20) === 1280, `it goes out at 2048 × 1280, got ${bytes.readUInt32BE(16)} × ${bytes.readUInt32BE(20)}`);
+    t.check(t.gateway.sent[0] === "", "Enter pressed too early sends it once it is ready");
+  },
+
+  async "take an image out"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.type("just words"); await app.pasteImage(64, 64);
+    await app.until((text) => text.attached !== "", 5000); await app.quiet();
+    await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Enter");
+    const text = await app.until((text) => text.attached === "", 3000); await app.quiet(); await t.shot("out");
+    t.check(text.attached === "", "its ✕ takes it out, with the keyboard too");
+    t.check((await app.draft()) === "just words", "the words stay");
+  },
 
   async "cut, undo, redo and word keys"(t) {
     const app = await t.open("/acme/sessions/cs_1");
