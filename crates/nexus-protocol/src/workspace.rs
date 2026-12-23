@@ -11,7 +11,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::open_enum;
-use crate::wire::{Bytes, Time};
+use crate::wire::{Bytes, Seq, Time};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListSessionFilesArgs {
@@ -402,6 +402,9 @@ pub struct Hunk {
     pub old_lines: u32,
     pub new_start: u32,
     pub new_lines: u32,
+    /// The line above that git names for it, such as its function's. A server may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
     /// Each line as git writes it: a space, `+` or `-`, then the text. `\ No newline at end of file` follows a last
     /// line with no line break.
     pub lines: Vec<String>,
@@ -433,6 +436,13 @@ pub struct SessionGit {
     /// The branch the session started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Tracking>,
+    /// The branch that `against` `base` compares with, such as `origin/main`. Absent when the branch has no other to
+    /// compare with: then `base` is the last commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// The turns whose changes `against` can give, oldest first: the number of each one's `turnEnd` event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recorded_turns: Vec<Seq>,
     /// What a commit would take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<DiffTotal>,

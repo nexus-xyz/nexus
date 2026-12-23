@@ -1,5 +1,6 @@
 //! The git state of a session's folder, and the actions on it. The workbench's own git panel does the work.
 
+use nexus_protocol::wire::Seq;
 use nexus_protocol::workspace::{
     Commit, DiffTotal, GitAction, OpenSessionPullRequestAnswer, OpenSessionPullRequestArgs, Repository, SessionGit,
     Tracking,
@@ -8,12 +9,13 @@ use nexus_protocol::workspace::{
 use super::changes::repo_folder;
 use super::{Found, Problem};
 use crate::attribution::PrFooter;
-use crate::diff_source::commits;
+use crate::changes_source::changed_turns;
+use crate::diff_source::{base_branch, commits};
 use crate::turn_results::wire_time;
 use crate::{Workbench, git};
 
 /// The newest commits of a branch in its state.
-const COMMITS: usize = 20;
+const COMMITS: usize = 100;
 
 /// What git, or the workbench before it, would not do. The person reads why.
 fn git_failed(output: impl Into<String>) -> Problem {
@@ -54,12 +56,24 @@ impl Workbench {
         let state = self.git_state(session, repo).await.map_err(Problem::failed)?;
         // `repos` is there only in a folder that is in no repository.
         let repository = state.repos.is_none();
-        let commits = match repository {
+        let (commits, base_branch, recorded_turns) = match repository {
             true => {
-                self.in_folder(session, move |_| commits(&folder, COMMITS).map_err(Problem::failed))
-                    .await?
+                let record = self.record(session).map_err(Problem::failed)?;
+                let worktree = record.summary.worktree.filter(|_| repo.is_none());
+                let id = session.to_owned();
+                self.in_folder(session, move |_| {
+                    let commits = commits(&folder, COMMITS).map_err(Problem::failed)?;
+                    let recorded = worktree.map(|worktree| worktree.base);
+                    let turns = changed_turns(&folder, &id).into_iter();
+                    Ok((
+                        commits,
+                        base_branch(&folder, recorded.as_deref()),
+                        turns.map(|end| Seq(end.unsigned_abs())).collect(),
+                    ))
+                })
+                .await?
             }
-            false => Vec::new(),
+            false => (Vec::new(), None, Vec::new()),
         };
         let commits = commits.into_iter().map(|commit| Commit {
             id: commit.id,
@@ -78,6 +92,8 @@ impl Workbench {
             branches: state.branches,
             upstream: state.upstream.map(tracking),
             base: state.base.map(tracking),
+            base_branch,
+            recorded_turns,
             uncommitted: state.uncommitted.map(total),
             commits: commits.collect(),
             // The workbench keeps the links of a session's pull requests, and not their titles or states.

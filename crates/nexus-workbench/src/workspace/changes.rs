@@ -306,7 +306,7 @@ fn hunk_range(text: &str) -> Option<(u32, u32)> {
 
 /// `@@ -1,2 +3,4 @@ fn a()`, with no lines yet.
 fn hunk_header(line: &str) -> Option<Hunk> {
-    let (ranges, _) = line.strip_prefix("@@ -")?.split_once(" @@")?;
+    let (ranges, heading) = line.strip_prefix("@@ -")?.split_once(" @@")?;
     let (old, new) = ranges.split_once(" +")?;
     let ((old_start, old_lines), (new_start, new_lines)) = (hunk_range(old)?, hunk_range(new)?);
     Some(Hunk {
@@ -314,6 +314,7 @@ fn hunk_header(line: &str) -> Option<Hunk> {
         old_lines,
         new_start,
         new_lines,
+        heading: Some(heading.trim().to_owned()).filter(|heading| !heading.is_empty()),
         lines: Vec::new(),
     })
 }
@@ -635,6 +636,7 @@ mod tests {
         let read = hunks(patch);
         assert_eq!(read.len(), 2);
         assert_eq!(read[0].lines, ["--- a comment", " \r"]);
+        assert_eq!((read[0].heading.as_deref(), &read[1].heading), (Some("x"), &None));
         assert_eq!((read[1].old_start, read[1].new_start, read[1].new_lines), (9, 8, 1));
         assert_eq!(read[1].lines.len(), 4);
 

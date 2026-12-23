@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::driver::{self, Out, Start};
@@ -21,6 +21,8 @@ pub struct Facts {
     pub parent: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// More of its summary, over the plain one a test starts from.
+    pub summary: Map<String, Value>,
     /// Where its agent works. The session has no project all the same.
     pub folder: PathBuf,
 }
@@ -34,12 +36,15 @@ pub struct PlayedSession {
 }
 
 fn record(facts: &Facts, status: &str) -> Result<ThreadRecord> {
-    let summary = json!({
+    let mut summary = json!({
         "id": facts.id, "projectId": "", "title": facts.title, "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": status, "costUsd": 0.0, "nexusSessions": [],
         "contextTokens": null, "contextWindow": null, "createdAt": facts.created_at, "updatedAt": facts.updated_at,
         "archived": false, "worktree": null, "parentThreadId": facts.parent,
     });
+    for (field, value) in &facts.summary {
+        summary[field] = value.clone();
+    }
     Ok(ThreadRecord {
         summary: serde_json::from_value(summary).map_err(|error| error.to_string())?,
         native_id: "native".into(),
@@ -105,9 +110,14 @@ impl Workbench {
             .insert(facts.id.clone(), live.clone());
         // The agent reads its input, and ends when that closes.
         let (tells, told) = mpsc::unbounded_channel();
-        let (workbench, id) = (self.clone(), facts.id.clone());
+        let (workbench, id, played) = (self.clone(), facts.id.clone(), live.clone());
         nexus_task::spawn(async move {
             while let Some(Input::Line(line)) = input.recv().await {
+                if let Some(request_id) = change(&line) {
+                    let error = None;
+                    let taken = workbench.handle(&id, &played, Out::Ack { request_id, error });
+                    taken.expect("the agent takes a change");
+                }
                 let _ = tells.send(line);
             }
             let mut agents = workbench
@@ -124,6 +134,16 @@ impl Workbench {
             told,
         })
     }
+}
+
+/// The request of a line that changes the agent's model, effort, mode or speed.
+fn change(line: &str) -> Option<String> {
+    let line: Value = serde_json::from_str(line).ok()?;
+    let changes = ["set_model", "set_permission_mode", "apply_flag_settings"];
+    let kind = line["request"]["subtype"].as_str()?;
+    changes
+        .contains(&kind)
+        .then(|| line["request_id"].as_str().map(str::to_owned))?
 }
 
 /// The agent waits for the answer to an `approval`.
@@ -158,10 +178,35 @@ impl PlayedSession {
         lines
     }
 
-    /// The agent does this: its event goes in the session's log.
+    /// The agent does this: its event goes in the session's log, and the session's status follows.
     pub fn does(&self, event: WbEvent) -> Result<()> {
         asks(&self.live, &event);
-        self.workbench.append_from(&self.id, &self.live, event).map(drop)
+        let moves = match &event {
+            WbEvent::Approval { .. } => true,
+            WbEvent::TurnStart { turn_id } => {
+                let turns = &mut self.live.state().turns;
+                if turns.iter().all(|turn| turn.id != *turn_id) {
+                    turns.push_back(Turn::played(turn_id.clone()));
+                }
+                true
+            }
+            WbEvent::TurnEnd { turn_id, .. } => {
+                self.live.state().turns.retain(|turn| turn.id != *turn_id);
+                true
+            }
+            WbEvent::ModeChanged { mode, .. } => {
+                let mode = *mode;
+                self.workbench
+                    .change(&self.id, |record| record.summary.permission_mode = mode)?;
+                false
+            }
+            _ => false,
+        };
+        self.workbench.append_from(&self.id, &self.live, event)?;
+        if moves {
+            self.workbench.refresh_status(&self.id, &self.live)?;
+        }
+        Ok(())
     }
 
     /// The agent's turn is over, and it waits for the person.

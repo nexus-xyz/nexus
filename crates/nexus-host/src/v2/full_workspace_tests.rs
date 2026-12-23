@@ -37,19 +37,23 @@ fn a_whole_patch_says_the_same_as_each_files_diff() {
                 "b.txt": {"text": "new\n", "was": "old\n"},
                 "gone.txt": {"was": "bye\n"},
                 "old name.txt": {"text": long},
-                "tab\there.txt": {"text": "new\n", "was": "old\n"},
                 "é b/ü.txt": {"text": "new\n", "was": "old\n"},
                 "empty": {"text": "", "git": "untracked"},
             }})),
         );
         std::fs::rename(folder.join("old name.txt"), folder.join("moved.txt")).expect("renamed");
         write(&folder, "moved.txt", format!("{long}five\n"));
+        // Git puts this name in quotes. Windows takes no such name.
+        let quoted = !cfg!(windows);
+        if quoted {
+            write(&folder, "tab\there.txt", "new\n");
+        }
 
         let against = json!({"kind": "head"});
         let patch = read(&mut host, "listSessionDiffs", json!({"against": against})).await;
         assert!(patch["next"].is_null());
         let diffs = patch["diffs"].as_array().expect("diffs");
-        assert_eq!(diffs.len(), 7, "{patch}");
+        assert_eq!(diffs.len(), 6 + usize::from(quoted), "{patch}");
         for diff in diffs {
             let args = json!({"path": diff["file"]["path"], "against": against});
             let alone = read(&mut host, "getSessionDiff", args).await;
@@ -97,6 +101,8 @@ fn what_a_session_changed_is_from_its_first_checkpoint_to_its_last() {
             ["one.txt"],
             "what the person did since is theirs"
         );
+        let git = read(&mut host, "getSessionGit", json!({})).await;
+        assert_eq!(git["recordedTurns"], json!([3]), "the first checkpoint is of no turn");
     });
 }
 

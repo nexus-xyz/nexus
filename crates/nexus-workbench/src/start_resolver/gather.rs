@@ -61,7 +61,7 @@ impl Api {
         })
     }
 
-    async fn start_facts(&self, intent: &StartIntent, person: PersonPicks) -> Result<StartFacts> {
+    pub(super) async fn start_facts(&self, intent: &StartIntent, person: PersonPicks) -> Result<StartFacts> {
         let wb = self.workbench().clone();
         let scope = wb.config().scope;
         let id = intent.project.clone();

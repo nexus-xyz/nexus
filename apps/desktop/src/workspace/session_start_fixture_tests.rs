@@ -10,11 +10,12 @@ use nexus_workbench::plans::PlanUsage;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::provider::InstanceId;
 use nexus_workbench::pull_link::{pull_number, repo_of_remote};
+use nexus_workbench::start_resolver::rules::usual_base;
 use serde_json::{Value, json};
 
 use super::{CodeForm, LaunchRow, LocalProviderChoice};
 use crate::code::CodeProject;
-use crate::code_run::{AgentAccess, NewSession, default_worktree_base};
+use crate::code_run::{AgentAccess, NewSession};
 use crate::model::ModelChoice;
 use crate::models::projects_mode::ProjectsMode;
 use crate::project_groups::{Groups, RunAt};
@@ -212,7 +213,7 @@ fn starts(workspace: &Workspace, facts: &Value) -> Value {
     // in the project's folder, and a worktree with no base picked takes the usual one.
     new.worktree &= new.provider.is_none();
     if new.worktree && new.review.is_none() && new.base.is_none() {
-        new.base = default_worktree_base(&read::<Vec<String>>(&facts["project"]["bases"])).cloned();
+        new.base = usual_base(&read::<Vec<String>>(&facts["project"]["bases"])).cloned();
     }
     let provider = match (&new.provider, new.via) {
         (Some(saved), _) => saved.clone(),

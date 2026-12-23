@@ -335,6 +335,7 @@ export class FakeWorkspace {
       repository: true,
       branch,
       branches,
+      ...(branch !== "main" && { baseBranch: "main" }),
       uncommitted: total(this.changes({ against: HEAD, repo }, false)),
       commits: commits.map(({ view }) => view),
       pullRequests: [],

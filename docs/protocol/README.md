@@ -554,6 +554,8 @@ For a session on a person's computer, Gateway forwards in the same way and answe
 - `against` picks what changes are compared with: `turn` with a turn id, `base` or `head`.
   With `fullWorkspace` also `session`, for all that the session's turns changed, and `commit` with an `id` from
   `getSessionGit`, for that commit against its first parent.
+  `getSessionGit` names the branch that `base` means in `baseBranch`, and in `recordedTurns` the turns to pick from:
+  the numbers of their `turnEnd` events.
 - `listSessionDiffs` gives the changed files with their hunks, in pages: a whole patch in few calls.
   A page ends when its lines reach `limits.diffBytes`. A file that is over the limit alone has `tooLarge: true` and no
   hunks.
