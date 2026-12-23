@@ -38,8 +38,7 @@ use crate::palette::Palette;
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
 
-pub const CLAUDE_ROUTING: crate::settings_fields::AccountField = crate::settings_fields::AccountField("agent-claude");
-pub const CODEX_ROUTING: crate::settings_fields::AccountField = crate::settings_fields::AccountField("agent-codex");
+pub use nexus_desktop_settings::map::{CLAUDE_ROUTING, CODEX_ROUTING};
 
 thread_local! {
     /// The agent whose selected profile signs in as this page opens next (`start_blockers.rs`).
@@ -322,6 +321,9 @@ fn computer_line(entry: &AgentEntry, local: Option<&LocalAgent>) -> (String, Hea
     let Some(local) = local else {
         return ("Not checked yet.".into(), Health::Missing);
     };
+    if let Some(problem) = &local.problem {
+        return (problem.clone(), Health::NeedsYou);
+    }
     if !local.installed {
         return (format!("{} is not installed.", entry.name), Health::Missing);
     }
@@ -1492,6 +1494,7 @@ fi
             installation: None,
             login: Some(Login::ApiKey),
             plan: None,
+            problem: None,
         };
         assert_eq!(
             computer_line(&access.agents[0], Some(&local)),
@@ -1536,6 +1539,7 @@ fi
             installation: None,
             login: Some(Login::SignedOut),
             plan: None,
+            problem: None,
         }
     }
 

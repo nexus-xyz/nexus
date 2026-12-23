@@ -874,20 +874,17 @@ impl DevicesPage {
                 ),
             )
             // In gateway mode every device is trusted without an approval: that is the mode, not a warning.
-            .when(
-                SYNC && roots.len() > 1 && self.trust == DeviceTrust::Approvals,
-                |column| {
-                    column.child(
-                        warning_banner(
-                            format!("{} devices were trusted without an approval", roots.len()),
-                            "One is your first device. Each other came after every device was revoked, or from someone \
+            .when(roots.len() > 1 && self.trust == DeviceTrust::Approvals, |column| {
+                column.child(
+                    warning_banner(
+                        format!("{} devices were trusted without an approval", roots.len()),
+                        "One is your first device. Each other came after every device was revoked, or from someone \
                          with your sign-in. Revoke any you do not know.",
-                            p,
-                        )
-                        .mb(px(8.)),
+                        p,
                     )
-                },
-            )
+                    .mb(px(8.)),
+                )
+            })
             .child(card)
     }
 
@@ -1105,7 +1102,7 @@ impl DevicesPage {
         let state = status(device, now);
         let trust = trust(device, devices);
         // In gateway mode Gateway vouches for each device: none needed an approval.
-        let by_account = !SYNC || self.trust == DeviceTrust::Gateway;
+        let by_account = self.trust == DeviceTrust::Gateway;
         let first_device = by_account || first == Some(device.id.as_str());
         let (mark, dot) = match (state, trust) {
             (Status::Trusted, Some(Trust::Unverified)) => ("Not verified", p.destructive),
@@ -1164,7 +1161,7 @@ impl DevicesPage {
 }
 
 /// A row's text starts here in a card: the row's 16px padding, the 28px icon tile and the 16px gap.
-const ROW_TEXT_INSET: f32 = 60.;
+pub(super) const ROW_TEXT_INSET: f32 = 60.;
 
 /// The hairline between two rows that start with an icon tile: it starts at their text, as on This computer.
 fn deep_rule(palette: Palette) -> Div {
@@ -1343,9 +1340,7 @@ impl Render for DevicesPage {
         let p = palette(cx);
         let parts = self.parts();
         let column = v_flex().child(ui::lead(
-            if !SYNC {
-                "The computers and phones signed in to your account."
-            } else if parts.pairing {
+            if parts.pairing {
                 "The devices that can read your synced sessions. Each holds its own key. Nexus holds none that opens \
                  them."
             } else {
@@ -1395,7 +1390,7 @@ impl Render for DevicesPage {
                             })),
                         ),
                 )
-                .when(SYNC, |column| column.child(recovery));
+                .child(recovery);
         }
         let devices = match (&self.key, &self.devices) {
             (Load::Ready(_), Load::Ready(devices)) => devices.clone(),
@@ -1404,25 +1399,16 @@ impl Render for DevicesPage {
             }
         };
         let trusted_here = self.me().is_some_and(|me| status(me, now_ms()) == Status::Trusted);
-        // Off in this build (`SYNC`): no reset, phone, Remote control, other computers, Trust Gateway's list, recovery
-        // key or approvals. This device and the list with Revoke stay.
-        let mut column = column;
-        if SYNC {
-            column = column
-                .children(self.render_reset(trusted_here, cx))
-                .child(self.render_phone(cx))
-                .children(self.render_controllers(&devices, cx))
-                .children(self.remote_computers().cloned())
-                .children(self.render_trust_gateway(cx));
-        }
+        let mut column = column
+            .children(self.render_reset(trusted_here, cx))
+            .child(self.render_phone(cx))
+            .children(self.render_controllers(&devices, cx))
+            .children(self.remote_computers().cloned());
+        column = column.children(self.render_trust_gateway(cx));
         if self.link_invitation.is_none() {
             let this_device = v_flex()
                 .child(ui::group_head("This device", p))
-                .child(if SYNC {
-                    self.render_this_device(&devices, cx)
-                } else {
-                    self.render_this_device_by_account(cx)
-                })
+                .child(self.render_this_device(&devices, cx))
                 .children(self.outcome_under(Part::ThisDevice, p));
             column = column.child(self.ctx.settings_fields.card_block_field(
                 THIS_DEVICE,
@@ -1432,7 +1418,7 @@ impl Render for DevicesPage {
                 cx,
             ));
         }
-        if trusted_here && SYNC {
+        if trusted_here {
             if let Some(org_key) = self.render_org_key(cx) {
                 column = column.child(org_key).children(self.outcome_under(Part::OrgKey, p));
             }
@@ -1447,7 +1433,7 @@ impl Render for DevicesPage {
                 .child(self.render_table(&devices, trusted_here, cx))
                 .children(self.outcome_under(Part::AllDevices, p));
         }
-        column.when(SYNC, |column| column.child(recovery))
+        column.child(recovery)
     }
 }
 

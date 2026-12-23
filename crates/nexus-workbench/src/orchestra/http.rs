@@ -74,7 +74,8 @@ pub(crate) const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessio
     tool you chose and why. Stop is a pause; archiving is the cleanup: see stop_session and archive_session. Never \
     archive or hand off this session unless the person asks. A saved memory that says to always do so counts as \
     asking. When the person states a standing preference, such as \"always archive\", save it with shared memory \
-    (`remember`), or say it is unavailable.";
+    (`remember`), or say it is unavailable. For recurring work, use schedule_session; to turn a schedule on, call \
+    request_schedule_enable, and the person turns it on with a click.";
 pub(crate) const TERMINAL_INSTRUCTIONS: &str = "Use terminal_run and terminal_read for commands shared with the person's \
     Terminal tab, and terminal_request_user for human handoffs. Terminal tools enforce the session's execution mode.";
 
@@ -472,7 +473,36 @@ async fn answer(checked: Checked) -> Response<Body> {
                         .ok()
                         .is_some_and(|record| workbench.live_steering(caller, record.summary.agent))
                 });
-            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
+            let mut agents = workbench.config().subsession_agents;
+            let sandboxed = caller
+                .built_in()
+                .and_then(|caller| workbench.record(caller).ok())
+                .is_some_and(|record| {
+                    workbench
+                        .allow_nexus(&record, crate::event::SessionAgent::Nexus)
+                        .is_err()
+                });
+            if sandboxed {
+                agents = agents.with(crate::event::SessionAgent::Nexus, false);
+            }
+            let mut listed = super::definitions(grant.toolsets, steers_mid_turn, agents);
+            if sandboxed {
+                for tool in &mut listed {
+                    let note = match tool["name"].as_str().unwrap_or_default() {
+                        "terminal_open" => "The shell runs in this session's sandbox.",
+                        "terminal_run" => "The command runs in this session's sandbox, including after approval.",
+                        "terminal_request_user" => {
+                            "Approval keeps an unchanged command in the sandbox. An edited command runs outside it."
+                        }
+                        "terminal_input" => "Use terminal_open for a sandboxed shell that can take input.",
+                        "create_bot" | "message_bot" | "start_worker" => {
+                            "This session cannot use this tool with a bot that runs Nexus."
+                        }
+                        _ => continue,
+                    };
+                    tool["description"] = json!(format!("{} {note}", tool["description"].as_str().unwrap_or_default()));
+                }
+            }
             if !caller
                 .built_in()
                 .is_some_and(|caller| result_pages_supported(&workbench, caller))
@@ -486,6 +516,11 @@ async fn answer(checked: Checked) -> Response<Body> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = params.get("arguments");
+            // One variant on Windows, two where local memory tools exist.
+            #[cfg_attr(
+                not(any(target_os = "linux", target_os = "macos")),
+                allow(clippy::infallible_destructuring_match)
+            )]
             let caller = match caller {
                 Caller::BuiltIn(caller) => caller,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -764,6 +799,7 @@ mod tests {
             "Never archive or hand off this session unless the person asks.",
             "A saved memory that says to always do so counts as asking.",
             "save it with shared memory (`remember`), or say it is unavailable.",
+            "For recurring work, use schedule_session; to turn a schedule on, call request_schedule_enable",
         ] {
             assert!(CREW_INSTRUCTIONS.contains(phrase), "CREW_INSTRUCTIONS lack: {phrase}");
         }

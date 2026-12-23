@@ -121,7 +121,11 @@ fn a_session_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     // given.
     cx.executor().advance_clock(crate::motion::UI_LONG * 2);
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // gpui 0.3.0 delivers the glides' next-frame requests only on a frame, which a test has to simulate.
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
     let order = ["a", "b", "c"].map(|id| {
         let selector: &'static str = match id {
             "a" => "session-drag-a",

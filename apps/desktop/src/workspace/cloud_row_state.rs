@@ -110,7 +110,11 @@ pub(super) fn row_state(machine: Option<&CloudView>, delivery: &Delivery, own: S
         };
     }
     match (delivery, &line) {
-        (Delivery::StartFailed(error), _) | (_, Some(StartLine::Failed(error))) => return failed(Some(error.clone())),
+        (Delivery::StartFailed(error), _) => return failed(Some(error.clone())),
+        // A start that reaches a running machine again, or that Gateway runs there (#2170), is no failure: the
+        // machine's card keeps the step that failed here.
+        (Delivery::Reconnecting, Some(StartLine::Failed(_))) if machine.info.state == CloudState::Ready => {}
+        (_, Some(StartLine::Failed(error))) => return failed(Some(error.clone())),
         _ if machine.info.state == CloudState::Failed => return failed(view.detail),
         // A deleted machine never connects: what is on its way to it has failed. Quiet "Deleted" when nothing is.
         _ if machine.info.state == CloudState::Gone && *delivery != Delivery::None => return failed(view.detail),
@@ -228,7 +232,7 @@ pub(super) enum Spot {
 }
 
 /// `listed` with each of `unread` in its place, so its row does not move when its machine is read. `rank`: how far down
-/// Gateway's list a listed session is.
+/// Gateway's list a listed session is. A pinned one goes with those that are pinned, before the others.
 pub(super) fn place_unread<'a>(
     mut listed: Vec<&'a CodeSession>,
     unread: impl IntoIterator<Item = (&'a CodeSession, Spot)>,
@@ -241,11 +245,20 @@ pub(super) fn place_unread<'a>(
                 top += 1;
                 top - 1
             }
-            Spot::Ranked(own) => listed
-                .iter()
-                .position(|one| rank(one).is_some_and(|rank| rank > own))
-                .unwrap_or(listed.len()),
-            Spot::End => listed.len(),
+            Spot::Ranked(_) | Spot::End => {
+                let pinned = listed.iter().rposition(|one| one.pinned).map_or(top, |last| last + 1);
+                let (from, to) = if session.pinned {
+                    (top, pinned)
+                } else {
+                    (pinned, listed.len())
+                };
+                let after =
+                    |one: &CodeSession| matches!(spot, Spot::Ranked(own) if rank(one).is_some_and(|rank| rank > own));
+                listed[from..to]
+                    .iter()
+                    .position(|one| after(one))
+                    .map_or(to, |at| from + at)
+            }
         };
         listed.insert(at, session);
     }

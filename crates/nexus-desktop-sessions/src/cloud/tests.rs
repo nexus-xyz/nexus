@@ -461,6 +461,7 @@ async fn an_end_before_a_thread_names_its_start_by_the_gateway_session() {
 
     // The host does not start: Gateway answered with a session and a machine, and no thread came.
     host.up.store(false, Ordering::SeqCst);
+    gateway.hold_threads(true);
     let plan = start(SESSION_5);
     assert!(project_start::start(&machines, &cloud, &settings, &plan).await.is_err());
     let session = plan.machine_session().expect("Gateway's session");
@@ -471,6 +472,31 @@ async fn an_end_before_a_thread_names_its_start_by_the_gateway_session() {
         plan.is_session(&named),
         "the start is found by it, so End ends its start"
     );
+}
+
+/// The app can't reach a machine that runs, and Gateway starts the session there once its wait for the app ends: the
+/// start answers that session, and never says the machine could not start while it runs (#2170). The machine's card
+/// still says which step failed here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_gateway_runs_without_the_app_is_no_failed_start() {
+    let dir = Scratch::new("gateway-runs");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    host.up.store(false, Ordering::SeqCst);
+    let plan = start(SESSION_3);
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    let session = plan.machine_session().expect("Gateway's session");
+    let thread = made.expect("no failed start while Gateway runs the session");
+    assert_eq!(
+        Some(thread.clone()),
+        gateway.thread(&session),
+        "the session Gateway runs"
+    );
+    assert_eq!(plan.thread(), Some(thread));
+    let progress = only(&machines).progress.expect("the step that failed here");
+    assert_eq!((progress.step, progress.error.is_some()), (CloudStep::Install, true));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -750,15 +776,37 @@ async fn the_list_follows_gateway_and_a_session_ends_with_its_machine() {
         .expect("started on the other device");
     let session = plan.run.session().expect("Gateway's session");
 
+    // It goes to sleep before the laptop looks. A machine listed awake would be connected in the background by the
+    // laptop's list, so whether the archive below finds it running would be a race.
+    let id = only(&desktop).id;
+    desktop_cloud.sleep(&id).await.expect("asleep");
+    for _ in 0..100 {
+        desktop_cloud.refresh().await;
+        if only(&desktop).info.state == CloudState::Sleeping {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(only(&desktop).info.state, CloudState::Sleeping);
+
     // The laptop lists the session made on the other device once Gateway is asked.
     laptop_cloud.sync().await.expect("listed");
     assert!(laptop_env.saw("cloud:machines"));
     let listed = only(&laptop);
     assert_eq!(listed.info.session_id.as_deref(), Some(session.as_str()));
+    assert_eq!(listed.info.state, CloudState::Sleeping);
 
-    // Archiving it there (forced: nothing to check on a machine in memory) deletes the machine everywhere.
+    // It does not run, so archiving it there asks first instead of waking it to look for unpushed commits.
+    let ended = end_session(&laptop, &laptop_cloud, &listed.id, words::End::Archive, false).await;
+    assert_eq!(ended, Ok(Ended::Unchecked(Unchecked::NotRunning)));
+    let woken = || gateway.calls().iter().any(|call| call.path.ends_with("/wake"));
+    assert!(!woken());
+    assert_eq!(laptop.cloud().len(), 1, "nothing deleted before the person answers");
+
+    // Archive anyway deletes the machine everywhere, still without waking it.
     let ended = end_session(&desktop, &desktop_cloud, &listed.id, words::End::Archive, true).await;
     assert_eq!(ended, Ok(Ended::Gone));
+    assert!(!woken());
     assert!(desktop.cloud().is_empty());
     laptop_cloud.sync().await.expect("listed");
     assert!(laptop.cloud().is_empty(), "forgotten on the laptop at its next look");
@@ -825,10 +873,13 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     gateway.refuse(None);
     assert!(machines.cloud().is_empty());
 
-    // The install fails: the step says why, the session's page shows it with Try again.
+    // The install fails and Gateway does not start the session either: the step says why, the session's page shows
+    // it with Try again.
     host.up.store(false, Ordering::SeqCst);
+    gateway.hold_threads(true);
+    // Gateway still holds the session for the app: it may yet run it, so the start is unconfirmed, not failed.
     let failed = project_start::start(&machines, &cloud, &settings, &start(SESSION_4)).await;
-    assert_eq!(failed, Err("Could not install nexus-host: the download failed.".into()));
+    assert_eq!(failed, Err(project_start::UNCONFIRMED.into()));
     let machine = only(&machines);
     let progress = machine.progress.clone().expect("the failed step");
     assert_eq!((progress.step, progress.error.is_some()), (CloudStep::Install, true));
@@ -841,6 +892,7 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
 
     // Try again: the same session resumes its machine from the step that failed.
     host.up.store(true, Ordering::SeqCst);
+    gateway.hold_threads(false);
     let plan = start(SESSION_4);
     let made = project_start::start(&machines, &cloud, &settings, &plan).await;
     assert!(made.is_ok(), "{made:?}");
@@ -856,6 +908,35 @@ async fn refusals_and_a_failed_step_say_why_and_try_again_resumes() {
     let signed_out = project_start::start(&machines, &cloud, &settings, &start(SESSION_5)).await;
     assert_eq!(signed_out, Err("Sign in to Nexus to use your cloud machine.".into()));
     assert!(machines.cloud().is_empty());
+}
+
+/// A create with no sure answer (a 504, a create Gateway is still making) is no refusal: the start stays a cloud start,
+/// and Try again asks with the same key, so the session Gateway may have made is the one it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_with_no_sure_answer_is_no_refusal() {
+    let dir = Scratch::new("unsure");
+    let (_boat, gateway) = rig().await;
+    let (machines, env, cloud, _host) = device(dir.path(), &gateway, LAPTOP);
+    let settings = move || env.settings();
+
+    let plan = start(SESSION_4);
+    let key = project_start::ask(&plan, &plan.run).key;
+    for (status, code) in [
+        (504, "gateway_timeout"),
+        (409, "idempotency_in_progress"),
+        (502, "bad_gateway"),
+        (500, ""),
+    ] {
+        gateway.refuse(Some((status, code)));
+        let unsure = project_start::start(&machines, &cloud, &settings, &plan).await;
+        assert!(unsure.is_err(), "{code}: {unsure:?}");
+        assert_eq!(plan.run.take_refused(), None, "{code} read as a refusal");
+        assert_eq!(project_start::ask(&plan, &plan.run).key, key, "{code} changed the key");
+    }
+
+    gateway.refuse(None);
+    let made = project_start::start(&machines, &cloud, &settings, &plan).await;
+    assert!(made.is_ok(), "{made:?}");
 }
 
 /// Message `text`, typed while the session started.

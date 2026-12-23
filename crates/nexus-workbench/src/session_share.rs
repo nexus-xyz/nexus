@@ -82,6 +82,7 @@ pub fn snapshot_metadata(thread: &Metadata, log: &[StoredEvent], thinking: bool)
                 "input",
                 "description",
                 "parent",
+                "feature",
             ],
             WbEvent::ApprovalResolved { .. } => &["kind", "requestId", "decision", "message"],
             WbEvent::Usage { .. } => &[

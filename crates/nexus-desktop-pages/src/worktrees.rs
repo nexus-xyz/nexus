@@ -7,7 +7,7 @@
 //!
 //! Whichever app owns the store sweeps worktrees by these rules, a minute after it takes the store and then every hour
 //! (`code_run.rs` here). Clean up now runs a sweep at once, and the page shows what the last sweep did. The scheduled
-//! sessions are their own view (`schedules.rs`): they change here while this build owns the store.
+//! sessions have their own page, Settings › Schedules (`schedules.rs`): this page links to it.
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -24,7 +24,6 @@ use nexus_workbench::scripts::read as read_scripts;
 use super::desktop_app::{in_home, off_thread, read_only_note, save_settings, tilde};
 use super::project_editor::{ProjectEditor, Saved};
 use super::project_host::ProjectHost;
-use super::schedules::SchedulesSection;
 use super::{Ctx, DeviceCtx, Load, palette, ui};
 use crate::palette::Palette;
 
@@ -37,7 +36,6 @@ const REVIEWS_DEFAULT: &str = "nexus-reviews";
 const IDLE_DAYS_DEFAULT: u32 = 14;
 
 pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
-    let schedules = cx.new(|cx| SchedulesSection::new(ctx.clone(), account.clone(), window, cx));
     let view = cx.new(|cx| {
         let prefix = cx.new(|cx| InputState::new(window, cx).placeholder("nexus/"));
         let idle_days = cx.new(|cx| InputState::new(window, cx).placeholder(IDLE_DAYS_DEFAULT.to_string()));
@@ -67,7 +65,6 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             settings: Settings::default(),
             projects: Load::Loading,
             server_projects: Vec::new(),
-            schedules,
             editing: None,
             cleaned: None,
             cleaning: false,
@@ -323,7 +320,6 @@ struct WorktreesPage {
     projects: Load<Option<Vec<ProjectRow>>>,
     /// Each connected server's projects, listed after this computer's; none until read.
     server_projects: Vec<ProjectRow>,
-    schedules: Entity<SchedulesSection>,
     /// The project open for editing, by id.
     editing: Option<(String, Entity<ProjectEditor>)>,
     /// What Clean up now did, until the page closes; else the runner's last sweep.
@@ -351,9 +347,7 @@ impl WorktreesPage {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.projects = Load::Loading;
         self.synced = false;
-        self.schedules.update(cx, |schedules, cx| schedules.load(cx));
-        // Later, as `SchedulesSection::load`: the page is built inside a Workspace update, and `projects_now` reads
-        // the Workspace.
+        // Later: the page is built inside a Workspace update, and `projects_now` reads the Workspace.
         cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.read_worktrees(cx)).ok())
             .detach();
         off_thread(
@@ -1103,7 +1097,22 @@ impl Render for WorktreesPage {
                     .settings_fields
                     .field("setup-scripts", self.render_projects(palette, cx), None, cx),
             )
-            .child(self.schedules.clone())
+            .child(ui::section_head("Scheduled sessions", palette))
+            .child(ui::note(
+                "Every schedule, its next run and its controls are on their own page.",
+                palette,
+            ))
+            .child(
+                h_flex()
+                    .mt(px(6.))
+                    .child(
+                        ui::button("worktrees-schedules", "Open Schedules", palette).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                (this.ctx.navigate_settings)("/settings/schedules".into(), window, cx)
+                            },
+                        )),
+                    ),
+            )
             .child(
                 h_flex().mt(px(10.)).child(
                     ui::button("worktrees-refresh", "Refresh", palette)

@@ -11,8 +11,11 @@ publish = false
 license = "MIT"
 
 [features]
-default = ["grok"]
+default = ["grok", "muse"]
 grok = ["nexus-workbench/grok", "nexus-desktop-agents/grok", "nexus-desktop-setup/grok", "nexus-desktop-models/grok"]
+copilot = ["nexus-workbench/copilot", "nexus-desktop-agents/copilot", "nexus-desktop-setup/copilot", "nexus-desktop-models/copilot"]
+vibe = ["nexus-workbench/vibe", "nexus-desktop-agents/vibe", "nexus-desktop-setup/vibe", "nexus-desktop-models/vibe"]
+muse = ["nexus-workbench/muse", "nexus-desktop-agents/muse", "nexus-desktop-setup/muse", "nexus-desktop-models/muse"]
 test-support = ["nexus-desktop-gateway/test-support", "nexus-desktop-services/test-support"]
 
 [dependencies]
@@ -28,6 +31,9 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 # Widgets, tokens, appearance and view helpers, with no app state (`crate::ui`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# This computer's name (`code.rs`).
+nexus-desktop-values = { path = "../nexus-desktop-values" }
+nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 # State without a view (`src/models` before step 4 item 3).
 nexus-desktop-models = { path = "../nexus-desktop-models" }
@@ -40,6 +46,9 @@ nexus-desktop-setup = { path = "../nexus-desktop-setup" }
 # Web views in CEF, and the web host process this binary also runs (`crates/nexus-desktop-web`).
 nexus-desktop-web = { path = "../nexus-desktop-web" }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
+nexus-protocol.workspace = true
+nexus-session-types.workspace = true
+nexus-protocol-client.workspace = true
 # The MCP list's checks and the values a save keeps (`mcp::check`, `mcp::merge`).
 nexus-desktop-mcp = { path = "../nexus-desktop-mcp" }
 # The session browser's rules (`src/side/browser/`, `src/web/handlers.rs`): the addresses it opens, the popup rule and
@@ -57,9 +66,9 @@ nexus-remote = { path = "../nexus-remote" }
 # host, its setup and the Claude and GitHub sign-ins (`nexus_cloud::desktop`).
 nexus-cloud = { path = "../nexus-cloud" }
 # GPUI through GPUI Kit (Longbridge's `gpui-kit`, the maintained component library): one dependency for GPUI itself
-# (the `gpui-pre-*` snapshots of Zed's crates, pinned by gpui-kit), its platform layer, the components (text input,
-# Markdown view) and their icons. Exact pin: any snapshot may change GPUI's API.
-gpui-kit = { version = "=0.9.0", features = ["tree-sitter-languages"] }
+# (Zed's standalone `gpui` 0.3.0 crates, pinned by gpui-kit), its platform layer, the components (text input,
+# Markdown view) and their icons. Exact pin: any release may change GPUI's API.
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 # The same versions as nexus-client's workspace pins, so nexus-client builds the same here.
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 regex = "=1.13.1"
@@ -90,6 +99,9 @@ url = "=2.5.9"
 
 # Temporary directories for updates and local editor tools.
 tempfile = "=3.27.0"
+# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
+# `src/service.rs`).
+nexus-host = { path = "../nexus-host" }
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
@@ -108,12 +120,11 @@ nexus-desktop-setup = { path = "../nexus-desktop-setup", features = ["test-suppo
 nexus-desktop-web = { path = "../nexus-desktop-web", features = ["test-support"] }
 nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
 # GPUI's test platform (`TestAppContext`): a window with no display, for the tests that click.
-gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-cloud = { path = "../nexus-cloud", features = ["fake"] }
+# Sessions whose agent a test plays (`code_run/session_logs_tests.rs`).
+nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 
 # The web host process points its stdout at stderr and keeps a private copy for the protocol (`src/web/host.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# "Keep agents running when Nexus quits": this binary is the background service too (`nexus-desktop-gpui service`,
-# `src/service.rs`). macOS and Linux only.
-nexus-host = { path = "../nexus-host" }

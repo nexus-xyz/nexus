@@ -146,6 +146,23 @@ fn open_session_and_settings_move_the_view_and_the_side_pane_says_what_changed(c
             )
             .expect("opened");
         assert_eq!(settings["view"]["kind"], "settings");
+        // `settings.open("schedules")`, and `schedule.open`'s `schedules#<id>`, open Settings › Schedules.
+        for section in ["schedules", "schedules#s_1"] {
+            let schedules = workspace
+                .on_window_command(
+                    &WindowCommand::OpenSettings {
+                        section: section.into(),
+                    },
+                    window,
+                    cx,
+                )
+                .expect("opened");
+            assert_eq!(schedules["view"]["kind"], "settings", "{section}");
+            assert!(
+                schedules["view"].to_string().contains("schedules"),
+                "{section}: {schedules}"
+            );
+        }
         let unknown = workspace
             .on_window_command(
                 &WindowCommand::OpenSettings {

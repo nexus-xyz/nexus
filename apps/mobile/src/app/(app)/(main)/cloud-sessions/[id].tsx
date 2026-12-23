@@ -27,6 +27,7 @@ import { clientIdentity } from "@/connection-intent";
 import { keptConsent, useConsentQuestion } from "@/consent-sheet";
 import { TextInput } from "@/controls";
 import { Composer } from "@/conversation-composer";
+import { coreSessions } from "@/core-socket";
 import { haptic } from "@/haptics";
 import { Blank, Busy, Footnote, Loading, Page, Row, Section } from "@/list";
 import { nameOf, useModels } from "@/models";
@@ -82,15 +83,18 @@ export default function CloudSession() {
 
 function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: string; ask: boolean; kept: boolean }) {
   const core = useCore();
+  const { ui } = useAuth();
   const navigation = useNavigation();
   const toast = useToast();
   const theme = useTheme();
   const models = useModels(core);
-  const view = useCloudSession(core, id, thread);
+  const openCore = useMemo(() => ui ? coreSessions(core, ui) : undefined, [core, ui]);
+  const view = useCloudSession(core, id, thread, openCore);
   const servedId = view.row?.sessionId ?? undefined;
   const served = useServedCloudSession(kept || !thread ? undefined : servedId);
   useEffect(() => { if (served && servedId) router.replace(sessionHref({ id: servedId, source: "synced" })); }, [served, servedId]);
   const steer = useCloudSteer(core, `${id}:${thread ?? ""}`);
+  useEffect(() => { steer.commands = view.commands; }, [steer, view.commands]);
   const { refresh: refreshCloud } = useCloud(core, false);
   const flow = cloudEnd(core, undefined, (machineId) => steer.reserveSleep(machineId));
   usePushAsk();
@@ -114,7 +118,9 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
   const timeline = useMemo(() => syncedTimeline(converted.opened), [converted]);
   const working = !!row?.live && (view.session?.state === "starting" || turnOpen(timeline.events));
   const inProgress = !!row?.starting || working;
-  const items = useMemo(() => foldTimeline(timeline.events, working), [timeline, working]);
+  const items = useMemo(() => foldTimeline(
+    [...timeline.events, ...view.streaming.map((part) => ({ kind: "text" as const, ...part }))], working,
+  ), [timeline, view.streaming, working]);
   const images = useMemo(() => new Map(timeline.images.map((image) => [image.id, image])), [timeline]);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const approvals = useMemo(() => pendingCodeApprovals(timeline.events).filter((approval) => !answered.has(approval.requestId)), [timeline, answered]);
@@ -308,7 +314,7 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
   const hasDraft = !!draft.trim() || hasFiles;
   const stopping = working && !hasDraft && !attachments.preparing;
   const cards = (list: typeof approvals) => list.map((approval) => (
-    <CodeApprovalCard key={approval.requestId} approval={approval} disabled={!!busy} onSubmit={answer} />
+    <CodeApprovalCard key={approval.requestId} approval={approval} agent={row.agent ?? undefined} disabled={!!busy} onSubmit={answer} />
   ));
 
   return <ScreenKeyboardAvoidingView behavior="padding" style={[styles.screen, { backgroundColor: theme.screen }]}>

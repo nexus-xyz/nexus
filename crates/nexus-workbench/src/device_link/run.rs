@@ -239,11 +239,13 @@ impl Computer for ThreadRun {
 
     fn request<'a>(&'a self, _phone: &'a str, body: Value) -> BoxFuture<'a, Value> {
         Box::pin(async move {
-            crate::computer::link_request::refusal_reply(
-                &body,
-                "unavailable",
-                "To start sessions here from your phone, run `nexus devices control on` on this computer.",
-            )
+            // The desktop app's computer starts sessions only from the desktop app or its service.
+            let message = if self.machine.is_some() {
+                super::consent_snapshot::UNREAD
+            } else {
+                "To start sessions here from your phone, run `nexus devices control on` on this computer."
+            };
+            crate::computer::link_request::refusal_reply(&body, "unavailable", message)
         })
     }
 

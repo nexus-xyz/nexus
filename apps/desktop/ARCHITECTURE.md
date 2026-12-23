@@ -153,8 +153,9 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    Its stand-ins for tests (folders, settings, keychain, vault) are behind its `test-support` feature, which the app
    turns on in its dev-dependencies: `cfg(test)` is set only for a crate's own tests.
 3. `nexus-desktop-models` (`crates/nexus-desktop-models`): done for `src/models`. No views; it uses only `services`.
-   `main.rs` names it `crate::models`. The Code session data (`CodeProject`, `CodeSession`, `Status`) and
-   `PlainProject` moved with it, and `code.rs` and `project_groups.rs` re-export them.
+   `main.rs` names it `crate::models`. `PlainProject` moved with it, and `project_groups.rs` re-exports it.
+   The Code session data (`CodeProject`, `CodeSession`, `Status`) moved on down to `nexus-session-types`, which has no
+   I/O and builds for the browser too; `models::code_sessions` and `code.rs` re-export it at the old paths.
    What the models took from the app now comes in as arguments: the agents' `PATH` getter for cloning, and the
    account's ids for the projects mode's key. The few reads only the app's tests use sit behind its `test-support`
    feature.
@@ -220,6 +221,13 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
      its rows, and the rules for its lists, drags, folds, find field and edge cue. Its window is its host
      (`host::SidebarHost`). The app draws the panel from the window's data and keeps the window's side of each action
      in `workspace/sidebar*.rs`.
+   - `nexus-desktop-channels` (`crates/nexus-desktop-channels`): done. A Board's channels, threads, direct messages and
+     the private Nexus pane. Its window is its host (`Host`). The app keeps the window's side in
+     `workspace/channels.rs`: whether the account has a Board, opening it, and where a message leads.
+   - `nexus-desktop-settings` (`crates/nexus-desktop-settings`): started. What Settings is drawn with, for Desktop and the
+     browser app: the frame's list and page, the pieces of a page (`pages::ui`), what happened to a change, "Show
+     replies" and "Reduce motion", and the map of every page and setting (`map.rs`) with its search. The window that shows
+     a setting holds its state and saves it. The other settings still sit in the app and in `nexus-desktop-pages`.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

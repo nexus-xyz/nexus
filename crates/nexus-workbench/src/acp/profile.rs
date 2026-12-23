@@ -29,6 +29,9 @@ impl Profile {
             gateway_provider: None,
             app_http: None,
             modes: None,
+            mode_option: None,
+            usage: super::UsageCounts::PER_TURN,
+            context_from_usage_update: false,
             auto: None,
             reports_auto_offered: false,
             levels: None,
@@ -37,6 +40,7 @@ impl Profile {
             mcp_tool_output: None,
             tool_session_failure: None,
             wait_for_tool_kind: false,
+            lists_every_change: false,
             mcp_result_wrapper: None,
             own_turn_quiet: Duration::ZERO,
         }

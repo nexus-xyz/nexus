@@ -5,6 +5,7 @@ impl Driver {
         if self.profile.is_generic() && self.prompt_state == PromptState::Running {
             self.prompt_state = PromptState::Stopping;
         }
+        self.expire_call_previews();
         let mut out = Vec::new();
         if let Some(session) = self.session.clone() {
             let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } });
