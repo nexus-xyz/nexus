@@ -154,6 +154,7 @@ mod provider_retry;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
+pub mod pull_owner;
 pub mod pushed_branches;
 mod queue_hold;
 mod queue_races;
@@ -6211,6 +6212,12 @@ impl Workbench {
                 }
             }
         };
+        if !first {
+            // It waits in line only now, after its event: an app that read the log in between saw no message wait.
+            self.inner
+                .host
+                .moved(session_feed::Moved::Session(thread_id.to_owned()));
+        }
         if let Some(seq) = parked
             && let Err(error) = self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })
         {
@@ -7306,6 +7313,15 @@ impl Workbench {
                 .await;
         }
         start_timing::mark("arm");
+        #[cfg(feature = "muse")]
+        if let Some(trust) = trust.muse {
+            let terminal = launch
+                .session_mcp
+                .app_servers
+                .session_tools
+                .is_some_and(|tools| tools.terminal);
+            trust.configure(&mut launch.spawn, terminal);
+        }
         let session_memory = memory
             .as_ref()
             .and_then(|memory| memory.after_launch(&launch.session_mcp));
@@ -7372,6 +7388,8 @@ impl Workbench {
         };
         self.attach_startup_memory(&live, &record, resumed || fork.is_some(), session_memory);
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.
+        #[cfg(feature = "muse")]
+        let stderr_redactor = trust.muse.map(|_| muse::Redactor::new(&launch.session_mcp));
         live.protocol().session_mcp(std::mem::take(&mut launch.session_mcp));
         if launch
             .local_provider
@@ -7499,6 +7517,20 @@ impl Workbench {
         // Tied: the harness ends with this process, even when it is killed ([`tied_spawn`]).
         let sandbox = windows_policy.unwrap_or_else(|| agent_sandbox::policy(agent));
         live.state().sandbox = Some(sandbox);
+        #[cfg(feature = "muse")]
+        if let Some(trust) = trust.muse {
+            let check = muse::ProjectCheck::new(trust, launch.spawn.cwd.clone(), &launch.spawn.env);
+            let for_launch = check.clone();
+            let checked = nexus_task::spawn_blocking(move || for_launch.check())
+                .await
+                .unwrap_or_else(|_| Err(muse::hooks_refusal(None)));
+            if let Err(error) = checked {
+                drop(local_run.take());
+                self.end_unspawned(launch.nexus_session.clone()).await;
+                return fail(self, error, None);
+            }
+            live.protocol().project_trusted(check);
+        }
         let mut sandbox_notice = None;
         let spawned = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox)
             .await
@@ -7651,12 +7683,21 @@ impl Workbench {
         let stderr_live = live.clone();
         nexus_task::spawn(async move {
             let mut buffer = [0u8; 4096];
+            #[cfg(feature = "muse")]
+            let mut pending = Vec::new();
             while let Ok(read) = stderr.read(&mut buffer).await {
-                if read == 0 {
-                    break;
-                }
+                let bytes = &buffer[..read];
+                #[cfg(feature = "muse")]
+                let cleaned;
+                #[cfg(feature = "muse")]
+                let bytes = if let Some(redactor) = &stderr_redactor {
+                    cleaned = redactor.stderr(&mut pending, bytes, read == 0);
+                    cleaned.as_slice()
+                } else {
+                    bytes
+                };
                 let mut state = stderr_live.state();
-                state.stderr.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                state.stderr.push_str(&String::from_utf8_lossy(bytes));
                 // The last few kilobytes are enough to say why it failed.
                 if state.stderr.len() > 8192 {
                     let cut = state.stderr.len() - 8192;
@@ -7664,6 +7705,9 @@ impl Workbench {
                         .find(|i| state.stderr.is_char_boundary(*i))
                         .unwrap_or(0);
                     state.stderr.drain(..cut);
+                }
+                if read == 0 {
+                    break;
                 }
             }
         });
@@ -7678,7 +7722,7 @@ impl Workbench {
             let mut buffer = Vec::new();
             let mut last_line = tokio::time::Instant::now();
             loop {
-                let quiet = live.protocol().quiet_after();
+                let wake = live.protocol().wake_at(last_line);
                 tokio::select! {
                     saved = this.flush_context_when_due(&thread_id, &live) => {
                         if let Err(error) = saved {
@@ -7718,7 +7762,7 @@ impl Workbench {
                         this.notice_turn_begun(&thread_id, &live);
                         buffer.clear();
                     }
-                    () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
+                    () = tokio::time::sleep_until(wake.unwrap_or(last_line)), if wake.is_some() => {
                         let outs = live.read_output(None);
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {

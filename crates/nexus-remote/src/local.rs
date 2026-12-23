@@ -234,7 +234,8 @@ impl LocalService {
         self.start_and_locate().await.map(drop)
     }
 
-    async fn start_and_locate(&self) -> Result<SocketAccess> {
+    /// Starts the service unless one runs, and says where it listens.
+    pub async fn start_and_locate(&self) -> Result<SocketAccess> {
         #[cfg(unix)]
         if let Some(paths) = self.wanted_protection() {
             paths.socket()?;
@@ -385,7 +386,7 @@ pub struct SocketAccess {
 
 impl SocketAccess {
     /// A stream to the service.
-    async fn connect(&self) -> std::io::Result<Box<dyn Duplex>> {
+    pub async fn connect(&self) -> std::io::Result<Box<dyn Duplex>> {
         #[cfg(unix)]
         let stream = tokio::net::UnixStream::connect(&self.socket).await?;
         #[cfg(not(unix))]

@@ -9,7 +9,7 @@
 //! is reached or while it is away, for a service that is too old for the protocol, and for an event the protocol left
 //! out. So nothing here can keep a session from opening.
 //!
-//! Read only: messages, Stop and answers go the way they went.
+//! What the person does goes the same way (`local_commands.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use futures::{Stream, StreamExt as _};
 use nexus_host::in_app::{InApp, Said};
-use nexus_protocol::session::{EventBody, SessionEvents, SessionPush};
+use nexus_protocol::session::{EventBody, QueuedMessage, SessionEvents, SessionPush};
 use nexus_protocol::wire::{Seq, Time};
 use nexus_protocol_client::transport::{Incoming, MemoryServer, Socket, Transport, pair};
 use nexus_protocol_client::{BoxFuture, Client, Config, Status, Tokens, TokioRuntime, Watch, WatchItem};
@@ -77,6 +77,8 @@ struct State {
     read: VecDeque<String>,
     /// Tells one watch of a session from the next.
     watches: u64,
+    /// The sessions with a call on its way that can take a while, such as a message, once for each call.
+    sending: Vec<String>,
 }
 
 struct Log {
@@ -92,6 +94,8 @@ struct Log {
     /// The engine ended the watch, so it is not asked again.
     refused: bool,
     drafts: Drafts,
+    /// The turns of the messages that wait, the next one first. None: the engine does not say.
+    waiting: Option<Vec<String>>,
 }
 
 impl Drop for Log {
@@ -209,7 +213,35 @@ impl SessionLogs {
         }
     }
 
-    fn news(&self) -> Option<&InApp> {
+    /// A message or another call that can take a while goes to session `id` ([`SessionLogs::sent`] ends it).
+    pub(super) fn sends(&self, id: &str) {
+        self.state().sending.push(id.to_owned());
+    }
+
+    pub(super) fn sent(&self, id: &str) {
+        let mut state = self.state();
+        if let Some(at) = state.sending.iter().position(|one| one == id) {
+            state.sending.swap_remove(at);
+        }
+    }
+
+    pub(super) fn is_sending(&self, id: &str) -> bool {
+        self.state().sending.iter().any(|one| one == id)
+    }
+
+    /// The turns of the messages that wait in session `id`, the next one first. None: not known now.
+    pub(super) fn waiting(&self, id: &str) -> Option<Vec<String>> {
+        self.state().logs.get(id).filter(|log| log.live)?.waiting.clone()
+    }
+
+    /// The last event of session `id` that `of` takes something from. None: there is none here.
+    pub(super) fn last_event<T>(&self, id: &str, of: impl Fn(&WbEvent) -> Option<T>) -> Option<T> {
+        let state = self.state();
+        let events = &state.logs.get(id)?.events;
+        events.values().rev().find_map(|(_, event)| of(event))
+    }
+
+    pub(super) fn news(&self) -> Option<&InApp> {
         self.engine.get()?.news.as_ref()
     }
 
@@ -320,6 +352,7 @@ impl SessionLogs {
                 live: false,
                 refused: false,
                 drafts: Drafts::default(),
+                waiting: None,
             };
             log.events
                 .extend(page.iter().map(|(seq, at, event)| (*seq, (*at, event.clone()))));
@@ -361,6 +394,7 @@ impl SessionLogs {
             }
             Next::Item(Some(WatchItem::Push(SessionPush::Live(now)))) => {
                 log.live = true;
+                log.waiting = now.queue.map(turns);
                 forget_text(id);
                 log.drafts.begin(self.mode(), now.partials, self.now());
                 self.tell(CodeEvent::SessionLog(id.to_owned()));
@@ -369,8 +403,9 @@ impl SessionLogs {
             Next::Item(Some(WatchItem::Push(SessionPush::Delta(push)))) if log.live => {
                 log.drafts.take(self.mode(), push.delta, self.now());
             }
-            // The queue and the prompts are in the events of a code session.
-            Next::Item(Some(WatchItem::Push(SessionPush::Delta(_) | SessionPush::Queue(_)))) => {}
+            // The words of the messages that wait, and the prompts, are in the events of a code session.
+            Next::Item(Some(WatchItem::Push(SessionPush::Queue(now)))) => log.waiting = Some(turns(now.queue)),
+            Next::Item(Some(WatchItem::Push(SessionPush::Delta(_)))) => {}
         }
         self.show_text(id, log);
         true
@@ -489,6 +524,10 @@ fn take_events(id: &str, log: &mut Log, page: SessionEvents) {
     }
 }
 
+fn turns(queue: Vec<QueuedMessage>) -> Vec<String> {
+    queue.into_iter().map(|message| message.turn).collect()
+}
+
 /// Drops what any source streamed of session `id`.
 fn forget_text(id: &str) {
     let store = DraftStore::Local;
@@ -593,4 +632,4 @@ impl Transport for AtService {
 
 #[cfg(test)]
 #[path = "session_logs_tests.rs"]
-mod tests;
+pub(crate) mod tests;

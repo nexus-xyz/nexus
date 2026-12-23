@@ -19,6 +19,8 @@ enum AppDelivery {
     },
     Codex,
     AcpHttp,
+    #[cfg(feature = "muse")]
+    SessionHttp,
     NotOffered,
 }
 
@@ -34,6 +36,8 @@ impl From<AppTools> for AppDelivery {
             },
             AppTools::CodexOverride => Self::Codex,
             AppTools::AcpHttp(_) => Self::AcpHttp,
+            #[cfg(feature = "muse")]
+            AppTools::SessionHttp => Self::SessionHttp,
             AppTools::NotOffered => Self::NotOffered,
         }
     }
@@ -91,7 +95,7 @@ fn lists_each_agents_mcp_delivery() {
         #[cfg(feature = "vibe")]
         (Vibe, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "muse")]
-        (Muse, NotOffered, false, AppDelivery::NotOffered),
+        (Muse, Session(values[BUILTIN].clone()), false, AppDelivery::SessionHttp),
     ];
 
     let actual = SessionAgent::ALL.map(|agent| {
