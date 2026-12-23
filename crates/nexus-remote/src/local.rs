@@ -217,6 +217,18 @@ impl LocalService {
         }
     }
 
+    /// Where the running service listens now. This starts none, and an error says that none is ready.
+    pub async fn access(&self) -> Result<SocketAccess> {
+        let local = self.clone();
+        let found = nexus_task::spawn_blocking(move || local.observe());
+        match found.await.map_err(|error| error.to_string())?? {
+            Availability::Ready(access) => Ok(access),
+            Availability::Waiting => Err("The background service is not ready.".into()),
+            #[cfg(unix)]
+            Availability::Mismatch(error) => Err(error.into()),
+        }
+    }
+
     /// Starts the service unless one runs, and waits until it listens.
     pub async fn start(&self) -> Result<()> {
         self.start_and_locate().await.map(drop)

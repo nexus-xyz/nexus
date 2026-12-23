@@ -406,6 +406,8 @@ impl Workspace {
             .as_deref()
             .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
+        // This computer's engine tells what comes next in the session (`session_logs.rs`).
+        let logs = self.runner.as_ref().map(|runner| runner.session_logs());
         let last_seq = view.last_seq;
         let loaded = view.loaded;
         let start = view.start;
@@ -427,6 +429,12 @@ impl Workspace {
                     .transcript(&machine, &id, older)
                     .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
                 None => local.map(|reader| {
+                    if let Some(logs) = logs {
+                        let seen = (loaded && last_seq > 0).then_some(last_seq);
+                        let read = logs.transcript(&reader, &id, start, older, seen)?;
+                        let commands = read.is_some().then(|| reader.commands(&id)).flatten();
+                        return Ok((read, commands));
+                    }
                     if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
                         Ok((None, None))
                     } else {

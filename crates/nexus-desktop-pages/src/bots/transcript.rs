@@ -116,6 +116,12 @@ impl TranscriptHost for BotPage {
     type Files = NoFiles;
     const IDS: RowIds = row_ids!("bot");
 
+    /// With its artifacts as chips.
+    fn sent(&self, text: &str, palette: Palette) -> AnyElement {
+        nexus_desktop_composer::user_message::user_prompt(text.to_string(), Vec::new(), None, palette, None, None)
+            .into_any_element()
+    }
+
     fn blocks(&self) -> &[Block] {
         &self.transcript.chat.blocks
     }
