@@ -60,14 +60,13 @@ fn below(folder: &str, path: &str) -> Option<String> {
     rest.strip_prefix(['/', '\\']).map(str::to_owned)
 }
 
-/// `relative` in `folder`, with the folder's own separator.
+/// `relative` in `folder`, as the folder's computer writes it.
 fn joined(folder: &str, relative: &str) -> String {
-    let separator = if folder.contains('\\') && !folder.contains('/') {
-        '\\'
-    } else {
-        '/'
-    };
-    format!("{}{separator}{relative}", folder.trim_end_matches(['/', '\\']))
+    let start = folder.trim_end_matches(['/', '\\']);
+    match folder.contains('\\') && !folder.contains('/') {
+        true => format!("{start}\\{}", relative.replace('/', "\\")),
+        false => format!("{start}/{relative}"),
+    }
 }
 
 /// A match as the search view draws it: columns in characters, from 1.
