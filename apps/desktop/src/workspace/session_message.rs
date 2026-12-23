@@ -141,7 +141,14 @@ impl Workspace {
                     .flex_none()
                     .gap(px(2.))
                     .child(self.open_button(("session-message-open", seq as u64), thread_id, palette, cx))
-                    .child(self.copy_button(seq, text, view.copied == Some(seq), palette, cx));
+                    .child(self.copy_button(
+                        seq,
+                        text,
+                        view.copied == Some(seq),
+                        tr("Copy agent message"),
+                        palette,
+                        cx,
+                    ));
                 let head = fold_head(group.clone(), folds.then_some(open), palette)
                     .child(label(SharedString::from(verb.trim_end().to_string()), group, palette))
                     // A session in this one's crew wears its route's hue, as in the Agents tab and the mini map.
@@ -388,6 +395,7 @@ impl Workspace {
         seq: i64,
         text: &str,
         copied: bool,
+        tip: SharedString,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -395,7 +403,7 @@ impl Workspace {
         let (icon, tip) = if copied {
             (Lucide::Check, tr("Copied"))
         } else {
-            (Lucide::Copy, tr("Copy agent message"))
+            (Lucide::Copy, tip)
         };
         icon_button(("session-message-copy", seq as u64), icon, tip, palette)
             .debug_selector(move || format!("session-message-copy-{seq}"))
@@ -458,7 +466,7 @@ impl Workspace {
             .when_some(role, |row, role| row.child(tag(role, palette)))
             .child(div().flex_1())
             .child(motion::fade_to(
-                self.copy_button(key, &text, copied, palette, cx),
+                self.copy_button(key, &text, copied, tr("Copy agent message"), palette, cx),
                 ("session-message-actions", key as u64),
                 if shown { 1. } else { 0. },
             ))
@@ -651,7 +659,7 @@ fn agent_tag(agent: SessionAgent, palette: Palette) -> impl IntoElement {
 }
 
 /// A small tag beside who wrote a message: the agent a session runs, or a sub-agent's type.
-fn tag(text: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
+fn tag(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .flex_none()
         .px(px(6.))
