@@ -395,6 +395,8 @@ pub mod web_icons {
         FileDiff, Files, GitBranch,
         // What starts one.
         Cloud, MessageSquare,
+        // Settings.
+        SlidersHorizontal,
         // Channels.
         AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
         SquareArrowOutUpRight, Strikethrough, Users,
@@ -455,7 +457,7 @@ mod tests {
         found
     }
 
-    /// The browser build has every icon the browser app, the shared Code session views and Channels name: a missing
+    /// The browser build has every icon the browser app, the shared Code session views, Channels and Settings name: a missing
     /// one draws nothing there.
     #[test]
     fn the_browser_has_every_icon_its_views_name() {
@@ -473,6 +475,7 @@ mod tests {
         for (path, text) in sources(&[
             "../nexus-desktop-transcript/src",
             "../nexus-desktop-channels/src",
+            "../nexus-desktop-settings/src",
             "../../apps/web/src",
         ]) {
             for part in text.split("Lucide::").skip(1) {
