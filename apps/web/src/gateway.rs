@@ -191,6 +191,12 @@ mod browser {
                     .set("authorization", &format!("Bearer {token}"))
                     .map_err(js_error)?;
             }
+            // Gateway refuses a write that carries no key of its own. A caller that may send one again gives its key.
+            if method != Method::GET {
+                headers
+                    .set("idempotency-key", &uuid::Uuid::new_v4().to_string())
+                    .map_err(js_error)?;
+            }
             for (name, value) in extra {
                 headers.set(name, value).map_err(js_error)?;
             }

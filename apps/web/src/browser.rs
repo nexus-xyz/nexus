@@ -5,6 +5,7 @@ use wasm_bindgen::prelude::Closure;
 
 use nexus_desktop_ui::message_file::DATA_FILE_TYPES;
 use nexus_desktop_ui::message_image::{IMAGE_TYPES, fitted};
+use nexus_desktop_ui::palette::ThemeChoice;
 
 use crate::images::{Files, Offered};
 
@@ -120,6 +121,43 @@ pub fn on_network(changed: impl FnMut() + 'static) {
     }
     if heard {
         listener.forget();
+    }
+}
+
+/// Calls `changed` when another tab of nexus.inc keeps something in the storage both share. For the life of the page.
+pub fn on_storage(changed: impl FnMut() + 'static) {
+    let Some(window) = web_sys::window() else { return };
+    let listener = Closure::<dyn FnMut()>::new(changed);
+    if window
+        .add_event_listener_with_callback("storage", listener.as_ref().unchecked_ref())
+        .is_ok()
+    {
+        listener.forget();
+    }
+}
+
+/// Gives the browser's own bars the colour of `theme`. The page has a `theme-color` for a light system and one for a
+/// dark one; a picked theme uses its own whatever the system asks for.
+pub fn tint(theme: ThemeChoice) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    for (scheme, choice) in [("light", ThemeChoice::Light), ("dark", ThemeChoice::Dark)] {
+        // The mark keeps which is which once `media` says something else.
+        let of_scheme = format!(
+            "meta[name=theme-color][data-scheme={scheme}], meta[name=theme-color][media='(prefers-color-scheme: {scheme})']"
+        );
+        let Ok(Some(meta)) = document.query_selector(&of_scheme) else {
+            continue;
+        };
+        let media = match theme {
+            ThemeChoice::System => format!("(prefers-color-scheme: {scheme})"),
+            picked if picked == choice => "all".into(),
+            _ => "not all".into(),
+        };
+        if meta.set_attribute("data-scheme", scheme).is_err() || meta.set_attribute("media", &media).is_err() {
+            log::warn!("the browser's bars keep their colour");
+        }
     }
 }
 

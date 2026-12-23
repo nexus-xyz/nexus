@@ -161,6 +161,7 @@ export class Gateway {
     if (this.assistant && (route === AGENT || route.startsWith(`${AGENT}/`))) return this.assistant.answer(req, res, route.slice(AGENT.length), url.searchParams, body);
     const bearer = req.headers.authorization?.replace("Bearer ", "");
     if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
+    if (req.method !== "GET" && !req.headers["idempotency-key"]) return json(428, { error: { message: "this request changes state: send an Idempotency-Key header", code: "idempotency_key_required" } });
     if (route === "/v1/tenants/me") return json(200, { user: { id: "usr_ada", ...(this.board ? { name: "Ada Lovelace", email: "ada@example.com" } : { name: "Sam Rivera", email: "sam@example.com" }) }, tenant: { id: "ten_acme", name: "Acme", kind: "company" }, role: "owner", permissions: ["org.billing", "spend.read_all", "chat_apps.manage", "provider_keys.manage", "referrals.read"] });
     if (route === "/v1/presence") return json(200, { members: PEOPLE, showOnline: true });
     // The server searches the web with an engine of its own, and the organization allows it.
@@ -199,6 +200,9 @@ export class Gateway {
   file(req, res, route) {
     this.files.push(route);
     if (route === "/favicon.ico") { res.writeHead(204); return res.end(); }
+    // nexus.inc's /app/<org> opens the organization where it lives: all of these at the root.
+    const org = this.orgs.find((one) => route === `/app/${one.slug}`);
+    if (org) { res.writeHead(307, { location: `/${org.slug}` }); return res.end(); }
     let file = path.join(this.dist, route);
     const page = !path.extname(route);
     if (page) file = path.join(this.dist, "index.html");
