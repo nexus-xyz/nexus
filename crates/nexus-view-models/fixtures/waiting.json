@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"name": "nothing waits", "held": [], "expect": null},
+    {"name": "the first held message goes, and the others follow it", "held": [true, true], "expect": 0},
+    {"name": "a message that goes by itself is not Resume's", "held": [false, true], "expect": 1},
+    {"name": "a machine that sleeps takes what waits when it is up", "held": [false, false], "expect": null},
+    {"name": "a turn runs: they follow it, or its end holds them", "held": [true], "working": true, "expect": null},
+    {"name": "at the plan's limit, Continue goes on with them", "held": [true], "limited": true, "expect": null}
+  ]
+}

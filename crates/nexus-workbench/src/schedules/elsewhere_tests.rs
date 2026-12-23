@@ -30,6 +30,7 @@ fn saved(owner: &Store, enabled: bool) -> Schedule {
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when: When::Interval { minutes: 60 },
         enabled,
         max_runs_per_day: None,

@@ -147,6 +147,11 @@ pub struct ScheduleInput {
     /// Each run in a new worktree of its own (the default), or in the project's folder.
     #[serde(default = "yes")]
     pub worktree: bool,
+    /// In a project that is a folder of repositories, the one each run's worktree comes from, by folder name (as
+    /// `list_projects` lists it). None there: each run starts in the project's folder instead of a worktree. Ignored
+    /// in a project that is a repository itself.
+    #[serde(default)]
+    pub repo: Option<String>,
     pub when: When,
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -184,6 +189,9 @@ pub struct Schedule {
     pub effort: Option<Effort>,
     pub via: Via,
     pub worktree: bool,
+    /// The repository each run's worktree comes from ([`ScheduleInput::repo`]). Absent in rows saved before Nexus kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub when: When,
     pub enabled: bool,
     pub max_runs_per_day: u32,
@@ -338,6 +346,10 @@ impl Schedule {
             effort: input.effort,
             via: input.via,
             worktree: input.worktree,
+            repo: input
+                .repo
+                .map(|repo| repo.trim().to_string())
+                .filter(|repo| !repo.is_empty()),
             when,
             enabled: input.enabled,
             max_runs_per_day,
@@ -558,6 +570,21 @@ fn new_id() -> String {
     format!("s_{}", uuid::Uuid::new_v4().simple())
 }
 
+/// The repository a schedule on the project at `project` names, checked: None when it names none, or when the project
+/// is a repository itself; refused when it is not a repository in the project's folder.
+fn checked_repo(project: &std::path::Path, repo: Option<String>) -> Result<Option<String>> {
+    let Some(name) = repo.map(|repo| repo.trim().to_string()).filter(|repo| !repo.is_empty()) else {
+        return Ok(None);
+    };
+    if crate::git::in_repo(project) {
+        return Ok(None);
+    }
+    if !crate::repo_names(project).contains(&name) {
+        return Err(format!("{name} is not a repository in this project's folder."));
+    }
+    Ok(Some(name))
+}
+
 impl Workbench {
     /// The signed-in organization's schedules on this computer, oldest first: also the ones a newer Nexus wrote.
     pub fn schedules(&self) -> Result<Vec<ScheduleView>> {
@@ -635,9 +662,10 @@ impl Workbench {
         let scope = self.config().scope;
         let now = self.config().schedule_clock.now();
         let store = self.store();
-        if store.project(&input.project_id)?.is_none() {
-            return Err("That project is no longer open.".into());
-        }
+        let project = store
+            .project(&input.project_id)?
+            .ok_or_else(|| "That project is no longer open.".to_string())?;
+        input.repo = checked_repo(std::path::Path::new(&project.path), input.repo.take())?;
         let previous = match id {
             Some(id) => {
                 Self::refuse_newer(&store, id)?;
@@ -855,10 +883,12 @@ impl Workbench {
     ) -> Result<ThreadSummary> {
         let started = async {
             let project = self.project(&schedule.project_id)?;
-            // A schedule names no repository. In a folder of several, its session starts in the folder, and the agent
-            // picks the repositories its prompt needs, as a person's session there does.
-            let worktree =
-                schedule.worktree && crate::worktree_source(std::path::Path::new(&project.path), None).is_ok();
+            // A schedule that names a repository works in a worktree of it, as `start_session`'s `repo` does. One that
+            // names none, in a folder of several, starts in the folder, and the agent picks the repositories its
+            // prompt needs, as a person's session there does. Nexus never guesses one.
+            let repo = schedule.repo.clone().filter(|_| schedule.worktree);
+            let worktree = repo.is_some()
+                || (schedule.worktree && crate::worktree_source(std::path::Path::new(&project.path), None).is_ok());
             let new = NewThread {
                 name: None,
                 project_id: schedule.project_id.clone(),
@@ -870,7 +900,10 @@ impl Workbench {
                 provider: None,
                 text: schedule.text(payload.as_deref()),
                 images: vec![],
-                worktree: worktree.then(NewWorktree::default),
+                worktree: worktree.then(|| NewWorktree {
+                    repo,
+                    ..NewWorktree::default()
+                }),
                 parent: None,
                 orchestration: self.config().subsessions,
                 fast: false,
@@ -950,6 +983,7 @@ mod tests {
             effort: None,
             via: Via::Nexus,
             worktree: true,
+            repo: None,
             when,
             enabled: true,
             max_runs_per_day: None,

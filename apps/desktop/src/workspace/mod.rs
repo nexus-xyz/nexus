@@ -1240,14 +1240,21 @@ impl Workspace {
             while let Some(change) = changes.next().await {
                 // A burst of pushes is read once; streamed text alone only draws the open view again.
                 let mut streamed = change.streamed;
+                // A cloud machine list names no single machine. Keep it through a burst of status changes.
+                let mut list_changed = change.machine.is_empty();
                 while let Ok(change) = changes.try_recv() {
                     streamed &= change.streamed;
+                    list_changed |= change.machine.is_empty();
                 }
                 let changed = this.update(cx, |this, cx| {
                     if streamed {
                         this.sync_stream(cx);
                     } else {
                         this.machines_changed(cx);
+                        if list_changed {
+                            // Gateway may have listed the sessions before their machines arrived.
+                            this.learn_threads(cx);
+                        }
                     }
                 });
                 if changed.is_err() {

@@ -232,13 +232,16 @@ fn answer(fake: &Fake, call: &str, args: &Value) -> Result<Value, String> {
                 let event = host.reply_refresh_event.take().expect("event in the latest page");
                 host.events.push(event);
             }
-            let below: Vec<Value> = host
+            // Only the page is copied: a long session's every page would otherwise copy the whole session.
+            let below: Vec<&Value> = host
                 .events
                 .iter()
                 .filter(|event| event["seq"].as_i64().unwrap_or(0) < before)
-                .cloned()
                 .collect();
-            let page = below[below.len().saturating_sub(limit)..].to_vec();
+            let page: Vec<Value> = below[below.len().saturating_sub(limit)..]
+                .iter()
+                .map(|event| (*event).clone())
+                .collect();
             let start = page.first().and_then(|first| first["seq"].as_i64()).unwrap_or(1);
             let more = start > 1;
             // The latest page carries the last commands report from before it.

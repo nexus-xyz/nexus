@@ -62,7 +62,7 @@ pub(super) use crate::models::permission_rules::describe_all;
 pub(super) use crate::ui::card_buttons::{answer_button, card, card_head, text_button};
 #[cfg(test)]
 use crate::ui::dock_pieces::QUEUE_LINE;
-use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, queue_actions, queue_opens};
+use crate::ui::dock_pieces::{QUEUE_OPEN_EXTRA, held_header, queue_actions, queue_opens};
 pub(super) use crate::ui::dock_pieces::{action_button, queue_line};
 
 pub(super) use crate::models::effort::{self, EFFORTS};
@@ -1076,6 +1076,17 @@ impl Workspace {
         // much as it can open, so the list never clips it. In the tray, a rewrite adds a note that the queue waits; the
         // classic box says it in the composer's head instead.
         let held = (editing && !classic).then(|| super::queued_edit::hold_note(palette));
+        // They wait for the person: Resume lets them go.
+        let resume = (!editing && self.resumable().is_some()).then(|| {
+            held_header(queued.len(), None, palette)
+                .pb(px(4.))
+                .child(
+                    text_button("code-queue-resume", tr("Resume"), true, palette)
+                        .debug_selector(|| "code-queue-resume".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                )
+                .into_any_element()
+        });
         let cap = ON_QUEUE_CAP + if any_open { QUEUE_OPEN_EXTRA } else { 0. };
         Some(
             v_flex()
@@ -1084,6 +1095,7 @@ impl Workspace {
                 .pt(px(8.))
                 .pb(px(4.))
                 .when(classic, |rows| rows.border_b_1().border_color(palette.border))
+                .child(motion::reveal("code-on-queue-resume", resume.is_some(), resume))
                 .child(
                     v_flex()
                         .id("code-on-queue-rows")

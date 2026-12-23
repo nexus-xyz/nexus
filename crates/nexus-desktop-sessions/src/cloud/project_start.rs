@@ -480,9 +480,9 @@ async fn start_run(
         (started.session, machine, failed)
     };
     // A start that went on after a restart or a failed step: its times are not a whole start's.
-    let resumed = reconnecting || failed.is_some();
+    let mut resumed = reconnecting || failed.is_some();
     // Gateway can end the session while its machine is still queued or booting: its deadline ends the wait too.
-    let comes_up = unless_gateway_ends(
+    let comes_up = machine_or_thread(
         start,
         run,
         GATEWAY_LOOK,
@@ -494,9 +494,33 @@ async fn start_run(
     );
     // The app could not reach the machine: Gateway may still start the session there (`gateway_runs_it`).
     let by_gateway = match comes_up.await {
-        Ok(()) => {
+        Ok(None) => {
             clock.lap("running");
             None
+        }
+        // Gateway ran the thread, then stopped the session, and its machine sleeps: as a reopened start whose machine
+        // sleeps, the start opens that thread, and wakes the machine only for what still waits to go.
+        Ok(Some(thread)) => {
+            clock.lap("running");
+            run.with(|state| state.reconnecting = false);
+            if run.files(&start.new.attachments).close_empty() && start.waiting.close_empty() {
+                run.with(|state| state.thread = Some(thread.clone()));
+                cloud.remember_thread(&machine, &thread);
+                return Ok(thread);
+            }
+            cloud.wake(&machine)?;
+            // The machine list says the machine woke: `running` reads it, as for a reopened start.
+            machines.sync(&settings());
+            let woke = beside(
+                running(machines, &machine, None, &start.waiting),
+                start_steps::watch_machine(machines, &machine, run),
+            );
+            clock.step("running", woke.await)?;
+            // Its time includes Gateway's run and the machine's sleep: no whole start's time.
+            resumed = true;
+            // The app reached the machine itself, so its copy of the notes goes, as on any start it reaches.
+            send_memory(cloud, &machine, start).await;
+            Some(thread)
         }
         Err(failure) => {
             let up = machine_up(machines, &machine);
@@ -787,36 +811,76 @@ where
 /// How often the start reads Gateway's session while it waits for its machine ([`unless_gateway_ends`]).
 const GATEWAY_LOOK: Duration = Duration::from_secs(10);
 
+/// Reads Gateway's session every `look` until Gateway ends it. Ok names the thread Gateway ran before it ended the
+/// session; Err says why it ended with none ([`ended_why`]). A read that fails is asked again, and a note Gateway makes
+/// is kept.
+async fn gateway_end<F, Fut>(
+    start: &CloudStart,
+    run: &ProjectRun,
+    look: Duration,
+    mut read: F,
+) -> Result<String, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CloudSession, Error>>,
+{
+    loop {
+        tokio::time::sleep(look).await;
+        if let Ok(session) = read().await {
+            keep_note(run, &session);
+            if session.ended() {
+                return match session.thread_id {
+                    Some(thread) => Ok(thread),
+                    None => Err(ended_why(start, run, &session)),
+                };
+            }
+        }
+    }
+}
+
 /// Runs `work`, unless Gateway ends the session first: then the start fails with Gateway's words ([`ended_why`]), so a
-/// machine still queued at Gateway's start deadline says Gateway's reason rather than wait on. `read` reads the
-/// session every `look`; a read that fails is asked again, and a note Gateway makes is kept.
+/// Codex sign-in or a first message still waiting at Gateway's start deadline says Gateway's reason rather than wait on.
 pub(super) async fn unless_gateway_ends<T, F, Fut>(
     start: &CloudStart,
     run: &ProjectRun,
     look: Duration,
     work: impl Future<Output = Result<T, String>>,
-    mut read: F,
+    read: F,
 ) -> Result<T, String>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<CloudSession, Error>>,
 {
-    let watch = async {
-        loop {
-            tokio::time::sleep(look).await;
-            if let Ok(session) = read().await {
-                keep_note(run, &session);
-                // A session whose thread Gateway named is no failed start, ended or not: `work` goes on, and the
-                // start opens that thread ([`thread_of`]).
-                if session.thread_id.is_none() && session.ended() {
-                    return ended_why(start, run, &session);
-                }
-            }
-        }
-    };
+    tokio::pin!(work);
     tokio::select! {
-        done = work => done,
-        why = watch => Err(why),
+        done = &mut work => done,
+        ended = gateway_end(start, run, look, read) => match ended {
+            Err(why) => Err(why),
+            // Gateway ran the thread, then ended the session: no failed start. `work` goes on, and the start opens that
+            // thread ([`thread_of`]).
+            Ok(_) => work.await,
+        },
+    }
+}
+
+/// Waits for the machine to come up (`up`), unless Gateway ends the session first. Gateway can run the session's thread
+/// on the machine's own host and then stop it while the app still waits: the machine sleeps then, and its wait would
+/// end in a timeout. Ok(Some) names that thread, for the start to open. A session Gateway ended with no thread fails
+/// the start with Gateway's words, so a machine still queued at Gateway's start deadline says Gateway's reason.
+pub(super) async fn machine_or_thread<F, Fut>(
+    start: &CloudStart,
+    run: &ProjectRun,
+    look: Duration,
+    up: impl Future<Output = Result<(), String>>,
+    read: F,
+) -> Result<Option<String>, String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CloudSession, Error>>,
+{
+    tokio::select! {
+        done = up => done.map(|()| None),
+        ended = gateway_end(start, run, look, read) => ended.map(Some),
     }
 }
 

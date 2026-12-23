@@ -2369,8 +2369,8 @@ impl Workspace {
             return false;
         }
         if self.ide_active() {
-            let asleep = super::cloud_asleep::NO_SHELL;
-            self.show_notice(crate::i18n::tr(asleep), None, nexus_desktop_core::notice::NOTICE, cx);
+            let asleep = super::cloud_asleep::no_shell(self);
+            self.show_notice(asleep, None, nexus_desktop_core::notice::NOTICE, cx);
         } else {
             self.manual_workbench();
             self.side.open = true;

@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 pub use nexus_cloud::desktop::Deleted as Ended;
 pub use nexus_cloud::desktop::{
     AUTO_RETRIES, Cloud, CloudAccount, CloudClaudeAccount, CloudEnv, CloudInfo, CloudPort, CloudProgress, CloudRepo,
-    CloudState, CloudStep, GITHUB_NOT_CONNECTED, Options, RECONNECTING, Unchecked, WAKING,
+    CloudState, CloudStep, GITHUB_NOT_CONNECTED, Options, RECONNECTING, STOPPING, Unchecked, WAKING,
 };
 
 use crate::code_run::NewSession;

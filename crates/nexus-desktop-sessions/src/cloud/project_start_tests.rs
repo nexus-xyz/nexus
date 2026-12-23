@@ -367,6 +367,30 @@ async fn a_first_message_keeps_the_thread_gateway_made_before_it_stopped() {
     assert_eq!(run.timed_out(), None);
 }
 
+/// The machine never comes up, and Gateway runs the thread on its own host, then stops the session: the machine wait
+/// ends with that thread instead of a boot timeout (#2539). A session Gateway ended with no thread still fails the start
+/// with Gateway's reason.
+#[tokio::test]
+async fn a_machine_wait_ends_with_the_thread_gateway_ran_before_it_stopped() {
+    let start = start(Via::Nexus);
+    let run = run_of(&start);
+    let stopped = || async { Ok(session(State::Stopped, Some("th_1"), None)) };
+    let never = std::future::pending::<Result<(), String>>();
+    let ran = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        machine_or_thread(&start, &run, QUICK.look, never, stopped),
+    )
+    .await
+    .expect("Gateway's end ends the wait");
+    assert_eq!(ran, Ok(Some("th_1".to_string())));
+    assert_eq!(run.timed_out(), None);
+
+    let ended = || async { Ok(timed_out(DEADLINE)) };
+    let never = std::future::pending::<Result<(), String>>();
+    let failed = machine_or_thread(&start, &run, QUICK.look, never, ended).await;
+    assert_eq!(failed, Err(DEADLINE.to_string()));
+}
+
 /// Gateway ended the start's session while Codex showed its code: the code goes with the old machine, so Start again
 /// shows no card for it before the new machine is named. A start that kept its session keeps the code (#2513).
 #[test]

@@ -26,6 +26,7 @@ fn settings_save(schedule: &Schedule, prompt: &str) -> ScheduleInput {
         effort: schedule.effort,
         via: schedule.via,
         worktree: schedule.worktree,
+        repo: schedule.repo.clone(),
         when: schedule.when.clone(),
         enabled: schedule.enabled,
         max_runs_per_day: Some(schedule.max_runs_per_day),

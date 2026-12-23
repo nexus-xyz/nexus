@@ -117,7 +117,7 @@ impl NexusWeb {
     }
 
     /// Opens another page of nexus.inc in this tab.
-    fn leave_for(&mut self, target: String, cx: &mut Context<Self>) {
+    pub(crate) fn leave_for(&mut self, target: String, cx: &mut Context<Self>) {
         self.shell.org_menu = None;
         cx.notify();
         #[cfg(target_family = "wasm")]

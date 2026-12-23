@@ -16,10 +16,13 @@
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
 //! - The caller ([`caller`]): the socket names the process that connected. A process that one of the app's sessions
 //!   started may read, and may message a session as its own session. It may not start, stop or message as the person.
+//!   It may pause a schedule, and delete one an agent added, but never run one ([`schedules`]). No caller turns a
+//!   schedule on through outside access: only the person does, in Settings.
 
 pub mod caller;
 pub mod grants;
 pub use nexus_workbench::pull_owner;
+pub mod schedules;
 #[cfg(unix)]
 pub mod socket;
 pub mod tools;
@@ -101,8 +104,8 @@ fn error(code: &str, message: &str) -> Value {
 pub const IN_SESSION: &str = "in_session";
 
 fn in_session_refusal() -> Value {
-    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person. \
-                   Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
+    let message = "This process runs in a Nexus session, so it cannot start, stop or message sessions as the person, \
+                   or run a schedule. Message a session as your own session: run nexus sessions send from the agent's terminal_run, or \
                    use inbox_send. Start a session with start_session. The person can run the command in their own \
                    terminal.";
     json!({
@@ -218,6 +221,12 @@ impl Outside {
                     // An app action's notice names the client that ran it: the grant's name, never the client's word.
                     if name == tools::DO {
                         args.insert(tools::CLIENT_ARG.into(), Value::String(grant.client.clone()));
+                    }
+                    // A delete says whether a session's process made it: that process deletes only what an agent
+                    // added ([`schedules::refuse_session_delete`]). Never the client's word.
+                    if name == tools::DO || name == schedules::DELETE {
+                        let from_session = caller.in_session(|id| host.is_session(id));
+                        args.insert(schedules::FROM_SESSION_ARG.into(), Value::Bool(from_session));
                     }
                     host.call(name, &args)
                 };
@@ -382,7 +391,60 @@ mod tests {
             &*fake,
             &json!({"token": token, "message": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}),
         );
-        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(4));
+        assert_eq!(tools["result"]["tools"].as_array().map(Vec::len), Some(5));
+    }
+
+    /// Any client with act may pause a schedule, a session's own process included. Only the person runs one, and a
+    /// read grant changes none. A delete always carries where it came from, whatever the client sent.
+    #[test]
+    fn a_session_process_pauses_a_schedule_and_a_delete_says_where_it_came_from() {
+        #[derive(Default)]
+        struct Seen(Mutex<Vec<(String, Map<String, Value>)>>);
+        impl Host for Seen {
+            fn ask(&self, _: &ConsentRequest) {}
+            fn call(&self, name: &str, args: &Map<String, Value>) -> Result<Value, String> {
+                self.0.lock().expect("lock").push((name.into(), args.clone()));
+                Ok(json!({}))
+            }
+        }
+        let mut grants = Grants::default();
+        let act = grants.add("nexus CLI", Scope::Act).expect("granted");
+        let read = grants.add("reader", Scope::Read).expect("granted");
+        let outside = Outside::new(grants);
+        let host = Seen::default();
+        let from_session = Caller::Process {
+            sessions: vec!["t_a".into()],
+        };
+        // The client claims to be the person: the endpoint's own answer replaces it.
+        let mut spoofed = json!({"schedule_id": "s_1"});
+        spoofed[schedules::FROM_SESSION_ARG] = json!(false);
+        let refused = |token: &str, name: &str, caller: &Caller| {
+            outside.handle_from(&host, &call_with(token, name, spoofed.clone()), caller)["result"]["isError"] == true
+        };
+        assert!(refused(&act, schedules::RUN, &from_session));
+        for name in [schedules::RUN, schedules::PAUSE, schedules::DELETE] {
+            assert!(refused(&read, name, &Caller::person()), "{name}");
+        }
+        assert!(host.0.lock().expect("lock").is_empty());
+        for name in [schedules::PAUSE, schedules::LIST, schedules::DELETE, tools::DO] {
+            assert!(!refused(&act, name, &from_session), "{name}");
+        }
+        assert!(!refused(&act, schedules::DELETE, &Caller::person()));
+        let seen = host.0.lock().expect("lock").clone();
+        let names: Vec<&str> = seen.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                schedules::PAUSE,
+                schedules::LIST,
+                schedules::DELETE,
+                tools::DO,
+                schedules::DELETE
+            ]
+        );
+        assert_eq!(seen[2].1[schedules::FROM_SESSION_ARG], true);
+        assert_eq!(seen[3].1[schedules::FROM_SESSION_ARG], true);
+        assert_eq!(seen[4].1[schedules::FROM_SESSION_ARG], false);
     }
 
     /// A read grant runs an app action that only reads, and nothing that changes the app. The call carries the grant's
