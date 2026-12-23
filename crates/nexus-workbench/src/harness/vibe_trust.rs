@@ -45,7 +45,16 @@ impl Setting {
     }
 }
 
-pub(super) fn check(root: PathBuf, spawn: &Spawn) -> Box<dyn Checks> {
+pub(super) fn check(
+    root: PathBuf,
+    spawn: &mut Spawn,
+    instructions: Option<&Path>,
+) -> Result<(Box<dyn Checks>, tempfile::TempDir), String> {
+    let base = super::launch::instructions_base(instructions, &root, &spawn.cwd)?;
+    let directory = tempfile::Builder::new()
+        .prefix("vibe-start-")
+        .tempdir_in(base)
+        .map_err(|error| format!("Could not prepare Mistral Vibe's working directory: {error}"))?;
     let env = |key| {
         spawn.env.iter().find_map(|(name, value)| {
             (crate::local_provider::same_env_name(name, key) && !value.is_empty()).then_some(value)
@@ -62,11 +71,20 @@ pub(super) fn check(root: PathBuf, spawn: &Spawn) -> Box<dyn Checks> {
     } else {
         home.map(|home| Path::new(home).join(".vibe"))
     };
-    Box::new(ProjectSettings {
+    if let Some(home) = home.as_deref()
+        && let Some((_, value)) = spawn
+            .env
+            .iter_mut()
+            .find(|(name, value)| crate::local_provider::same_env_name(name, "VIBE_HOME") && !value.is_empty())
+    {
+        *value = resolved(home).to_string_lossy().into_owned();
+    }
+    let check = ProjectSettings {
         cwd: resolved(&spawn.cwd),
         root: resolved(&root),
         homes: home.into_iter().flat_map(|path| [resolved(&path), path]).collect(),
-    })
+    };
+    Ok((Box::new(check), directory))
 }
 
 impl Checks for ProjectSettings {
@@ -112,12 +130,14 @@ impl ProjectSettings {
     }
 
     fn settings(&self, first_in_folder: bool) -> Vec<Setting> {
-        let configs = self.configs();
-        let mut settings: Vec<_> = if first_in_folder {
-            configs.take(1).collect()
-        } else {
-            configs.collect()
-        };
+        let mut settings = Vec::new();
+        for config in self.configs() {
+            let selected = matches!(entry(&config.path), Some(Entry::File));
+            settings.push(config);
+            if first_in_folder && selected {
+                break;
+            }
+        }
         let directory = self.cwd.join(".vibe");
         if self.is_home(&self.cwd) || self.is_home(&directory) {
             return settings;
@@ -131,7 +151,7 @@ impl ProjectSettings {
                 if first_in_folder && !files.is_empty() {
                     break;
                 }
-                collect_files(directory.join(name), first_in_folder, &mut files);
+                collect_files(directory.join(name), name == "agents", first_in_folder, &mut files);
             }
             settings.extend(files.into_iter().map(|path| Setting {
                 path,
@@ -199,12 +219,15 @@ fn file(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn collect_files(root: PathBuf, first: bool, files: &mut Vec<PathBuf>) {
-    let mut pending = vec![root];
+fn collect_files(root: PathBuf, agent_profiles: bool, first: bool, files: &mut Vec<PathBuf>) {
+    let mut pending = vec![root.clone()];
     while let Some(path) = pending.pop() {
         match entry(&path) {
             None => continue,
             Some(Entry::Directory) => {
+                if agent_profiles && path != root {
+                    continue;
+                }
                 if let Ok(mut children) = fs::read_dir(&path).and_then(|entries| {
                     entries
                         .map(|child| child.map(|child| child.path()))
@@ -215,6 +238,7 @@ fn collect_files(root: PathBuf, first: bool, files: &mut Vec<PathBuf>) {
                     continue;
                 }
             }
+            Some(Entry::File) if agent_profiles && path.extension().is_none_or(|ext| ext != "toml") => continue,
             Some(Entry::File | Entry::Unknown) => {}
         }
         files.push(path);

@@ -525,7 +525,14 @@ pub trait Protocol: Send {
     #[cfg(feature = "muse")]
     fn project_trusted(&mut self, _check: crate::muse::ProjectCheck) {}
     /// Restrict project settings for this run.
-    fn limit_project_settings(&mut self, _project: PathBuf, _spawn: &crate::process::Spawn) {}
+    fn limit_project_settings(
+        &mut self,
+        _project: PathBuf,
+        _spawn: &mut crate::process::Spawn,
+        _instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        Ok(None)
+    }
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
     /// The model the host resolved for this run (for example, after Auto routing).

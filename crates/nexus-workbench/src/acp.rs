@@ -1799,6 +1799,10 @@ impl Driver {
         out
     }
 
+    fn awaiting_open(&self) -> bool {
+        self.admission.opening() || self.asked.values().any(|asked| matches!(asked, Asked::Open))
+    }
+
     fn advertised_commands(&mut self, params: &Value, update: &Value) -> Vec<Out> {
         let Some((id, commands)) = field(params, "sessionId").zip(crate::code_skills::acp_commands(update)) else {
             return Vec::new();
@@ -1807,7 +1811,7 @@ impl Driver {
             return vec![Out::Event(WbEvent::Commands { commands })];
         }
         // Some peers send the update before answering session/new. Publish it only if that answer names this session.
-        if self.session.is_none() && self.asked.values().any(|ask| matches!(ask, Asked::Open)) {
+        if self.session.is_none() && self.awaiting_open() {
             self.opening_commands = Some((id.into(), commands));
         }
         Vec::new()
@@ -1828,7 +1832,7 @@ impl Driver {
             return vec![Out::ContextUsage { used, size }];
         }
         if self.session.is_none()
-            && self.asked.values().any(|asked| matches!(asked, Asked::Open))
+            && self.awaiting_open()
             && let Some(session) = field(params, "sessionId").filter(|id| !id.is_empty())
             && (!self.loading || session == self.native_id)
         {
@@ -2160,8 +2164,13 @@ impl Protocol for Driver {
         }
     }
 
-    fn limit_project_settings(&mut self, project: PathBuf, spawn: &crate::process::Spawn) {
-        self.admission.limit(project, spawn);
+    fn limit_project_settings(
+        &mut self,
+        project: PathBuf,
+        spawn: &mut crate::process::Spawn,
+        instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        self.admission.limit(project, spawn, instructions)
     }
 
     fn agent_temp_dir(&mut self, path: PathBuf) {

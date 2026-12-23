@@ -1048,14 +1048,16 @@ impl DeferredInterrupt {
 }
 
 impl InterruptSource {
-    fn interrupt(&self, live: &Live, turn_id: &str) {
+    fn interrupt(&self, live: &Live, turn_id: &str) -> Vec<Out> {
         let request = live.next_request();
         live.tell_if(Say::Interrupt { request }, |state, _| {
             state.can_send_input()
                 && state.turns.front().is_some_and(|turn| {
                     turn.id == turn_id && turn.phase != TurnPhase::ResultReady && self.applies_to(Some(turn))
                 })
-        });
+        })
+        .map(|(_, out)| out)
+        .unwrap_or_default()
     }
 
     fn applies_to(&self, turn: Option<&Turn>) -> bool {
@@ -7340,8 +7342,24 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         live.state().sandbox = windows_policy;
+        let startup_directory = if let Some(project) = trust.limited_project {
+            let prepared =
+                live.protocol()
+                    .limit_project_settings(project, &mut launch.spawn, config.instructions.as_deref());
+            match prepared {
+                Ok(directory) => directory,
+                Err(error) => {
+                    drop(local_run.take());
+                    self.end_unspawned(launch.nexus_session.clone()).await;
+                    return fail(self, error, None);
+                }
+            }
+        } else {
+            None
+        };
+        let startup_path = startup_directory.as_ref().map(tempfile::TempDir::path);
         if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
-            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
+            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp, startup_path)
                 .await;
         }
         start_timing::mark("arm");
@@ -7574,10 +7592,8 @@ impl Workbench {
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, error, None);
         }
-        if let Some(project) = trust.limited_project {
-            live.protocol().limit_project_settings(project, &launch.spawn);
-        }
-        let prepared = agent_sandbox::prepare_launch(&launch.spawn, agent, &thread_id, sandbox).await;
+        let process_spawn = launch.spawn.with_working_directory(startup_path);
+        let prepared = agent_sandbox::prepare_launch(&process_spawn, agent, &thread_id, sandbox).await;
         #[cfg(feature = "muse")]
         if agent == SessionAgent::Muse
             && let Ok((start, _)) = &prepared
@@ -7871,6 +7887,7 @@ impl Workbench {
                     status
                 }
             };
+            drop(startup_directory);
             #[cfg(feature = "vibe")]
             drop(vibe_instructions);
             this.finish(&thread_id, &live, exit_of(status), started).await;

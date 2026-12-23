@@ -121,15 +121,19 @@ fn a_profile_without_admission_keeps_its_existing_open_path() {
 
     for resume in [false, true] {
         let mut driver = antigravity(&Start { resume, ..start() });
-        driver.limit_project_settings(
-            PathBuf::from("/work/repo"),
-            &Spawn {
-                program: "agy".into(),
-                args: Vec::new(),
-                cwd: PathBuf::from("/work/repo"),
-                env: HashMap::new(),
-            },
-        );
+        let startup = driver
+            .limit_project_settings(
+                PathBuf::from("/work/repo"),
+                &mut Spawn {
+                    program: "agy".into(),
+                    args: Vec::new(),
+                    cwd: PathBuf::from("/work/repo"),
+                    env: HashMap::new(),
+                },
+                None,
+            )
+            .expect("unrestricted profile");
+        assert!(startup.is_none());
         let init = sent(&driver.open()).remove(0);
         let out = driver.read(
             &json!({"jsonrpc": "2.0", "id": init["id"],

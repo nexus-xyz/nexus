@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde_json::Value;
 use tokio::time::Instant;
@@ -6,9 +10,9 @@ use tokio::time::Instant;
 use super::{Asked, Driver, Out, WbEvent};
 use crate::process::Spawn;
 
-const DEADLINE: Duration = Duration::from_millis(750);
+const DEADLINE: Duration = Duration::from_secs(5);
 
-pub type Factory = fn(PathBuf, &Spawn) -> Box<dyn Checks>;
+pub type Factory = fn(PathBuf, &mut Spawn, Option<&Path>) -> Result<(Box<dyn Checks>, tempfile::TempDir), String>;
 
 #[derive(PartialEq, Eq)]
 pub struct Probe {
@@ -58,13 +62,23 @@ impl Admission {
         self.pending().map(|pending| pending.until)
     }
 
-    pub(super) fn limit(&mut self, root: PathBuf, spawn: &Spawn) {
-        if let Self::Available(factory) = self {
-            *self = Self::Limited {
-                checks: factory(root, spawn),
-                pending: None,
-            };
-        }
+    pub(super) fn limit(
+        &mut self,
+        root: PathBuf,
+        spawn: &mut Spawn,
+        instructions: Option<&Path>,
+    ) -> Result<Option<tempfile::TempDir>, String> {
+        let Self::Available(factory) = self else {
+            return Ok(None);
+        };
+        let (checks, directory) = factory(root, spawn, instructions)?;
+        *self = Self::Limited { checks, pending: None };
+        Ok(Some(directory))
+    }
+
+    pub(super) fn opening(&self) -> bool {
+        self.pending()
+            .is_some_and(|pending| matches!(pending.next, Next::Opened(_)))
     }
 }
 
