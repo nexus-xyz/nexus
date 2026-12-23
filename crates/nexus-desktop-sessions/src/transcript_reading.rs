@@ -2,10 +2,9 @@
 //! deep a block shows when one is focused, whether a message was read, what a restore puts back in the composer and
 //! says about the files, how an older page shifts the list, and what "Implement in a new session" asks the runner.
 
-use std::collections::{BTreeMap, HashMap};
-
 use nexus_workbench::api::UpdateArgs;
-use nexus_workbench::event::TurnStatus;
+
+pub use nexus_desktop_transcript::reading::*;
 
 use crate::code::{Block, MOVED_ON};
 
@@ -16,57 +15,6 @@ pub struct MovedFrom {
     pub thread: String,
     pub request: String,
     pub title: String,
-}
-
-/// Where a sub-agent sits in the blocks: its row's index, its end's, and whether it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentAt {
-    pub row: usize,
-    pub end: usize,
-    pub running: bool,
-}
-
-/// Whether `block` draws, and at what depth, when the transcript shows sub-agent `focus`'s part only (None: the whole
-/// session). `open`: whether a sub-agent's row is open. The focused agent's own row is the lead's message to it, at 0.
-pub fn place_in_focus(block: &Block, focus: Option<&str>, open: impl Fn(&str) -> bool) -> Option<usize> {
-    let path = block.path();
-    let Some(focus) = focus else {
-        return path.iter().all(|call| open(call)).then_some(path.len());
-    };
-    if matches!(block.inner(), Block::Agent(row) if row.call_id == focus) {
-        return Some(0);
-    }
-    let at = path.iter().position(|call| call == focus)?;
-    path[at + 1..]
-        .iter()
-        .all(|call| open(call))
-        .then_some(path.len() - at - 1)
-}
-
-/// Every sub-agent in `blocks`, by its call.
-pub fn agents_at(blocks: &[Block]) -> HashMap<String, AgentAt> {
-    let mut agents: HashMap<String, AgentAt> = HashMap::new();
-    for (ix, block) in blocks.iter().enumerate() {
-        match block.inner() {
-            Block::Agent(row) => {
-                agents.insert(
-                    row.call_id.clone(),
-                    AgentAt {
-                        row: ix,
-                        end: ix,
-                        running: row.running(),
-                    },
-                );
-            }
-            Block::AgentEnd(end) => {
-                if let Some(at) = agents.get_mut(&end.call_id) {
-                    at.end = ix;
-                }
-            }
-            _ => {}
-        }
-    }
-    agents
 }
 
 /// How many blocks an older page put above the ones shown (`old`), now read as `new`. The first block shown can take
@@ -90,40 +38,6 @@ pub fn older_blocks(old: &[Block], new: &[Block]) -> usize {
 /// machine's Commands. An older cloud host does not name it, so its sessions keep no Run.
 pub fn run_offered(machine: Option<&str>, shares_commands: impl Fn(&str) -> bool) -> bool {
     machine.is_none_or(shares_commands)
-}
-
-/// Where a message the person sent stands with the agent.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Receipt {
-    /// In the transcript, not read yet.
-    Sent,
-    /// Read, at that time when the agent said so. An agent that never says (the Nexus agent, older logs) read it
-    /// once it answered after it.
-    Read(Option<i64>),
-}
-
-/// Message `seq`'s receipt: read when the agent said so (`code::Transcript::reads`) or answered after it.
-pub fn receipt_of(seq: i64, reads: &BTreeMap<i64, i64>, blocks: &[Block]) -> Receipt {
-    if let Some(at) = reads.get(&seq) {
-        return Receipt::Read(Some(*at));
-    }
-    let answered = blocks
-        .iter()
-        .skip_while(|block| !matches!(block, Block::User { seq: at, .. } if *at == seq))
-        .skip(1)
-        .any(|block| {
-            matches!(
-                block,
-                Block::Text(_)
-                    | Block::Thinking(..)
-                    | Block::Tool { .. }
-                    | Block::Turn {
-                        status: TurnStatus::Completed,
-                        ..
-                    }
-            )
-        });
-    if answered { Receipt::Read(None) } else { Receipt::Sent }
 }
 
 #[derive(Debug, Clone, PartialEq)]

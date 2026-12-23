@@ -6158,6 +6158,7 @@ dependencies = [
  "nexus-desktop-core",
  "nexus-desktop-services",
  "nexus-desktop-ui",
+ "nexus-session-types",
  "nexus-workbench",
 ]
 
@@ -6221,6 +6222,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-sessions",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-workbench",
  "serde_json",
@@ -6426,6 +6428,7 @@ dependencies = [
  "nexus-cloud",
  "nexus-desktop-core",
  "nexus-desktop-services",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-session-types",
  "nexus-workbench",
@@ -6604,6 +6607,7 @@ dependencies = [
  "nexus-desktop-record",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
+ "nexus-desktop-values",
  "nexus-local-agents",
  "nexus-process-tree",
  "nexus-resources",
@@ -6658,6 +6662,7 @@ dependencies = [
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-setup",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "nexus-desktop-updates",
  "nexus-desktop-web",
@@ -6666,6 +6671,7 @@ dependencies = [
  "nexus-protocol-client",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-session-types",
  "nexus-task",
  "nexus-workbench",
  "regex",
@@ -6799,6 +6805,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-transcript"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "gpui",
+ "gpui-kit",
+ "log",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
+ "nexus-session-types",
+ "serde_json",
+ "web-time",
+]
+
+[[package]]
 name = "nexus-desktop-ui"
 version = "0.1.0"
 dependencies = [
@@ -6855,6 +6877,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -7192,6 +7215,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gpui",
  "gpui-kit",
+ "gpui_renderer_wgpu",
  "hex",
  "js-sys",
  "log",

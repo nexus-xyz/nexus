@@ -50,6 +50,7 @@ fn another_accounts_session_gives_nothing() {
             parent: None,
             created_at: 1,
             updated_at: 1,
+            summary: serde_json::Map::new(),
             folder: host.folder().to_path_buf(),
         };
         let _played = host

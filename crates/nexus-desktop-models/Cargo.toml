@@ -28,6 +28,7 @@ nexus-session-types = { workspace = true }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 # A bot run's events from Gateway's stored history (`bots_runs.rs`), read with its page type.
 nexus-cloud = { path = "../nexus-cloud" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }

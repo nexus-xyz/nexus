@@ -79,6 +79,21 @@ impl Vault {
         }
     }
 
+    /// This vault for a process nobody watches: on the Linux keyring, its reads never show the unlock dialog and move
+    /// nothing out of the file ([`Keyring`]). The other stores are as they were.
+    pub fn unasked(self) -> Vault {
+        match self {
+            Vault::Keyring(keyring) => Vault::Keyring(std::sync::Arc::new(Keyring {
+                store: keyring.store.clone(),
+                service: keyring.service.clone(),
+                file: keyring.file.clone(),
+                unreachable: Default::default(),
+                asks: false,
+            })),
+            other => other,
+        }
+    }
+
     pub fn get(&self, gateway: &str) -> Option<String> {
         self.try_get(gateway).ok().flatten()
     }
@@ -199,12 +214,16 @@ fn flag_on(value: Option<&str>) -> bool {
 /// - **A locked keyring asks.** A locked keyring shows its own unlock dialog (GNOME Keyring, KWallet), as for any
 ///   Linux app. When the person leaves it locked, the read or the save fails: nothing new goes to the file, and the
 ///   next read or save asks again. An entry already in the file stays there until the keyring takes it.
+/// - **The background service only reads.** Nobody may be at the computer to answer a dialog, so its reads
+///   ([`Vault::unasked`]) take the file's entry where it is, or the keyring's when that is unlocked.
 pub struct Keyring {
-    store: Box<dyn crate::own_keychain::Store>,
+    store: std::sync::Arc<dyn crate::own_keychain::Store>,
     service: String,
     file: std::path::PathBuf,
     /// Set once the Secret Service failed: from then on this run uses the file only.
     unreachable: std::sync::atomic::AtomicBool,
+    /// Whether a read may show the unlock dialog and move entries. Off in the background service.
+    asks: bool,
 }
 
 impl std::fmt::Debug for Keyring {
@@ -219,10 +238,11 @@ impl std::fmt::Debug for Keyring {
 impl Keyring {
     pub fn new(store: Box<dyn crate::own_keychain::Store>, service: &str, file: std::path::PathBuf) -> Self {
         Self {
-            store,
+            store: store.into(),
             service: service.to_string(),
             file,
             unreachable: Default::default(),
+            asks: true,
         }
     }
 
@@ -251,6 +271,12 @@ impl Keyring {
 
     fn try_get(&self, account: &str) -> Result<Option<String>, String> {
         let from_file = read_file(&self.file).map(|mut map| map.remove(account));
+        if !self.asks {
+            return match from_file {
+                Ok(None) => self.store.read_unasked(&self.service, account),
+                file => file,
+            };
+        }
         if !self.reachable() {
             return from_file;
         }
@@ -448,6 +474,8 @@ mod tests {
         /// Answers, but the person leaves its unlock dialog dismissed.
         locked: std::sync::atomic::AtomicBool,
         writes: std::sync::atomic::AtomicUsize,
+        /// Reads that may show the dialog.
+        asked: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeService {
@@ -477,8 +505,17 @@ mod tests {
     struct Shared(std::sync::Arc<FakeService>);
 
     impl crate::own_keychain::Store for Shared {
+        fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+            assert_eq!(service, "svc");
+            if self.0.down() || self.0.locked().is_some() {
+                return Err("locked or not there".into());
+            }
+            Ok(self.0.entry(account))
+        }
+
         fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error> {
             assert_eq!(service, "svc");
+            self.0.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if self.0.down() {
                 return Err(keyring::Error::NoDefaultStore);
             }
@@ -669,6 +706,42 @@ mod tests {
         assert_eq!(service.entry("cloud-github").as_deref(), Some("gho_1"));
         assert_eq!(in_file(&path, "cloud-github"), None, "moved once the keyring took it");
         assert_eq!(in_file(&path, "https://g"), None);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    /// The background service's vault: no dialog, and an older app reads the same file after it.
+    #[test]
+    fn an_unasked_read_never_opens_the_dialog_and_moves_nothing() {
+        let service = std::sync::Arc::new(FakeService::default());
+        let path = vault_path("unasked");
+        Vault::File(path.clone()).set("https://file", "nxc_file").expect("seed");
+        let text = std::fs::read_to_string(&path).expect("file");
+        service
+            .entries
+            .lock()
+            .expect("entries")
+            .insert("https://ring".into(), "nxc_ring".into());
+        let vault = keyring_at(&path, &service).unasked();
+
+        assert_eq!(vault.get("https://file").as_deref(), Some("nxc_file"));
+        assert_eq!(vault.get("https://ring").as_deref(), Some("nxc_ring"));
+        service.set_locked(true);
+        assert_eq!(
+            vault.get("https://file").as_deref(),
+            Some("nxc_file"),
+            "the file needs no keyring"
+        );
+        assert!(vault.try_get("https://ring").is_err(), "not a missing sign-in");
+        service.set_locked(false);
+        assert_eq!(
+            vault.get("https://ring").as_deref(),
+            Some("nxc_ring"),
+            "read once unlocked"
+        );
+
+        assert_eq!(service.asked.load(std::sync::atomic::Ordering::Relaxed), 0, "no dialog");
+        assert_eq!(service.writes.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read_to_string(&path).expect("file"), text);
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
