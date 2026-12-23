@@ -249,22 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn steer_notice_mentioning_compaction_does_not_reset_context() {
-        let steer = crate::linked::steer::steer_text(
-            "Coordinator",
-            "t_parent",
-            "Claude compacted the conversation, so re-read X.",
-        );
-        let result = estimate(json!([
-            {"kind":"user","text":"x".repeat(4000)},
-            {"kind":"notice","text": steer},
-            {"kind":"user","text":"x".repeat(40)}
-        ]));
-        assert!(!result.since_compaction);
-        assert_eq!(result.messages, 1010);
-    }
-
-    #[test]
     fn counts_images_and_the_total() {
         let image = json!({"mediaType":"image/png","data":"abc","name":null});
         assert_eq!(

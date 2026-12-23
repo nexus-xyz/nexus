@@ -49,8 +49,13 @@ pub mod profile_image;
 
 // What reads a session's log.
 pub mod cite;
+pub mod context_breakdown;
 pub mod crew_fold;
+pub mod diff_comment;
+pub mod find;
 pub mod interrupt;
+pub mod notice_text;
+pub mod prompt_cache;
 pub mod queued_delivery;
 pub mod send_step;
 pub mod session_lines;
