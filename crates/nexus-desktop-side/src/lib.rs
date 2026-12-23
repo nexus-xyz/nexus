@@ -45,6 +45,7 @@ pub mod file_lifetime;
 pub mod file_peek;
 pub mod file_view;
 pub mod files;
+pub mod folder;
 mod git_identity;
 mod language_server;
 pub mod pdf;
@@ -71,7 +72,7 @@ pub const INSET: f32 = 12.;
 /// Where Changes and Files read: a folder on this computer, or a server's session or project (`server.rs`).
 #[derive(Clone)]
 pub enum Place {
-    Here(Result<crate::code::SessionFolder, String>),
+    Here(Result<folder::Folder, String>),
     Server(server::ServerPlace),
 }
 

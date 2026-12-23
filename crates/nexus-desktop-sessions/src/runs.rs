@@ -477,8 +477,14 @@ impl Runs {
     ) -> oneshot::Receiver<Result<draft::Context, String>> {
         let relay = match self {
             Runs::Here(runner) => {
-                return runner
-                    .git(move |api| async move { api.draft_context(&thread_id, repo.as_deref(), kind).await });
+                let workspace = runner.workspace(&thread_id);
+                return runner.git(move |api| async move {
+                    let args = json!({ "repo": repo, "kind": kind });
+                    if let Some(context) = workspace.read("wb_draft_context", args).await {
+                        return Ok(context);
+                    }
+                    api.draft_context(&thread_id, repo.as_deref(), kind).await
+                });
             }
             Runs::There(relay) => relay,
         };

@@ -402,6 +402,7 @@ where
 
 mod active_secrets;
 pub mod app_hooks;
+pub mod local_workspace;
 mod mcp_setup;
 mod projects;
 pub mod secret_request;
@@ -1656,7 +1657,14 @@ impl CodeRunner {
         repo: Option<String>,
         message: String,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
-        self.ask(move |api| async move { api.commit(&thread_id, repo.as_deref(), &message, false).await })
+        let workspace = self.workspace(&thread_id);
+        self.ask(move |api| async move {
+            let args = json!({ "repo": repo, "message": message, "push": false });
+            if let Some(done) = workspace.change("wb_commit", args).await {
+                return done;
+            }
+            api.commit(&thread_id, repo.as_deref(), &message, false).await
+        })
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).

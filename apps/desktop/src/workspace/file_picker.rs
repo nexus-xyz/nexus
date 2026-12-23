@@ -148,10 +148,10 @@ impl FilePicker {
         let read: Task<Listed> = match &self.place {
             Place::Here(Err(error)) => Task::ready((Err(error.clone()), HashMap::new())),
             Place::Here(Ok(folder)) => {
-                let dir = folder.path.clone();
+                let folder = folder.clone();
                 cx.background_executor().spawn(async move {
-                    let list = nexus_workbench::files::list(&dir).map(|list| (list.files, list.truncated));
-                    (list, crate::side::files::git_status(&dir))
+                    let list = folder.files(nexus_workbench::files::list).await;
+                    (list, crate::side::files::git_status(&folder.path))
                 })
             }
             Place::Server(server) => {
@@ -241,7 +241,7 @@ impl FilePicker {
                 Place::Here(Err(error)) => Err(error),
                 Place::Here(Ok(folder)) => {
                     cx.background_executor()
-                        .spawn(async move { project_files::search(&folder.path, &query, case_sensitive) })
+                        .spawn(async move { folder.search(&query, case_sensitive).await })
                         .await
                 }
                 Place::Server(server) => server.search(&query, case_sensitive).await,
