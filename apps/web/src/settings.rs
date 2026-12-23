@@ -245,10 +245,14 @@ impl NexusWeb {
                     frame::part_label(lead.into_any_element(), tr("You"), SharedString::default(), palette)
                 }
                 Part::Org => {
-                    let lead = frame::disc(panel::initials(&names.organization), palette);
+                    let lead = if names.personal {
+                        frame::icon16(Lucide::User, palette.icon).into_any_element()
+                    } else {
+                        frame::disc(panel::initials(&names.organization), palette).into_any_element()
+                    };
                     let role = account.and_then(|account| account.role.as_deref()).unwrap_or_default();
                     let role = if names.personal { "" } else { frame::role_label(role) };
-                    frame::part_label(lead.into_any_element(), names.organization.clone(), tr(role), palette)
+                    frame::part_label(lead, names.organization.clone(), tr(role), palette)
                 }
             };
             rows = rows.child(label.when(ix > 0, |label| label.mt(px(16.))));
