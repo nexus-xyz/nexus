@@ -144,7 +144,9 @@ pub struct NexusWeb {
     pub(crate) composer: Entity<TextareaState>,
     /// The model of the open chat (`model_menu.rs`).
     pub(crate) model_menu: Entity<ModelMenu>,
-    /// How many pastes with images are being read, and whether the message goes out after them.
+    /// The person drags files over the page.
+    pub(crate) files_over: bool,
+    /// How many pastes, drops and picks are being read, and whether the message goes out after them.
     pub(crate) attaching: usize,
     pub(crate) send_when_ready: bool,
     /// The field is about to get the text that was copied with an image.
@@ -244,6 +246,7 @@ impl NexusWeb {
             paste_note: None,
             composer,
             model_menu,
+            files_over: false,
             attaching: 0,
             send_when_ready: false,
             words_follow: false,
@@ -264,7 +267,10 @@ impl NexusWeb {
         };
         this.follow_history(cx);
         #[cfg(target_family = "wasm")]
-        Self::follow_file_pastes(window, cx);
+        {
+            Self::follow_file_pastes(window, cx);
+            Self::follow_files(window, cx);
+        }
         this.start(route, cx);
         this
     }

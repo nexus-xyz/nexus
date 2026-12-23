@@ -309,8 +309,8 @@ impl Cloud {
                 model: asked.model.clone(),
                 effort: asked.effort.clone(),
                 mode: asked.mode.clone(),
-                fast: None,
                 idempotency_key: Client::new_key(),
+                ..ConfigureSessionArgs::default()
             };
             if let Some(question) = question
                 && let Ok(answer) = change::<ResolveSessionStart>(&client, question.intent()).await

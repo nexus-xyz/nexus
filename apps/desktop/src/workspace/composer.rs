@@ -685,7 +685,7 @@ impl Workspace {
                 let chat = matches!(self.view, View::Chat);
                 frame.child(drop_overlay(
                     if chat {
-                        tr("Drop images or files to attach them")
+                        tr(nexus_desktop_ui::message_file::DROP_LABEL)
                     } else {
                         tr("Drop files to attach them")
                     },
