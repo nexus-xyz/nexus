@@ -219,12 +219,26 @@ impl Driver {
         let Some(profile) = &self.profile.levels else {
             return self.level_answered(request, Ok(()));
         };
+        if profile.listed_only && self.levels.awaiting_model.is_some() {
+            return self.level_answered(
+                request,
+                Err("The current model did not list its thinking levels.".into()),
+            );
+        }
         let value = match pick {
             LevelPick::Default => match self.levels.availability.default_value() {
                 Some(value) => value,
                 None => return self.level_answered(request, Ok(())),
             },
             LevelPick::Explicit(value) => {
+                if profile.listed_only
+                    && !matches!(&self.levels.availability, Availability::Reported(levels) if levels.values.is_some())
+                {
+                    return self.level_answered(
+                        request,
+                        Err("The current model did not list its thinking levels.".into()),
+                    );
+                }
                 // Settings from a previous model can supply a fallback default. They cannot rule out a new level.
                 if self.levels.awaiting_model.is_none() {
                     match &self.levels.availability {
