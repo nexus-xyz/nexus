@@ -1,10 +1,11 @@
 //! #2758: a cloud session not made yet (its agent waits on sign-in, for one) opens no shell on this computer. Its view
 //! is a draft, so the Workbench's scope is its project's, whose shells are this computer's.
 use super::*;
+use core::prelude::v1::test;
 use gpui_kit::TestAppContext;
 
 #[gpui_kit::test]
-async fn a_cloud_session_not_made_yet_opens_no_shell_on_this_computer(cx: &mut TestAppContext) {
+fn a_cloud_session_not_made_yet_opens_no_shell_on_this_computer(cx: &mut TestAppContext) {
     let (workspace, cx, _) = crate::workspace::cloud_view::start_failure_tests::pending(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.side.terminal_factory = TerminalSet::for_view_test;
