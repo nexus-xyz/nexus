@@ -3,9 +3,10 @@
 //! message sessions, on the app's workbench or its background service. Each app starts a session its own way.
 
 use nexus_remote::engine::Engine;
-use nexus_workbench::event::{PermissionMode, Project, StoredEvent, ThreadSummary, TurnStatus, WbEvent};
+use nexus_workbench::event::{PermissionMode, Project, StoredEvent, ThreadSummary};
 use nexus_workbench::harness::RunFacts;
 use nexus_workbench::runs_as::runs_as;
+use nexus_workbench::shown_turns::{self, ShownTurn};
 use serde_json::{Map, Value, json};
 
 use super::grants::Scope;
@@ -507,13 +508,6 @@ pub fn turn_page(events: &[StoredEvent], turn: usize, part: &str, offset: usize)
     }))
 }
 
-struct Turn {
-    prompt: String,
-    answer: String,
-    status: &'static str,
-    error: Option<String>,
-}
-
 /// The last `count` turns in `events`: each prompt, the agent's last top-level answer, and how the turn ended
 /// (`running` while it has not; `approval` while it waits for the person). A text cut to [`MAX_TURN_TEXT`] also gives
 /// its length, `promptChars` or `answerChars`.
@@ -536,45 +530,8 @@ pub fn turns(events: &[StoredEvent], count: usize) -> Vec<Value> {
         .collect()
 }
 
-fn collect_turns(events: &[StoredEvent]) -> Vec<Turn> {
-    let mut turns: Vec<Turn> = Vec::new();
-    for stored in events {
-        match &stored.event {
-            WbEvent::User { text, .. } => turns.push(Turn {
-                prompt: text.clone(),
-                answer: String::new(),
-                status: "running",
-                error: None,
-            }),
-            WbEvent::Text { text, parent: None, .. } => {
-                if let Some(turn) = turns.last_mut() {
-                    turn.answer = text.clone();
-                }
-            }
-            WbEvent::Approval { parent: None, .. } => {
-                if let Some(turn) = turns.last_mut() {
-                    turn.status = "approval";
-                }
-            }
-            WbEvent::ApprovalResolved { .. } => {
-                if let Some(turn) = turns.last_mut().filter(|turn| turn.status == "approval") {
-                    turn.status = "running";
-                }
-            }
-            WbEvent::TurnEnd { status, error, .. } => {
-                if let Some(turn) = turns.last_mut() {
-                    turn.status = match status {
-                        TurnStatus::Completed => "completed",
-                        TurnStatus::Interrupted => "interrupted",
-                        TurnStatus::Error => "error",
-                    };
-                    turn.error = error.clone();
-                }
-            }
-            _ => {}
-        }
-    }
-    turns
+fn collect_turns(events: &[StoredEvent]) -> Vec<ShownTurn> {
+    shown_turns::collect(events.iter().map(|stored| &stored.event))
 }
 
 /// The project a start or a list names: the workbench's lookup, shared with `start_session`'s `project`.
@@ -605,6 +562,8 @@ pub fn text_arg(args: &serde_json::Map<String, Value>, key: &str) -> Result<Stri
 
 #[cfg(test)]
 mod tests {
+    use nexus_workbench::event::{TurnStatus, WbEvent};
+
     use super::*;
 
     fn project(id: &str, path: &str, remotes: &[&str]) -> Project {

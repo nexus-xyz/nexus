@@ -220,6 +220,10 @@ impl Protocol for Titled {
         self.inner.session_mcp(mcp);
     }
 
+    fn additional_directories(&mut self, directories: Vec<std::path::PathBuf>) {
+        self.inner.additional_directories(directories);
+    }
+
     fn startup_instructions(&mut self, instructions: crate::acp::StartupInstructions) {
         self.inner.startup_instructions(instructions);
     }

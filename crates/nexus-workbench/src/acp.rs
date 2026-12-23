@@ -432,6 +432,7 @@ pub struct Driver {
     usage: usage::Totals,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
+    additional_directories: Vec<PathBuf>,
     startup_instructions: StartupInstructions,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
@@ -507,6 +508,7 @@ impl Driver {
             opening_context: None,
             usage: usage::Totals::default(),
             mcp: SessionMcp::default(),
+            additional_directories: Vec::new(),
             startup_instructions: StartupInstructions::None,
             app_http_capability: None,
             app_http_discovery: None,
@@ -549,6 +551,9 @@ impl Driver {
                 &self.mcp.app_servers,
                 self.startup_instructions.memory(),
             );
+        }
+        if !self.additional_directories.is_empty() {
+            params["additionalDirectories"] = json!(self.additional_directories);
         }
         match open {
             SessionOpen::Load => {
@@ -2078,6 +2083,10 @@ impl Protocol for Driver {
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
         self.mcp = mcp;
+    }
+
+    fn additional_directories(&mut self, directories: Vec<PathBuf>) {
+        self.additional_directories = directories;
     }
 
     fn startup_instructions(&mut self, instructions: StartupInstructions) {

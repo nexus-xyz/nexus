@@ -18,6 +18,8 @@ mod commands_tests;
 #[cfg(test)]
 mod conformance_tests;
 #[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
 mod independence_tests;
 #[cfg(test)]
 mod played_folder;

@@ -84,6 +84,7 @@ use nexus_remote::engine::Engine;
 use nexus_workbench::agent_launch::{LocalLaunch, admit_local_launch};
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
+use nexus_workbench::start_resolver::rules;
 
 mod draft_admission;
 use draft_admission::{LocalDraftSource, ServiceDraftGeneration};
@@ -228,15 +229,6 @@ pub struct NewSession {
     pub attachments: crate::attachments::Draft,
 }
 
-/// Prefer main even when the repository's default or checked-out branch differs. Repositories without main keep
-/// their own default (the first base returned by `wb_worktree_bases`).
-pub fn default_worktree_base(bases: &[String]) -> Option<&String> {
-    ["origin/main", "main"]
-        .into_iter()
-        .find_map(|name| bases.iter().find(|base| base.as_str() == name))
-        .or_else(|| bases.first())
-}
-
 /// Who pays, by kind: the payer chip's icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Payer {
@@ -262,34 +254,7 @@ impl AgentAccess {
     /// off; the person's saved preference; the plan when Gateway's route cannot run (no provider key) and the plan
     /// can; else Gateway's default.
     pub fn default_via(&self, agent: SessionAgent) -> Via {
-        let Some(client) = agent.coding().filter(|_| self.subscriptions) else {
-            return Via::Nexus;
-        };
-        let Some(answer) = &self.answer else {
-            return Via::Nexus;
-        };
-        let entry = nexus_client::agent_setup::agent_entry(Some(answer), client);
-        let route = |name: &str| {
-            if name == "subscription" {
-                Via::Subscription
-            } else {
-                Via::Nexus
-            }
-        };
-        let chosen = route(entry["route"].as_str().unwrap_or("gateway"));
-        if entry["from"] == "preference" {
-            return chosen;
-        }
-        let available = |r: Route| {
-            nexus_client::agent_setup::route_of(&entry, r).map(|view| view["available"] != Value::Bool(false))
-        };
-        if chosen == Via::Nexus
-            && available(Route::Gateway) == Some(false)
-            && available(Route::Subscription) != Some(false)
-        {
-            return Via::Subscription;
-        }
-        chosen
+        rules::gateways_route(self.answer.as_ref().filter(|_| self.subscriptions), agent).0
     }
 
     pub fn plan_available(&self, agent: SessionAgent) -> bool {
@@ -2108,7 +2073,7 @@ impl CodeRunner {
                         .call("wb_worktree_bases", json!({ "projectId": new.project_id }))
                         .await?;
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
-                    new.base = default_worktree_base(&bases).cloned();
+                    new.base = rules::usual_base(&bases).cloned();
                 }
                 if new.provider.is_some() && !new.attachments.files.is_empty() {
                     return Err("This build cannot save shared files for a local provider session.".into());
@@ -3131,9 +3096,7 @@ impl Host for GpuiHost {
                         if let Some(home) = agent_home(request.agent, &env) {
                             accounts::share(dir, request.agent, &home);
                         }
-                        if let Some(variable) = accounts::account_variable(request.agent) {
-                            env.insert(variable.into(), dir.to_string_lossy().into_owned());
-                        }
+                        accounts::set_account_dir_env(&mut env, request.agent, dir);
                     }
                     let configured_mcp = Some(if in_session {
                         session_mcp.names()
@@ -4098,7 +4061,7 @@ pub mod tests {
             (vec![], None),
         ] {
             let bases: Vec<String> = names.into_iter().map(String::from).collect();
-            assert_eq!(default_worktree_base(&bases).map(String::as_str), expected);
+            assert_eq!(rules::usual_base(&bases).map(String::as_str), expected);
         }
     }
 

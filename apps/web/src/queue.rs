@@ -1,0 +1,130 @@
+//! What the composer does while Nexus answers: Stop, Queue, and the messages that wait over the box, with Desktop's
+//! own pieces (`nexus_desktop_ui::composer_parts`, `dock_pieces`).
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_desktop_ui::buttons::{focusable, small_icon_button};
+use nexus_desktop_ui::card_buttons::text_button;
+use nexus_desktop_ui::composer_parts::{composer_tray, stop_ring};
+use nexus_desktop_ui::dock_pieces::{QUEUED_CHIP_LINE, queue_actions, queued_chip_led, queued_header};
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::motion;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::tooltip::Tip as _;
+use nexus_protocol::args::QueueChange;
+
+use crate::app::NexusWeb;
+use crate::composer::Stop;
+
+impl NexusWeb {
+    /// What the composer has at its end: Send, or Stop and Queue while an answer comes.
+    pub(crate) fn composer_buttons(
+        &self,
+        send: AnyElement,
+        empty: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.open().stoppable {
+            return vec![send];
+        }
+        let stop = stop_ring("stop", palette.working(), cx.reduce_motion(), None, palette)
+            .tip_icon(tr("Stop (Esc)"))
+            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)));
+        let queue = focusable(queue_button(!empty, palette), palette)
+            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        vec![focusable(stop, palette).into_any_element(), queue.into_any_element()]
+    }
+
+    /// Escape stops the answer, where nothing else takes the key.
+    pub(crate) fn on_stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open().stoppable {
+            self.stop(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.chat().update(cx, |chat, cx| chat.stop(cx));
+    }
+
+    /// The messages that wait for this answer to end, over the composer's box: Send now, or take back.
+    pub(crate) fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let waiting = &self.open().waiting;
+        let rows = waiting.iter().enumerate().map(|(ix, message)| {
+            let change = |change: QueueChange| {
+                let key = message.key.clone();
+                cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                    let (key, change) = (key.clone(), change.clone());
+                    this.chat().update(cx, |chat, cx| chat.change_waiting(&key, change, cx));
+                })
+            };
+            let actions = queue_actions(QUEUED_CHIP_LINE)
+                .child(
+                    focusable(text_button(("send-now", ix), tr("Send now"), false, palette), palette)
+                        .on_click(change(QueueChange::SendNow)),
+                )
+                .child(
+                    focusable(small_icon_button(("take-back", ix), Lucide::X, palette), palette)
+                        .tip_icon(tr("Take back"))
+                        .on_click(change(QueueChange::Cancel)),
+                );
+            queued_chip_led(("queued", ix), ix, &message.text, None, false, palette)
+                // Nexus knows a message by its turn, which it gives when it takes the message.
+                .when(message.taken, |chip| chip.child(actions))
+        });
+        let tray = (!waiting.is_empty()).then(|| {
+            composer_tray(false, palette)
+                .debug_selector(|| "queue".into())
+                .child(
+                    v_flex()
+                        .relative()
+                        .w_full()
+                        .px(px(6.))
+                        .pt(px(6.))
+                        .gap(px(4.))
+                        .child(queued_header(
+                            waiting.len(),
+                            "sent in order when this answer ends",
+                            palette,
+                        ))
+                        .children(rows),
+                )
+                .into_any_element()
+        });
+        motion::reveal("queue", tray.is_some(), tray)
+    }
+}
+
+/// Desktop's Queue, in Send's place while a chat answers: faded while there is nothing to queue.
+fn queue_button(ready: bool, palette: Palette) -> Stateful<Div> {
+    h_flex()
+        .id("queue-message")
+        .h(px(28.))
+        .ml(px(4.))
+        .pl(px(10.))
+        .pr(px(12.))
+        .gap(px(6.))
+        .flex_none()
+        .rounded_full()
+        .bg(palette.primary)
+        .text_color(palette.primary_foreground)
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .when(!ready, |button| button.opacity(0.4))
+        .when(ready, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.88))
+                .active(|style| style.opacity(0.72))
+        })
+        .child(
+            Icon::new(Lucide::ListOrdered)
+                .size(px(14.))
+                .text_color(palette.primary_foreground),
+        )
+        .child(tr("Queue"))
+}

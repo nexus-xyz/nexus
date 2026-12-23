@@ -87,8 +87,10 @@ const CLOCK: &str = "the host stores its machine's time, which no test moves";
 /// A session of a server that does not send every optional fact. Each row of this host has them.
 const OLDER: &str = "cs_old";
 
-/// The folders of scenarios for operations this host does not offer.
-const NOT_OFFERED: &[&str] = &["computer", "start"];
+/// The folders of scenarios this host does not play. It offers no operation of theirs, except of `start`: those
+/// scenarios name agents, models and places of their own, and this host answers what the computer has
+/// (`start_resolver`'s shared cases cover its rules).
+const NOT_PLAYED: &[&str] = &["computer", "start"];
 
 const SCOPE: &str = "gw|org_1";
 
@@ -289,6 +291,13 @@ impl Host {
         }
         None
     }
+
+    /// Sends a message that can be no JSON at all.
+    pub(super) async fn send_raw(&mut self, message: Message) {
+        let app = self.app.as_mut().expect("a connection");
+        // A refused client can still write: what it reads next is the close.
+        let _ = app.sink.send(message).await;
+    }
 }
 
 impl AsyncTarget for Host {
@@ -484,7 +493,7 @@ pub(super) fn on_a_still_clock(test: impl Future<Output = ()>) {
 /// Every scenario, with the folder it is in: a file at the top has none.
 fn scenarios() -> Vec<(String, Scenario)> {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nexus-protocol/conformance");
-    let in_a_folder: BTreeMap<String, String> = NOT_OFFERED
+    let in_a_folder: BTreeMap<String, String> = NOT_PLAYED
         .iter()
         .flat_map(|name| {
             let scenarios = nexus_protocol::conformance::load_dir(&folder.join(name)).expect("the scenarios");
@@ -504,7 +513,7 @@ fn the_host_plays_every_scenario_it_offers() {
     let mut failures = Vec::new();
     let mut played = 0;
     for (folder, mut scenario) in scenarios() {
-        if NOT_OFFERED.contains(&folder.as_str()) {
+        if NOT_PLAYED.contains(&folder.as_str()) {
             continue;
         }
         if let Some(at) = skipped.iter().position(|name| *name == scenario.name) {

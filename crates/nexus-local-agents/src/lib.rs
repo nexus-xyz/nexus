@@ -43,6 +43,8 @@ pub use environment::remove_env_var;
 pub use output::{stdout_before, stdout_within};
 mod shell;
 pub mod update;
+#[cfg(feature = "copilot")]
+pub use agents::copilot::{prepare_copilot_probe, prepare_copilot_run};
 pub use agents::{
     CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, ClaudeAuth, ClaudeLogin, LocalAgentT, antigravity_config, antigravity_login,
     antigravity_settings, claude_auth, claude_login_with, claude_plan, read_claude_account, read_claude_status,

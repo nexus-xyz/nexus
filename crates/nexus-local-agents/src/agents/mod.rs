@@ -16,7 +16,7 @@ use crate::launch::{CredentialEnv, LaunchOptions};
 mod antigravity;
 mod claude;
 mod codex;
-mod copilot;
+pub(crate) mod copilot;
 mod grok;
 mod muse;
 mod opencode;

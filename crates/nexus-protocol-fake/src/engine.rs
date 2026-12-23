@@ -160,7 +160,9 @@ impl Session {
                 }
             }
             "approval" => {
-                let summary = event.get("description").or_else(|| event.get("tool")).cloned();
+                // An agent that says no more than the tool's name writes `"description": null`.
+                let said = event.get("description").filter(|text| !text.is_null());
+                let summary = said.or_else(|| event.get("tool")).cloned();
                 let mut prompt = json!({
                     "requestId": field("requestId"),
                     "kind": "approval",
