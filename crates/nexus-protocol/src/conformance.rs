@@ -159,20 +159,28 @@ pub struct SetupWorkspace {
     /// The folder has a git repository.
     #[serde(default = "yes")]
     pub repository: bool,
+    /// The folders right inside that have a repository of their own, each like the folder's. Only with no `repository`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
     /// By path.
     #[serde(default)]
     pub files: BTreeMap<String, SetupFile>,
     /// Symbolic links: each path and its target, as the link holds it.
     #[serde(default)]
     pub links: BTreeMap<String, String>,
+    /// Text files outside the folder, by their path from it, such as `../report.md`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outside: BTreeMap<String, String>,
 }
 
 impl Default for SetupWorkspace {
     fn default() -> Self {
         SetupWorkspace {
             repository: true,
+            repositories: Vec::new(),
             files: BTreeMap::new(),
             links: BTreeMap::new(),
+            outside: BTreeMap::new(),
         }
     }
 }
@@ -214,6 +222,9 @@ pub struct SetupTerminal {
     pub id: String,
     /// `shell` or `command`.
     pub kind: String,
+    /// The whole command, of a shared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     /// Its `state`, when it is not `running`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
@@ -581,6 +592,9 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "terminals/04-lagged",
     "terminals/05-exit",
     "terminals/06-shared-command",
+    "terminals/07-share-a-result",
+    "terminals/08-one-command",
+    "terminals/09-ask-again",
     "tools/01-list",
     "tools/02-ui-prompt",
     "tools/03-ui-ends",
@@ -598,6 +612,14 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/09-shared-repository",
     "workspace/10-shared-no-repository",
     "workspace/11-owner-only",
+    "workspace/12-every-file",
+    "workspace/13-search-marks",
+    "workspace/14-whole-patch",
+    "workspace/15-one-commit",
+    "workspace/16-repositories",
+    "workspace/17-push",
+    "workspace/18-outputs",
+    "workspace/19-shared-extras",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.

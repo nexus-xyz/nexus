@@ -39,14 +39,11 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-shared-repository", GUEST),
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
+    ("workspace-shared-extras", GUEST),
     ("ui-who-answers", GUEST),
     (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
-    ),
-    (
-        "terminal-shared-command",
-        "this host does not offer the commands that the agent and the person share yet",
     ),
     ("queue", LOGS_AT_ONCE),
     (
@@ -225,9 +222,11 @@ impl Host {
         ));
         let config = Config {
             scope: SCOPE.into(),
+            terminal: true,
             ..Config::default()
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
+        workbench.play_commands();
         let home = root.path().to_path_buf();
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
@@ -341,12 +340,21 @@ impl AsyncTarget for Host {
                 });
                 self.server.hub.v2.play_tools(&facts.id, tools.collect());
             }
-            for terminal in &session.terminals {
-                self.shells().play(&facts.id, &terminal.id, &terminal.output);
-            }
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
             let played = workbench.play_session(&facts, &events).expect("a session");
+            for terminal in &session.terminals {
+                let (id, output) = (terminal.id.as_str(), terminal.output.as_str());
+                if terminal.kind == "command" {
+                    let (command, waits) = (
+                        terminal.command.as_deref(),
+                        terminal.state.as_deref() == Some("awaitingUser"),
+                    );
+                    workbench.play_command(&facts.id, id, command, waits, output);
+                } else {
+                    self.shells().play(&facts.id, id, output);
+                }
+            }
             self.sessions.insert(facts.id, played);
         }
     }
@@ -434,14 +442,20 @@ impl AsyncTarget for Host {
                 Some(data) => STANDARD.decode(data).expect("base64"),
                 None => print["text"].as_str().expect("a text").as_bytes().to_vec(),
             };
-            self.shells()
-                .prints(print["terminal"].as_str().expect("a terminal"), &bytes);
+            let id = print["terminal"].as_str().expect("a terminal");
+            match self.shells().has(id) {
+                true => self.shells().prints(id, &bytes),
+                false => self.server.api.workbench().command_prints(id, &bytes),
+            }
             return;
         }
         if let Some(exit) = emit.get("exit") {
             let code = exit["exitCode"].as_u64().expect("a code") as u32;
-            self.shells()
-                .exits(exit["terminal"].as_str().expect("a terminal"), code);
+            let id = exit["terminal"].as_str().expect("a terminal");
+            match self.shells().has(id) {
+                true => self.shells().exits(id, code),
+                false => self.server.api.workbench().command_exits(id, code),
+            }
             return;
         }
         if let Some(ui) = emit.get("ui") {
