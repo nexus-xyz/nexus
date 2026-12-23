@@ -437,6 +437,7 @@ where
 
 mod active_secrets;
 pub mod app_hooks;
+mod local_shells;
 mod mcp_setup;
 mod projects;
 pub mod secret_request;
@@ -522,6 +523,8 @@ type TerminalFixture =
     Arc<dyn Fn(String, String, Value, crate::services::browser_calls::Guard) -> Answer<Value> + Send + Sync>;
 
 pub struct CodeRunner {
+    /// The output of the sessions' shared commands that the windows read (`local_shells.rs`).
+    shells: Arc<local_shells::LocalShells>,
     #[cfg(any(test, feature = "test-support"))]
     terminal_fixture: Mutex<Option<TerminalFixture>>,
     /// Where the commands go: this build's workbench, or the background service.
@@ -1002,6 +1005,7 @@ impl CodeRunner {
             })
             .abort_handle();
         let runner = CodeRunner {
+            shells: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
             api: Engine::here(api),
@@ -1176,6 +1180,7 @@ impl CodeRunner {
             ))
             .abort_handle();
         let runner = CodeRunner {
+            shells: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             terminal_fixture: Mutex::new(None),
             api: engine,
@@ -1745,9 +1750,13 @@ impl CodeRunner {
             }
             return handler(thread, op, args, valid);
         }
+        let (shells, logs) = (self.shells.clone(), self.session_logs());
         self.ask(move |api| async move {
             if !valid() {
                 return Err("The Commands owner is no longer current.".into());
+            }
+            if let Some(done) = shells.call(logs.client(), &thread, &op, &args).await {
+                return done;
             }
             // Over the background service too: it runs the commands, and this window shows them.
             api.terminal_guarded(&thread, &op, args, valid.as_ref()).await
