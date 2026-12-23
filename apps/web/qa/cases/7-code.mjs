@@ -67,6 +67,25 @@ const changes = both(async (t, scheme) => {
   await app.click(...toggle); await app.wait(300); await app.quiet(); await t.shot("closed");
 });
 
+/** Where the pane and the conversation do not fit side by side, the pane takes its place and still closes. */
+async function narrow(t) {
+  t.gateway.chats.push({ ...codeSession([...running, ENDED]), workspace: FOLDER });
+  t.gateway.projects = PROJECTS;
+  for (const width of [800, 640, 390]) {
+    const app = await t.open(AT, { context: { viewport: { width, height: 800 } } });
+    await app.until((text) => text.messages.length > 0); await app.quiet();
+    // The button that opens the pane and the one that closes it are at the same place.
+    const press = async () => { await app.click(width - 8 - 14, 8 + 22); await app.wait(600); await app.quiet(); };
+    const opened = () => calls(t, "watchSessionChanges").length;
+    const before = opened();
+    await press(); await t.shot(`${width}-open`);
+    await press(); await t.shot(`${width}-closed`);
+    t.check(opened() === before + 1, `at ${width} the first press opens the pane, got ${opened() - before}`);
+    await press();
+    t.check(opened() === before + 2, `at ${width} the second closed it, so the third opens it again, got ${opened() - before}`);
+  }
+}
+
 /** Opens the side pane and presses along its tabs, from the left, until the one that makes `call` shows. */
 async function openTab(t, app, call) {
   const { width } = app.page.viewportSize();
@@ -108,6 +127,7 @@ export default {
   "a shell in dark": shell.dark,
   "changes in light": changes.light,
   "changes in dark": changes.dark,
+  "the side pane in a narrow window": { seconds: 120, run: narrow },
   "a session in light": reads.light,
   "a session in dark": reads.dark,
   "a permission in light": permits.light,
