@@ -1482,6 +1482,7 @@ pub(super) fn element(
             }
         })
         .key_context("PdfPage");
+    let page_document = pdf_flags::with_note_keys(page_document, cx);
     let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
         .on_action(cx.listener(FileView::copy_selection))
@@ -1496,7 +1497,7 @@ pub(super) fn element(
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.close_preview(cx) | this.close_pdf_menus(cx) {
+            if this.close_preview(cx) | this.close_flag_preview(cx) | this.close_pdf_menus(cx) {
                 cx.stop_propagation();
             } else if this.pdf_mut().is_some_and(|pdf| pdf.find.open) {
                 this.close_find(window, cx);
