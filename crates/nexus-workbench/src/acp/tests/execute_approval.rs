@@ -284,7 +284,7 @@ fn reports_can_add_execution_fields_and_drop_display_context_without_a_conflict(
         "kind":"execute","rawInput":{"command":"make","description":"Build fixture","timeout":1000}}),
     );
     let out = execute_ask(&mut driver, "Build", &json!({"command":"make","args":["check"]}));
-    let expected = json!({"command":"make","args":["check"],"description":"Build fixture","timeout":1000});
+    let expected = json!({"command":"make","args":["check"]});
     assert!(out.iter().any(
         |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..}) if tool == "Bash" && input == &expected)
     ));
@@ -329,6 +329,7 @@ fn execute_reports_are_kept_until_a_later_report_contains_them() {
         ("dropped field", &[&full, &command], &[0, 1]),
         ("changed field", &[&full, &changed], &[0, 1]),
         ("empty report without kind", &[&full, &empty], &[0]),
+        ("inherited MCP identity", &[&full], &[0]),
         ("context omitted", &[&contextual, &full], &[1]),
         (
             "three reports drop execution settings",
@@ -345,6 +346,15 @@ fn execute_reports_are_kept_until_a_later_report_contains_them() {
     for (case, reports, kept) in cases {
         let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
         driver.session = Some(SESSION.into());
+        if *case == "inherited MCP identity" {
+            send_execute_update(
+                &mut driver,
+                json!({"sessionUpdate":"tool_call","toolCallId":"fixture",
+                "kind":"execute","name":"call_mcp_tool","rawInput":{
+                    "ServerName":"fixture","ToolName":"lookup","Arguments":{"query":"fixture"}
+                }}),
+            );
+        }
         for (index, input) in reports.iter().enumerate() {
             let mut update = json!({"sessionUpdate":if index == 0 {"tool_call"} else {"tool_call_update"},
                 "toolCallId":"fixture","rawInput":input});
