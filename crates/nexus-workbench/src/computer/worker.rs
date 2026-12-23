@@ -931,8 +931,7 @@ mod tests {
             None,
             "request",
         )
-        .err()
-        .expect("Grok does not offer Accept edits");
+        .expect_err("Grok does not offer Accept edits");
         assert_eq!(refusal, "Grok does not offer this permission mode.");
     }
 
