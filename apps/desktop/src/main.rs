@@ -203,6 +203,11 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
             side::file_view::DeletePdfNote,
             Some(side::file_view::NOTE_KEYS_CONTEXT),
         ),
+        KeyBinding::new(
+            side::file_view::LIFT_KEYS,
+            side::file_view::LiftPdfNote,
+            Some(side::file_view::NOTE_KEYS_CONTEXT),
+        ),
         KeyBinding::new("f12", gpui_kit::component::input::GoToDefinition, Some("FileView")),
         KeyBinding::new(
             "ctrl-space",
@@ -874,7 +879,7 @@ mod tests {
         }
     }
 
-    /// N, Enter, ⌫ and Delete are a PDF's note keys on its page; while a card's words are typed (its editor, a text
+    /// N, Enter, ⌫, Delete and L are a PDF's note keys on its page; while a card's words are typed (its editor, a text
     /// field inside the page, has the keys) they are the card's, and outside a PDF they are not the notes'.
     #[test]
     fn the_note_keys_work_on_a_pdf_page_but_never_while_a_cards_words_are_typed() {
@@ -894,11 +899,12 @@ mod tests {
             side::file_view::NOTE_EDITOR_CONTEXT,
             "Input",
         ]);
-        let keys: [(&str, &dyn Action); 4] = [
+        let keys: [(&str, &dyn Action); 5] = [
             (side::file_view::NOTE_TOOL_KEYS, &side::file_view::PdfNoteTool),
             ("enter", &side::file_view::EditPdfNote),
             ("backspace", &side::file_view::DeletePdfNote),
             ("delete", &side::file_view::DeletePdfNote),
+            (side::file_view::LIFT_KEYS, &side::file_view::LiftPdfNote),
         ];
         for (keys, action) in keys {
             let stroke = [Keystroke::parse(keys).unwrap()];

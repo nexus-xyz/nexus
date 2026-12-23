@@ -43,13 +43,17 @@ mod merge;
 mod pdf_canvas;
 mod pdf_cards;
 mod pdf_contents;
+mod pdf_desk_place;
 mod pdf_find;
+mod pdf_lift;
 mod pdf_marks;
 mod pdf_memory;
+mod pdf_peek;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
+pub use pdf_lift::{LIFT_KEYS, LiftPdfNote};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -2979,7 +2983,10 @@ impl Render for FileView {
                 let chip = back_chip(pdf, palette, cx);
                 let room = (pane - pdf.contents.pushes(pane), 600.);
                 let bar = pdf_find::find_bar(pdf, room, palette, cx);
-                let area = with_travel(area.child(pages).children(chip).children(bar), cx).into_any_element();
+                // The view's own marks over the page, as on the canvas (`pdf_marks.rs`).
+                let view_marks = pdf_marks::paint_view(pdf, room, cx);
+                let area = area.child(pages).children(view_marks).children(chip).children(bar);
+                let area = with_travel(area, cx).into_any_element();
                 pdf_contents::beside_pages(pdf, measure, area, toolbar, pane, palette, cx)
             }
         };
