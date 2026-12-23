@@ -26,6 +26,41 @@ pub fn display_name(name: &str) -> &str {
     name.strip_prefix(ACP_TITLE_PREFIX).unwrap_or(name)
 }
 
+/// The fields used by agents to carry shell command text.
+pub const COMMAND_KEYS: [&str; 4] = ["command", "cmd", "Command", "CommandLine"];
+
+/// Read a string command from any supported field.
+pub fn command_text(input: &serde_json::Value) -> Option<&str> {
+    COMMAND_KEYS
+        .iter()
+        .find_map(|key| input.get(*key).and_then(serde_json::Value::as_str))
+}
+
+/// The folder a request reports. A disagreement must not fall back to the session's folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestFolder<'a> {
+    Absent,
+    Reported(&'a str),
+    Uncertain,
+}
+
+pub const FOLDER_KEYS: [&str; 3] = ["cwd", "workdir", "working_directory"];
+
+/// Read an agreed folder from all inputs shown for the request.
+pub fn request_folder(input: &serde_json::Value) -> RequestFolder<'_> {
+    fn one(input: &serde_json::Value) -> RequestFolder<'_> {
+        let mut fields = FOLDER_KEYS.iter().filter_map(|key| input.get(key));
+        let Some(first) = fields.next() else {
+            return RequestFolder::Absent;
+        };
+        match first.as_str() {
+            Some(folder) if !folder.is_empty() && fields.all(|field| field == first) => RequestFolder::Reported(folder),
+            _ => RequestFolder::Uncertain,
+        }
+    }
+    one(input)
+}
+
 /// An opened call's output, cut (`previewOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {
