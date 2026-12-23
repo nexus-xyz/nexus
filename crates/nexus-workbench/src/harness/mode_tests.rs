@@ -335,6 +335,39 @@ fn restart_policy_matches_every_acp_mode_mapping() {
     }
 }
 
+/// The screens read `nexus_session_types::agent_facts`, so a choice they offer is one the agent takes.
+#[test]
+fn the_screens_facts_are_each_harness_own() {
+    use nexus_session_types::agent_facts::{AgentFacts, facts, mode_change_requires_restart};
+    for agent in SessionAgent::ALL.into_iter().chain([SessionAgent::Acp]) {
+        let harness = harness(agent);
+        let features = harness.session_features();
+        let own = AgentFacts {
+            native_commands: features.native_commands.is_some(),
+            skill_probe: features.skill_probe,
+            effort_selection: features.effort_selection,
+            persistent_effort: features.persistent_effort,
+            usual_efforts: harness.usual_efforts(),
+            offered_modes: harness.offered_modes(),
+            default_mode: harness.default_mode(),
+            no_auto_reason: harness.no_auto_reason(),
+            uses_simple_approvals: features.uses_simple_approvals,
+            local_only: features.local_only,
+        };
+        assert_eq!(facts(agent), own, "{agent:?}: change `agent_facts::facts` with it");
+        assert_eq!(agent.label(), harness.label());
+        for started in EVERY_MODE {
+            for next in EVERY_MODE {
+                assert_eq!(
+                    mode_change_requires_restart(agent, started, next),
+                    harness.mode_change_requires_restart(started, next),
+                    "{agent:?} started in {started:?}, switching to {next:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Claude Code's command line carries its mode.
 #[test]
 fn claude_code_starts_in_its_mode() {

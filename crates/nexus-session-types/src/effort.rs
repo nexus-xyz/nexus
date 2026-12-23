@@ -1,8 +1,11 @@
 //! Reasoning and speed choices shared by the new and open Code composers.
-use nexus_session_types::picker_values::Values;
-pub use nexus_workbench::agent_models::levels::{is_auto, raw_id};
-use nexus_workbench::agent_models::{Model, levels};
-use nexus_workbench::event::{Effort, ModelEfforts, SessionAgent, Via};
+use nexus_agents::Model;
+
+use crate::event::{Effort, ModelEfforts, SessionAgent, Via};
+use crate::fast_mode::{fast_allowed, supports_fast};
+use crate::model_levels as levels;
+pub use crate::model_levels::{is_auto, raw_id};
+use crate::picker_values::Values;
 
 /// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.
 pub const EFFORTS: [(Effort, &str); 9] = [
@@ -18,10 +21,10 @@ pub const EFFORTS: [(Effort, &str); 9] = [
 ];
 
 /// Whether `selected` (None: what Default runs) has a fast speed in a session of `agent` paid `via`
-/// (`driver::fast_allowed`). Claude Code reports no speeds, so its fast models are a list (`claude::supports_fast`);
+/// (`fast_mode::fast_allowed`). Claude Code reports no speeds, so its fast models are a list (`fast_mode::supports_fast`);
 /// Codex reports a `priority` tier per model.
 pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Option<&str>) -> bool {
-    if !nexus_workbench::driver::fast_allowed(agent, via) {
+    if !fast_allowed(agent, via) {
         return false;
     }
     let entry = levels::entry(models, selected);
@@ -29,7 +32,7 @@ pub fn has_fast(agent: SessionAgent, via: Via, models: &[Model], selected: Optio
         SessionAgent::Claude => [selected, entry.and_then(|entry| entry.resolved_id.as_deref())]
             .into_iter()
             .flatten()
-            .any(nexus_workbench::claude::supports_fast),
+            .any(supports_fast),
         _ => entry.is_some_and(|entry| entry.fast),
     }
 }
@@ -138,7 +141,7 @@ mod tests {
     #[cfg(feature = "vibe")]
     #[test]
     fn live_levels_follow_the_confirmed_model_and_an_empty_report_clears_them() {
-        use nexus_workbench::event::{Pending, PermissionMode};
+        use crate::event::{Pending, PermissionMode};
 
         let agent = SessionAgent::Vibe;
         let models = [model("planned", &[Effort::High])];

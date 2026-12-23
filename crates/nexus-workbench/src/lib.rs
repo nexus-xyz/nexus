@@ -74,7 +74,7 @@ pub mod created_pulls;
 pub mod credential_env;
 pub use nexus_session_types::crew_chips;
 pub use nexus_session_types::crew_fold;
-pub mod cycle;
+pub use nexus_session_types::cycle;
 #[cfg(unix)]
 pub mod desktop_service;
 pub mod device_link;

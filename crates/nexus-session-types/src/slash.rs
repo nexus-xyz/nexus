@@ -2,8 +2,8 @@
 //! the "/" word being typed, what a sent "/" message does, and the commands queued behind a running turn. The menu
 //! that lists them and the commands' effects are the app's (`workspace/slash.rs`).
 
-use nexus_workbench::event::SessionAgent;
-
+use crate::agent_facts::{SkillProbe, facts};
+use crate::event::SessionAgent;
 use crate::mention_text::MentionQuery;
 
 /// What a Nexus command opens.
@@ -214,9 +214,7 @@ pub fn commands_with_skills(
     skills: &[String],
     busy: bool,
 ) -> Vec<SlashCommand> {
-    use nexus_workbench::harness::{SkillProbe, harness};
-    let harness = harness(agent);
-    let features = harness.session_features();
+    let facts = facts(agent);
     let mut commands: Vec<SlashCommand> = UI_COMMANDS
         .iter()
         .map(|&(action, name, hint)| SlashCommand {
@@ -227,12 +225,12 @@ pub fn commands_with_skills(
             reason: None,
         })
         .collect();
-    let native = features.native_commands.and(reported).unwrap_or_default();
-    let skills = features.skill_probe.map(|_| skills).unwrap_or_default();
+    let native = reported.filter(|_| facts.native_commands).unwrap_or_default();
+    let skills = facts.skill_probe.map(|_| skills).unwrap_or_default();
     let mut used: std::collections::HashSet<_> = commands.iter().map(|command| command.name.to_lowercase()).collect();
     let mut seen = std::collections::HashSet::new();
     for (name, prefix) in native.iter().map(|name| (name, '/')).chain(skills.iter().map(|name| {
-        let prefix = if features.skill_probe == Some(SkillProbe::Codex) {
+        let prefix = if facts.skill_probe == Some(SkillProbe::Codex) {
             '$'
         } else {
             '/'
@@ -254,7 +252,7 @@ pub fn commands_with_skills(
         }
         commands.push(SlashCommand {
             name: alias,
-            hint: format!("{} {prefix}{name}", harness.label()),
+            hint: format!("{} {prefix}{name}", agent.label()),
             action: None,
             invocation: Some(format!("{prefix}{name}")),
             reason: (busy && agent == SessionAgent::Claude)

@@ -1,5 +1,5 @@
 use super::{ModelEffort, effort_after_model_change, tests::model};
-use nexus_workbench::event::{Effort, SessionAgent};
+use crate::event::{Effort, SessionAgent};
 
 #[test]
 fn persistent_requires_a_codex_model_that_lists_it() {

@@ -12,10 +12,12 @@
 mod agents;
 mod effort;
 mod entry;
+mod model;
 
 pub use agents::{Antigravity, Claude, Codex, Copilot, Grok, Muse, Opencode, Vibe};
 pub use effort::Effort;
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
+pub use model::Model;
 
 use serde::{Deserialize, Serialize};
 

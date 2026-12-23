@@ -17,7 +17,9 @@
 //!
 //! So are the rules of the message box: Enter and Tab in a list ([`markdown_newline`], [`markdown_indent`]), the word
 //! being typed ([`mention_text`]), drafts ([`composer_drafts`]), messages that wait ([`chat_queue`], [`queued_edit`]),
-//! files ([`attachments`], [`attachment_upload`]) and the "/" menu's names ([`code_skills`]).
+//! files ([`attachments`], [`attachment_upload`]) and the "/" menu ([`slash`], [`code_skills`]). Its pickers: models
+//! ([`code_picker`]), reasoning levels ([`effort`], [`model_levels`]), fast mode ([`fast_mode`]) and the keys that step
+//! through them ([`cycle`]). What each agent offers is in [`agent_facts`].
 
 pub mod app_actions;
 pub mod attention;
@@ -58,12 +60,19 @@ pub mod tool_rows;
 pub mod work_folds;
 
 // What the message box reads.
+pub mod agent_facts;
 pub mod attachment_upload;
 pub mod attachments;
 pub mod chat_queue;
+pub mod code_picker;
 pub mod code_skills;
 pub mod composer_drafts;
+pub mod cycle;
+pub mod effort;
+pub mod fast_mode;
 pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mention_text;
+pub mod model_levels;
 pub mod queued_edit;
+pub mod slash;

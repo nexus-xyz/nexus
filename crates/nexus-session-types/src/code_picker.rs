@@ -38,7 +38,7 @@ impl Source {
     }
 
     /// A vendor's coding agent runs on that vendor's plan; Nexus's own agent runs on Gateway.
-    pub fn of(agent: nexus_workbench::event::SessionAgent) -> Source {
+    pub fn of(agent: crate::event::SessionAgent) -> Source {
         if agent.coding().is_some() {
             Source::Plans
         } else {
@@ -80,7 +80,7 @@ pub fn distinguish_default(name: String, models: &[Model]) -> String {
 }
 
 /// Claude Code's own "Default (recommended)" entry: the picker's "Default" row already stands for it.
-pub fn is_default_entry(model: &nexus_workbench::agent_models::Model) -> bool {
+pub fn is_default_entry(model: &nexus_agents::Model) -> bool {
     model.id == "default"
 }
 
@@ -737,7 +737,7 @@ mod tests {
 
     #[test]
     fn a_vendor_agent_runs_on_its_plan_and_nexus_on_gateway() {
-        use nexus_workbench::event::SessionAgent;
+        use crate::event::SessionAgent;
         assert_eq!(Source::of(SessionAgent::Claude), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Codex), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Nexus), Source::Gateway);
