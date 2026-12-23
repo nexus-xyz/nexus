@@ -19,6 +19,7 @@
 
 use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::bot_turns::NOT_RESUMED;
@@ -210,6 +211,27 @@ fn requeues_owed(
         && owed.iter().all(|(_, at)| now - at <= ms(RESUME_WITHIN))
 }
 
+/// Claims `scope`'s first pass of this run in `claimed`, and reads its sessions with `read`. `None` on a later pass,
+/// or when the read fails: the scope then stays unclaimed, so its next pass tries again.
+fn first_pass<T, E: std::fmt::Display>(
+    claimed: &Mutex<HashSet<String>>,
+    scope: &str,
+    read: impl FnOnce() -> Result<T, E>,
+) -> Option<T> {
+    let lock = || claimed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !lock().insert(scope.to_owned()) {
+        return None;
+    }
+    match read() {
+        Ok(value) => Some(value),
+        Err(error) => {
+            eprintln!("nexus-workbench: could not read sessions to resume: {error}");
+            lock().remove(scope);
+            None
+        }
+    }
+}
+
 impl Workbench {
     /// At startup, once sessions are recovered: resumes each top-level session whose turn a restart cut, when
     /// [`should_resume`] says so, with [`Config::resume_cut_turns`](crate::Config) on. The person's messages the agent
@@ -222,30 +244,25 @@ impl Workbench {
     pub fn resume_cut_turns(&self) {
         // A Gateway-owned session's cut turn that this pass does not resume gets its input's last end
         // (`bot_turns`); one that resumes is taken over by the resumed turn. Only this scope's sessions, and only on
-        // its first pass: another scope's cut turns wait for that scope's pass, and a later pass of this scope must
-        // not end a turn the first one resumed.
-        let cut: HashSet<String> = self.threads_with_cut_turns().into_iter().collect();
-        for id in self.resume_cut_turns_in_scope(&cut) {
+        // its first pass: a later pass of this scope must not end a turn the first one resumed. Another scope's cut
+        // turn waits for that scope's pass, until it is too old to resume.
+        for id in self.resume_cut_turns_in_scope() {
             self.settle_cut(&id, NOT_RESUMED);
         }
+        self.settle_stale_cut_turns(RESUME_WITHIN);
     }
 
-    /// [`Workbench::resume_cut_turns`] for the current scope: the sessions of `cut` in this scope whose cut turn does
-    /// not resume. Empty on a later pass of the scope.
-    fn resume_cut_turns_in_scope(&self, cut: &HashSet<String>) -> HashSet<String> {
+    /// [`Workbench::resume_cut_turns`] for the current scope: the sessions of this scope whose cut turn does not
+    /// resume. Empty on a later pass of the scope.
+    fn resume_cut_turns_in_scope(&self) -> HashSet<String> {
         let config = self.config();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return HashSet::new();
         };
-        let first = self
-            .inner
-            .resumed_scopes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(config.scope.clone());
-        if !first {
+        let read = || self.reader().threads(&config.scope);
+        let Some(threads) = first_pass(&self.inner.resumed_scopes, &config.scope, read) else {
             return HashSet::new();
-        }
+        };
         let now = now_ms();
         let mut owed: HashMap<String, Vec<(i64, i64)>> = match self.store().owed_turns() {
             Ok(owed) => owed.into_iter().collect(),
@@ -254,17 +271,11 @@ impl Workbench {
                 HashMap::new()
             }
         };
-        let threads = match self.reader().threads(&config.scope) {
-            Ok(threads) => threads,
-            Err(error) => {
-                eprintln!("nexus-workbench: could not read sessions to resume: {error}");
-                return HashSet::new();
-            }
-        };
+        let cut_threads: HashSet<String> = self.cut_turns().into_iter().map(|(id, _)| id).collect();
         let mut unresumed: HashSet<String> = threads
             .iter()
             .map(|record| record.summary.id.clone())
-            .filter(|id| cut.contains(id))
+            .filter(|id| cut_threads.contains(id))
             .collect();
         if !config.resume_cut_turns && owed.is_empty() {
             return unresumed;
@@ -285,7 +296,7 @@ impl Workbench {
                 continue;
             };
             let halted = crate::linked::Halt::of(&record).is_some();
-            let cut = may_cut && should_resume(&events, halted, now);
+            let resumes = may_cut && should_resume(&events, halted, now);
             let mut owed = still_owed(&events, &owed);
             if !owed.is_empty() && !requeues_owed(&record, &owed, config.resume_cut_turns, halted, now) {
                 let seqs: Vec<i64> = owed.iter().map(|(seq, _)| *seq).collect();
@@ -296,7 +307,7 @@ impl Workbench {
                 }
                 owed.clear();
             }
-            if !cut && owed.is_empty() {
+            if !resumes && owed.is_empty() {
                 continue;
             }
             // Taken now, not in the task: the host's first status and heartbeat already count the resume as work. Held
@@ -305,7 +316,7 @@ impl Workbench {
                 continue;
             };
             // Logged now, before the send waits: a resume after an update sees it at once (`resume_after_update`).
-            let notice = if cut {
+            let notice = if resumes {
                 match self.append(&id, resume_notice(&events)) {
                     Ok(notice) => {
                         unresumed.remove(&id);
