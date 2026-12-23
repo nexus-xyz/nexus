@@ -19,12 +19,14 @@ async fn joins(host: &mut Host, peer: Peer) -> Value {
     frame(host).await["hello"]["features"].take()
 }
 
-/// The app's own service on the person's computer, with the sessions `a` and `b`.
+/// The app's own service on the person's computer, signed in, with the sessions `a` and `b`.
 async fn service() -> Host {
     let mut host = made(&["a", "b"], json!({})).await;
     let server = Arc::get_mut(&mut host.server).expect("no client yet");
     server.local = server.tools_host.clone();
     server.provision = None;
+    let own = server.local.as_ref().expect("the service");
+    own.sign_in("https://gateway.invalid", "t", "gw|org_1");
     host
 }
 
@@ -34,7 +36,7 @@ fn run(action: &str, args: Value, key: &str) -> Value {
 
 async fn pinned(host: &mut Host, session: &str) -> bool {
     let answer = call(host, "getSession", json!({"session": session})).await;
-    answer["ok"]["row"]["pinned"] == true
+    answer["ok"]["row"]["listing"]["pinned"] == true
 }
 
 #[test]
