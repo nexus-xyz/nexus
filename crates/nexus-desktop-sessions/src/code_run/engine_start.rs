@@ -173,6 +173,12 @@ impl Engine {
 /// What the form asks for. It names every value the person saw, so the engine picks none by its own rules.
 fn intent(new: &NewSession, attachments: Vec<String>) -> StartIntent {
     let or_default = |value: Option<String>| Some(value.unwrap_or_else(|| DEFAULT.into()));
+    // A saved provider works in the project's folder.
+    let worktree = new.worktree && new.provider.is_none();
+    let provider = match &new.provider {
+        Some(saved) => saved.clone(),
+        None => route_id(new.via, new.agent),
+    };
     StartIntent {
         project: new.project_id.clone(),
         text: new.text.clone(),
@@ -181,11 +187,11 @@ fn intent(new: &NewSession, attachments: Vec<String>) -> StartIntent {
         model: or_default(new.model.clone()),
         effort: or_default(new.effort.map(|effort| effort.as_str().into())),
         mode: Some(new.permission_mode.clone()).filter(|mode| !mode.is_empty()),
-        provider: Some(route_id(new.via, new.agent).as_str().into()),
-        worktree: Some(new.worktree),
-        base: new.base.clone().filter(|_| new.worktree && new.review.is_none()),
+        provider: Some(provider.as_str().into()),
+        worktree: Some(worktree),
+        base: new.base.clone().filter(|_| worktree && new.review.is_none()),
         branch: None,
-        review: new.review.filter(|_| new.worktree).map(|number| number.to_string()),
+        review: new.review.filter(|_| worktree).map(|number| number.to_string()),
         attachments,
     }
 }

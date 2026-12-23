@@ -122,16 +122,20 @@ impl Changes {
             session: self.session.clone(),
             repo: None,
         });
-        // It names the base branch, and tells a folder with no git from one with no changes. The list says what fails.
+        // It names the base branch, and tells a folder with no git from one with no changes. It also says why no list
+        // comes from a machine that sleeps: the client asks for the list again and again, and says nothing.
         self._git = cx.spawn(async move |this, cx| {
-            if let Ok(git) = git.await {
-                this.update(cx, |this, cx| {
+            let git = git.await;
+            this.update(cx, |this, cx| match git {
+                Ok(git) => {
                     this.repository = Some(git.repository);
                     this.base = git.base.map(|base| base.name.into());
                     cx.notify();
-                })
-                .ok();
-            }
+                }
+                Err(error) if this.files.is_none() => this.failed(notice::refused(&error), cx),
+                Err(_) => {}
+            })
+            .ok();
         });
         cx.notify();
     }
