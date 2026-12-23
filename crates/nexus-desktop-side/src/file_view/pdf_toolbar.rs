@@ -307,7 +307,18 @@ fn page_field(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> A
             .text_size(px(12.))
             .text_color(palette.foreground)
             .child("Page")
-            .child(div().w(px(48.)).child(Input::new(input).xsmall()))
+            .child(
+                div()
+                    .w(px(48.))
+                    .child(Input::new(input).xsmall())
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let modifiers = event.keystroke.modifiers;
+                        let plain = !modifiers.platform && !modifiers.control && !modifiers.alt;
+                        if plain && event.keystroke.key == "escape" && this.close_goto(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    })),
+            )
             .child(
                 pages
                     .map(|pages| format!("of {pages}"))
