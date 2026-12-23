@@ -260,8 +260,8 @@ async fn the_older_calls_go_over_the_protocol() {
         assert!(kinds.contains(&kind), "{kind}: {kept:?}");
     }
 
-    // The older way has these: no word, files, an id of its own.
-    let file = json!([{"name": "a.txt"}]);
+    // The older way has these: a file that went up in pieces, an id of its own.
+    let file = json!([{"name": "a.txt", "upload": "u1"}]);
     for (name, args) in [
         ("wb_send_files", json!({"text": "Look", "images": [], "files": file})),
         ("wb_send", json!({"text": "Look", "images": [], "messageId": "m1"})),
@@ -270,6 +270,25 @@ async fn the_older_calls_go_over_the_protocol() {
     }
     assert_eq!(call("wb_interrupt", json!({})).await, done);
     assert_eq!(call("wb_stop", json!({"restart": true})).await, done);
+}
+
+/// As an edited message, a side chat and a comment send them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_send_takes_its_images_and_files() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-10";
+    let app = open(id).await;
+    let args = json!({
+        "threadId": id, "text": "Look", "queued": true,
+        "images": [{"name": "shot.png", "mediaType": "image/png", "data": STANDARD.encode(b"\x89PNG\r\n\x1a\n")}],
+        "files": [{"name": "notes.txt", "data": STANDARD.encode("Notes")}],
+    });
+    assert_eq!(app.logs().call("wb_send_files", &args).await, Some(Ok(())));
+    let events = stored(&app, id);
+    assert_eq!(kinds(&events), ["user"], "{events:?}");
+    assert_eq!(events[0]["images"][0]["name"], "shot.png", "{events:?}");
+    let text = events[0]["text"].as_str().expect("text");
+    assert!(text.starts_with("Look") && text.contains("notes.txt"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
