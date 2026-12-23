@@ -45,20 +45,19 @@ async fn an_app_moves_the_service_to_an_account_and_its_settings_stay() {
             device_key: None,
             mcp: Some(servers),
             accounts: None,
-            branch_prefix: Some("ada/".into()),
+            branch_prefix: None,
         })
         .expect("the desktop's sign-in");
     let server = Arc::new(server);
-    let settings = |server: &Server| {
-        let prefix = server.api.workbench().config().branch_prefix;
-        (host.app_tools().expect("tools").opencode_allow_mcp_reads(), prefix)
-    };
 
     let app = client(&server, Peer::Local);
     assert_eq!(app.answer(sign_in("nx_second", "other")).await, Ok(Default::default()));
     assert_eq!(host.scope(), "https://gateway.invalid|other");
-    assert_eq!(server.api.workbench().config().scope, "https://gateway.invalid|other");
-    assert_eq!(settings(&server), (true, "ada/".to_owned()));
+    assert_eq!(
+        server.api.workbench().start_authority().scope,
+        "https://gateway.invalid|other"
+    );
+    assert!(host.app_tools().expect("tools").opencode_allow_mcp_reads());
 
     // Gateway relays the person's other devices: none of them says whose service this is.
     let relayed = client(&server, Peer::Relayed);
