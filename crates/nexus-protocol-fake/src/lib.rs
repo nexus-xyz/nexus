@@ -20,11 +20,11 @@
     reason = "a test fake that answers errors as often as values"
 )]
 
+mod agent_work;
 mod calls;
 mod clock;
 mod computer;
 mod engine;
-mod agent_work;
 mod extras;
 mod lists;
 mod own_computer;

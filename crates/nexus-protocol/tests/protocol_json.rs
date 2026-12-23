@@ -78,7 +78,13 @@ fn with_tables(spec: &str, ops: &[Value]) -> String {
     let (workspace, full, terminals) = (of("workspace"), of("fullWorkspace"), of("terminals"));
     let extras = of("workspaceExtras");
     let work = of("agentWork");
-    let own_part = ["workspace", "fullWorkspace", "workspaceExtras", "agentWork", "terminals"];
+    let own_part = [
+        "workspace",
+        "fullWorkspace",
+        "workspaceExtras",
+        "agentWork",
+        "terminals",
+    ];
     let rest: Vec<&Value> = ops
         .iter()
         .filter(|op| own_part.iter().all(|feature| op["feature"] != *feature))
