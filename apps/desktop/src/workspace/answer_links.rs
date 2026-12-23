@@ -216,10 +216,7 @@ impl Workspace {
                         .size(px(13.))
                         .text_color(palette.muted)
                         .into_any_element(),
-                    Glyph::File(icon) => img(icon.asset(palette.dark))
-                        .flex_none()
-                        .size(px(13.))
-                        .into_any_element(),
+                    Glyph::File(mark) => mark.render(px(13.), palette),
                     // Answer chips name files and links only.
                     Glyph::None | Glyph::Status(_) => div().into_any_element(),
                 })
