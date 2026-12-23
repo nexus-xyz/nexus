@@ -277,6 +277,38 @@ fn a_question_takes_the_composers_place_and_its_answers_go_by_question(cx: &mut 
     draw(cx);
 }
 
+/// The dock scrolled the whole card, so what sends the answer was out of sight in a short window.
+#[gpui_kit::test]
+fn a_long_question_and_a_plan_keep_their_answers_in_view(cx: &mut TestAppContext) {
+    let (_, mut server, cx) = open(cx);
+    let options: Vec<Value> = (1..=6)
+        .map(|n| json!({"label": format!("Library {n}"), "description": "What it is good for"}))
+        .collect();
+    let questions = json!({"questions": [{"question": "Which library?", "header": "Library", "options": options}]});
+    asks(&mut server, "rq_1", "AskUserQuestion", questions, cx);
+    let in_view = |selector: &'static str, height: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(1000.), px(height)));
+        // The card takes the room of the frame before.
+        draw(cx);
+        draw(cx);
+        let button = cx.debug_bounds(selector).expect("the card has its answers");
+        assert!(button.bottom() < px(height - 28.), "{selector} at {height}: {button:?}");
+    };
+    in_view("question-submit", 800., cx);
+    in_view("question-submit", 420., cx);
+    press("question-skip", &mut server, cx);
+    let steps: String = (1..=30).map(|n| format!("{n}. Do step {n}.\n")).collect();
+    asks(
+        &mut server,
+        "rq_2",
+        "ExitPlanMode",
+        json!({"plan": format!("# Test it\n\n{steps}")}),
+        cx,
+    );
+    in_view("plan-implement", 800., cx);
+    in_view("plan-implement", 420., cx);
+}
+
 #[gpui_kit::test]
 fn a_plans_yes_starts_it_with_edits_allowed(cx: &mut TestAppContext) {
     let (_, mut server, cx) = open(cx);
