@@ -1574,33 +1574,25 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
-        Self::tool_preview(call, profile)
-            .unwrap_or_else(|| (change_preview::tool_name(call).into(), call.raw_input.clone()))
-    }
-
     /// MCP calls can have kind `execute`. Use their qualified name and arguments before checking the kind.
-    fn tool_preview(call: &Call, profile: &Profile) -> Option<(String, Value)> {
+    fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
         if let Some(name) = &call.mcp_name {
             let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
-            return Some((name.clone(), input.clone()));
-        }
-        if profile.lists_every_change && change_preview::applies_to(&call.kind) {
-            return change_preview::shown_as(call);
+            return (name.clone(), input.clone());
         }
         if call.kind == "execute" {
             let command = ["command", "Command", "CommandLine"]
                 .iter()
                 .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
                 .unwrap_or(&call.title);
-            return Some(("Bash".into(), json!({ "command": command })));
+            return ("Bash".into(), json!({ "command": command }));
         }
         let diff = call
             .content
             .iter()
             .find(|entry| entry.get("type").and_then(Value::as_str) == Some("diff"));
         let path = diff.and_then(usable_file_path).or(call.path.as_deref());
-        Some(match (call.kind.as_str(), path) {
+        match (call.kind.as_str(), path) {
             ("read", Some(path)) => ("Read".into(), json!({ "file_path": path })),
             ("edit", Some(path)) => {
                 let (old, new) = match &profile.tool_presentation {
@@ -1634,7 +1626,7 @@ impl Driver {
                     .unwrap_or_else(|| profile.name.to_string());
                 (name, call.raw_input.clone())
             }
-        })
+        }
     }
 
     fn show_tool(profile: &Profile, id: String, call: &mut Call) -> Out {
@@ -1906,7 +1898,10 @@ impl Driver {
         }
         match call.result_wrapper {
             Some(wrapper) => Some((wrapper.into(), call.raw_input.clone())),
-            None => Self::tool_preview(call, profile),
+            None if profile.lists_every_change && call.mcp_name.is_none() && change_preview::applies_to(&call.kind) => {
+                change_preview::shown_as(call)
+            }
+            None => Some(Self::shown_as(call, profile)),
         }
     }
 

@@ -59,7 +59,7 @@ fn approval(out: &[Out]) -> Option<(&str, &Value)> {
 }
 
 #[test]
-fn the_card_shows_the_full_input_and_both_diffs_for_one_file() {
+fn the_transcript_keeps_its_edit_row_and_the_card_shows_both_diffs() {
     let input = json!({
         "filePath": "notes.txt",
         "changes": [
@@ -68,9 +68,11 @@ fn the_card_shows_the_full_input_and_both_diffs_for_one_file() {
         ]
     });
     let content = json!([diff("notes.txt", "first", "one"), diff("notes.txt", "second", "two")]);
-    let out = ask(
-        &mut driver(true),
+    let mut driver = driver(true);
+    let row = update(
+        &mut driver,
         json!({
+            "sessionUpdate": "tool_call",
             "toolCallId": "edit",
             "kind": "edit",
             "title": "Editing notes.txt",
@@ -78,6 +80,13 @@ fn the_card_shows_the_full_input_and_both_diffs_for_one_file() {
             "content": content
         }),
     );
+    assert!(row.iter().any(|event| matches!(
+        event,
+        Out::Event(WbEvent::Tool { id, name, input, .. })
+            if id == "edit" && name == "Edit"
+                && input == &json!({ "file_path": "notes.txt", "old_string": "first", "new_string": "one" })
+    )));
+    let out = ask(&mut driver, json!({"toolCallId": "edit"}));
     assert_eq!(
         approval(&out),
         Some(("Editing notes.txt", &json!({ "input": input, "content": content })))

@@ -36,7 +36,7 @@ fn usable_input(input: &Value) -> Option<&Value> {
     (!empty).then_some(input)
 }
 
-pub(super) fn tool_name(call: &Call) -> &str {
+fn tool_name(call: &Call) -> &str {
     [&call.name, &call.title, &call.kind]
         .into_iter()
         .find(|name| !name.trim().is_empty())
