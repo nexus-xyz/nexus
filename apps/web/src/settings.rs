@@ -53,6 +53,8 @@ pub struct SettingsOpen {
     pub(crate) open: bool,
     /// Channels were on screen before, so the way back leads to them.
     over_channels: bool,
+    /// The same for the Assistant.
+    over_assistant: bool,
     /// Settings just opened: they take the keys in the next frame.
     wants_keys: bool,
     keys: FocusHandle,
@@ -66,6 +68,7 @@ impl SettingsOpen {
         SettingsOpen {
             open: false,
             over_channels: false,
+            over_assistant: false,
             wants_keys: false,
             keys: cx.focus_handle(),
             status: HashMap::new(),
@@ -74,9 +77,9 @@ impl SettingsOpen {
 }
 
 impl NexusWeb {
-    /// Settings or Channels have the main column, not the chat.
+    /// Settings, Channels or the Assistant have the main column, not the chat.
     pub(crate) fn covered(&self) -> bool {
-        self.settings.open || self.channels.active()
+        self.settings.open || self.channels.active() || self.assistant.active()
     }
 
     /// The address of Settings. None while nexus.inc has not named the organization.
@@ -107,8 +110,10 @@ impl NexusWeb {
         self.list_open = false;
         if !self.settings.open {
             let over_channels = self.leave_channels();
+            let over_assistant = self.leave_assistant();
             self.settings.open = true;
             self.settings.over_channels = over_channels;
+            self.settings.over_assistant = over_assistant;
             self.settings.wants_keys = true;
         }
         cx.notify();
@@ -127,6 +132,8 @@ impl NexusWeb {
         }
         if self.settings.over_channels {
             self.want_channels(cx);
+        } else if self.settings.over_assistant {
+            self.want_assistant_again(cx);
         } else {
             self.wants_caret = true;
         }

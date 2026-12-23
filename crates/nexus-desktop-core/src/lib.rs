@@ -71,4 +71,4 @@ pub mod usage;
 pub mod vault_import;
 pub mod vault_local;
 pub mod vault_op;
-pub mod web_url;
+pub use nexus_desktop_values::web_url;

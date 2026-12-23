@@ -187,6 +187,7 @@ impl NexusWeb {
     fn on_sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::NewSession => self.new_chat(window, cx),
+            SidebarEvent::OpenAssistant => self.open_assistant(cx),
             SidebarEvent::OpenChannels => self.open_channels(cx),
             _ => {}
         }
@@ -333,6 +334,7 @@ impl NexusWeb {
         // An empty chat has its question in the middle, and no title.
         let side = !covers && self.side(cx).is_some();
         let heading = self.channels.heading().filter(|_| !covers);
+        let assistant = self.render_assistant_head(palette, cx).filter(|_| !covers);
         let chat = !covers && !self.covered();
         let titled = chat && !self.open().is_empty() && !(side && side_width(window, open).is_none());
         let offers = titled && !side && !self.shell.side_tabs.is_empty() && self.code.is_some();
@@ -341,6 +343,7 @@ impl NexusWeb {
                 .text_color(palette.foreground)
                 .child(head)
                 .children(heading)
+                .children(assistant)
                 .when(titled, |content| {
                     content.child(
                         window_head::chat_title().pr(px(16.)).h_full().overflow_hidden().child(
@@ -472,7 +475,9 @@ impl NexusWeb {
             .on_click(sb.ask(SidebarEvent::NewSession))
             .into_any_element();
         let board = self.channels.row(sb, narrow(window), palette);
-        let places = std::iter::once(new_session).chain(board).collect();
+        // First, as on Desktop.
+        let assistant = self.assistant.row(sb, palette, cx);
+        let places = assistant.into_iter().chain([new_session]).chain(board).collect();
         let Names {
             person,
             organization,
