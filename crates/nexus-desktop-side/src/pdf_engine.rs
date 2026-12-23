@@ -1,5 +1,5 @@
-//! The PDF reader's render engine: one thread keeps the PDF open with one hayro cache and draws the pages the view
-//! asks for, straight to GPUI's BGRA images (no PNG round trip). A page is asked for at a scale bucket (steps of
+//! The PDF reader's render engine: one thread keeps the PDF open with a hayro cache (started afresh every
+//! `CACHE_DRAWS` pages) and draws the pages the view asks for, straight to GPUI's BGRA images (no PNG round trip). A page is asked for at a scale bucket (steps of
 //! 2^(1/4)), so a zoom that lands near a bucket shows sharp at once and the view scales the nearest drawn bucket in
 //! between. The view says which pages it still wants each frame; asks it no longer wants are skipped. Measured on a
 //! 541-page textbook (release build, Apple silicon): ~2.5 ms a page at 2x (p95 10.5 ms), 7.8 MB a page at 2x. A page
@@ -207,6 +207,25 @@ impl Engine {
     }
 }
 
+/// How many pages the render thread draws with one hayro cache before it starts a fresh one. hayro keeps every glyph
+/// it rasterizes, at every scale, for as long as the cache lives, and has no way to trim it: on the 541-page textbook
+/// about 0.4 MB a page and zoom step. A fresh cache every so many draws keeps that to tens of MB, for one parse of the
+/// fonts again on the draw after, on this thread.
+pub const CACHE_DRAWS: usize = 96;
+
+/// The draws made with the render thread's hayro cache.
+#[derive(Default)]
+struct CacheAge(usize);
+
+impl CacheAge {
+    /// A page is about to draw: whether the cache has drawn `CACHE_DRAWS` already, and starts afresh for this one.
+    fn renew(&mut self) -> bool {
+        let renew = self.0 >= CACHE_DRAWS;
+        self.0 = if renew { 1 } else { self.0 + 1 };
+        renew
+    }
+}
+
 /// The pages from `from` to the last, then from the first to the one before `from`.
 fn round(from: usize, pages: usize) -> impl Iterator<Item = usize> {
     let from = from.min(pages);
@@ -223,7 +242,8 @@ fn work(
         return;
     };
     let pages = pdf.pages();
-    let cache = RenderCache::new();
+    let mut cache = RenderCache::new();
+    let mut age = CacheAge::default();
     // The pages still to index, each done only when no other job waits.
     let mut indexing: std::collections::VecDeque<usize> = Default::default();
     loop {
@@ -251,6 +271,9 @@ fn work(
         if let Job::Index(from) = job {
             indexing = round(from, pages.len()).collect();
             continue;
+        }
+        if matches!(job, Job::Render(_)) && age.renew() {
+            cache = RenderCache::new();
         }
         if answer.unbounded_send(run(pages, &cache, job, &wanted)).is_err() {
             return;
@@ -319,8 +342,8 @@ fn run<'a>(pages: &'a Pages<'a>, cache: &RenderCache<'a>, job: Job, wanted: &Mut
 }
 
 /// hayro's pixmap as a GPUI image in `theme`. Opaque on white, so premultiplied is plain: recolour, red and blue
-/// swapped for BGRA.
-fn bgra(pixmap: hayro::vello_cpu::Pixmap, theme: Theme) -> Option<Arc<RenderImage>> {
+/// swapped for BGRA. One page at a time draws its pages this way too (`pdf.rs`).
+pub(crate) fn bgra(pixmap: hayro::vello_cpu::Pixmap, theme: Theme) -> Option<Arc<RenderImage>> {
     let (wide, high) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
     let mut pixels = pixmap.data_as_u8_slice().to_vec();
     theme.recolour(&mut pixels, true);
@@ -342,6 +365,17 @@ mod tests {
         assert_eq!(capped_bucket(letter, 2.), 4, "a Letter page at 2x is ~1.9 MP");
         let capped = capped_bucket(letter, 8.);
         assert!(letter.0 * letter.1 * bucket_scale(capped).powi(2) <= MAX_PIXELS);
+    }
+
+    #[test]
+    fn the_render_threads_hayro_cache_starts_afresh_every_so_many_draws() {
+        let mut age = CacheAge::default();
+        let renewed: Vec<usize> = (1..=CACHE_DRAWS * 3 + 1).filter(|_| age.renew()).collect();
+        assert_eq!(
+            renewed,
+            [CACHE_DRAWS + 1, 2 * CACHE_DRAWS + 1, 3 * CACHE_DRAWS + 1],
+            "after {CACHE_DRAWS} draws each, never before"
+        );
     }
 
     #[test]

@@ -482,12 +482,9 @@ fn a_page_theme_draws_the_pages_in_view_again_in_it_lets_the_others_go_and_comes
         again.update(cx, |view, _| pdf_of(view).asked.map(|asked| asked.4)),
         Some(Theme::Sepia)
     );
-    let png = ::image::load_from_memory(&sheets[0].image.bytes)
-        .expect("a PNG")
-        .to_rgba8();
     let paper = Theme::Sepia.paper();
     let expected = [(paper >> 16) as u8, (paper >> 8) as u8, paper as u8];
-    let margin = png.get_pixel(4, 4).0;
+    let margin = super::super::pdf::tests::rgba_at(&sheets[0].image, 4, 4);
     assert!(
         margin[..3].iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
         "{margin:?}"
@@ -2096,4 +2093,266 @@ fn retiring_an_html_preview_releases_its_actual_cef_owner_even_with_old_child_ha
     view.read_with(cx, |view, _| {
         assert!(view.is_retired() && matches!(view.state, State::Failed(_)))
     });
+}
+
+/// The images freed from the GPU so far on this test's thread.
+fn freed() -> usize {
+    super::pdf_canvas::FREED.with(std::cell::Cell::get)
+}
+
+/// Draw one page at a time until the page asked for has drawn and its turn over is done; its images, weakly.
+fn one_page_drawn(
+    view: &gpui_kit::Entity<FileView>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> Vec<std::sync::Weak<gpui_kit::RenderImage>> {
+    for _ in 0..400 {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+        let drawn = view.update(cx, |view, _| {
+            pdf_of(view)
+                .drawn
+                .as_ref()
+                .map(|(sheets, _)| sheets.iter().map(|sheet| Arc::downgrade(&sheet.image)).collect())
+        });
+        if let Some(images) = drawn {
+            cx.executor().advance_clock(super::FLIP * 2);
+            cx.run_until_parked();
+            view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+            return images;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the page never drew one page at a time");
+}
+
+/// The images of `seen` still held by anyone, each once.
+fn live(seen: &[std::sync::Weak<gpui_kit::RenderImage>]) -> usize {
+    let mut live: Vec<Arc<gpui_kit::RenderImage>> = Vec::new();
+    for image in seen.iter().filter_map(std::sync::Weak::upgrade) {
+        if !live.iter().any(|kept| Arc::ptr_eq(kept, &image)) {
+            live.push(image);
+        }
+    }
+    live.len()
+}
+
+#[gpui_kit::test]
+fn one_page_at_a_time_holds_only_the_page_it_shows_and_frees_the_rest_through_turns_themes_and_widths(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(120)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    view.update(cx, |view, cx| view.set_mode(super::ReadMode::OnePage, cx));
+    let freed_before = freed();
+    let mut seen = one_page_drawn(&view, cx);
+    let themes = [Theme::Sepia, Theme::Dark, Theme::Light];
+    for turn in 0..100 {
+        view.update(cx, |view, cx| match turn % 10 {
+            4 => view.set_page_theme(themes[turn / 10 % 3], cx),
+            7 => {
+                view.width = 600. + (turn / 10) as f32 * 7.;
+                cx.notify();
+            }
+            _ => view.turn(1, cx),
+        });
+        seen.extend(one_page_drawn(&view, cx));
+    }
+    let drawn = seen.len();
+    assert!(drawn > 100, "every turn, theme and width drew again: {drawn}");
+    assert_eq!(live(&seen), 1, "only the page shown is held");
+    assert!(
+        freed() - freed_before >= drawn - 1,
+        "each page let go left the GPU: {} of {}",
+        freed() - freed_before,
+        drawn - 1
+    );
+    // On the canvas one page at a time keeps nothing; and the view going frees what it held.
+    view.update(cx, |view, cx| view.set_mode(super::ReadMode::Continuous, cx));
+    view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+    assert_eq!(live(&seen), 0);
+}
+
+#[gpui_kit::test]
+fn thirty_theme_changes_free_every_drawing_of_the_themes_left(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("pages.pdf"), super::super::pdf::tests::pdf(3)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "pages.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    all_shown_drawn(&view, cx);
+    let freed_before = freed();
+    let mut left = Vec::new();
+    for n in 0..30 {
+        let theme = [Theme::Sepia, Theme::Dark, Theme::Light][n % 3];
+        view.update(cx, |view, cx| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            left.extend(
+                canvas
+                    .shown
+                    .iter()
+                    .filter_map(|(_, _, image)| image.as_ref().map(Arc::downgrade)),
+            );
+            view.set_page_theme(theme, cx);
+        });
+        all_shown_drawn(&view, cx);
+        view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            assert!(canvas.drawn_keys().iter().all(|key| key.theme == theme));
+            assert!(canvas.retired.is_empty(), "the next frame freed what the change let go");
+        });
+    }
+    assert!(left.len() >= 30);
+    assert_eq!(live(&left), 0, "no drawing of a theme left is held");
+    assert!(freed() - freed_before >= left.len(), "each left the GPU");
+}
+
+/// The primary button is down again when a test ends, whatever it asserted.
+struct ButtonDownAgain;
+
+impl Drop for ButtonDownAgain {
+    fn drop(&mut self) {
+        super::pdf_canvas::BUTTON_UP.with(|up| up.set(false));
+    }
+}
+
+#[gpui_kit::test]
+fn a_drag_whose_release_never_comes_ends_once_the_button_is_up_or_the_window_goes_inactive(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, point, px, size};
+    init(cx);
+    let _down = ButtonDownAgain;
+    let dir = TempDir::new();
+    std::fs::write(dir.path().join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: "passage.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    // Where the view is scrolled to at first, and the "S" of "Shallow" in it.
+    let (top, press) = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas
+            .view
+            .set(Some(Bounds::new(point(px(0.), px(0.)), size(px(640.), px(800.)))));
+        let [left, top, _, bottom] = canvas.texts[&0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text == "S")
+            .unwrap()
+            .rect;
+        let (x, y) = canvas.layout.as_ref().unwrap().place(0, left + 1., (top + bottom) / 2.);
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        ((scroll_x, scroll_y), point(px(x - scroll_x), px(y - scroll_y)))
+    });
+    let tick = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(34));
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update(cx, |view, _| {
+            let canvas = pdf_of(view).canvas.as_ref().unwrap();
+            let (selecting, scrolling) = canvas.drag_state();
+            (selecting, scrolling, canvas.scrolled().1, canvas.selection)
+        })
+    };
+    // Pressed on the text and held below the view: it scrolls.
+    view.update_in(cx, |view, window, cx| {
+        view.select_on_canvas(press, true, false, window, cx);
+        view.select_on_canvas(point(px(320.), px(820.)), false, false, window, cx);
+    });
+    for _ in 0..10 {
+        tick(cx);
+    }
+    let (selecting, scrolling, scrolled, _) = state(cx);
+    assert!(selecting && scrolling && scrolled > 0.);
+    // The button comes up where the view never hears it: the next tick ends the drag, which scrolls no more.
+    super::pdf_canvas::BUTTON_UP.with(|up| up.set(true));
+    tick(cx);
+    let (selecting, scrolling, stopped, selection) = state(cx);
+    assert!(!selecting && !scrolling, "the drag ended");
+    let (from, to) = selection.expect("the selection stays as it reached");
+    assert!(from != to && from.page == 0);
+    for _ in 0..30 {
+        tick(cx);
+    }
+    assert_eq!(state(cx).2, stopped, "and the view stays where it was");
+    // Pressed and held at the edge again, then the window goes inactive (another app took the release).
+    super::pdf_canvas::BUTTON_UP.with(|up| up.set(false));
+    view.update(cx, |view, _| pdf_of(view).canvas.as_ref().unwrap().scroll_to(top));
+    view.update_in(cx, |view, window, cx| {
+        window.activate_window();
+        view.select_on_canvas(press, true, false, window, cx);
+        view.select_on_canvas(point(px(320.), px(820.)), false, false, window, cx);
+    });
+    cx.run_until_parked();
+    tick(cx);
+    assert!(state(cx).0, "dragging again");
+    cx.deactivate_window();
+    let (selecting, scrolling, ..) = state(cx);
+    assert!(!selecting && !scrolling, "the window going inactive ended it");
+}
+
+/// The process's physical footprint, in MB.
+#[cfg(target_os = "macos")]
+fn footprint_mb() -> f64 {
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+    }
+    // `rusage_info_v2`: after a 16-byte id and seven counters, `ri_phys_footprint`.
+    let mut info = [0u64; 64];
+    // SAFETY: flavor 2 (RUSAGE_INFO_V2) writes 168 bytes, inside the 512 given.
+    let read = unsafe { proc_pid_rusage(std::process::id() as i32, 2, info.as_mut_ptr()) };
+    assert_eq!(read, 0, "the footprint reads");
+    info[9] as f64 / 1_048_576.
+}
+
+/// A hundred pages turned one page at a time on a real book barely grows the process: each page let go is freed.
+/// `PDF_SAMPLE=book.pdf cargo test -p nexus-desktop-side -- one_page_footprint --ignored --nocapture`.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[ignore]
+fn one_page_footprint_stays_flat_over_a_hundred_turns_of_a_real_book(cx: &mut TestAppContext) {
+    let Ok(book) = std::env::var("PDF_SAMPLE") else {
+        return;
+    };
+    init(cx);
+    let book = std::path::PathBuf::from(book);
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let saved = FileViewState {
+        path: book.file_name().unwrap().to_str().unwrap().into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, book.parent().unwrap(), saved, cx);
+    view.update(cx, |view, cx| {
+        view.set_mode(super::ReadMode::OnePage, cx);
+        view.go_to(40, cx);
+    });
+    for _ in 0..5 {
+        view.update(cx, |view, cx| view.turn(1, cx));
+        one_page_drawn(&view, cx);
+    }
+    let before = footprint_mb();
+    for turn in 0..100 {
+        view.update(cx, |view, cx| view.turn(1, cx));
+        one_page_drawn(&view, cx);
+        if turn % 25 == 24 {
+            println!("after {} turns: {:+.0} MB", turn + 1, footprint_mb() - before);
+        }
+    }
+    let grown = footprint_mb() - before;
+    println!("a hundred turns: {grown:+.0} MB");
+    assert!(grown < 150., "grew {grown:.0} MB over a hundred turns");
 }

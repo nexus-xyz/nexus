@@ -3,10 +3,12 @@
 //! still), or by ⌘+ / ⌘− / ⌘0; Fit width until the person zooms. A PDF opens at the spot, zoom and layout it was last
 //! read at (`pdf_reading.rs`), once its pages are laid out. While a sharper drawing is on its way the view shows
 //! the nearest one it has, scaled. Drawings past a byte budget are let go, least recently shown first, and their GPU
-//! textures freed. Text is selected and links followed on the page under the pointer, in its own points; a selection
-//! dragged on into the next pages takes them in too, scrolling while the drag holds at the view's top or bottom edge,
-//! and copies once every page of it (and the pages around, for their running headers and footers) has its text, with
-//! its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
+//! textures freed; every drawing let go otherwise (a theme change, a page drawn again, the view going) is freed too, by
+//! the reader itself, never left for GPUI to notice. Text is selected and links followed on the page under the
+//! pointer, in its own points; a selection dragged on into the next pages takes them in too, scrolling while the drag
+//! holds at the view's top or bottom edge (until the button is seen up or the window goes inactive, should its release
+//! go elsewhere), and copies once every page of it (and the pages around, for their running headers and footers) has
+//! its text, with its citation on ⇧⌘C or from the right-click menu. Back returns from a link or a page gone to, to the line the view
 //! was on (`pdf_history.rs`). Resting the pointer on a link previews where it goes (`pdf_preview.rs`). Find tints its
 //! matches on the pages in view and brings the one it goes to into view (`pdf_find.rs`). The pages, their ground, the
 //! selection's and find's tints and the link preview take the page theme (`pdf_theme.rs`); a drawing is kept per
@@ -89,6 +91,11 @@ pub(super) struct Canvas {
     pub(super) preview: Option<Arc<RenderImage>>,
     /// How many drawings have come back: a page in view is drawn once at a zoom, not again on every paint.
     pub(super) rendered: usize,
+    /// Drawings let go outside a frame (a theme change, a page drawn again): the next frame frees them from the GPU
+    /// with its window (`FileView::release_pdf_images`).
+    pub(super) retired: Vec<Arc<RenderImage>>,
+    /// While a drag selects: the window going inactive ends it, its release may never come.
+    _activation: Option<Subscription>,
     _answers: Task<()>,
 }
 
@@ -178,23 +185,43 @@ impl Canvas {
         self.drawings.keys().filter(|key| key.page == page).count()
     }
 
+    /// Whether a drag selects, and whether it scrolls the view at its edge.
+    #[cfg(test)]
+    pub(super) fn drag_state(&self) -> (bool, bool) {
+        (self.selecting, self.scrolling)
+    }
+
     /// The drawings kept.
     #[cfg(test)]
     pub(super) fn drawn_keys(&self) -> Vec<Key> {
         self.drawings.keys().copied().collect()
     }
 
-    /// The pages are coloured as `theme` now: let go of the drawings in any other, their GPU textures freed, so the
-    /// next frame asks for the pages in view again in it. Meanwhile each shows its bare paper.
-    pub(super) fn retheme(&mut self, theme: Theme, cx: &mut App) {
+    /// The pages are coloured as `theme` now: let go of the drawings in any other, their GPU textures freed at the next
+    /// frame, so it asks for the pages in view again in it. Meanwhile each shows its bare paper.
+    pub(super) fn retheme(&mut self, theme: Theme) {
         self.shown.clear();
         self.preview = None;
         let old: Vec<Key> = self.drawings.keys().filter(|key| key.theme != theme).copied().collect();
         for key in old {
             if let Some((image, _)) = self.drawings.remove(&key) {
                 self.engine.settle(key);
-                cx.drop_image(image, None);
+                self.retired.push(image);
             }
+        }
+    }
+
+    /// End a drag whose release never came (the button is up, or the window went inactive): the selection stays as it
+    /// reached, no link is followed, and the view stops scrolling at its edge.
+    fn end_drag(&mut self) {
+        self.pressed_link = None;
+        self.selecting = false;
+        self.drag_at = None;
+        // The edge's ticks see the drag gone and stop.
+        self.scrolling = false;
+        self._activation = None;
+        if self.selection.is_some_and(|(a, b)| a == b) {
+            self.selection = None;
         }
     }
 
@@ -459,10 +486,10 @@ impl FileView {
                             hover_turn: 0,
                             preview: None,
                             rendered: 0,
+                            retired: Vec::new(),
+                            _activation: None,
                             _answers: task,
                         });
-                        // The drawn pages' textures leave the GPU atlas with the view.
-                        cx.on_release(|this, cx| this.free_pdf_drawings(cx)).detach();
                     }
                     Err(error) => pdf.error = Some(error),
                 }
@@ -471,20 +498,56 @@ impl FileView {
         }));
     }
 
-    /// Let go of the PDF's drawn pages and free their GPU textures: the file reads again, its view retires, or the
-    /// view goes. The cache already frees what it evicts while reading.
+    /// Let go of the PDF's drawn pages, on the canvas and one page at a time, and free their GPU textures: the file
+    /// reads again, its view retires, or the view goes. While reading, each frame frees what it no longer shows
+    /// (`release_pdf_images`).
     pub(super) fn free_pdf_drawings(&mut self, cx: &mut App) {
-        if let State::Ready {
+        let State::Ready {
             body: Body::Pdf(pdf), ..
         } = &mut self.state
-            && let Some(canvas) = pdf.canvas.as_mut()
-        {
+        else {
+            return;
+        };
+        let mut gone = pdf.take_page_images();
+        if let Some(canvas) = pdf.canvas.as_mut() {
             canvas.shown.clear();
             canvas.preview = None;
+            gone.append(&mut canvas.retired);
             for (key, (image, _)) in canvas.drawings.drain() {
                 canvas.engine.settle(key);
-                cx.drop_image(image, None);
+                gone.push(image);
             }
+        }
+        for image in gone {
+            free_image(image, None, cx);
+        }
+    }
+
+    /// Before a frame: free from the GPU, with its window, the PDF's images it no longer shows. On the canvas, the
+    /// drawings let go since the last frame (a theme change, a page drawn again; the budget frees its own as it lets
+    /// them go). One page at a time, the pages no longer on screen: turned from, drawn again at another width, ratio
+    /// or theme, or the layout is no longer one page at a time.
+    pub(super) fn release_pdf_images(&mut self, window: &mut Window, cx: &mut App) {
+        let State::Ready {
+            body: Body::Pdf(pdf), ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let mut gone = pdf
+            .canvas
+            .as_mut()
+            .map(|canvas| std::mem::take(&mut canvas.retired))
+            .unwrap_or_default();
+        let shown = pdf.page_images();
+        gone.extend(
+            std::mem::take(&mut pdf.painted)
+                .into_iter()
+                .filter(|image| !shown.iter().any(|kept| Arc::ptr_eq(kept, image))),
+        );
+        pdf.painted = shown;
+        for image in gone {
+            free_image(image, Some(&mut *window), cx);
         }
     }
 
@@ -505,9 +568,10 @@ impl FileView {
             Done::Page(key, image) => {
                 canvas.engine.settle(key);
                 canvas.rendered += 1;
-                // A drawing that comes back twice replaces the first: its texture leaves the GPU atlas.
+                // A drawing that comes back twice replaces the first: its texture leaves the GPU atlas at the next
+                // frame, which no longer shows it.
                 if let Some((old, _)) = canvas.drawings.insert(key, (image, canvas.frame)) {
-                    cx.drop_image(old, None);
+                    canvas.retired.push(old);
                 }
             }
             Done::Skipped(key) => canvas.engine.settle(key),
@@ -676,7 +740,7 @@ impl FileView {
                 if let Some((image, _)) = canvas.drawings.remove(&key) {
                     total -= bytes(&image);
                     canvas.engine.settle(key);
-                    let _ = window.drop_image(image);
+                    free_image(image, Some(&mut *window), cx);
                 }
             }
         }
@@ -783,6 +847,15 @@ impl FileView {
             canvas.selection = at.map(|at| (at, at));
             canvas.selecting = at.is_some();
             canvas.copying = None;
+            // Switching away mid-drag, its release goes to another app: the drag ends there.
+            canvas._activation = Some(cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active()
+                    && let Some(canvas) = this.canvas_mut()
+                {
+                    canvas.end_drag();
+                    cx.notify();
+                }
+            }));
         } else if let Some((from, _)) = canvas.selection
             && canvas.selecting
             && let Some(at) = at
@@ -807,6 +880,7 @@ impl FileView {
         if done {
             canvas.selecting = false;
             canvas.drag_at = None;
+            canvas._activation = None;
             let dragged = canvas.selection.is_some_and(|(a, b)| a != b);
             if !dragged {
                 canvas.selection = None;
@@ -838,7 +912,8 @@ impl FileView {
 
     /// One tick of a drag held at the view's edge: scroll toward it and extend the selection to what is under the
     /// pointer now. Answers whether to tick again: not once the drag ends, leaves the edge, or reaches the document's
-    /// end.
+    /// end. With the button up the release went where the view never heard it (another window, a gesture): the drag
+    /// ends where it got to, rather than scrolling on to the end.
     fn autoscroll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let State::Ready {
             body: Body::Pdf(pdf), ..
@@ -849,6 +924,11 @@ impl FileView {
         let Some(canvas) = pdf.canvas.as_mut() else {
             return false;
         };
+        if canvas.selecting && !primary_button_down() {
+            canvas.end_drag();
+            cx.notify();
+            return false;
+        }
         let held = canvas.drag_at.filter(|_| canvas.selecting);
         let height = canvas.view.get().map(|view| f32::from(view.size.height));
         let scrolled = canvas.scrolled();
@@ -986,6 +1066,51 @@ impl FileView {
             self.follow(target, cx);
         }
     }
+}
+
+/// Whether the primary mouse button is down now, as the system sees it: GPUI only says so with each event, and a drag
+/// whose release went elsewhere sends none.
+fn primary_button_down() -> bool {
+    #[cfg(test)]
+    {
+        !BUTTON_UP.with(Cell::get)
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        // SAFETY: a class method of AppKit's NSEvent that only reads the mouse's state.
+        let pressed: usize = unsafe { objc2::msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
+        pressed & 1 != 0
+    }
+    #[cfg(all(not(test), not(target_os = "macos")))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests let the primary button go where the view never hears it.
+    pub(super) static BUTTON_UP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Free a PDF image the view no longer shows from the GPU: with the window about to draw, from its atlas at once;
+/// without one (the view goes), from every window's once the update under way is over, so the window being updated is
+/// among them. The reader frees each image it lets go itself, so none waits on GPUI to notice it is gone.
+pub(super) fn free_image(image: Arc<RenderImage>, window: Option<&mut Window>, cx: &mut App) {
+    #[cfg(test)]
+    FREED.with(|freed| freed.set(freed.get() + 1));
+    match window {
+        Some(window) => {
+            let _ = window.drop_image(image);
+        }
+        None => cx.defer(move |cx| cx.drop_image(image, None)),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many PDF images this test's thread has freed.
+    pub(super) static FREED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The drawing of `wanted`'s page in its theme nearest its bucket, a sharper one before a softer one, marked shown at
