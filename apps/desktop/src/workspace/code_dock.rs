@@ -1296,14 +1296,16 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// The levels the session's model takes (`effortOptions`): its own when the agent reported them, else the usual
-    /// ones. Empty when it takes none.
+    /// The levels the active model reports, or the catalog's choices for the selected model.
     pub(super) fn session_efforts(&self, session: &CodeSession) -> Vec<(Effort, &'static str)> {
-        let shown = session.picker_values();
-        effort::options(
+        effort::session_options(
             session.agent,
             &self.agent_catalog(session.agent),
-            shown.model.as_deref(),
+            &session.picker_values(),
+            session
+                .connection
+                .as_ref()
+                .and_then(|connection| connection.model_efforts.as_ref()),
         )
     }
 

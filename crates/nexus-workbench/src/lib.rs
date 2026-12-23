@@ -7240,7 +7240,11 @@ impl Workbench {
         }
         #[cfg(feature = "vibe")]
         if agent == SessionAgent::Vibe {
-            match harness::vibe::launch::program(&launch.spawn.program, &launch.spawn.env, &launch.spawn.cwd) {
+            match nexus_local_agents::agents::vibe_acp_program(
+                &launch.spawn.program,
+                &launch.spawn.env,
+                &launch.spawn.cwd,
+            ) {
                 Ok(program) => launch.spawn.program = program,
                 Err(error) => {
                     drop(local_run.take());

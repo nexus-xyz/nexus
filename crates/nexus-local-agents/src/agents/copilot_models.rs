@@ -1,16 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use nexus_agents::Agent;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use super::{prepare_copilot_probe, prepare_copilot_run};
+use crate::agents::acp_probe::{self, Peer, setting};
 use crate::models::{Effort, Model};
-use crate::probe::{self, End};
 
 pub(super) async fn discover(
     program: &Path,
@@ -24,95 +23,50 @@ pub(super) async fn discover(
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut command = crate::command(program);
     command.args(["--acp"]).env_clear().envs(env).current_dir(files.path());
-    let command = probe::command_async(Agent::Copilot, command, false, deadline, End::Immediate).await?;
-    let mut child = probe::spawn(
-        tokio::process::Command::from(command)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-        deadline,
-        End::Immediate,
-    )?;
-    let (Some(input), Some(output)) = (child.take_stdin(), child.take_stdout()) else {
-        return Ok(None);
-    };
-    let mut peer = Peer {
-        input,
-        output: BufReader::new(output).lines(),
-        next_id: 0,
-    };
+    let (mut child, mut peer) = acp_probe::spawn(Agent::Copilot, command, deadline).await?;
     let mut models = None;
-    let discovered = tokio::time::timeout_at(deadline.into(), peer.models(files.path(), &mut models)).await;
+    let discovered = tokio::time::timeout_at(deadline.into(), models_on(&mut peer, files.path(), &mut models)).await;
     let _ = child.kill().await;
     discovered.unwrap_or(Ok(()))?;
     Ok(models)
 }
 
-struct Peer<W, R> {
-    input: W,
-    output: Lines<R>,
-    next_id: u64,
-}
-
-impl<W: AsyncWrite + Unpin, R: AsyncBufRead + Unpin> Peer<W, R> {
-    async fn ask(&mut self, method: &str, params: Value) -> io::Result<Option<Value>> {
-        self.next_id += 1;
-        let request = json!({"jsonrpc":"2.0","id":self.next_id,"method":method,"params":params});
-        self.input.write_all(format!("{request}\n").as_bytes()).await?;
-        while let Some(line) = self.output.next_line().await? {
-            if let Ok(mut reply) = serde_json::from_str::<Value>(&line)
-                && reply.get("id").and_then(Value::as_u64) == Some(self.next_id)
-                && reply.get("method").is_none()
-            {
-                return Ok(reply.get_mut("result").map(Value::take));
-            }
-        }
-        Ok(None)
+async fn models_on(
+    peer: &mut Peer<impl AsyncWrite + Unpin, impl AsyncBufRead + Unpin>,
+    cwd: &Path,
+    catalog: &mut Option<Vec<Model>>,
+) -> io::Result<()> {
+    if peer.initialize(json!({})).await?.is_none() {
+        return Ok(());
     }
-
-    async fn models(&mut self, cwd: &Path, catalog: &mut Option<Vec<Model>>) -> io::Result<()> {
-        if self
-            .ask("initialize", json!({"protocolVersion":1,"clientCapabilities":{}}))
+    let Some(open) = peer.open(cwd).await?.result() else {
+        return Ok(());
+    };
+    let Some(session) = open["sessionId"].as_str() else {
+        return Ok(());
+    };
+    let models = catalog.insert(read_models(&open));
+    let current = setting(&open, "model").and_then(|model| model["currentValue"].as_str());
+    for model in models {
+        if Some(model.id.as_str()) == current {
+            model.efforts = efforts(&open);
+            continue;
+        }
+        if let Some(snapshot) = peer
+            .ask(
+                "session/set_config_option",
+                json!({
+                    "sessionId":session,"configId":"model","value":model.id
+                }),
+            )
             .await?
-            .is_none()
+            .result()
+            && setting(&snapshot, "model").and_then(|model| model["currentValue"].as_str()) == Some(&model.id)
         {
-            return Ok(());
+            model.efforts = efforts(&snapshot);
         }
-        let Some(open) = self.ask("session/new", json!({"cwd":cwd,"mcpServers":[]})).await? else {
-            return Ok(());
-        };
-        let Some(session) = open["sessionId"].as_str() else {
-            return Ok(());
-        };
-        let models = catalog.insert(read_models(&open));
-        let current = setting(&open, "model").and_then(|model| model["currentValue"].as_str());
-        for model in models {
-            if Some(model.id.as_str()) == current {
-                model.efforts = efforts(&open);
-                continue;
-            }
-            if let Some(snapshot) = self
-                .ask(
-                    "session/set_config_option",
-                    json!({
-                        "sessionId":session,"configId":"model","value":model.id
-                    }),
-                )
-                .await?
-                && setting(&snapshot, "model").and_then(|model| model["currentValue"].as_str()) == Some(&model.id)
-            {
-                model.efforts = efforts(&snapshot);
-            }
-        }
-        Ok(())
     }
-}
-
-fn setting<'a>(reply: &'a Value, id: &str) -> Option<&'a Value> {
-    reply["configOptions"]
-        .as_array()?
-        .iter()
-        .find(|option| option["id"] == id)
+    Ok(())
 }
 
 fn read_models(reply: &Value) -> Vec<Model> {
@@ -147,16 +101,13 @@ fn efforts(reply: &Value) -> Vec<Effort> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[tokio::test]
     async fn cancelling_a_late_effort_lookup_keeps_the_opened_catalog() {
         let (client, stub) = tokio::io::duplex(4096);
         let (input, output) = tokio::io::split(client);
-        let mut peer = Peer {
-            input: output,
-            output: BufReader::new(input).lines(),
-            next_id: 0,
-        };
+        let mut peer = Peer::new(output, BufReader::new(input));
         let (requests, mut replies) = tokio::io::split(stub);
         let mut requests = BufReader::new(requests).lines();
         let stub = async {
@@ -195,7 +146,7 @@ mod tests {
         let mut catalog = None;
         tokio::select! {
             () = stub => (),
-            result = peer.models(Path::new("/fixture"), &mut catalog) => panic!("effort request ended: {result:?}"),
+            result = models_on(&mut peer, Path::new("/fixture"), &mut catalog) => panic!("effort request ended: {result:?}"),
         }
         let models = catalog.expect("the catalog arrived before the cancelled effort request");
         assert_eq!(

@@ -911,6 +911,13 @@ pub struct McpHealth {
     pub detail: Option<String>,
 }
 
+/// The thinking levels the process reported for its active model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEfforts {
+    pub model: String,
+    pub levels: Vec<Effort>,
+}
+
 /// One process's observations, distinct from the session's requested settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -935,6 +942,8 @@ pub struct SessionConnection {
     /// or the agent reports nothing about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_off: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_efforts: Option<ModelEfforts>,
 }
 
 /// What the running agent process accepts, by task kind ("agent", "shell"): from its version and the options Nexus

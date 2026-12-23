@@ -88,6 +88,7 @@ pub(crate) fn profile() -> Profile {
         levels: Some(ThinkingLevels {
             option: "thinking",
             listed_only: true,
+            observed: Some(nexus_local_agents::agents::vibe_current_thinking),
             value: |effort| {
                 Some(if effort == Effort::Disabled {
                     "off"
@@ -137,7 +138,7 @@ impl Harness for Vibe {
             uses_desktop_launch_setup: false,
             offers_workspace_choice: false,
             uses_simple_approvals: false,
-            effort_selection: false,
+            effort_selection: true,
             persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
@@ -178,7 +179,7 @@ impl Harness for Vibe {
     }
 
     fn reads_model_catalog(&self) -> bool {
-        false
+        true
     }
 
     fn uses_gateway_model_policy(&self) -> bool {
