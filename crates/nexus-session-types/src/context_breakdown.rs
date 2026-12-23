@@ -6,9 +6,9 @@ use crate::event::{NoticeKind, WbEvent};
 pub const IMAGE_TOKENS: u64 = 1_600;
 
 /// Compaction notice emitted by Claude Code (`claude.rs`).
-pub(crate) const CLAUDE_COMPACTION_NOTICE: &str = "Claude Code compacted the conversation to fit its context window.";
+pub const CLAUDE_COMPACTION_NOTICE: &str = "Claude Code compacted the conversation to fit its context window.";
 /// Compaction notice emitted by Codex (`codex.rs`).
-pub(crate) const CODEX_COMPACTION_NOTICE: &str = "Codex compacted the conversation to fit its context window.";
+pub const CODEX_COMPACTION_NOTICE: &str = "Codex compacted the conversation to fit its context window.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Estimate {
@@ -246,22 +246,6 @@ mod tests {
             );
         }
         assert!(!estimate(json!([{"kind":"user","text":"/clearly not"}])).since_compaction);
-    }
-
-    #[test]
-    fn steer_notice_mentioning_compaction_does_not_reset_context() {
-        let steer = crate::linked::steer::steer_text(
-            "Coordinator",
-            "t_parent",
-            "Claude compacted the conversation, so re-read X.",
-        );
-        let result = estimate(json!([
-            {"kind":"user","text":"x".repeat(4000)},
-            {"kind":"notice","text": steer},
-            {"kind":"user","text":"x".repeat(40)}
-        ]));
-        assert!(!result.since_compaction);
-        assert_eq!(result.messages, 1010);
     }
 
     #[test]

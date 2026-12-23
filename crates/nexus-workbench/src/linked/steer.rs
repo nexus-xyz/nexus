@@ -386,4 +386,23 @@ mod tests {
              person's.\n\nInclude the command in your notice."
         );
     }
+
+    #[test]
+    fn a_steer_that_mentions_compaction_does_not_reset_the_context() {
+        use crate::context_breakdown::Estimate;
+        let steer = steer_text(
+            "Coordinator",
+            "t_parent",
+            "Claude compacted the conversation, so re-read X.",
+        );
+        let events: Vec<crate::event::WbEvent> = serde_json::from_value(serde_json::json!([
+            {"kind":"user","text":"x".repeat(4000)},
+            {"kind":"notice","text": steer},
+            {"kind":"user","text":"x".repeat(40)}
+        ]))
+        .expect("valid event fixtures");
+        let result = Estimate::of(&events);
+        assert!(!result.since_compaction);
+        assert_eq!(result.messages, 1010);
+    }
 }
