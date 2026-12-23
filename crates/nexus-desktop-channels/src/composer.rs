@@ -1,14 +1,11 @@
 use super::*;
-use nexus_board_client::{Attachment, NewMessage};
+use nexus_board_client::Attachment;
 use platform::Picked;
 
 #[derive(Default)]
 pub(super) struct Draft {
     text: String,
     pub files: Vec<Attachment>,
-    retry: Option<NewMessage>,
-    // On failure, keep the next message distinct from the one to retry (including its files).
-    pub following: Option<String>,
 }
 
 #[derive(Default)]
@@ -96,32 +93,12 @@ impl Composer {
         }
     }
 
-    // Transfer ownership before spawning the POST. Its acknowledgement must never clear newer input.
-    pub(super) fn take_post(&mut self, window: &mut Window, cx: &mut Context<Channels>) -> Draft {
-        let mut sent = std::mem::take(&mut self.editor).draft;
-        let following = sent.following.take().unwrap_or_default();
-        self.input.update(cx, |s, cx| s.set_value(following, window, cx));
-        sent
-    }
-
-    fn restore_post(&mut self, mut sent: Draft, window: &mut Window, cx: &mut Context<Channels>) {
-        let next = self.input.read(cx).value();
-        sent.following = (!next.is_empty()).then(|| next.to_string());
-        self.input
-            .update(cx, |s, cx| s.set_value(sent.text.clone(), window, cx));
-        self.editor = Editor {
-            draft: sent,
-            ..Default::default()
-        };
-    }
-
     pub fn has_draft(&self, cx: &App) -> bool {
         !self.editor.draft.files.is_empty() || !self.input.read(cx).value().trim().is_empty()
     }
 }
 
 enum Action {
-    Post(NewMessage),
     Edit(String, u64, String),
     Delete(String, u64),
     React(String, String, bool),
@@ -130,19 +107,11 @@ enum Action {
 
 enum Written {
     Uploaded(Attachment),
-    Posted(Box<Message>),
     Updated,
 }
 
 async fn run(board: Board, action: Action) -> Result<Written, String> {
     let result = match action {
-        Action::Post(post) => {
-            return board
-                .post(&post)
-                .await
-                .map(|post| Written::Posted(Box::new(post)))
-                .map_err(|e| e.to_string());
-        }
         Action::Edit(id, revision, text) => board.edit(&id, &text, Some(revision)).await,
         Action::Delete(id, revision) => board.delete(&id, Some(revision)).await,
         Action::React(id, emoji, true) => board.unreact(&id, &emoji).await,
@@ -160,32 +129,6 @@ async fn run(board: Board, action: Action) -> Result<Written, String> {
         }
     };
     result.map(|_| Written::Updated).map_err(|e| e.to_string())
-}
-
-impl Draft {
-    fn post(&mut self, to: &Destination) -> Option<NewMessage> {
-        // Leading whitespace can turn a Markdown line into a code example. The
-        // send preview and the saved @nexus request must see the same prose.
-        let text = self.text.trim_end();
-        if text.is_empty() && self.files.is_empty() {
-            return None;
-        }
-        let mut post = match &to.root {
-            Some(root) => NewMessage::reply(root, text),
-            None => NewMessage::post(to.path.as_ref()?, text),
-        };
-        post.attachments = self.files.iter().map(|file| file.id.clone()).collect();
-        if let Some(previous) = &self.retry
-            && previous.place == post.place
-            && previous.text == post.text
-            && previous.attachments == post.attachments
-        {
-            return Some(previous.clone());
-        }
-        post.id = Some(uuid::Uuid::new_v4().to_string());
-        self.retry = Some(post.clone());
-        Some(post)
-    }
 }
 
 impl Channels {
@@ -231,7 +174,7 @@ impl Channels {
         if field.editor.edit.is_none() {
             let mut draft = std::mem::take(&mut field.editor.draft);
             draft.text = field.input.read(cx).value().to_string();
-            if !draft.text.is_empty() || !draft.files.is_empty() || draft.following.is_some() {
+            if !draft.text.is_empty() || !draft.files.is_empty() {
                 self.drafts.insert(self.target(pane), draft);
             }
         }
@@ -275,17 +218,19 @@ impl Channels {
         cx.notify()
     }
 
+    pub(super) fn can_send(&self, pane: Pane, cx: &App) -> bool {
+        self.writing.is_none()
+            && self.destination.path.is_some()
+            && self.visible(cx)
+            && self.conversations.mode.is_none()
+            && !self.link.expanded
+            && (pane == Pane::Channel || self.destination.root.is_some())
+    }
+
     pub(super) fn send(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        if self.writing.is_some()
-            || self.destination.path.is_none()
-            || !self.visible(cx)
-            || self.conversations.mode.is_some()
-            || self.link.expanded
-            || (pane == Pane::Thread && self.destination.root.is_none())
-        {
+        if !self.can_send(pane, cx) {
             return;
         }
-        let to = self.target(pane);
         let field = self.pane_mut(pane);
         let text = field.input.read(cx).value().to_string();
         if text.chars().count() > 10000 {
@@ -293,19 +238,15 @@ impl Channels {
             cx.notify();
             return;
         }
-        let action = if let Some((id, revision)) = &field.editor.edit {
+        if let Some((id, revision)) = &field.editor.edit {
             if text.trim().is_empty() {
                 return;
             }
-            Action::Edit(id.clone(), *revision, text)
+            let edit = Action::Edit(id.clone(), *revision, text);
+            self.write(pane, edit, window, cx);
         } else {
-            field.editor.draft.text = text;
-            let Some(post) = field.editor.draft.post(&to) else {
-                return;
-            };
-            Action::Post(post)
-        };
-        self.write(pane, action, window, cx)
+            self.post(pane, &text, window, cx);
+        }
     }
 
     pub(super) fn remove(&mut self, message: &Message, window: &mut Window, cx: &mut Context<Self>) {
@@ -365,19 +306,6 @@ impl Channels {
         }
         let Some(board) = self.board() else { return };
         let editing = matches!(action, Action::Edit(..));
-        let tagged =
-            matches!(&action, Action::Post(post) if self.can_request_turn(pane) && sessions::tagged(&post.text));
-        if tagged && self.turn_pending(pane) {
-            self.pane_mut(pane).editor.problem = Some("Wait for Nexus to acknowledge the previous request.".into());
-            cx.notify();
-            return;
-        }
-        let submitted = matches!(action, Action::Post(_)).then(|| {
-            let field = self.pane_mut(pane);
-            let sent = field.take_post(window, cx);
-            field.input.update(cx, |input, cx| input.focus(window, cx));
-            sent
-        });
         let job = start(run(board, action));
         self.pane_mut(pane).editor.problem = None;
         self.deleting = None;
@@ -387,23 +315,14 @@ impl Channels {
                 .update_in(cx, |this, window, cx| {
                     this.writing = None;
                     match result {
-                        Err(error) => {
-                            let field = this.pane_mut(pane);
-                            if let Some(sent) = submitted {
-                                field.restore_post(sent, window, cx);
-                            }
-                            field.editor.problem = Some(error);
-                        }
+                        Err(error) => this.pane_mut(pane).editor.problem = Some(error),
                         Ok(Written::Uploaded(file)) => this.pane_mut(pane).editor.draft.files.push(file),
-                        Ok(saved) => {
+                        Ok(Written::Updated) => {
                             if editing {
                                 this.restore_draft(pane, window, cx);
                                 if this.visible(cx) && !this.nexus.open && this.conversations.mode.is_none() {
                                     this.pane(pane).input.update(cx, |s, cx| s.focus(window, cx));
                                 }
-                            }
-                            if tagged && let Written::Posted(post) = saved {
-                                this.tagged_post(&post, window, cx);
                             }
                             this.refresh(window, cx);
                         }
@@ -416,79 +335,5 @@ impl Channels {
             }
         }));
         cx.notify()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Destination, Draft};
-    use nexus_board_client::Place;
-
-    #[test]
-    fn sending_a_code_example_keeps_its_indentation_and_never_requests_a_turn() {
-        let to = Destination {
-            path: Some("dev".into()),
-            root: None,
-        };
-        for example in [
-            "    @nexus only an example",
-            "\t@nexus do not send",
-            "\n    @nexus sample",
-        ] {
-            let mut draft = Draft {
-                text: example.into(),
-                ..Default::default()
-            };
-            let post = draft.post(&to).expect("draft containing a code example");
-            assert_eq!(post.text, example);
-            assert!(!super::super::sessions::tagged(&post.text));
-        }
-    }
-
-    #[gpui_kit::test]
-    fn failed_send_keeps_the_original_retry_key_and_the_next_draft_separate(cx: &mut gpui_kit::TestAppContext) {
-        super::super::init_test_window(cx);
-        let (board, cx) = cx.add_window_view(|window, cx| super::Channels::new(None, window, cx));
-        board.update_in(cx, |view, w, cx| {
-            let to = Destination {
-                path: Some("general".into()),
-                root: None,
-            };
-            let field = &mut view.channel_box;
-            field.editor.draft.text = "original".into();
-            let original = field.editor.draft.post(&to).expect("nonempty post");
-            let sent = field.take_post(w, cx);
-            field.input.update(cx, |s, cx| s.set_value("separate follow-up", w, cx));
-            field.restore_post(sent, w, cx);
-            assert_eq!(field.input.read(cx).value().to_string(), "original");
-            assert_eq!(field.editor.draft.post(&to), Some(original));
-            let retry = field.take_post(w, cx);
-            assert!(retry.following.is_none());
-            assert_eq!(field.input.read(cx).value().to_string(), "separate follow-up");
-            assert!(field.editor.draft.retry.is_none());
-        });
-    }
-
-    #[test]
-    fn retry_only_reuses_the_key_for_the_same_message() {
-        let mut draft = Draft {
-            text: "hi".into(),
-            ..Default::default()
-        };
-        let mut to = Destination {
-            path: Some("dev".into()),
-            root: None,
-        };
-        let first = draft.post(&to).expect("draft with text");
-        assert_eq!(first.place, Place::Channel("dev".into()));
-        assert_eq!(draft.post(&to), Some(first.clone()));
-        to.root = Some("101".into());
-        let reply = draft.post(&to).expect("draft with text");
-        assert_eq!(reply.place, Place::Reply("101".into()));
-        assert_ne!(reply.id, first.id);
-        draft.text.push('!');
-        assert_ne!(reply.id, draft.post(&to).expect("draft with text").id);
-        draft.text.clear();
-        assert!(draft.post(&to).is_none());
     }
 }
