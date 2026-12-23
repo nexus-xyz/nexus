@@ -276,7 +276,7 @@ impl Render for ModelMenu {
                 ),
             );
             div().child(veil).child(menu_layer(
-                motion::arrive(menu, "model-menu", 4.).into_any_element(),
+                motion::arrive(div().child(menu), "model-menu", 4.).into_any_element(),
                 Anchor::BottomRight,
             ))
         });
