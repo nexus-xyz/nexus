@@ -5978,12 +5978,16 @@ name = "nexus-board-client"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "js-sys",
  "nexus-task",
+ "reqwest 0.12.28",
  "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -6142,14 +6146,16 @@ dependencies = [
  "futures",
  "gpui",
  "gpui-kit",
+ "js-sys",
  "log",
  "nexus-board-client",
- "nexus-client",
+ "nexus-client-core",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
  "nexus-desktop-models",
  "nexus-desktop-services",
  "nexus-desktop-ui",
+ "nexus-desktop-values",
  "nexus-task",
  "regex",
  "serde",
@@ -6157,6 +6163,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]

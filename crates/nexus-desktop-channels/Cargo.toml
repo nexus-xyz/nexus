@@ -9,20 +9,31 @@ rust-version.workspace = true
 publish = false
 license = "MIT"
 
+[features]
+default = ["native"]
+# What reaches this computer: its settings file, its file dialogs, and the private Nexus pane with its calls. Desktop has
+# it. The browser app does not (`src/platform.rs`), so its tests on Linux build none of Desktop's system libraries. Off on
+# WebAssembly, where these crates do not build.
+native = [
+    "dep:nexus-desktop-services",
+    "dep:nexus-desktop-core",
+    "dep:nexus-desktop-models",
+    "dep:nexus-desktop-gateway",
+]
+
 [dependencies]
-gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+# Without `web-threads` (on by default) on every target, as nexus-desktop-ui: the browser build stays on stable Rust.
+# Native builds turn the defaults back on below.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 nexus-board-client = { path = "../nexus-board-client" }
 # A session's id, checked before it opens (`view/header.rs`).
-nexus-client = { path = "../nexus-client" }
-nexus-task = { path = "../nexus-task" }
+nexus-client-core = { workspace = true }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
-nexus-desktop-services = { path = "../nexus-desktop-services" }
-nexus-desktop-core = { path = "../nexus-desktop-core" }
-# The private Nexus pane (`nexus.rs`): what it holds, and its calls with the person's own sign-in.
-nexus-desktop-models = { path = "../nexus-desktop-models" }
-nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
-tokio = { version = "=1.53.3", features = ["sync", "time", "macros"] }
+# A person's color, the divider's rules and the file types.
+nexus-desktop-values = { path = "../nexus-desktop-values" }
+tokio = { version = "=1.53.3", features = ["sync", "macros"] }
 futures = "=0.3.34"
+web-time = "=1.1.0"
 # A message's time in this computer's time zone (`view/display.rs`).
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +42,27 @@ log = { version = "=0.4.35", features = ["std"] }
 regex = "=1.13.1"
 # A message's id, so a post sent again is stored once (`composer.rs`).
 uuid = { version = "=1.28.0", features = ["v4"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+nexus-task = { path = "../nexus-task" }
+tokio = { version = "=1.53.3", features = ["rt-multi-thread", "time", "net"] }
+# The `native` feature's crates. The private pane (`nexus/chat.rs`): what it holds, and its calls with the person's own
+# sign-in.
+nexus-desktop-services = { path = "../nexus-desktop-services", optional = true }
+nexus-desktop-core = { path = "../nexus-desktop-core", optional = true }
+nexus-desktop-models = { path = "../nexus-desktop-models", optional = true }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway", optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The browser's clock for `Local::now`: std's `SystemTime::now` panics on wasm32-unknown-unknown.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std", "wasmbind"] }
+uuid = { version = "=1.28.0", features = ["v4", "js"] }
+# The page's storage, its file dialog and its downloads (`src/platform.rs`).
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["Window", "Document", "Element", "EventTarget", "HtmlElement", "HtmlInputElement", "HtmlAnchorElement", "FileList", "File", "Blob", "BlobPropertyBag", "Storage", "Url"] }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
