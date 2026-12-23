@@ -228,15 +228,15 @@ fn execute_approvals_reconcile_input_across_frames() {
         (json!({}), original.clone()),
         (
             json!({"args":["test"]}),
-            json!({"command":"make","args":["test"],"cwd":"/work/fixture"}),
+            json!({"reportedInputs":[original,{"args":["test"]}],"currentReport":2}),
         ),
         (
             alternative.clone(),
-            json!({"command":"just","reportedInputs":[original,alternative]}),
+            json!({"command":"just","reportedInputs":[original,alternative],"currentReport":2}),
         ),
         (
             json!("just check"),
-            json!({"command":"just check","reportedInputs":[original,{"command":"just check"}]}),
+            json!({"command":"just check","reportedInputs":[original,{"command":"just check"}],"currentReport":2}),
         ),
     ] {
         let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
@@ -267,7 +267,7 @@ fn a_second_command_report_that_drops_execution_fields_shows_both_reports() {
             "kind":"execute","rawInput":first}),
         );
         let out = execute_ask(&mut driver, "Build", &latest);
-        let expected = json!({"command":"make","reportedInputs":[first,latest]});
+        let expected = json!({"command":"make","reportedInputs":[first,latest],"currentReport":2});
         assert!(out.iter().any(
             |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..}) if tool == "Bash" && input == &expected)
         ), "{field}");
@@ -288,4 +288,85 @@ fn reports_can_add_execution_fields_and_drop_display_context_without_a_conflict(
     assert!(out.iter().any(
         |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..}) if tool == "Bash" && input == &expected)
     ));
+}
+
+#[test]
+fn an_explicit_command_takes_precedence_over_a_retained_wrapper() {
+    let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    let lookup = json!({"ServerName":"fixture","ToolName":"lookup","Arguments":{"query":"fixture"}});
+    for (stage, input) in [
+        ("tool_call", &lookup),
+        ("tool_call_update", &json!({"Arguments":{"query":"check"}})),
+    ] {
+        send_execute_update(
+            &mut driver,
+            json!({"sessionUpdate":stage,"toolCallId":"fixture","kind":"execute","name":"call_mcp_tool","rawInput":input}),
+        );
+    }
+    let raw = json!({"CommandLine":"make","Arguments":["check"]});
+    let output = execute_ask(&mut driver, "Build", &raw);
+    assert!(
+        output
+            .iter()
+            .any(|out| matches!(out, Out::Event(WbEvent::Approval { tool, input, .. })
+            if tool == "Bash" && input == &json!({"command":"make","Arguments":["check"]})))
+    );
+}
+
+#[test]
+fn execute_reports_are_kept_until_a_later_report_contains_them() {
+    let command = json!({"command":"make"});
+    let full = json!({"command":"make","args":["check"]});
+    let sandbox = json!({"command":"make","args":["check"],"sandbox_permissions":"use_default"});
+    let changed = json!({"command":"make","args":["test"]});
+    let contextual = json!({"command":"make","args":["check"],"description":"Run checks","timeout":5000});
+    let empty = json!({});
+    let input_only = json!({"args":["check"]});
+    let cases: &[(&str, &[&Value], &[usize])] = &[
+        ("same", &[&full, &full], &[1]),
+        ("added field", &[&command, &full], &[1]),
+        ("dropped field", &[&full, &command], &[0, 1]),
+        ("changed field", &[&full, &changed], &[0, 1]),
+        ("empty report without kind", &[&full, &empty], &[0]),
+        ("context omitted", &[&contextual, &full], &[1]),
+        (
+            "three reports drop execution settings",
+            &[&sandbox, &full, &command],
+            &[0, 1, 2],
+        ),
+        ("later report covers both", &[&command, &input_only, &full], &[2]),
+        (
+            "only the closest conflicting report is superseded",
+            &[&changed, &command, &full],
+            &[0, 2],
+        ),
+    ];
+    for (case, reports, kept) in cases {
+        let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+        driver.session = Some(SESSION.into());
+        for (index, input) in reports.iter().enumerate() {
+            let mut update = json!({"sessionUpdate":if index == 0 {"tool_call"} else {"tool_call_update"},
+                "toolCallId":"fixture","rawInput":input});
+            if !input.as_object().is_some_and(serde_json::Map::is_empty) {
+                update["kind"] = json!("execute");
+            }
+            send_execute_update(&mut driver, update);
+        }
+        let out = execute_ask(&mut driver, "Build", &Value::Null);
+        let actual = out
+            .iter()
+            .find_map(|out| match out {
+                Out::Event(WbEvent::Approval { tool, input, .. }) if tool == "Bash" => Some(input),
+                _ => None,
+            })
+            .expect("command approval");
+        let expected: Vec<&Value> = kept.iter().map(|index| reports[*index]).collect();
+        if let [only] = expected.as_slice() {
+            assert_eq!(actual, *only, "{case}");
+        } else {
+            assert_eq!(actual["reportedInputs"], json!(expected), "{case}");
+            assert_eq!(actual["currentReport"], expected.len(), "{case}");
+        }
+    }
 }

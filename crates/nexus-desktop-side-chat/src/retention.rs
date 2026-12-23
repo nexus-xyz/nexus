@@ -213,7 +213,7 @@ impl SideChat {
         chat.ready = false;
         chat.allow_partial_stream = data.partial;
         chat.events = data.events;
-        chat.blocks = own_blocks(&chat.events, chat.summary.created_at);
+        chat.blocks = own_blocks(&chat.events, chat.summary.created_at, chat.summary.agent);
         for (ix, block) in chat.blocks.iter().enumerate() {
             if let Block::Text(text) = block {
                 chat.texts.insert(ix, cx.new(|cx| TextViewState::markdown(text, cx)));

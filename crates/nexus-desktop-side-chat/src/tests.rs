@@ -52,7 +52,7 @@ fn side_questions_keep_the_question_and_require_a_complete_command() {
 #[test]
 fn copied_parent_messages_do_not_appear_in_the_side_conversation() {
     let mut events = vec![said(1, 10, "Parent response", None)];
-    assert!(own_blocks(&events, 100).is_empty());
+    assert!(own_blocks(&events, 100, nexus_workbench::event::SessionAgent::Claude).is_empty());
     events.push(event(
         2,
         110,
@@ -64,7 +64,7 @@ fn copied_parent_messages_do_not_appear_in_the_side_conversation() {
         },
     ));
     events.push(said(3, 120, "Side answer", None));
-    let blocks = own_blocks(&events, 100);
+    let blocks = own_blocks(&events, 100, nexus_workbench::event::SessionAgent::Claude);
     assert!(
         matches!(&blocks[..], [Block::User { text, .. }, Block::Text(answer)] if text == "My question" && answer == "Side answer")
     );

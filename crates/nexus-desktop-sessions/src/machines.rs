@@ -904,7 +904,7 @@ impl Machines {
                 );
                 Transcript {
                     more,
-                    ..Transcript::of(events)
+                    ..Transcript::for_agent(events, self.thread(machine, thread).map(|summary| summary.agent))
                 }
             })
         })

@@ -2,9 +2,9 @@
 //! session" keeps, which blocks are tool requests, a request's exact payload and folder, and the tray's title. The
 //! app's `workspace/permission_queue.rs` draws the card and keeps the queue.
 
+pub use nexus_desktop_transcript::permission_input::{directory, input_summary, payload};
 use nexus_workbench::event::{PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
 pub use nexus_workbench::open_prompts::session_suggestion;
-pub use nexus_desktop_transcript::permission_input::{directory, input_summary, payload};
 use serde_json::Value;
 
 use crate::code_blocks::Block;
@@ -237,7 +237,8 @@ fn tidy_path(content: &str) -> String {
 mod tests {
     use super::*;
     use nexus_workbench::driver::{Out, Start, protocol};
-    use nexus_workbench::event::{PermissionMode, SessionAgent, WbEvent};
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::event::{PermissionMode, WbEvent};
     use serde_json::json;
 
     fn start() -> Start<'static> {

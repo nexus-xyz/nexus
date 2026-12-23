@@ -307,7 +307,7 @@ struct Call {
     mcp_input: Option<Value>,
     path: Option<String>,
     raw_input: Value,
-    earlier_execute_input: Option<Value>,
+    earlier_execute_inputs: Vec<Value>,
     content: Vec<Value>,
     raw_output: Value,
     status: String,
@@ -319,19 +319,17 @@ struct Call {
 }
 
 impl Call {
-    fn update_input(&mut self, input: &Value, wrapped_mcp: bool) {
+    fn update_wrapped_input(&mut self, input: &Value) {
         if empty_tool_input(input) {
             return;
         }
         if let (Some(previous), Some(next)) = (self.raw_input.as_object_mut(), input.as_object()) {
-            if wrapped_mcp
-                && ["ServerName", "ToolName"].iter().any(|key| {
-                    previous
-                        .get(*key)
-                        .zip(next.get(*key))
-                        .is_some_and(|(old, new)| old != new)
-                })
-            {
+            if ["ServerName", "ToolName"].iter().any(|key| {
+                previous
+                    .get(*key)
+                    .zip(next.get(*key))
+                    .is_some_and(|(old, new)| old != new)
+            }) {
                 self.raw_input = input.clone();
                 return;
             }
@@ -355,34 +353,28 @@ impl Call {
         let Some(input) = input else { return };
         let normalized = input.as_str().map(normalize);
         let input = normalized.as_ref().unwrap_or(input);
-        if execute_reports_disagree(&self.raw_input, input) {
-            self.earlier_execute_input = Some(std::mem::replace(&mut self.raw_input, input.clone()));
+        if empty_tool_input(input) {
             return;
         }
-        self.update_input(input, false);
+        let previous = std::mem::replace(&mut self.raw_input, input.clone());
+        if !empty_tool_input(&previous) {
+            self.earlier_execute_inputs.push(previous);
+        }
+        self.earlier_execute_inputs
+            .retain(|earlier| !report_contains(input, earlier));
     }
 }
 
-fn execute_reports_disagree(previous: &Value, latest: &Value) -> bool {
-    use crate::tool_rows::COMMAND_KEYS;
-
-    fn command(input: &Value) -> Option<&Value> {
-        COMMAND_KEYS
-            .iter()
-            .find_map(|key| input.get(*key).filter(|value| value.is_string() || value.is_array()))
-    }
-
-    let Some((old, new)) = command(previous).zip(command(latest)) else {
-        return false;
-    };
-    old != new
-        || previous.as_object().is_some_and(|fields| {
-            fields.keys().any(|key| {
-                !COMMAND_KEYS.contains(&key.as_str())
-                    && !matches!(key.as_str(), "description" | "timeout")
-                    && latest.get(key).is_none()
+fn report_contains(later: &Value, earlier: &Value) -> bool {
+    earlier == later
+        || earlier
+            .as_object()
+            .zip(later.as_object())
+            .is_some_and(|(earlier, later)| {
+                earlier.iter().all(|(key, value)| {
+                    matches!(key.as_str(), "description" | "timeout") || later.get(key) == Some(value)
+                })
             })
-        })
 }
 
 fn empty_tool_input(input: &Value) -> bool {
@@ -1581,11 +1573,15 @@ impl Driver {
             } else {
                 crate::tool_rows::shell_input(&call.raw_input).unwrap_or_else(|| call.raw_input.clone())
             };
-            if let Some(earlier) = &call.earlier_execute_input {
-                return (
-                    "Bash".into(),
-                    json!({"command": input["command"], "reportedInputs": [earlier, &input]}),
-                );
+            if !call.earlier_execute_inputs.is_empty() {
+                let mut reports: Vec<&Value> = call.earlier_execute_inputs.iter().collect();
+                reports.push(&input);
+                // The current report is the last entry, numbered from one.
+                let mut display = json!({"reportedInputs": reports, "currentReport": reports.len()});
+                if let Some(command) = input.get("command") {
+                    display["command"] = command.clone();
+                }
+                return ("Bash".into(), display);
             }
             return ("Bash".into(), input);
         }
@@ -1701,7 +1697,15 @@ impl Driver {
             call.result_wrapper = Some(wrapper);
         }
         let input = update.get("rawInput");
+        let explicit_command = call.kind == "execute"
+            && input.is_some_and(|input| {
+                crate::tool_rows::COMMAND_KEYS
+                    .iter()
+                    .any(|key| input.get(*key).is_some())
+            });
+        let fresh_command = explicit_command && field(update, "name") != Some("call_mcp_tool");
         let wrapped_mcp = !generic
+            && !fresh_command
             && call.name == "call_mcp_tool"
             && (!execute_frame
                 || field(update, "name").is_some()
@@ -1713,11 +1717,12 @@ impl Driver {
                 }));
         if wrapped_mcp {
             if let Some(input) = input {
-                call.update_input(input, true);
+                call.update_wrapped_input(input);
             }
         } else if !generic && call.kind == "execute" {
-            if prior_wrapper && execute_frame {
+            if prior_wrapper && (execute_frame || fresh_command) {
                 call.raw_input = Value::Null;
+                call.earlier_execute_inputs.clear();
                 if field(update, "name").is_none() {
                     call.name.clear();
                 }
@@ -1746,7 +1751,7 @@ impl Driver {
             if let Some(input) = tool.input {
                 call.mcp_input = Some(input.into_owned());
             }
-        } else if execute_frame {
+        } else if execute_frame || fresh_command {
             call.mcp_name = None;
             call.mcp_input = None;
         }

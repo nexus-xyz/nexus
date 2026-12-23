@@ -71,15 +71,20 @@ pub struct Transcript {
 impl Transcript {
     /// The transcript of `events`, oldest first, that hold every event from the first one's to the session's end.
     pub fn of(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        Self::fold(events, true)
+        Self::for_agent(events, None)
+    }
+
+    /// Fold the transcript with the session's agent for commands before the first recorded switch.
+    pub fn for_agent(events: Vec<(i64, i64, WbEvent)>, agent: Option<SessionAgent>) -> Transcript {
+        Self::fold(events, true, agent)
     }
 
     /// Custom ACP records each prompt only when its runtime takes it from the queue.
     pub(crate) fn of_delivered(events: Vec<(i64, i64, WbEvent)>) -> Transcript {
-        Self::fold(events, false)
+        Self::fold(events, false, Some(SessionAgent::Acp))
     }
 
-    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool) -> Transcript {
+    fn fold(events: Vec<(i64, i64, WbEvent)>, track_queue: bool, agent: Option<SessionAgent>) -> Transcript {
         let queue = if track_queue {
             Queue::of(&events)
         } else {
@@ -105,9 +110,10 @@ impl Transcript {
         // The agent only names the lead and its controls; the counts read the same for each.
         let crew = fold_crew(&stored, SessionAgent::Claude).counts;
         let interrupted = interrupted_since_message(&stored);
-        let (blocks, starts, turn_cost) = read_blocks(
+        let (blocks, starts, turn_cost) = read_blocks_for_agent(
             stored.into_iter().map(|stored| (stored.seq, stored.at, stored.event)),
             track_queue,
+            agent,
         );
         Transcript {
             queue,
@@ -564,7 +570,20 @@ impl CodeReader {
     /// The session's transcript from event `start` to its end. With no `start`, the latest page; with `older`, the
     /// page before `start` too. A fixed start keeps the blocks above the reader in place as new events arrive.
     pub fn transcript(&self, thread_id: &str, start: Option<i64>, older: bool) -> Result<Transcript, String> {
-        self.events(thread_id, start, older).map(Transcript::of)
+        self.fold_transcript(thread_id, self.events(thread_id, start, older)?)
+    }
+
+    pub(crate) fn fold_transcript(
+        &self,
+        thread_id: &str,
+        events: Vec<(i64, i64, WbEvent)>,
+    ) -> Result<Transcript, String> {
+        let agent = self
+            .reader
+            .thread(thread_id)
+            .map_err(|error| error.to_string())?
+            .map(|record| record.summary.agent);
+        Ok(Transcript::for_agent(events, agent))
     }
 
     /// The events of [`CodeReader::transcript`], with their numbers and times.
@@ -2131,6 +2150,129 @@ mod tests {
         assert_eq!(message_time(now - 40 * 86_400_000, now), "1 month ago");
         assert_eq!(message_time(now + 5_000, now), "Just now");
         assert!(message_time_exact(now).contains(" at "));
+    }
+
+    fn folded_approval_summary(agent: SessionAgent, event: WbEvent) -> String {
+        blocks(vec![
+            (1, event),
+            (
+                2,
+                WbEvent::AgentSwitched {
+                    from: agent,
+                    to: SessionAgent::Claude,
+                    text: String::new(),
+                    left: None,
+                },
+            ),
+        ])
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Approval { summary, .. } => Some(summary),
+            _ => None,
+        })
+        .expect("folded approval")
+    }
+
+    fn approval(tool: &str, input: Value) -> WbEvent {
+        WbEvent::Approval {
+            request_id: "fixture".into(),
+            tool_use_id: None,
+            tool: tool.into(),
+            input,
+            description: Some("Review this request".into()),
+            suggestions: Vec::new(),
+            parent: None,
+            feature: None,
+        }
+    }
+
+    #[test]
+    fn approval_summaries_keep_edit_paths_and_leave_questions_to_their_prompt() {
+        for (agent, tool, arguments, expected) in [
+            (
+                SessionAgent::Claude,
+                "Edit",
+                json!({"file_path":"src/fixture.rs","old_string":"old","new_string":"new"}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Write",
+                json!({"file_path":"src/fixture.rs","content":"updated"}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Read",
+                json!({"file_path":"src/fixture.rs","offset":20}),
+                "src/fixture.rs",
+            ),
+            (
+                SessionAgent::Claude,
+                "Bash",
+                json!({"command":"make check","run_in_background":true}),
+                "make check",
+            ),
+            (
+                SessionAgent::Codex,
+                "Edit",
+                json!({"path":"src/fixture.rs","diff":"updated"}),
+                "src/fixture.rs",
+            ),
+        ] {
+            assert_eq!(
+                folded_approval_summary(agent, approval(tool, arguments)),
+                expected,
+                "{agent:?} {tool}"
+            );
+        }
+        let question = approval(
+            "AskUserQuestion",
+            json!({"questions":[{"question":"Choose an option"}]}),
+        );
+        assert_eq!(folded_approval_summary(SessionAgent::Claude, question), "");
+    }
+
+    #[test]
+    fn approval_summaries_keep_the_recorded_codex_command_compact() {
+        use nexus_workbench::driver::{Out, Start};
+        let fixture = include_str!("../../nexus-workbench/tests/fixtures/codex-0.164.0-nested-spawn.jsonl")
+            .lines()
+            .find(|line| line.contains(r#""method":"item/commandExecution/requestApproval""#))
+            .expect("recorded approval");
+        let request: Value = serde_json::from_str(fixture).expect("recorded request");
+        let mut protocol = nexus_workbench::driver::protocol(
+            SessionAgent::Codex,
+            &Start {
+                on_subscription: true,
+                mode: PermissionMode::Default,
+                model: None,
+                effort: None,
+                fast: false,
+                native_id: "fixture",
+                resume: false,
+                fork: false,
+                cwd: "/work/session",
+                rewind: None,
+                rewind_required: false,
+                instructions: None,
+                prompt: None,
+                name: None,
+            },
+        );
+        let approval = protocol
+            .read(fixture)
+            .into_iter()
+            .find_map(|out| match out {
+                Out::Event(event @ WbEvent::Approval { .. }) => Some(event),
+                _ => None,
+            })
+            .expect("Codex approval");
+        let expected = request["params"]["command"].as_str().expect("recorded command");
+        assert_eq!(
+            folded_approval_summary(SessionAgent::Codex, approval),
+            expected.lines().next().unwrap()
+        );
     }
 
     #[test]

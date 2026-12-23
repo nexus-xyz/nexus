@@ -59,11 +59,42 @@ pub fn directory(input: &Value) -> Option<&str> {
 
 /// The one-line request text comes from the input offered for approval.
 pub fn input_summary(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String {
-    if let Some(command) = compact_command(agent, tool, input) {
-        command.to_string()
-    } else if input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty) {
+    if !matches!(tool, "Bash" | "exec_command") {
+        return summarize(input);
+    }
+    if let Some(command) = compact_command(agent, tool, input).or_else(|| input.as_str()) {
+        return summarize_line(command);
+    }
+    if input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty) {
         String::new()
     } else {
         input.to_string()
     }
+}
+
+/// The usual one-line display of a tool's primary argument.
+pub fn summarize(input: &Value) -> String {
+    let line = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|key| input.get(key).and_then(Value::as_str))
+    .unwrap_or("");
+    summarize_line(line)
+}
+
+fn summarize_line(line: &str) -> String {
+    let line = line.lines().next().unwrap_or("").trim();
+    let mut short: String = line.chars().take(90).collect();
+    if line.chars().count() > 90 {
+        short.push('…');
+    }
+    short
 }

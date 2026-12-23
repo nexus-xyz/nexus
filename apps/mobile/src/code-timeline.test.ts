@@ -186,3 +186,10 @@ describe("turn output cards", () => {
     expect(items.indexOf(cards[0]!)).toBeGreaterThan(items.findIndex((item) => item.kind === "text"));
   });
 });
+
+it("shows the title of a tool call with no reported command", () => {
+  const work = foldTimeline([
+    { kind: "tool", id: "task", name: "Bash", input: { description: "Build fixture" } },
+  ], false).find((item) => item.kind === "work");
+  expect(work?.steps[0]?.detail).toBe("Build fixture");
+});

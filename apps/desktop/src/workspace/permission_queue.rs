@@ -286,6 +286,10 @@ impl Workspace {
                 });
                 let summary = input_summary(agent, tool, input);
                 let header = request_head(request_id, tool, &summary, title, open, busy, palette)
+                    .debug_selector({
+                        let selector = format!("permission-request-header-{request_id}");
+                        move || selector
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| this.toggle_permission(id.clone(), window, cx)))
                     .when(!open, |head| head.child(quick_actions(request_id, busy, palette, cx)));
                 let cwd = directory(input)

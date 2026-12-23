@@ -294,7 +294,7 @@ export function summarize(name: string, raw: unknown): Summary {
   const path = (key = "file_path") => shortPath(text(input[key]) || text(input.path) || text(input.notebook_path));
   switch (name) {
     case "Bash":
-      return { verb: "Run", detail: firstLine(text(input.command)), code: true };
+      return { verb: "Run", detail: firstLine(text(input.command) || text(input.description)), code: true };
     case "BashOutput":
       return { verb: "Read output", detail: text(input.bash_id), code: true };
     case "KillShell":

@@ -132,4 +132,3 @@ fn a_command_approval_row_uses_the_compact_input_and_counts_as_a_command() {
         (input.to_string().as_str(), "1 command needs permission".into())
     );
 }
-
