@@ -161,11 +161,13 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::runtime::{Builder, Handle, Runtime};
 
     use super::*;
     use crate::Gateway;
+
+    const WAIT: Duration = Duration::from_secs(10);
 
     fn runtime() -> Runtime {
         nexus_client::install_tls();
@@ -185,7 +187,7 @@ mod tests {
     async fn reaches(client: &Client, status: Status) {
         let mut changes = Box::pin(client.status_changes());
         let wait = async { while changes.next().await.is_some_and(|now| now != status) {} };
-        let ended = tokio::time::timeout(Duration::from_secs(10), wait).await;
+        let ended = tokio::time::timeout(WAIT, wait).await;
         assert!(ended.is_ok(), "{status:?} did not come: {:?}", client.status());
     }
 
@@ -212,6 +214,7 @@ mod tests {
     fn a_gateway_without_the_protocol_is_left_alone() {
         runtime().block_on(async {
             let (listener, gateway) = listen().await;
+            let addr = listener.local_addr().expect("its address");
             let tries = Arc::new(AtomicUsize::new(0));
             let questions = Arc::new(AtomicUsize::new(0));
             let (socket_tries, plain_questions) = (tries.clone(), questions.clone());
@@ -219,28 +222,53 @@ mod tests {
                 while let Ok((stream, _)) = listener.accept().await {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
-                    while !request.ends_with("\r\n\r\n") {
-                        if !matches!(stream.read_line(&mut request).await, Ok(read) if read > 0) {
-                            break;
+                    let complete = tokio::time::timeout(WAIT, async {
+                        while !request.ends_with("\r\n\r\n") {
+                            if !matches!(stream.read_line(&mut request).await, Ok(read) if read > 0) {
+                                return false;
+                            }
                         }
-                    }
-                    if !request.ends_with("\r\n\r\n") {
+                        true
+                    })
+                    .await;
+                    if !matches!(complete, Ok(true)) {
                         continue;
                     }
-                    let upgrade = request.lines().any(|line| {
-                        line.split_once(':').is_some_and(|(name, value)| {
-                            name.eq_ignore_ascii_case("upgrade") && value.trim().eq_ignore_ascii_case("websocket")
-                        })
-                    });
-                    let count = if upgrade { &socket_tries } else { &plain_questions };
-                    count.fetch_add(1, Ordering::SeqCst);
-                    let answer = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                    let status = if request.starts_with("GET /settled HTTP/1.1\r\n") {
+                        "204 No Content"
+                    } else {
+                        let upgrade = request.lines().any(|line| {
+                            line.split_once(':').is_some_and(|(name, value)| {
+                                name.eq_ignore_ascii_case("upgrade") && value.trim().eq_ignore_ascii_case("websocket")
+                            })
+                        });
+                        let count = if upgrade { &socket_tries } else { &plain_questions };
+                        count.fetch_add(1, Ordering::SeqCst);
+                        "404 Not Found"
+                    };
+                    let answer = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                     let _ = stream.get_mut().write_all(answer.as_bytes()).await;
                 }
             }));
             gateway.test_set_token(Some("one".into()));
             let client = gateway.core().expect("a try");
             reaches(&client, Status::Closed).await;
+            // The server handles this marker after connections already waiting in its listener.
+            tokio::time::timeout(WAIT, async {
+                let mut marker = TcpStream::connect(addr).await.expect("connect to the fixture");
+                marker
+                    .write_all(b"GET /settled HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .await
+                    .expect("write the marker");
+                let mut response = String::new();
+                BufReader::new(marker)
+                    .read_line(&mut response)
+                    .await
+                    .expect("read the marker answer");
+                assert_eq!(response, "HTTP/1.1 204 No Content\r\n");
+            })
+            .await
+            .expect("the server finishes earlier connections");
             let before_tries = tries.load(Ordering::SeqCst);
             let before_questions = questions.load(Ordering::SeqCst);
             assert!(before_tries >= 1, "the client tried the socket");
