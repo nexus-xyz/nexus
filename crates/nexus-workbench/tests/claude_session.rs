@@ -1392,6 +1392,9 @@ async fn stop_logs_a_stopped_row_per_running_task() {
     let ends = process_ends(&events);
     let tasks: Vec<&str> = ends.iter().map(|(task, _)| task.as_str()).collect();
     assert_eq!(tasks, ["agent2", "agent3"]);
+    let mut expired = expired(&events);
+    expired.sort_unstable();
+    assert_eq!(expired, ["sub-ask-1", "sub-ask-2", "sub-ask-3"]);
     let first_end = events.iter().position(
         |e| matches!(&e.event, WbEvent::Task { detail: Some(d), .. } if d.reason.as_deref() == Some("process_ended")),
     );
@@ -1412,6 +1415,9 @@ async fn restart_logs_a_stopped_row_per_running_task() {
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     let tasks: Vec<String> = process_ends(&events).into_iter().map(|(task, _)| task).collect();
     assert_eq!(tasks, ["agent2", "agent3"]);
+    let mut expired = expired(&events);
+    expired.sort_unstable();
+    assert_eq!(expired, ["sub-ask-1", "sub-ask-2", "sub-ask-3"]);
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
@@ -1423,6 +1429,9 @@ async fn a_crash_logs_a_stopped_row_per_running_task() {
     let events = s.workbench.events(&id, 0).unwrap_or_default();
     let tasks: Vec<String> = process_ends(&events).into_iter().map(|(task, _)| task).collect();
     assert_eq!(tasks, ["agent2", "agent3"]);
+    let mut expired = expired(&events);
+    expired.sort_unstable();
+    assert_eq!(expired, ["sub-ask-1", "sub-ask-2", "sub-ask-3"]);
     let error = events.iter().position(|e| matches!(e.event, WbEvent::Error { .. }));
     let last_end = events.iter().rposition(|e| {
         matches!(

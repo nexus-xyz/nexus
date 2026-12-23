@@ -208,17 +208,9 @@ describe("pending Code approvals", () => {
   it("removes the background approval answered on the computer", () => {
     const other = { ...approval, requestId: "sub-ask-2" };
     const answered = { kind: "approvalResolved", requestId: approval.requestId, decision: "allow", message: null } as const;
-    expect(pendingCodeApprovals([...ended, other, answered])).toEqual([other]);
-  });
-
-  it.each([
-    ["the subagent ends", "completed"],
-    ["the session stops between turns", "stopped"],
-  ] as const)("removes the background approval when %s and its expiry arrives", (_, status) => {
-    const task = { kind: "task", taskId: "agent2", toolUseId: approval.parent, status } as const;
-    const expired = { kind: "approvalResolved", requestId: approval.requestId, decision: "expired", message: null } as const;
-    expect(pendingCodeApprovals([...ended, task])).toEqual([approval]);
-    expect(pendingCodeApprovals([...ended, task, expired])).toEqual([]);
+    const waiting = [...ended, other];
+    expect(pendingCodeApprovals(waiting)).toEqual([approval, other]);
+    expect(pendingCodeApprovals([...waiting, answered])).toEqual([other]);
   });
 
   it("clears the lead approval at either turn boundary", () => {

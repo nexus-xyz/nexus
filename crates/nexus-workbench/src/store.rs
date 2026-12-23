@@ -1713,7 +1713,7 @@ impl Store {
         self.insert_thread_with_identity(record, events, None)
     }
 
-    /// Saves a copied conversation. The source's unanswered requests cannot be answered in the copy.
+    /// Saves a copied conversation and expires its open requests. The source still holds those requests.
     pub(crate) fn insert_thread_copy<'a>(
         &self,
         record: &ThreadRecord,
@@ -1740,7 +1740,7 @@ impl Store {
         )
     }
 
-    pub(crate) fn insert_thread_with_identity<'a>(
+    fn insert_thread_with_identity<'a>(
         &self,
         record: &ThreadRecord,
         events: impl IntoIterator<Item = (i64, &'a WbEvent)>,
