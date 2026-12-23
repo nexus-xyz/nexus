@@ -1,6 +1,24 @@
 // Who is signed in, and what a refusal looks like.
 const settled = (app) => app.quiet(400);
 
+/** nexus.inc says that the person is signed out, once Gateway takes the token no more. */
+async function signedOutElsewhere(t, how) {
+  const app = await t.open("/acme/sessions/cs_1");
+  await app.type("do not lose this");
+  t.gateway[how].add("token-1");
+  t.gateway.session = { status: 401, body: {}, delayMs: 0 };
+  await app.page.keyboard.press("Enter");
+  await app.page.waitForURL(/sign-in/, { timeout: 5000 }).catch(() => {});
+  t.check(app.url === "/app/sign-in", `goes to nexus.inc's sign-in page, got ${app.url}`);
+  const back = new URL(app.page.url()).searchParams.get("redirect_url") ?? "";
+  t.check(back.endsWith("/acme/sessions/cs_1"), `which comes back to the chat, got "${back}"`);
+  t.gateway.session = { status: 200, delayMs: 0 };
+  await app.page.goto(new URL("/acme/sessions/cs_1", app.page.url()).href); await app.ready();
+  const text = await app.text(); await t.shot("again");
+  const kept = (await app.draft()) === "do not lose this" || text.messages.some((one) => one.text === "do not lose this");
+  t.check(kept, "the unsent text survives signing in again");
+}
+
 export default {
   async "signed in"(t) {
     const app = await t.open("/acme");
@@ -89,23 +107,10 @@ export default {
     t.check(text?.alert === "", `nothing is said, got "${text?.alert}"`);
   },
 
-  async "sign-in ends while a message is sent"(t) {
-    const app = await t.open("/acme/sessions/cs_1");
-    // Gateway closes the connection of a sign-in that ended, at any moment. Here it happens as Enter is pressed.
-    await app.type("do not lose this");
-    t.gateway.expired.add("token-1");
-    t.gateway.session = { status: 401, body: {}, delayMs: 0 };
-    await app.page.keyboard.press("Enter");
-    await app.wait(1200);
-    await t.shot("ended");
-    t.check(/sign in/i.test(await app.page.evaluate(() => document.body.innerText)), "asks to sign in again");
-    t.gateway.session = { status: 200, delayMs: 0 };
-    await app.page.reload(); await app.ready();
-    const text = await app.text();
-    const kept = (await app.draft()) === "do not lose this" || text.messages.some((one) => one.text === "do not lose this");
-    t.check(kept, "the unsent text survives signing in again");
-    await t.shot("again");
-  },
+  // Gateway closes the connection of a sign-in that ended, at any moment. Here it happens as Enter is pressed.
+  "sign-in ends while a message is sent": (t) => signedOutElsewhere(t, "expired"),
+
+  "signed out on another device": (t) => signedOutElsewhere(t, "withdrawn"),
 
   async "sign out"(t) {
     const app = await t.open("/acme");

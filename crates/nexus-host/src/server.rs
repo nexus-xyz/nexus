@@ -935,6 +935,8 @@ impl Server {
             eprintln!("nexus-host: the branch prefix of the app's settings: {error}");
         }
         workbench.set_scope(&body.scope);
+        // The service started before it knew whose sessions to look at: the turns its last stop cut go on now.
+        workbench.resume_cut_turns();
         // Once per run: the list of lost sessions is taken by the first call.
         nexus_task::spawn(async move { workbench.end_lost_sessions().await });
         Ok(())

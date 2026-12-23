@@ -5,14 +5,13 @@
 //! The thumb is worked out in the handlers that change it (a wheel turn, the pointer, new output), never in `render`:
 //! the reader thread holds the terminal's lock while it parses output.
 
-use std::time::Instant;
-
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use web_time::Instant;
 
-use super::{LINE_HEIGHT, Listener, PADDING, Terminal};
+use super::{LINE_HEIGHT, PADDING};
 use crate::motion::{SCROLLBAR_LINGER, fade_to};
 use crate::palette::Palette;
 
@@ -24,7 +23,7 @@ const SHORTEST: f32 = 16.;
 const SHOWN: f32 = 0.45;
 
 #[derive(Default)]
-pub(super) struct Scrollbar {
+pub struct Scrollbar {
     /// Top and length as fractions of the track; None while there is no scrollback.
     thumb: Option<(f32, f32)>,
     scrolled_at: Option<Instant>,
@@ -34,7 +33,7 @@ pub(super) struct Scrollbar {
 
 impl Scrollbar {
     /// Read the thumb from the grid as it is now.
-    pub(super) fn refresh(&mut self, term: &Term<Listener>) {
+    pub fn refresh<T>(&mut self, term: &Term<T>) {
         self.thumb = thumb(
             term.grid().history_size(),
             term.screen_lines(),
@@ -43,7 +42,7 @@ impl Scrollbar {
     }
 
     /// The wheel moved the view: show the bar, and draw again once it has lingered, so it fades out.
-    pub(super) fn scrolled(&mut self, cx: &mut Context<Terminal>) {
+    pub fn scrolled<V: 'static>(&mut self, cx: &mut Context<V>) {
         self.scrolled_at = Some(Instant::now());
         self._linger = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SCROLLBAR_LINGER).await;
@@ -53,7 +52,7 @@ impl Scrollbar {
     }
 
     /// The pointer came over the terminal or left it. True when that changes what shows.
-    pub(super) fn hover(&mut self, hovered: bool) -> bool {
+    pub fn hover(&mut self, hovered: bool) -> bool {
         std::mem::replace(&mut self.hovered, hovered) != hovered
     }
 
@@ -62,7 +61,7 @@ impl Scrollbar {
     }
 
     /// The thumb over a grid of `rows` lines, or nothing while there is no scrollback.
-    pub(super) fn render(&self, rows: u16, palette: Palette) -> Option<AnyElement> {
+    pub fn render(&self, rows: u16, palette: Palette) -> Option<AnyElement> {
         let (top, length) = self.thumb?;
         let track = f32::from(rows) * LINE_HEIGHT;
         let (y, height) = place(top, length, track);
