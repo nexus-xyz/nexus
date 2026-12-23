@@ -72,7 +72,7 @@ Calls about different resources do not wait for each other.
 
 | Resource | Calls that share one order |
 | --- | --- |
-| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession` and `deleteSession` |
+| A session's commands | `sendSessionMessage`, `changeQueuedMessage`, `answerSessionPrompt`, `interruptSession`, `configureSession`, `rewindSession`, `stopSession`, `updateSession`, `finishSession` and `deleteSession` |
 | A session's workspace changes | `writeSessionFile` and `runSessionGit` |
 | One terminal | `writeTerminal`, `resizeTerminal`, `changeTerminal` and `closeTerminal` |
 | One upload | The chunks of one `uploadAttachment` |
@@ -113,6 +113,7 @@ The server answers:
 - A server lists `workspace` and `terminals` when it offers those operations.
 - `fullWorkspace` and `sharedCommands` name later additions to the two. A server without one ignores its arguments,
   so an app sends them only to a server that lists it.
+- A server lists `relatedSessions` when it offers `startFromSession` and `finishSession`.
 - A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
@@ -459,6 +460,26 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
   The server never puts another value in the place of one that was asked for.
 - When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.
+
+### A session from another session
+
+`startFromSession` and `finishSession`, under the `relatedSessions` feature:
+
+- `startFromSession` answers the new session's row. `start` says what it is:
+  - `fork` goes on from the end of a turn, in a folder of its own, with the files as they were then.
+    `at` is that turn's `turnEnd` event. Without it, the fork goes on from the latest turn.
+    `agent` and `account` go on with another agent on the person's own plan.
+  - `sideChat` is a conversation beside the session, in its folder. It reads and changes nothing.
+    It starts without a message, and no session list has it.
+  - `child` is a subsession with the task in `text`. Its `parent` is the session.
+- `finishSession` ends such a session. `how` says what happens:
+  - `sendBack`, for a fork or a side chat: its last answer goes to the session it comes from.
+  - `merge`, for a subsession: its branch goes into its parent's branch. `merge.kind` says what came of it.
+    After a `conflict`, nothing changed, and `merge.paths` has the files.
+  - `keep`, for a subsession: the same, then the other tries at the task go to the archive.
+  - `discard`, for a subsession: its agent stops, and it goes to the archive.
+  - `close`, for a side chat: it is deleted when nobody wrote in it. Then the answer has `deleted`.
+- `discarded` has the sessions that went to the archive. `updateSession` brings one back.
 
 ## Turns and prompts
 

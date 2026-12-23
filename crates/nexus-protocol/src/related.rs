@@ -31,7 +31,7 @@ pub enum RelatedStart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
     },
-    /// A conversation beside the session, in its folder. It knows what was said so far.
+    /// A conversation beside the session, in its folder. It knows what was said so far, and it only reads.
     SideChat,
     /// A session under this one, with this task.
     Child { text: String },

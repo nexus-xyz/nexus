@@ -409,6 +409,7 @@ mod local_rows;
 mod local_shells;
 mod mcp_setup;
 mod projects;
+mod related_sessions;
 pub mod secret_request;
 mod service_handoff;
 mod session_drafts;
@@ -1693,8 +1694,11 @@ impl CodeRunner {
 
     /// The older call `name`: over the core protocol when it has the words (`local_commands.rs`).
     pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
-        let logs = self.session_logs();
+        let (logs, data) = (self.session_logs(), self.host.data.clone());
         self.ask(move |api| async move {
+            if let Some(done) = logs.related_call(name, &args, &data).await {
+                return done;
+            }
             match logs.call(name, &args).await {
                 Some(done) => done.map(|()| Value::Null),
                 None => api.call(name, args).await,
@@ -2010,7 +2014,11 @@ impl CodeRunner {
         turn: Option<i64>,
         subscription: Option<nexus_workbench::ForkSubscription>,
     ) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        let logs = self.session_logs();
         self.ask(move |api| async move {
+            if let Some(forked) = logs.fork(&thread_id, turn, subscription.as_ref()).await {
+                return forked;
+            }
             api.thread_fork_with_subscription(&thread_id, turn, subscription)
                 .await
                 .map(|thread| thread.id)
