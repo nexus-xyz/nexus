@@ -118,7 +118,7 @@ export default {
     await t.shot("chat");
     t.check(text.messages.length === 12, "a chat opens");
     t.check(await app.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page does not scroll sideways");
-    await app.page.touchscreen.tap(195, 844 - 40); await app.wait(300);
+    await app.page.touchscreen.tap(app.composer.x, app.composer.y); await app.wait(300);
     await app.page.keyboard.type("from a phone"); await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "from a phone", `a tap opens the composer, got ${JSON.stringify(t.gateway.sent)}`);
     await t.shot("sent");

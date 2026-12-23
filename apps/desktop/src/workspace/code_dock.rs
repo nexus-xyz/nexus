@@ -1342,6 +1342,12 @@ impl Workspace {
             .unwrap_or_else(|| tr("The agent"))
     }
 
+    /// The tallest a question or a plan may be. No permission shows beside it, but a running command can.
+    fn card_room(&self, view: &CodeView, cx: &mut Context<Self>) -> f32 {
+        let groups = usize::from(self.side.command_activity(cx).is_some());
+        view.dock.tray_layout.card_limit(&self.code_pane, groups)
+    }
+
     /// The agent's questions (`nexus_desktop_transcript::prompts::question`).
     pub(super) fn render_question(
         &self,
@@ -1361,6 +1367,7 @@ impl Workspace {
             waits: input.get("isBlocking").and_then(Value::as_bool) != Some(false),
             focus: &view.dock.keys.card,
             problem: self.render_card_problem(palette, cx),
+            room: self.card_room(view, cx),
         };
         let this = cx.weak_entity();
         let on: OnQuestion = Rc::new(move |act, window, cx| {
@@ -1389,6 +1396,7 @@ impl Workspace {
             canon: crate::canon_preview::transcript_actions(),
             elsewhere: true,
             problem: self.render_card_problem(palette, cx),
+            room: self.card_room(view, cx),
         };
         let this = cx.weak_entity();
         let on: OnPlan = Rc::new(move |act, window, cx| {

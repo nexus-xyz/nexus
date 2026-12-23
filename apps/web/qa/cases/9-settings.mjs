@@ -44,6 +44,8 @@ async function keys(app, ...names) {
 }
 const tabs = (n) => Array(n).fill("Tab");
 
+// In a new session the project and the machine come before the model.
+const openNewMenu = (app) => keys(app, "Tab", "Tab", "Tab", "Enter");
 // In the menu, Tab goes from the search to the reasoning (Default, then five levels), then to the five modes.
 const HIGH = 4;
 const PLAN = 6 + 3;
@@ -52,10 +54,10 @@ const picks = Object.fromEntries(["light", "dark"].map((scheme) => [scheme, asyn
   serve(t);
   const app = await openNew(t, { context: { colorScheme: scheme } });
   await pickProject(t, app, 1); await t.shot("chip");
-  await keys(app, "Tab", "Enter"); await t.shot("menu");
+  await openNewMenu(app); await t.shot("menu");
   await app.page.keyboard.type("codex gpt-6.1"); await app.quiet(); await t.shot("searched");
   await keys(app, "Enter"); await app.wait(400); await app.quiet();
-  await keys(app, "Tab", "Enter", ...tabs(HIGH), "Enter"); await t.shot("effort");
+  await openNewMenu(app); await keys(app, ...tabs(HIGH), "Enter"); await t.shot("effort");
   await keys(app, ...tabs(PLAN - HIGH), "Enter"); await t.shot("mode");
   await keys(app, "Escape"); await t.shot("picked");
   await app.page.keyboard.type("Fix the sign-in page"); await keys(app, "Enter");
@@ -74,8 +76,8 @@ export default {
     serve(t);
     const app = await openNew(t);
     await pickProject(t, app, 1);
-    await keys(app, "Tab", "Enter"); await app.page.keyboard.type("haiku"); await keys(app, "Enter"); await app.wait(300);
-    await keys(app, "Tab", "Enter", ...tabs(PLAN), "Enter"); await keys(app, "Escape"); await t.shot("picked");
+    await openNewMenu(app); await app.page.keyboard.type("haiku"); await keys(app, "Enter"); await app.wait(300);
+    await openNewMenu(app); await keys(app, ...tabs(PLAN), "Enter"); await keys(app, "Escape"); await t.shot("picked");
     await app.page.reload(); await app.ready(); await app.quiet(); await t.shot("reloaded");
     await app.focusComposer(); await app.page.keyboard.type("Fix the sign-in page"); await keys(app, "Enter");
     const [started] = await starts(t, app);
@@ -106,6 +108,6 @@ export default {
   async "the settings of a Code session on a phone"(t) {
     const app = await openCode(t, { context: PHONE });
     await t.shot("chip");
-    await app.page.touchscreen.tap(270, app.composer.y); await app.wait(300); await app.quiet(); await t.shot("menu");
+    await app.page.touchscreen.tap(app.modelChip.x, app.modelChip.y); await app.wait(300); await app.quiet(); await t.shot("menu");
   },
 };

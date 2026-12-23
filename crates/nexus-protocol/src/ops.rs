@@ -9,6 +9,7 @@ use crate::agent_work::*;
 use crate::args::*;
 use crate::extras::*;
 use crate::related::*;
+use crate::requests::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -130,6 +131,7 @@ macro_rules! operations {
 
 const SESSIONS: Option<&str> = Some("sessions");
 const RELATED_SESSIONS: Option<&str> = Some("relatedSessions");
+const SESSION_REQUESTS: Option<&str> = Some("sessionRequests");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
@@ -267,6 +269,14 @@ operations! {
     /// Sends back, merges, keeps, discards or closes a session that comes from another one.
     FinishSession = "finishSession" (FinishSessionArgs => FinishSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
+    }
+    /// Answers an agent's request to start a session or to run an app action.
+    AnswerSessionRequest = "answerSessionRequest" (AnswerSessionRequestArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: SESSION_REQUESTS, changes_state: true, pushes: []
+    }
+    /// Undoes an app action that a session's agent ran.
+    UndoSessionAction = "undoSessionAction" (UndoSessionActionArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: SESSION_REQUESTS, changes_state: true, pushes: []
     }
     /// Stops a sub-agent or a command of the agent, or moves its command to the background.
     ChangeTask = "changeTask" (ChangeTaskArgs => ChangeTaskAnswer) {

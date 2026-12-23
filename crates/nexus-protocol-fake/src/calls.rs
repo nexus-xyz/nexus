@@ -9,6 +9,7 @@ use nexus_protocol::args::{
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
 use nexus_protocol::prompt_events::unfit_answers;
+use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::turns::Decision;
 use nexus_protocol::workspace::WatchSessionChangesArgs;
 use nexus_session_types::limit_stop::CONTINUE;
@@ -44,6 +45,8 @@ const OFFERED: &[&str] = &[
     "startFromSession",
     "finishSession",
     "addSessionCard",
+    "answerSessionRequest",
+    "undoSessionAction",
     "listSessionTools",
     "uploadAttachment",
     "resolveSessionStart",
@@ -311,6 +314,21 @@ impl FakeServer {
                     turn: None,
                 });
                 Ok(json!({}))
+            }
+            // No agent here asks for a session or an action.
+            "answerSessionRequest" => {
+                let args: AnswerSessionRequestArgs = parse(args)?;
+                self.session(&args.session)?;
+                let message = format!("Request {} is not open.", args.request);
+                Err(ErrorObject::new("prompt_not_open", message).with_param("request"))
+            }
+            "undoSessionAction" => {
+                let args: UndoSessionActionArgs = parse(args)?;
+                self.session(&args.session)?;
+                Err(ErrorObject::new(
+                    "invalid_request",
+                    "This change can't be undone any more.",
+                ))
             }
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;

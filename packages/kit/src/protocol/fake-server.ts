@@ -58,6 +58,8 @@ const INTERNAL = new Set([
   "startFromSession",
   "finishSession",
   "addSessionCard",
+  "answerSessionRequest",
+  "undoSessionAction",
   "readSessionOutput",
   "writeSessionFile",
   "runSessionGit",
@@ -101,6 +103,8 @@ const CHANGES_STATE = new Set([
   "startFromSession",
   "finishSession",
   "addSessionCard",
+  "answerSessionRequest",
+  "undoSessionAction",
   "runAppAction",
   "undoAppAction",
   "writeSessionFile",
@@ -142,6 +146,8 @@ const REQUIRED: Record<string, string[]> = {
   changeQueuedMessage: ["session", "message", "change"],
   interruptSession: ["session"],
   addSessionCard: ["session", "card"],
+  answerSessionRequest: ["session", "request", "answer"],
+  undoSessionAction: ["session", "run"],
   answerSessionPrompt: ["session", "requestId", "decision"],
   configureSession: ["session"],
   updateSession: ["session"],
@@ -565,7 +571,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "agentWork"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork"],
       limits: this.limits,
       now: this.now(),
     };
@@ -829,6 +835,11 @@ export class FakeServer implements Target {
         after.push(() => this.happen({ session: sessionId, event: card }));
         return {};
       }
+      // No agent here asks for a session or an action.
+      case "answerSessionRequest":
+        throw new Refusal("prompt_not_open", `Request ${String(args.request)} is not open.`, "request");
+      case "undoSessionAction":
+        throw new Refusal("invalid_request", "This change can't be undone any more.");
       case "answerSessionPrompt": {
         const requestId = String(args.requestId);
         const prompt = session.prompts.get(requestId);
