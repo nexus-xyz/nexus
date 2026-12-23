@@ -111,13 +111,15 @@ async fn a_terminal_closes_while_its_program_reads_no_keys() {
         host.send(send(id, "writeTerminal", types(&[b'x'; 16 * 1024]))).await;
     }
     host.send(send(20, "closeTerminal", json!({"terminal": id}))).await;
-    let closed = until(&mut host, |frame| frame["id"].as_u64().is_some_and(|id| id >= 4)).await;
-    assert_eq!((&closed["id"], &closed["ok"]), (&json!(20), &json!({})), "{closed}");
-    // The close frees the keys that waited: each call has its answer. The first went to the program's terminal, and no
-    // other goes to one that is closed.
-    for _ in 4..12 {
+    // The close ends the program, and frees the keys that waited: each call has its answer, in any order. The first
+    // keys went to the program's terminal, and no others go to one that is closed.
+    for _ in 4..=12 {
         let answer = until(&mut host, |frame| frame["id"].as_u64().is_some_and(|id| id >= 4)).await;
-        let refused = answer["error"]["code"] == "terminal_not_found";
-        assert!(refused || answer["id"] == 4, "{answer}");
+        match answer["id"].as_u64() {
+            Some(20) => assert_eq!(answer["ok"], json!({}), "{answer}"),
+            Some(4) if answer["ok"].is_object() => {}
+            _ => assert_eq!(answer["error"]["code"], "terminal_not_found", "{answer}"),
+        }
     }
+    assert!(host.server.shells.as_ref().expect("shells").is_empty());
 }
