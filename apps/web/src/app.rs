@@ -21,6 +21,7 @@ use gpui_kit::{
 use crate::browser;
 use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
+use crate::cloud::settings::{Settings, Subject};
 use crate::cloud::{Cloud, Listed, Unsent};
 use crate::code::{Asked, CodeSession, Tab};
 use crate::composer::Drafts;
@@ -31,6 +32,7 @@ use crate::gateway;
 use crate::gateway::{Account, Failure, Session};
 use crate::images::Message;
 use crate::lines::{Kind, Line};
+use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
 use crate::skills::Skills;
 use crate::transcript::Transcript;
@@ -141,6 +143,8 @@ pub struct NexusWeb {
     /// Why a paste gave nothing (`paste.rs`, `images.rs`).
     pub(crate) paste_note: Option<SharedString>,
     pub(crate) composer: Entity<TextareaState>,
+    /// The model of the open chat (`model_menu.rs`).
+    pub(crate) model_menu: Entity<ModelMenu>,
     /// The composer's `/` menu (`skills.rs`).
     pub(crate) skills: Skills,
     /// The person drags files over the page.
@@ -203,6 +207,8 @@ impl NexusWeb {
                 InputEvent::PressEnter { .. } => {}
             },
         );
+        let model_menu = cx.new(|_| ModelMenu::default());
+        let picks = cx.subscribe_in(&model_menu, window, Self::on_model_menu);
         // The caret moves with no change to the text.
         let caret = cx.observe(&composer, |this, _, cx| this.follow_skills(cx));
         let (shell, sidebar_events) = crate::shell::Shell::new(window, cx);
@@ -244,6 +250,7 @@ impl NexusWeb {
             error: None,
             paste_note: None,
             composer,
+            model_menu,
             skills: Skills::default(),
             files_over: false,
             attaching: 0,
@@ -262,7 +269,7 @@ impl NexusWeb {
             transcript_focus,
             #[cfg(target_family = "wasm")]
             _sign_in: None,
-            _subscriptions: vec![subscription, caret, sidebar_events, cloud_changes, unsent],
+            _subscriptions: vec![subscription, picks, caret, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
         #[cfg(target_family = "wasm")]
@@ -733,6 +740,7 @@ impl NexusWeb {
         } else if let Some(first) = was.first_change(&self.open) {
             self.transcript.changed(first, self.open.rows());
         }
+        self.offer_models(cx);
         let notice = self.cloud.read(cx).notice(online(), cx);
         self.error = notice.or_else(|| self.open.trouble.clone());
         if let Some(code) = &self.code {
@@ -740,6 +748,62 @@ impl NexusWeb {
             let error = self.error.clone();
             code.update(cx, |code, _| code.say(error, again));
         }
+    }
+
+    /// The composer's picker follows the open chat.
+    pub(crate) fn offer_models(&mut self, cx: &mut Context<Self>) {
+        let subject = self.subject(cx);
+        self.cloud.update(cx, |cloud, cx| cloud.ask_choices(&subject, cx));
+        let offer = self.cloud.read(cx).offer(&subject).unwrap_or_default();
+        self.model_menu.update(cx, |menu, cx| menu.offer(offer, cx));
+    }
+
+    /// What the composer's picker changes.
+    pub(crate) fn subject(&self, cx: &App) -> Subject {
+        match (&self.open.id, self.start_project(cx)) {
+            (Some(id), _) if self.open.code => Subject::Code(id.clone()),
+            (None, Some(project)) => Subject::NewCode(project.id.clone()),
+            (id, _) => Subject::Chat(id.clone()),
+        }
+    }
+
+    /// Whether the open session has a model to pick.
+    pub(crate) fn picks_model(&self, cx: &App) -> bool {
+        !self.preview && !self.open.missing && self.cloud.read(cx).offer(&self.subject(cx)).is_some()
+    }
+
+    fn on_model_menu(
+        &mut self,
+        _: &Entity<ModelMenu>,
+        told: &model_menu::Told,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = match told {
+            model_menu::Told::Opened => return self.cloud.update(cx, |cloud, cx| cloud.read_models(cx)),
+            model_menu::Told::Closed => {
+                return self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+            model_menu::Told::Picked(None) => Settings {
+                model: Some(String::new()),
+                ..Settings::default()
+            },
+            model_menu::Told::Picked(Some(model)) => Settings {
+                model: Some(model.id.clone()),
+                agent: model.agent.as_ref().map(|(id, _)| id.clone()),
+                ..Settings::default()
+            },
+            model_menu::Told::Effort(effort) => Settings {
+                effort: Some(effort.clone()),
+                ..Settings::default()
+            },
+            model_menu::Told::Mode(mode) => Settings {
+                mode: Some(mode.clone()),
+                ..Settings::default()
+            },
+        };
+        let subject = self.subject(cx);
+        self.cloud.update(cx, |cloud, cx| cloud.configure(&subject, change, cx));
     }
 
     /// The sidebar with nothing folded and every session shown.
@@ -790,6 +854,14 @@ impl NexusWeb {
         cx.spawn(async move |this, cx| match gateway::account(&token).await {
             Ok(account) => _ = this.update(cx, |this, cx| this.set_account(&token, account, cx)),
             Err(error) => log::warn!("account: {error}"),
+        })
+        .detach();
+        let token = session.token.clone();
+        let cloud = self.cloud.downgrade();
+        cx.spawn(async move |_, cx| match gateway::web_search(&token).await {
+            Ok(on) => _ = cloud.update(cx, |cloud, _| cloud.set_web_search(on)),
+            // New chats then answer without it.
+            Err(error) => log::warn!("organization settings: {error}"),
         })
         .detach();
     }

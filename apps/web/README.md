@@ -107,6 +107,8 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
 - An answer goes on in Nexus, whoever watches: after another chat, a reload, sleep or a lost network, the app shows
   the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
+- A new chat may search the web when its organization allows it, as on Desktop. The organization's connectors work in
+  every chat by themselves. Neither has a button in the composer.
 - `/` in a chat lists the person's skills and their organization's. Arrows and Enter, Tab or a press pick one, and its
   name goes into the message (`src/skills.rs`). There is no `@`: a Desktop chat has none either.
 - A message that did not go out returns to the composer. A failed answer offers "Try again".
@@ -123,6 +125,12 @@ someone's computer never shows (`Cloud::listed`).
   is none here.
 - The dock says "Starting a machine" while the machine comes up. A machine that sleeps and one that is offline look the
   same to the protocol, so one sentence covers both.
+- Rewind is beside Copy under each of the person's messages. It asks first. Then the message is back in the composer,
+  without its images: the server gives none back. Files stay as they are.
+- A session's menu in the sidebar ends it, after a question. An ended session can be read, and a line says so in the
+  composer's place.
+- A session that was snoozed or settled has "Unsnooze" or "Keep in list" in the same menu. A machine that sleeps has no
+  button: the protocol has no call for it, and a message wakes it.
 - A server that lists no projects gets every session under General.
 - A new session is a chat until the person picks a project under the composer, or presses "+" on one in the sidebar
   (`src/start.rs`). In a project, the first message goes to Gateway with `createSession`, and starts a Code session on
@@ -138,10 +146,9 @@ Left out, because what each one needs is not in the browser. A control that coul
   more than one shell, a way to close one other than `exit`, the agent's shared commands, and Add to Chat. The browser
   keeps some keys for itself, such as Ctrl+W. Not here: dragging the pane's edge, Git, "Open in Changes", opening a file
   from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
-- **Starting work:** the agent, model, effort and mode of a new Code session (Gateway picks them), images in its first
-  message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
+- **Starting work:** fast mode and who pays for a new Code session, images in its first message, the search in the project menu, a project's own menu, "Implement in a new session", fork, compare and
   handoff.
-- **Changing a session:** the model, effort and mode pickers, Restore, Rewind and Edit, End, and Wake.
+- **Changing a session:** fast mode, pinned models, Restore, Edit, Snooze and Settle.
 - **In the transcript:** find, the overview at the edge, the prompt pinned at the top, code highlighting, batches of
   subsession results, file and artifact cards in a sent message, and what a turn cost.
 - **In the dock:** edit and reorder for messages that wait, the usage limit row, "Move to background", secret requests,
@@ -186,6 +193,8 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/outbox.rs` | Messages on their way to Nexus. |
 | `src/health.rs` | What to say while Nexus is out of reach. |
 | `src/chat.rs` | The open chat and its composer, drawn with Desktop's `nexus_desktop_ui::chat_message` and `composer_parts`. |
+| `src/model_menu.rs` | The composer's model picker: the chip, and its menu with a search. For a Code session it has the reasoning and the permissions too. |
+| `src/cloud/settings.rs` | What a session runs with, what there is to pick, and `configureSession`. |
 | `src/images.rs` | Images and data files in a chat's message: pasted, dropped or picked, shown as cards over the text, and uploaded before the message goes. |
 | `src/paste.rs` | Paste from the composer's menu, and what the app says when the browser refuses it. |
 | `src/composer.rs` | The message field, and each chat's unsent text. |

@@ -2,7 +2,8 @@
 //! (`nexus-desktop-new-session`). The person picks a project, and the first message starts a session in it, on a cloud
 //! machine of its own. With no project, that message starts a chat.
 //!
-//! The server fills in the rest of the start (the agent, its model, the mode), as it does for every app.
+//! The model, the effort and the mode are the composer's picker's (`cloud/settings.rs`). The server fills in what the
+//! person did not pick, as it does for every app.
 
 use std::cell::Cell;
 
@@ -83,6 +84,7 @@ impl NexusWeb {
 
     fn pick_project(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.start.project = project;
+        self.offer_models(cx);
         self.paste_note = None;
         self.close_launch_menu(cx);
         self.composer.update(cx, |composer, cx| composer.focus(window, cx));

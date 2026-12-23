@@ -13,9 +13,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, BackgroundExecutor, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::SessionFeed;
 use nexus_protocol::args::{
-    ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs,
+    ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, RewindSessionArgs, SendSessionMessageArgs,
+    SessionCommandArgs,
 };
-use nexus_protocol::ops::{ChangeQueuedMessage, ConfigureSession, InterruptSession, Operation, SendSessionMessage};
+use nexus_protocol::hello::Feature;
+use nexus_protocol::ops::{
+    ChangeQueuedMessage, ConfigureSession, InterruptSession, Operation, RewindSession, SendSessionMessage,
+};
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client};
 use nexus_session_store::{Phase, SessionStore};
@@ -48,7 +52,7 @@ enum Source {
 /// What the app hears of a chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
-    /// This message did not go out: the composer gets it back.
+    /// This message did not go out, or was taken back: the composer gets it.
     Unsent(Message),
 }
 
@@ -73,6 +77,8 @@ pub struct Conversation {
     uploading: bool,
     /// The last message with images, to ask it again: the server gives no image back.
     asked: Option<Message>,
+    /// Whether a chat that this page made may search the web: its messages say it.
+    web_search: Option<bool>,
     /// Why the last message did not go out.
     trouble: Option<SharedString>,
     /// The session's machine did not answer the last change.
@@ -95,6 +101,7 @@ impl Conversation {
             line: VecDeque::new(),
             uploading: false,
             asked: None,
+            web_search: None,
             trouble: None,
             unreachable: false,
             last: Seq(0),
@@ -131,7 +138,8 @@ impl Conversation {
     }
 
     /// Nexus made the new chat: what the person sent goes to it.
-    pub fn born(&mut self, client: Client, id: &str, cx: &mut Context<Self>) {
+    pub fn born(&mut self, client: Client, id: &str, web_search: Option<bool>, cx: &mut Context<Self>) {
+        self.web_search = web_search;
         self.source = Self::watch(client, id, cx);
         for key in self.outbox.keys() {
             self.post(key, cx);
@@ -392,13 +400,17 @@ impl Conversation {
             return;
         };
         let Some(sent) = self.outbox.get(&key) else { return };
+        // An older server refuses a field that it does not know.
+        let settings = client
+            .hello()
+            .is_some_and(|hello| hello.features.contains(&Feature::ChatSettings));
         let args = SendSessionMessageArgs {
             session: feed.read(cx).store().session().to_owned(),
             text: sent.text.to_string(),
             attachments,
             turn: None,
             team: None,
-            web_search: None,
+            web_search: self.web_search.filter(|_| settings),
             idempotency_key: key.clone(),
         };
         let answer = change::<SendSessionMessage>(client, args);
@@ -436,6 +448,32 @@ impl Conversation {
         };
         let answer = change::<InterruptSession>(client, args);
         self.say_refused(answer, cx);
+    }
+
+    /// Goes back to before the person's message at event `to`, which comes back to the composer. What came after stays
+    /// in the transcript, and files stay as they are. The answer is why it did not.
+    pub fn rewind(&self, to: Seq, message: Message, cx: &mut Context<Self>) -> Task<Result<(), SharedString>> {
+        let Some((client, session)) = self.client(cx) else {
+            return Task::ready(Ok(()));
+        };
+        let args = RewindSessionArgs {
+            session,
+            to,
+            idempotency_key: Client::new_key(),
+        };
+        let answer = change::<RewindSession>(&client, args);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, cx| {
+                this.heard(&answer);
+                cx.notify();
+                answer.map_err(|error| notice::refused(&error))?;
+                cx.emit(Told::Unsent(message));
+                Ok(())
+            })
+            // Nobody has the chat open any more.
+            .unwrap_or(Ok(()))
+        })
     }
 
     /// The messages that wait for the answer that runs, in order. A server that says no words of them leaves the ones
