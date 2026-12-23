@@ -50,7 +50,7 @@ class FakeApi:
         return {"jobs": self.jobs[run_id]}
 
 
-def ran(api: Any, entries: list[tuple[str, str | None]] = PROOF) -> tuple[bool, str]:
+def ran(api: Any, entries: list[tuple[str, str | None]] = PROOF) -> queue_proof.Answer:
     return queue_proof.queue_ran(api, REPO, WORKFLOW, SHA, entries)
 
 
@@ -104,6 +104,11 @@ class QueueRanTest(unittest.TestCase):
 
         self.assertFalse(ran(broken)[0])
         self.assertFalse(ran(lambda path: {"message": "Resource not accessible by integration"})[0])
+
+    # Without its jobs, a green run says nothing about the commit, so the walk stops there.
+    def test_a_green_run_without_jobs_is_not_green(self) -> None:
+        self.assertFalse(ran(FakeApi([run()], {7: []})).green)
+        self.assertTrue(ran(FakeApi([run()], {7: [crates_job(step="skipped")]})).green)
 
     def test_empty_proof_runs_without_asking(self) -> None:
         api = FakeApi([run()], {7: [crates_job()]})
@@ -303,6 +308,9 @@ class ScriptTest(unittest.TestCase):
         self.commit("crates/a/src/lib.rs")
         self.commit("docs/guide.md", queue="skipped")
         self.assertEqual(self.decide(before="0" * 40), "run=true\n")
+        self.assertEqual(self.decide(before=old), "run=true\n")
+        self.queue[git(self.repo, "rev-parse", "HEAD")] = ""  # the queue ran the head itself
+        self.assertEqual(self.decide(), "run=false\n")
         self.assertEqual(self.decide(before=old), "run=true\n")
 
     # A Cargo closure is read from one tree, so an earlier commit's run does not count.

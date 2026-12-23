@@ -11,10 +11,9 @@ the same SHA. A push skips only with positive proof, and runs on anything else:
   conclusion to be success: a job whose path decision skipped its steps still concludes success, so only a step proves
   that the checks ran.
 
-One push can carry several commits, and the queue tests each on its own run against the commit before it. When the
-last ones touch none of the workflow's paths, their runs are green but skipped the checks, and the proof is on an
-earlier commit. push_ran walks back to it. Every commit on the way needs a green queue run and a diff outside the paths,
-so the files the checks read are the ones that commit's run tested.
+One push can carry several commits. The queue tests each on its own run, against the commit before it. When the last
+ones touch none of the workflow's paths, their runs are green but skipped the checks. The proof is then on an earlier
+commit, and push_ran walks back to it. Every commit on the way needs a green queue run and a diff outside the paths.
 
 The GitHub API is read with the token in CI_QUEUE_TOKEN. No token, an API error, a timeout, a missing field or an
 unexpected value: the checks run. Standard library only.
@@ -98,6 +97,8 @@ def queue_ran(api: Api, repo: str, workflow_path: str, sha: str, entries: list[t
                 continue
             jobs = [j for j in api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
                     if j.get("run_id") == run_id and j.get("head_sha") == sha]
+            if not jobs:
+                continue
             missing = unmet(entries, jobs)
             if not missing:
                 return Answer(True, f"merge queue run {run_id} ran and passed {len(entries)} checks on {sha[:9]}", True)

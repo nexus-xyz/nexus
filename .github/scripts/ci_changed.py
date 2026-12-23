@@ -10,8 +10,11 @@ A push (GITHUB_EVENT_NAME=push) runs, since push keeps its `paths:` filter and t
 path matched. With CI_PUSH_DIFFS=true a push diffs BASE (the push's `before`) against HEAD instead, as every other
 event does. A push that would run then skips when the merge queue already ran the same checks on the same commit and
 the push changes neither the Rust cache key's inputs nor the workflow file (queue_proof.py); BASE is then the push's
-`before`. When the push's last commits touch no path, the queue's run on an earlier commit of the push counts. The patterns come from $CI_PATHS, one or more per line, as fnmatch globs: `*` also crosses `/`, so
-`apps/desktop/**` matches every file under apps/desktop. $CI_CARGO_CLOSURE names a Cargo package's folder: its folder
+`before`. When the push's last commits touch no path, the queue's run on an earlier commit of the push counts. It does
+not with CI_CARGO_CLOSURE, since a closure is read from one tree.
+
+The patterns come from $CI_PATHS, one or more per line, as fnmatch globs: `*` also crosses `/`, so `apps/desktop/**`
+matches every file under apps/desktop. $CI_CARGO_CLOSURE names a Cargo package's folder: its folder
 and those of the local crates it builds (cargo_closure.py) join the patterns. BASE is fetched when the checkout lacks
 it.
 
@@ -56,8 +59,8 @@ def changed_files(base: str, head: str = "HEAD") -> list[str] | None:
     return [name for name in diff.stdout.split("\0") if name]
 
 
-def push_commits(before: str, head: str) -> list[str]:
-    """The push's commits, newest first, by first parent. Only `head` when `before` is not a near ancestor."""
+def push_commits(before: str, head: str) -> list[str] | None:
+    """The push's commits, newest first, by first parent. None when `before` is not a near ancestor: a force push."""
     def walk() -> list[str]:
         return git("rev-list", "--first-parent", f"--max-count={QUEUE_MAX_COMMITS + 1}", head).stdout.split()
 
@@ -67,12 +70,21 @@ def push_commits(before: str, head: str) -> list[str]:
             git("fetch", "--no-tags", f"--depth={QUEUE_MAX_COMMITS + 1}", "origin", head)
             commits = walk()
     except subprocess.TimeoutExpired:
-        return [head]
-    return commits[:commits.index(before)] if before in commits else [head]
+        return None
+    return commits[:commits.index(before)] if before in commits else None
 
 
 def matching(files: list[str], patterns: list[str]) -> list[str]:
     return [f for f in files if any(fnmatch.fnmatchcase(f, p) for p in patterns)]
+
+
+def touches(commit: str, patterns: list[str]) -> bool:
+    """Whether the commit's own diff matches the patterns. True when git cannot say."""
+    try:
+        changed = changed_files(f"{commit}^1", commit)
+    except (subprocess.TimeoutExpired, UnicodeDecodeError):  # a file name can be any bytes
+        return True
+    return changed is None or bool(matching(changed, patterns))
 
 
 def closure_patterns(package_dir: str) -> list[str] | None:
@@ -109,7 +121,7 @@ def decide(event: str, patterns: list[str] | None, files: list[str] | None, push
 
 def push_after_queue(before: str, files: list[str] | None, patterns: list[str] | None) -> tuple[bool, str]:
     """A push that would run, unless the merge queue already ran its checks (queue_proof.py). `patterns` are the
-    workflow's paths when they are the same on every commit, else None: only the run on the pushed commit counts then."""
+    workflow's paths. None when they can differ between commits: only the run on the pushed commit counts then."""
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     workflow = queue_proof.workflow_path_of(os.environ.get("GITHUB_WORKFLOW_REF", ""), repo)
     token = os.environ.get("CI_QUEUE_TOKEN", "")
@@ -120,13 +132,11 @@ def push_after_queue(before: str, files: list[str] | None, patterns: list[str] |
         api = queue_proof.github_api(token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
         entries = queue_proof.parse_proof(os.environ.get("CI_QUEUE_PROOF", ""))
         head = os.environ.get("GITHUB_SHA", "")
-
-        def touches(commit: str) -> bool:
-            changed = changed_files(f"{commit}^1", commit)
-            return changed is None or bool(matching(changed, patterns or ["*"]))
-
         commits = push_commits(before, head) if patterns else [head]
-        return queue_proof.push_ran(lambda sha: queue_proof.queue_ran(api, repo, workflow, sha, entries), commits, touches)
+        if commits is None:
+            return False, "the push's commits since `before` are unknown, so the checks run"
+        return queue_proof.push_ran(lambda sha: queue_proof.queue_ran(api, repo, workflow, sha, entries), commits,
+                                    lambda commit: touches(commit, patterns or ["*"]))
 
     return queue_proof.push_decision(files, workflow, ran)
 
