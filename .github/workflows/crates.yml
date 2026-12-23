@@ -54,12 +54,41 @@ jobs:
     # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
     # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
     # it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: ${{ (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor)) && 'boat' || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
       actions: read # the merge queue's run on this commit, read by the decision on a push
     steps:
+      # Trial only: one line every 2 s, to find what the machine does when many tests get slow together.
+      - name: "measure: start the sampler"
+        working-directory: /tmp
+        run: |
+          echo "MEASURE-START n=${{ matrix.n }} attempt=${{ github.run_attempt }} nproc=$(nproc)"; free -m; swapon --show; uname -r; ls /proc/pressure || true
+          cat > /tmp/sampler.py <<'EOF'
+          import time
+          def psi(k):
+              try:
+                  o = []
+                  for l in open("/proc/pressure/" + k):
+                      p = l.split(); o.append(p[0][0] + p[-1].split("=")[1])
+                  return ",".join(o)
+              except OSError:
+                  return "-"
+          while True:
+              m = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo")}
+              v = dict(l.split() for l in open("/proc/vmstat"))
+              c = open("/proc/stat").readline().split()[1:9]
+              print("%.2f" % time.time(), m["MemAvailable"], m["SwapTotal"] - m["SwapFree"], m["Dirty"] + m["Writeback"],
+                    v["pswpin"], v["pswpout"], v["pgmajfault"], psi("memory"), psi("io"), psi("cpu"), ",".join(c),
+                    open("/proc/loadavg").read().split()[0], flush=True)
+              time.sleep(2)
+          EOF
+          nohup python3 /tmp/sampler.py > /tmp/samples.log 2> /tmp/sampler.err &
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
@@ -173,3 +202,7 @@ jobs:
       - name: cargo deny (licenses and sources)
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         run: cargo deny --locked check licenses sources
+      - name: "measure: the samples"
+        if: ${{ always() }}
+        working-directory: /tmp
+        run: cat /tmp/sampler.err; sed 's/^/SAMPLE /' /tmp/samples.log
