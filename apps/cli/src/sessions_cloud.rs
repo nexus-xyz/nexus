@@ -562,7 +562,7 @@ impl Cloud {
         shown["status"] = json!(status);
         shown["error"] = json!(facts.error);
         if !facts.asks.is_empty() {
-            let events = self.tail.iter().flat_map(|tail| &tail.events);
+            let events = self.tail.iter().flat_map(|tail| &tail.events).map(|(_, event)| event);
             shown["asks"] = with_inputs(facts.asks, events);
         }
         shown["turns"] = turns[skip..]
