@@ -302,6 +302,10 @@ fn usable_file_path(location: &Value) -> Option<&str> {
     field(location, "path").filter(|path| !path.trim().is_empty())
 }
 
+fn reported_session_id(result: &Value) -> Option<&str> {
+    field(result, "sessionId").filter(|id| !id.is_empty())
+}
+
 /// A tool call as its updates describe it so far.
 #[derive(Default)]
 struct Call {
@@ -713,7 +717,7 @@ impl Driver {
     /// The conversation is open: report it, apply the session's settings, and send the turn that waited for it.
     fn opened(&mut self, result: &Value) -> Vec<Out> {
         self.loading = false;
-        let reported = field(result, "sessionId").filter(|id| !id.is_empty());
+        let reported = reported_session_id(result);
         if self.profile.is_generic() {
             if self.resume && !result.is_object() {
                 return self.refuse_resume("The agent returned an invalid load result.");

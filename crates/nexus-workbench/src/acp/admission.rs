@@ -26,68 +26,56 @@ pub trait Checks: Send {
     fn admit(&self, replies: &[(Probe, Value)]) -> Result<(), String>;
 }
 
+#[derive(Clone, Copy)]
+pub struct OpenCheck {
+    pub method: &'static str,
+    pub decide: fn(Option<&Value>) -> Result<(), String>,
+}
+
 pub(super) enum Next {
     Open,
     Opened(Value),
+    CheckedOpen(Value, OpenCheck),
     Prompt,
 }
 
 #[derive(Default)]
-pub(super) enum Admission {
-    #[default]
-    Off,
-    Available(Factory),
-    Limited {
-        checks: Box<dyn Checks>,
-        pending: Option<Pending>,
-        interrupted: Option<Vec<Out>>,
-    },
+pub(super) struct Admission {
+    project: Option<Project>,
+    opened: Option<OpenCheck>,
+    pending: Option<Pending>,
+    interrupted: Option<Vec<Out>>,
 }
 
-pub(super) struct Pending {
+enum Project {
+    Available(Factory),
+    Limited(Box<dyn Checks>),
+}
+
+struct Pending {
     next: Next,
     until: Instant,
     awaiting: HashMap<u64, Probe>,
     replies: Vec<(Probe, Value)>,
+    decision: Option<Result<(), String>>,
 }
 
 impl Admission {
-    fn pending(&self) -> Option<&Pending> {
-        match self {
-            Self::Limited { pending, .. } => pending.as_ref(),
-            _ => None,
-        }
-    }
-
     pub(super) fn deadline(&self) -> Option<Instant> {
-        if self.interruption_pending() || self.pending().is_some_and(|pending| pending.awaiting.is_empty()) {
+        let pending = self.pending.as_ref();
+        if self.interruption_pending() || pending.is_some_and(|pending| pending.awaiting.is_empty()) {
             return Some(Instant::now());
         }
-        self.pending().map(|pending| pending.until)
+        pending.map(|pending| pending.until)
     }
 
     pub(super) fn interruption_pending(&self) -> bool {
-        matches!(
-            self,
-            Self::Limited {
-                interrupted: Some(_),
-                ..
-            }
-        )
+        self.interrupted.is_some()
     }
 
     pub(super) fn defer_interrupt(&mut self, out: Vec<Out>) -> Vec<Out> {
-        if let Self::Limited { interrupted, .. } = self {
-            *interrupted = Some(out);
-        }
+        self.interrupted = Some(out);
         vec![Out::ProtocolWake]
-    }
-
-    fn take_interrupt(&mut self) -> Option<Vec<Out>> {
-        match self {
-            Self::Limited { interrupted, .. } => interrupted.take(),
-            _ => None,
-        }
     }
 
     pub(super) fn limit(
@@ -96,48 +84,54 @@ impl Admission {
         spawn: &mut Spawn,
         instructions: Option<&Path>,
     ) -> Result<Option<tempfile::TempDir>, String> {
-        let Self::Available(factory) = self else {
+        let Some(Project::Available(factory)) = &self.project else {
             return Ok(None);
         };
         let (checks, directory) = factory(root, spawn, instructions)?;
-        *self = Self::Limited {
-            checks,
-            pending: None,
-            interrupted: None,
-        };
+        self.project = Some(Project::Limited(checks));
         Ok(Some(directory))
     }
 
     pub(super) fn opening(&self) -> bool {
-        self.pending()
-            .is_some_and(|pending| matches!(pending.next, Next::Opened(_)))
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| matches!(pending.next, Next::Opened(_) | Next::CheckedOpen(..)))
     }
 }
 
 impl Driver {
     pub fn with_project_admission(mut self, factory: Factory) -> Self {
-        self.admission = Admission::Available(factory);
+        self.admission.project = Some(Project::Available(factory));
+        self
+    }
+
+    pub fn with_open_check(mut self, check: OpenCheck) -> Self {
+        self.admission.opened = Some(check);
         self
     }
 
     pub(super) fn admit_project_settings(&mut self, next: Next) -> Vec<Out> {
-        let probes = match &self.admission {
-            Admission::Limited {
-                pending: None, checks, ..
-            } => checks.probes(),
-            Admission::Limited { pending: Some(_), .. } => return Vec::new(),
-            _ => return self.after_admission(next),
-        };
-        if probes.is_empty() {
-            return self.finish_admission(next, &[]);
+        if self.admission.pending.is_some() {
+            return Vec::new();
         }
+        let Some(Project::Limited(checks)) = &self.admission.project else {
+            return self.after_admission(next);
+        };
+        let probes = checks.probes();
+        if probes.is_empty() {
+            return self.finish_admission(next, checks.admit(&[]));
+        }
+        self.request_admission(next, probes)
+    }
 
+    fn request_admission(&mut self, next: Next, probes: Vec<Probe>) -> Vec<Out> {
         let until = Instant::now() + DEADLINE;
         let mut pending = Pending {
             next,
             until,
             awaiting: HashMap::new(),
             replies: Vec::new(),
+            decision: None,
         };
         let mut requests: Vec<_> = probes
             .into_iter()
@@ -150,24 +144,22 @@ impl Driver {
         if matches!(pending.next, Next::Prompt) {
             requests.push(Out::ProtocolWake);
         }
-        if let Admission::Limited { pending: slot, .. } = &mut self.admission {
-            *slot = Some(pending);
-        }
+        self.admission.pending = Some(pending);
         requests
     }
 
     pub(super) fn admission_reply(&mut self, id: u64, result: Option<Value>) -> Vec<Out> {
-        let Admission::Limited {
-            pending: Some(pending), ..
-        } = &mut self.admission
-        else {
+        let Some(pending) = self.admission.pending.as_mut() else {
             return Vec::new();
         };
         if let Some(probe) = pending.awaiting.remove(&id)
             && Instant::now() < pending.until
-            && let Some(result) = result
         {
-            pending.replies.push((probe, result));
+            if let Next::CheckedOpen(_, check) = &pending.next {
+                pending.decision = Some((check.decide)(result.as_ref()));
+            } else if let Some(result) = result {
+                pending.replies.push((probe, result));
+            }
         }
         let ready = pending.awaiting.is_empty() || Instant::now() >= pending.until;
         if ready && !self.admission.interruption_pending() {
@@ -185,7 +177,7 @@ impl Driver {
     }
 
     pub(super) fn interrupt_admission(&mut self) -> bool {
-        let Some(pending) = self.admission.pending() else {
+        let Some(pending) = self.admission.pending.as_ref() else {
             return false;
         };
         if matches!(pending.next, Next::Prompt) {
@@ -195,7 +187,7 @@ impl Driver {
     }
 
     pub(super) fn finish_interrupted_admission(&mut self) -> Option<Vec<Out>> {
-        let mut out = self.admission.take_interrupt()?;
+        let mut out = self.admission.interrupted.take()?;
         if !self.closed {
             self.running = false;
             if let Some((text, images)) = self.waiting.pop_front() {
@@ -206,10 +198,7 @@ impl Driver {
     }
 
     fn take_admission(&mut self) -> Option<Pending> {
-        let Admission::Limited { pending, .. } = &mut self.admission else {
-            return None;
-        };
-        let pending = pending.take()?;
+        let pending = self.admission.pending.take()?;
         for id in pending.awaiting.keys() {
             self.asked.remove(id);
         }
@@ -220,13 +209,16 @@ impl Driver {
         let Some(pending) = self.take_admission() else {
             return Vec::new();
         };
-        self.finish_admission(pending.next, &pending.replies)
+        let result = match (&pending.next, &self.admission.project) {
+            (Next::CheckedOpen(_, check), _) => pending.decision.unwrap_or_else(|| (check.decide)(None)),
+            (_, Some(Project::Limited(checks))) => checks.admit(&pending.replies),
+            _ => Ok(()),
+        };
+        self.finish_admission(pending.next, result)
     }
 
-    fn finish_admission(&mut self, next: Next, replies: &[(Probe, Value)]) -> Vec<Out> {
-        if let Admission::Limited { checks, .. } = &self.admission
-            && let Err(text) = checks.admit(replies)
-        {
+    fn finish_admission(&mut self, next: Next, result: Result<(), String>) -> Vec<Out> {
+        if let Err(text) = result {
             self.closed = true;
             self.session = None;
             self.deferred = None;
@@ -239,7 +231,18 @@ impl Driver {
     fn after_admission(&mut self, next: Next) -> Vec<Out> {
         match next {
             Next::Open => vec![self.send_open()],
-            Next::Opened(result) => self.opened(&result),
+            Next::Opened(result) => {
+                let Some(check) = self.admission.opened else {
+                    return self.opened(&result);
+                };
+                let session = super::reported_session_id(&result).unwrap_or(&self.native_id);
+                let probe = Probe {
+                    method: check.method,
+                    params: serde_json::json!({ "sessionId": session }),
+                };
+                self.request_admission(Next::CheckedOpen(result, check), vec![probe])
+            }
+            Next::CheckedOpen(result, _) => self.opened(&result),
             Next::Prompt => self.send_checked_deferred(),
         }
     }
