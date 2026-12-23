@@ -90,7 +90,7 @@ impl FileView {
         let path = pdf.path.clone();
         let load = cx.background_executor().spawn(async move {
             let key = pdf_notes::key_of(&bytes);
-            pdf_notes::load(&key, &path)
+            pdf_notes::load_with_id(&key, pdf_notes::id_of(&bytes).as_deref(), &path)
         });
         pdf.notes._load = Some(cx.spawn(async move |this, cx| {
             let notes = load.await;

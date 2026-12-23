@@ -3403,3 +3403,7 @@ mod tests {
 
 #[cfg(test)]
 mod retention_tests;
+
+#[cfg(test)]
+#[path = "pdf_notes_recovery_tests.rs"]
+mod pdf_notes_recovery_tests;
