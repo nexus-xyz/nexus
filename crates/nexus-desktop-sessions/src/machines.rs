@@ -40,6 +40,7 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 mod cloud_memory;
 mod core_calls;
 mod core_log;
+mod core_place;
 mod core_queue;
 mod core_rows;
 mod core_shells;
