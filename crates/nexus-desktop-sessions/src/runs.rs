@@ -357,7 +357,7 @@ impl Runs {
         let read = match self {
             Runs::Here(runner) => match session_changes(name, &args) {
                 Some(changes) => runner.change_session(changes),
-                None => runner.git(move |api| async move { api.call(name, args).await }),
+                None => runner.call(name, args),
             },
             Runs::There(relay) => relay.machines.call(&relay.machine, name, args),
         };
