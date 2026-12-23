@@ -39,6 +39,8 @@ nexus-workbench = { path = "../nexus-workbench", features = ["opencode", "memory
 # The core protocol, version 2 (src/v2/).
 nexus-protocol = { path = "../nexus-protocol" }
 nexus-desktop-core = { path = "../nexus-desktop-core" }
+# The pull request watch and its tools, which the app's service runs while no app is connected (`src/pull_watch.rs`).
+nexus-pull-requests = { path = "../nexus-pull-requests" }
 # Which calls are the person using the machine (`activity::background`), shared with the desktop app's cloud machines.
 nexus-remote = { path = "../nexus-remote" }
 # A cloud machine's heartbeat sends its times as RFC 3339. The workbench's own version.

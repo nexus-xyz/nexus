@@ -89,7 +89,7 @@ async fn read_tier(probe: PlanProbe) -> PlanUsage {
     } = probe;
     let cwd = cwd.unwrap_or_else(std::env::temp_dir);
     if let Some(dir) = dir {
-        env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Claude, &dir);
     }
     let result = nexus_task::spawn_blocking(move || claude_login_with(&program, &env, &cwd))
         .await
