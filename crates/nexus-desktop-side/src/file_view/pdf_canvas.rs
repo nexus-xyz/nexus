@@ -1482,6 +1482,7 @@ pub(super) fn element(
             }
         })
         .key_context("PdfPage");
+    let page_document = pdf_flags::with_note_keys(page_document, cx);
     let page_document = pdf_find::with_find_keys(with_travel_keys(page_document, cx), cx);
     let page_document = pdf_cards::with_note_keys(page_document, cx)
         .when_some(pdf.focus.as_ref(), |page, focus| page.track_focus(focus))
@@ -1499,7 +1500,7 @@ pub(super) fn element(
                 return;
             }
             if this.escape_note_edit(window, cx)
-                || (this.close_preview(cx) | this.close_pdf_menus(cx))
+                || (this.close_preview(cx) | this.close_flag_preview(cx) | this.close_pdf_menus(cx))
                 || this.escape_note_tools(window, cx)
             {
                 cx.stop_propagation();

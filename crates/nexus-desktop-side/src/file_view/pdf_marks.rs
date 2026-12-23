@@ -225,13 +225,14 @@ pub(super) fn paint_sheets(pdf: &PdfPages, cx: &mut Context<FileView>) -> PageMa
 /// The view's own marks, over the pages, in a view `view` big (logical pixels, the toolbar included): flags at its
 /// edges for the notes behind and ahead, and the notes on the desk.
 pub(super) fn paint_view(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<FileView>) -> Vec<AnyElement> {
-    let marks = Vec::new();
+    let mut marks = Vec::new();
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };
-    let _ = (notes, view, cx);
+    let _ = notes;
 
-    // Flags: notes behind on the left edge, ahead on the right, at their height on their page.
+    // Flags: notes behind on the left edge, ahead on the right, at their height on their page (`pdf_flags.rs`).
+    marks.extend(super::pdf_flags::flags(pdf, view, cx));
 
     // Notes on the desk: loose ones, and lifted ones with Put back.
 

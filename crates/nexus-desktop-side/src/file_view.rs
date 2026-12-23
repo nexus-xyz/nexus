@@ -44,12 +44,14 @@ mod pdf_canvas;
 mod pdf_cards;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_flags;
 mod pdf_marks;
 mod pdf_memory;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
+pub use pdf_flags::{NextNote, PreviousNote};
 pub use pdf_toolbar::FOCUS_READING_KEYS;
 
 // Save the edited file (⌘S / Ctrl+S, `main.rs`): bound only while the open file can be saved, so Stash keeps the keys.
@@ -250,6 +252,8 @@ struct PdfPages {
     view_menu: bool,
     /// The notes, and the markup tool in hand (`pdf_marks.rs`).
     notes: pdf_marks::PdfNotes,
+    /// The flag preview and the note `]` last stepped to (`pdf_flags.rs`).
+    flags: pdf_flags::PdfFlags,
 }
 
 impl PdfPages {
@@ -280,6 +284,7 @@ impl PdfPages {
             find: Default::default(),
             view_menu: false,
             notes: Default::default(),
+            flags: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             theme: Theme::Light,
@@ -2246,7 +2251,7 @@ impl FileView {
             .is_some_and(|focus| focus.contains_focused(window, cx));
         let find = has_keys(pdf.find.field.as_ref().map(|(input, _)| input));
         let contents = &pdf.contents;
-        (page && (self.preview_shown() || pdf.view_menu || pdf.menu.is_some()))
+        (page && (self.preview_shown() || self.flag_preview_shown() || pdf.view_menu || pdf.menu.is_some()))
             || (page && pdf.notes.takes_escape())
             || (pdf.find.open && (page || find))
             || has_keys(pdf.goto.as_ref().map(|(input, _)| input))
@@ -2525,6 +2530,7 @@ fn selectable_page(
         .id("file-pdf-text")
         .debug_selector(|| "file-pdf-text".into())
         .key_context("PdfPage");
+    let page = pdf_flags::with_note_keys(page, cx);
     let palette = cx.global::<crate::pages::Theme>().0;
     let menu = pdf_menu(pdf, palette, cx);
     let page = pdf_cards::with_note_keys(pdf_find::with_find_keys(with_travel_keys(page, cx), cx), cx);
