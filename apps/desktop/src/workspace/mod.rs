@@ -2670,7 +2670,9 @@ impl Workspace {
             return;
         }
         // The modal still owns Escape when a control disappears and takes its focus path with it.
-        if let View::Settings(section @ SettingsSection::Page(crate::pages::PageId::Connectors)) = self.view
+        if let View::Settings(
+            section @ SettingsSection::Page(crate::pages::PageId::Connectors | crate::pages::PageId::ConnectorRules),
+        ) = self.view
             && let Some((_, Some(page))) = self.settings.shell.views.iter().find(|(id, _)| *id == section)
             && crate::pages::connector_details_key(page, keystroke, window, cx)
         {
