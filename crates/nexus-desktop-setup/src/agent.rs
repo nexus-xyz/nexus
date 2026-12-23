@@ -233,6 +233,10 @@ mod tests {
         assert!(said.starts_with("Muse Code is not installed on this computer."));
         assert!(said.contains(copy_command(agent, true).expect("Muse install command")));
         assert_eq!(gap(&said), Some(Gap::Missing { here: true }));
+        assert_eq!(
+            gap(&nexus_workbench::muse::Account::SignedOut.to_string()),
+            Some(Gap::SignedOut)
+        );
         let Some(Fix::RunInTerminal(step)) = sign_in_fix(agent) else {
             panic!("Muse signs in in the terminal");
         };
