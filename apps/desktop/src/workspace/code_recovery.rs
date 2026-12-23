@@ -193,8 +193,9 @@ impl Workspace {
         // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
         // a signed-out window keeps the window for the read it can make. The list never waits for them.
         let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let version = self.machine_source.rows_version();
         let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now(), version))
             .map(|gateway| {
                 let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
                 let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
