@@ -27,6 +27,7 @@ const OFFERED: &[&str] = &[
     "watchAccount",
     "listProjects",
     "addProject",
+    "listFolders",
     "getProjectSettings",
     "updateProject",
     "removeProject",
@@ -237,6 +238,7 @@ impl FakeServer {
             "answerUiRequest" => self.answer_request(args, after),
             "getSessionPullRequests" => self.pull_requests(args),
             "getProjectCommands" => self.commands(args),
+            "listFolders" => self.list_folders(args),
             "getProjectSettings" => self.project_settings(args),
             _ => self.read_workspace(name, args, after),
         }

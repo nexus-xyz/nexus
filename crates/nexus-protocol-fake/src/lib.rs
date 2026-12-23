@@ -209,6 +209,7 @@ impl FakeServer {
                 Feature::SessionCards,
                 Feature::WorkspaceExtras,
                 Feature::ProjectSettings,
+                Feature::Folders,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {

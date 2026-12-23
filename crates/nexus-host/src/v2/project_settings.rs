@@ -1,7 +1,9 @@
-//! The `projectSettings` operations, for `calls.rs` and `commands.rs`: `nexus_workbench::workspace` does the work.
+//! The `projectSettings` operations and `listFolders`, for `calls.rs` and `commands.rs`: `nexus_workbench::workspace`
+//! does the work.
 
 use nexus_protocol::args::Empty;
 use nexus_protocol::envelope::Call;
+use nexus_protocol::folders::ListFoldersArgs;
 use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::project_settings::{GetProjectSettingsArgs, RemoveProjectArgs};
 
@@ -11,6 +13,12 @@ use super::workspace::refused;
 pub(super) const COMMANDS: &[&str] = &[ops::UpdateProject::INFO.name, ops::RemoveProject::INFO.name];
 
 impl Client {
+    pub(super) async fn folders(&self, call: Call) -> Answer {
+        let ListFoldersArgs { path } = args::<ops::ListFolders>(call.args)?;
+        let listed = self.server.api.list_folders(path).await;
+        ok::<ops::ListFolders>(&listed.map_err(refused)?)
+    }
+
     pub(super) async fn project_settings(&self, call: Call) -> Answer {
         let GetProjectSettingsArgs { project } = args::<ops::GetProjectSettings>(call.args)?;
         let settings = self.workbench().project_settings(project).await;

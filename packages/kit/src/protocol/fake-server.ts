@@ -49,6 +49,7 @@ const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSessi
 const INTERNAL = new Set([
   "answerUiRequest",
   "addProject",
+  "listFolders",
   "getProjectSettings",
   "updateProject",
   "removeProject",
@@ -120,6 +121,7 @@ const REQUIRED: Record<string, string[]> = {
   watchAccount: [],
   listProjects: [],
   addProject: ["folder"],
+  listFolders: ["path"],
   getProjectSettings: ["project"],
   updateProject: ["project"],
   removeProject: ["project"],
@@ -552,7 +554,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "projectSettings"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "projectSettings", "folders"],
       limits: this.limits,
       now: this.now(),
     };
@@ -731,6 +733,8 @@ export class FakeServer implements Target {
         return this.answerRequest(args, after);
       case "getSessionPullRequests":
         return pullsOf(this.session(args.session));
+      case "listFolders":
+        return this.projects.folders(args);
       case "getProjectSettings":
         return this.projects.settings(args.project);
       case "getProjectCommands":
