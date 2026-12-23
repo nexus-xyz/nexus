@@ -35,10 +35,18 @@ pub(super) async fn discover(
     #[cfg(unix)]
     let tree = ProbeTree::mark(&mut env);
     let dir = tempfile::tempdir()?;
-    let cwd = dir.path().canonicalize()?;
+    let root = dir.path().canonicalize()?;
+    let cwd = root.join("work");
+    let scratch = root.join("tmp");
+    std::fs::create_dir(&cwd)?;
+    std::fs::create_dir(&scratch)?;
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut command = crate::command(&program);
     command.env_clear().envs(env).current_dir(&cwd);
+    // Vibe puts ephemeral session storage in the process's temporary directory.
+    command.env("TMPDIR", &scratch);
+    #[cfg(windows)]
+    command.env("TEMP", &scratch).env("TMP", &scratch);
     let (mut child, mut peer) = acp_probe::spawn(Agent::Vibe, command, deadline).await?;
     let opened = tokio::time::timeout_at(deadline.into(), open_catalog(&mut peer, &cwd)).await;
     if let Ok(Ok(snapshot)) = &opened
