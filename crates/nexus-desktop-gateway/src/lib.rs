@@ -3286,7 +3286,7 @@ mod tests {
         let path = nexus_client::project_memory::memory("web");
         let server = std::thread::spawn(move || {
             let mut tags = Vec::new();
-            for answer in 0..2 {
+            for answer in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
@@ -3301,6 +3301,8 @@ mod tests {
                         .map(str::to_string),
                 );
                 let (status, etag, body) = if answer == 0 {
+                    ("200 OK", "ETag: \"5\"\r\n", r#"{"enabled":true,"version":5}"#)
+                } else if answer == 1 {
                     ("200 OK", "etag: \"6\"\r\n", r#"{"enabled":false,"version":6}"#)
                 } else {
                     (
@@ -3320,21 +3322,25 @@ mod tests {
         });
         let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
         gateway.set_token(Some("tok".into()));
+        let account = crate::account::AccountGateway::fixture(std::sync::Arc::new(gateway));
+        let (reviewed, tag) = runtime.block_on(account.read_versioned(path.clone())).unwrap();
+        assert_eq!(reviewed["version"], 5);
+        assert_eq!(tag.as_deref(), Some("\"5\""));
         // A later read caches version 6.
-        runtime
-            .block_on(gateway.request_typed(super::Verb::Get, path.clone(), None))
+        let later = runtime
+            .block_on(account.request_typed(super::Verb::Get, path.clone(), None))
             .unwrap();
-        let answer = runtime.block_on(gateway.write_matched(
-            super::Verb::Delete,
-            path,
-            None,
-            "key-1".into(),
-            nexus_client::project_memory::if_match(5),
-        ));
+        assert_eq!(later["version"], 6);
+        let answer =
+            runtime.block_on(account.write_matched(super::Verb::Delete, path, None, "key-1".into(), tag.unwrap()));
         let refused = matches!(&answer, Err(nexus_client::Error::Core(core)) if core.status == 412);
         assert!(refused, "{answer:?}");
         let tags = server.join().unwrap();
-        assert_eq!(tags[1].as_deref(), Some("\"5\""), "the delete names the version shown");
+        assert_eq!(
+            tags,
+            [None, None, Some("\"5\"".into())],
+            "the delete names the version shown"
+        );
     }
 
     /// A step of New project or Import (`project_writes.rs`) keeps its own key across tries: the write carries the

@@ -86,9 +86,12 @@ fn setup() -> Setup {
         {"kind": "text", "id": "m_1", "text": "Not much.", "parent": null},
         {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": 0.01, "durationMs": 1, "error": null},
     ]);
+    // Used after the answer of `cs_1`, which the fake dates 07:00.
+    let mut later = row("cs_2", "Trip to Lisbon", "chat", "cloud", 5);
+    later["actedAt"] = "2026-12-21T07:30:00Z".into();
     serde_json::from_value(json!({"sessions": [
         {"row": row("cs_1", "Release plan", "chat", "cloud", 3), "events": said},
-        {"row": row("cs_2", "Trip to Lisbon", "chat", "cloud", 5)},
+        {"row": later},
         {"row": row("cs_3", "On my computer", "chat", "local", 6)},
         {"row": row("cs_4", "Fix the login", "code", "cloud", 6)},
     ]}))
@@ -191,8 +194,11 @@ fn the_list_has_the_cloud_chats_and_follows_them(cx: &mut TestAppContext) {
         "the last used first"
     );
     assert_eq!(shown(&app, cx), ["What is new?", "Not much."]);
-    // Another app writes in the older chat, and renames it.
+    // Another app writes in the older chat, and its answer ends.
+    server.fake.advance(3_600_000);
     server.emit(json!({"kind": "user", "text": "From my phone"}), cx);
+    server.emit(json!({"kind": "turnStart", "turnId": "tu_2"}), cx);
+    server.emit(end("tu_2", "completed", None), cx);
     assert_eq!(listed(&app, cx), ["Release plan", "Trip to Lisbon"]);
     assert_eq!(shown(&app, cx), ["What is new?", "Not much.", "From my phone"]);
 }
