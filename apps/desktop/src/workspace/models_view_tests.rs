@@ -1,4 +1,4 @@
-use super::{CatalogModel, View};
+use super::{CatalogModel, View, catalog_count, group_catalog, model_tags};
 use crate::workspace::gateway_chat::tests::{Probe, fixture};
 use gpui_kit::{Focusable, TestAppContext, px, size};
 use serde_json::json;
@@ -11,7 +11,8 @@ fn the_catalog_stacks_the_id_before_it_crowds_the_name_or_prices(cx: &mut TestAp
         "id": "example/long-name-with-a-version-and-a-region",
         "name": "A model with a long descriptive name",
         "owned_by": "example", "status": "supported", "allowed": false,
-        "context_window": 200000, "pricing": {"input": 0.25, "output": null}
+        "surfaces": ["chat"], "context_window": 200000,
+        "pricing": {"input": 0.25, "output": 2.0, "unit": "USD per million tokens"}
     }))
     .unwrap();
     workspace.update_in(cx, |workspace, _, cx| {
@@ -43,7 +44,7 @@ fn the_catalog_stacks_the_id_before_it_crowds_the_name_or_prices(cx: &mut TestAp
         let id = cx.debug_bounds("models-id").expect("model id");
         let price_heading = cx.debug_bounds("models-input-heading").expect("input heading");
         let input = cx.debug_bounds("models-input").expect("input price");
-        let output = cx.debug_bounds("models-output").expect("missing price placeholder");
+        let output = cx.debug_bounds("models-output").expect("output price");
         let title = cx.debug_bounds("models-name").expect("model name");
         let context = cx.debug_bounds("models-context").expect("context");
         assert!(title.size.width >= px(120.) && title.right() <= name.right());
@@ -86,7 +87,8 @@ fn zoomed_model_prices_stay_with_their_labels_inside_the_row(cx: &mut TestAppCon
     let (workspace, cx) = fixture(cx, &Probe::new());
     let model = CatalogModel::from_json(&json!({
         "id":"example/model", "name":"Example model", "owned_by":"example", "status":"supported",
-        "context_window":200000, "pricing":{"input":0.125,"output":null}
+        "surfaces":["chat"], "context_window":200000,
+        "pricing":{"input":0.125,"output":2.0,"unit":"USD per million tokens"}
     }))
     .unwrap();
     workspace.update_in(cx, |workspace, _, cx| {
@@ -141,7 +143,8 @@ fn a_fifty_four_pixel_pane_keeps_every_row_part_inside_its_row(cx: &mut TestAppC
         "id": "example/long-name-with-a-version-and-a-region",
         "name": "A model with a long descriptive name",
         "owned_by": "example", "status": "supported", "allowed": false,
-        "context_window": 200000, "pricing": {"input": 0.125, "output": null}
+        "surfaces": ["chat"], "context_window": 200000,
+        "pricing": {"input": 0.125, "output": 2.0, "unit": "USD per million tokens"}
     }))
     .unwrap();
     workspace.update_in(cx, |workspace, _, cx| {
@@ -211,8 +214,8 @@ fn threshold_changes_keep_search_focus_and_hysteresis(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx, &Probe::new());
     let model = CatalogModel::from_json(&json!({
         "id": "example/searchable", "name": "Searchable model", "owned_by": "example",
-        "status": "supported", "context_window": 128000,
-        "pricing": {"input": 1.0, "output": 2.0}
+        "status": "supported", "surfaces": ["chat"], "context_window": 128000,
+        "pricing": {"input": 1.0, "output": 2.0, "unit": "USD per million tokens"}
     }))
     .unwrap();
     workspace.update_in(cx, |workspace, window, cx| {
@@ -253,5 +256,98 @@ fn threshold_changes_keep_search_focus_and_hysteresis(cx: &mut TestAppContext) {
             cx.debug_bounds("models-row-example/searchable").is_some(),
             "matching row stays visible at pane {pane}"
         );
+    }
+}
+
+fn draw(cx: &mut gpui_kit::VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+}
+
+#[test]
+fn catalog_groups_comparisons_reports_categories_and_counts_chat_models() {
+    let unit = "USD per million tokens";
+    let priced = || Some(json!({"input": 1.0, "output": 2.0, "unit": unit}));
+    let record =
+        |id: &str, status: &str, surfaces: &[&str], allowed: Option<bool>, pricing: Option<serde_json::Value>| {
+            let mut value = json!({"id": id, "status": status, "surfaces": surfaces});
+            if let Some(allowed) = allowed {
+                value["allowed"] = json!(allowed);
+            }
+            if let Some(pricing) = pricing {
+                value["pricing"] = pricing;
+            }
+            CatalogModel::from_json(&value).expect("fixture model")
+        };
+    let rows = [
+        record("chat", "supported", &["chat"], Some(true), priced()),
+        record("service", "supported", &["decisions"], Some(true), priced()),
+        record("upcoming", "coming_soon", &[], None, None),
+        record("unknown", "preview", &["chat"], None, priced()),
+        record("missing", "supported", &["chat"], None, Some(json!({"input": 1.0}))),
+        record("denied", "supported", &["chat"], Some(false), priced()),
+    ];
+    let groups = group_catalog(&rows.iter().collect::<Vec<_>>());
+    let ids = |models: &[&CatalogModel]| models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&groups.comparisons), vec!["chat", "denied"]);
+    assert_eq!(ids(&groups.other), vec!["service", "upcoming", "unknown", "missing"]);
+    assert_eq!(model_tags(&rows[1]), vec!["Service"]);
+    assert_eq!(model_tags(&rows[2]), vec!["Coming soon"]);
+    assert_eq!(model_tags(&rows[3]), vec!["Unknown"]);
+    assert_eq!(model_tags(&rows[4]), vec!["Price unavailable"]);
+    assert_eq!(model_tags(&rows[5]), vec!["Off by policy"]);
+    assert_eq!(
+        catalog_count(&[rows[0].clone(), rows[5].clone(), rows[1].clone()], false),
+        "3 models, 1 available to you. Prices are dollars per million tokens."
+    );
+    assert!(!catalog_count(&[rows[3].clone()], false).contains("available to you"));
+}
+
+#[gpui_kit::test]
+fn catalog_view_separates_services_unknown_and_upcoming_from_comparisons(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx) = fixture(cx, &Probe::new());
+    let unit = "USD per million tokens";
+    let records = [
+        json!({"id":"fixture/chat","name":"Alpha Chat","owned_by":"acme","status":"supported","surfaces":["chat"],"pricing":{"input":1.0,"output":2.0,"unit":unit}}),
+        json!({"id":"fixture/service","name":"Service Fixture","owned_by":"acme","status":"supported","surfaces":["decisions"],"context_window":128000,"pricing":{"input":1.0,"output":2.0,"unit":unit}}),
+        json!({"id":"fixture/upcoming","name":"Upcoming Fixture","owned_by":"acme","status":"coming_soon"}),
+        json!({"id":"fixture/unknown","name":"Unknown Fixture","owned_by":"acme","status":"preview","surfaces":["chat"]}),
+        json!({"id":"fixture/missing","name":"Missing Price Fixture","owned_by":"acme","status":"supported","surfaces":["chat"],"pricing":{"input":1.0}}),
+        json!({"id":"fixture/denied","name":"Denied Fixture","owned_by":"acme","status":"supported","allowed":false,"surfaces":["chat"],"pricing":{"input":1.0,"output":2.0,"unit":unit}}),
+    ];
+    let models = records
+        .into_iter()
+        .map(|record| CatalogModel::from_json(&record).expect("fixture model"))
+        .collect();
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.sidebar.open = true;
+        workspace.models_page.models = Some(models);
+        workspace.set_view(View::Models, cx);
+    });
+    cx.simulate_resize(size(px(1440.), px(1200.)));
+    draw(cx);
+    let chat = cx.debug_bounds("models-row-fixture/chat").unwrap();
+    let service = cx.debug_bounds("models-row-fixture/service").unwrap();
+    let denied = cx.debug_bounds("models-row-fixture/denied").unwrap();
+    assert!(chat.bottom() <= denied.top());
+    assert!(denied.bottom() <= service.top(), "keep comparison rows together");
+    assert!(cx.debug_bounds("models-other-context").is_some());
+    assert!(cx.debug_bounds("models-tags-fixture/unknown").is_some());
+    for (query, row) in [
+        ("fixture/service", "models-row-fixture/service"),
+        ("fixture/upcoming", "models-row-fixture/upcoming"),
+        ("fixture/missing", "models-row-fixture/missing"),
+    ] {
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.models_page.query = query.to_string();
+            cx.notify();
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(row).is_some(), "{query}");
+        assert!(cx.debug_bounds("models-input").is_none(), "do not compare {query}");
+        assert!(cx.debug_bounds("models-other-section").is_some());
     }
 }

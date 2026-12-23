@@ -95,13 +95,7 @@ impl TeamsPage {
             Load::Ready(rows) => rows,
         };
         let deepest = rows.iter().map(|row| row.depth).max().unwrap_or(0) as u64;
-        let people: u64 = rows.iter().filter(|row| row.depth == 1).map(|row| row.headcount).sum();
-        let meta = format!(
-            "{} · {} · {}",
-            plural(rows.len() as u64, "team", "teams"),
-            plural(deepest, "level", "levels"),
-            plural(people, "person", "people")
-        );
+        let meta = tree_summary(rows, deepest);
         page = page.child(
             h_flex()
                 .justify_between()
@@ -125,7 +119,7 @@ impl TeamsPage {
                     ui::head_row(palette)
                         .child(div().flex_1().child("Team"))
                         .child(div().w(px(200.)).flex_none().child("Leads"))
-                        .child(div().w(px(110.)).flex_none().text_right().child("People"))
+                        .child(div().w(px(110.)).flex_none().text_right().child("Members"))
                         .child(div().w(px(80.)).flex_none().child("You")),
                 )
                 .children(self.blocks.iter().enumerate().map(|(ix, block)| {
@@ -151,7 +145,10 @@ impl TeamsPage {
                 }))
                 .child(
                     ui::note(
-                        "People: everyone in a team and the teams under it, once each, pending included.",
+                        concat!(
+                            "Members: joined people in the team itself; +N pending have not joined. ",
+                            "A person in more than one team counts once per team."
+                        ),
                         palette,
                     )
                     .mt(px(8.)),
@@ -657,14 +654,23 @@ impl TeamsPage {
         let stats = h_flex()
             .gap(px(10.))
             .mt(px(14.))
-            .child(ui::stat("Members", team.members.to_string(), palette).child(ui::label(
-                if team.pending > 0 {
-                    format!("And {} pending", team.pending)
-                } else {
-                    team.slug.clone()
-                },
-                palette,
-            )))
+            .child(
+                ui::stat(
+                    "Members",
+                    team.members
+                        .map(|members| members.to_string())
+                        .unwrap_or_else(|| "—".into()),
+                    palette,
+                )
+                .child(ui::label(
+                    match team.pending {
+                        Some(pending) if pending > 0 => format!("And {pending} pending"),
+                        Some(_) => team.slug.clone(),
+                        None => "Pending —".into(),
+                    },
+                    palette,
+                )),
+            )
             .child(ui::stat("You", you, palette).child(ui::label(you_note, palette)))
             .child(
                 ui::stat("Child teams", team.children.len().to_string(), palette)
@@ -716,13 +722,14 @@ impl TeamsPage {
                         .child(div().w(px(120.)).flex_none().when(!child.level.is_empty(), |cell| {
                             cell.child(ui::badge(child.level.clone(), palette))
                         }))
-                        .child(div().w(px(110.)).flex_none().text_right().text_size(px(13.)).child(
-                            if child.pending > 0 {
-                                format!("{} +{} pending", child.members, child.pending)
-                            } else {
-                                child.members.to_string()
-                            },
-                        ))
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .flex_none()
+                                .text_right()
+                                .text_size(px(13.))
+                                .child(counts_text(child.members, child.pending)),
+                        )
                         .child(
                             div()
                                 .w(px(90.))
@@ -1152,7 +1159,7 @@ fn tail_cells(row: &TreeRow, palette: Palette) -> [Div; 3] {
     } else {
         you.to_string()
     };
-    let empty = row.headcount == 0 && row.pending == 0;
+    let empty = row_is_empty(row);
     [
         div()
             .w(px(200.))
@@ -1175,11 +1182,7 @@ fn tail_cells(row: &TreeRow, palette: Palette) -> [Div; 3] {
             .text_right()
             .text_size(px(13.))
             .text_color(if empty { palette.faint } else { palette.foreground })
-            .child(if row.pending > 0 {
-                format!("{} +{} pending", row.headcount, row.pending)
-            } else {
-                row.headcount.to_string()
-            }),
+            .child(row_counts(row)),
         div()
             .w(px(80.))
             .flex_none()

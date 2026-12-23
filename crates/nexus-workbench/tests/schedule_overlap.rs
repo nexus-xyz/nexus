@@ -72,6 +72,7 @@ fn input_with(project: &str, prompt: &str, overlap: Overlap, timeout_minutes: Op
         effort: None,
         via: Via::Subscription,
         worktree: false,
+        repo: None,
         when: When::Interval { minutes: EVERY },
         enabled: true,
         max_runs_per_day: None,
