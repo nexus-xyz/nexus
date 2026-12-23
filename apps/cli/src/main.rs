@@ -12,7 +12,6 @@ fn main() {
     // Keep the version marker in the binary: Gateway and `nexus update --rollback` read it (`update::binary_version`).
     std::hint::black_box(nexus_cli::update::VERSION_MARKER);
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(unix)]
     if let Some(code) = nexus_cli::sessions::serve_engine(&argv) {
         std::process::exit(code);
     }

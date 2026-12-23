@@ -154,6 +154,7 @@ mod provider_retry;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
+pub mod pull_owner;
 pub mod pushed_branches;
 mod queue_hold;
 mod queue_races;
