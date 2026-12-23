@@ -113,7 +113,7 @@ pub fn sidebar_width(window: &Window) -> f32 {
 
 /// The width of a session's side pane beside the conversation: Desktop's when it opens, and less where the
 /// conversation needs the room. None: they do not fit side by side, and the pane takes the conversation's place.
-fn side_width(window: &Window, sidebar: bool) -> Option<f32> {
+pub(crate) fn side_width(window: &Window, sidebar: bool) -> Option<f32> {
     let whole = f32::from(window.viewport_size().width);
     let sidebar = if sidebar {
         sidebar_width(window) + frost::GUTTER
@@ -385,7 +385,7 @@ impl NexusWeb {
     }
 
     /// The side pane of the open session, while it is open.
-    fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
+    pub(crate) fn side<'a>(&self, cx: &'a App) -> Option<&'a Side> {
         let code = self.code.as_ref().filter(|_| !self.covered())?;
         code.read(cx).side()
     }

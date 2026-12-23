@@ -100,11 +100,12 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
 - A long chat lays out only the messages on screen (`src/transcript.rs`). It follows a growing answer only while the
   end shows.
 - The gear at the sidebar's foot opens Settings, drawn with Desktop's pieces (`src/settings.rs`). The app draws one page
-  so far, Preferences: the theme, "Reduce motion" and "Show replies", kept in this browser. nexus.inc's React pages
-  keep the theme in the same place, so a pick there holds here, and the other way round. The list has every other page of
-  Settings the person may see (`src/settings_pages.rs`), and those open nexus.inc's. At nexus.inc's root the gear opens
-  nexus.inc's own Settings until nexus.inc hands `/settings/preferences` over in its boot data (`owns`), so no setting
-  goes missing. The copy for screen readers names the page and the way in; it does not have the switches yet.
+  so far, Preferences: the theme, "Reduce motion", "Show replies" and the conversation width (`src/lane.rs`), kept in
+  this browser. nexus.inc's React pages keep the theme in the same place, so a pick there holds here, and the other way
+  round. The list has every other page of Settings the person may see (`src/settings_pages.rs`), and those open
+  nexus.inc's. At nexus.inc's root the gear opens nexus.inc's own Settings until nexus.inc hands `/settings/preferences`
+  over in its boot data (`owns`), so no setting goes missing. The copy for screen readers names the page and the way in;
+  it does not have the switches yet.
 - The browser keeps its shortcuts and its zoom (Ctrl + wheel, pinch, Ctrl + plus). The app takes Ctrl+A and Ctrl+Z only
   in the composer, and Ctrl or Cmd + K everywhere.
 - Under 640 px wide the window shows one column: the chat list, or the open chat with a way back. A home address
@@ -230,6 +231,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/composer.rs` | The message field, and each chat's unsent text. |
 | `src/code/` | An open Code session: its log as Desktop's rows (`log.rs`, `rows.rs`), its cards and what they send (`cards.rs`, `asks.rs`). |
 | `src/queue.rs` | Stop, Queue and the messages that wait, while an answer comes. |
+| `src/lane.rs` | The conversation's width in this window, measured once a frame from the choice in Settings. |
 | `src/transcript.rs` | The open chat's messages as a list, and the reader's place in it. |
 | `src/shell.rs` | Desktop's frame, head and sidebar, from `nexus-desktop-sidebar` and `nexus-desktop-ui`, with the cloud chats. |
 | `src/chat_list.rs` | The chats in the sidebar, the archive, and each row's menu. |

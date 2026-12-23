@@ -11,22 +11,24 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
 use nexus_desktop_settings::map::Part;
-use nexus_desktop_settings::{frame, kit, motion, show_replies, theme_cards};
+use nexus_desktop_settings::{chat_width as width_setting, frame, kit, motion, show_replies, theme_cards};
 use nexus_desktop_sidebar::panel;
 use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
-use nexus_desktop_ui::zoom;
+use nexus_desktop_ui::{chat_width, zoom};
+use nexus_desktop_values::chat_width::ChatWidth;
 use nexus_session_types::reply_reveal::ReplyStreaming;
 use web_time::Instant;
 
-use crate::app::NexusWeb;
+use crate::app::{NexusWeb, narrow};
 #[cfg(target_family = "wasm")]
 use crate::platform::{replies as kept_replies, save_replies, save_theme};
 use crate::settings_pages::{self, Place};
 use crate::shell;
 
 const THEME: &str = "theme";
+const WIDTH: &str = "chat-width";
 const REPLIES: &str = "show-replies";
 const MOTION: &str = "reduce-motion";
 
@@ -55,9 +57,10 @@ fn save_theme(_: ThemeChoice) -> Result<(), String> {
     Ok(())
 }
 
-/// Wears the kept theme, now and when nexus.inc's page in another tab picks one.
-fn follow_theme(cx: &mut Context<NexusWeb>) {
+/// Takes the kept theme and conversation width, now and when another tab of nexus.inc picks one.
+fn follow_kept(cx: &mut Context<NexusWeb>) {
     shell::wear_theme(ThemeChoice::saved(), cx);
+    chat_width::load(cx);
     #[cfg(target_family = "wasm")]
     {
         let cx = cx.to_async();
@@ -66,6 +69,11 @@ fn follow_theme(cx: &mut Context<NexusWeb>) {
                 let kept = ThemeChoice::saved();
                 if kept != shell::theme(cx) {
                     shell::wear_theme(kept, cx);
+                }
+                let width = chat_width::choice(cx);
+                chat_width::load(cx);
+                if chat_width::choice(cx) != width {
+                    cx.refresh_windows();
                 }
             });
         });
@@ -89,7 +97,7 @@ pub struct SettingsOpen {
 impl SettingsOpen {
     pub(crate) fn new(cx: &mut Context<NexusWeb>) -> SettingsOpen {
         cx.set_global(Replies(kept_replies()));
-        follow_theme(cx);
+        follow_kept(cx);
         SettingsOpen {
             open: false,
             over_channels: false,
@@ -176,7 +184,8 @@ impl NexusWeb {
     }
 
     /// The open page.
-    pub(crate) fn render_settings(&self, narrow: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_settings(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = narrow(window);
         let status = |anchor| self.settings.status.get(anchor);
         let wear = cx.listener(|this, choice: &ThemeChoice, _, cx| {
             let kept = save_theme(*choice);
@@ -205,6 +214,19 @@ impl NexusWeb {
                     .and_then(RowStatus::failure)
                     .map(|why| kit::error_line(why, palette).mt(px(6.))),
             );
+        // On a narrow window every choice is as wide as the screen.
+        let width = (!narrow).then(|| {
+            let pick = cx.listener(|this, next: &ChatWidth, _, cx| this.save_width(*next, cx));
+            width_setting::render(
+                &self.shown_width(window, cx),
+                self.width_sliders(),
+                None,
+                status(WIDTH).and_then(RowStatus::failure),
+                palette,
+                move |next, window, cx| pick(&next, window, cx),
+            )
+            .pt(px(20.))
+        });
         let pick = cx.listener(|this, mode: &ReplyStreaming, _, cx| {
             let kept = save_replies(*mode);
             if kept.is_ok() {
@@ -247,9 +269,16 @@ impl NexusWeb {
                     .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
                     .child(theme)
                     .child(motion)
-                    .child(replies),
+                    .child(replies)
+                    .children(width),
             )
             .into_any_element()
+    }
+
+    /// Keeps `next` and draws every conversation with it.
+    pub(crate) fn save_width(&mut self, next: ChatWidth, cx: &mut Context<Self>) {
+        let kept = chat_width::set(next, cx);
+        self.changed(WIDTH, kept, cx);
     }
 
     /// Says what happened to a change beside its control. "Saved" goes after a moment.

@@ -78,6 +78,29 @@ export default {
     await other.close();
   },
 
+  async "a conversation width, picked here and in another tab"(t) {
+    const app = await t.open("/acme/sessions/cs_1", { context: { viewport: { width: 1440, height: 1000 } } });
+    await app.quiet(); await t.shot("standard");
+    const before = await app.page.screenshot();
+    await app.click(234, 974); await app.wait(300); await app.quiet();
+    // The theme's cards, Reduce motion, the three ways to show replies, then Standard, Wide and Fit window.
+    for (let i = 0; i < 8; i += 1) await app.page.keyboard.press("Tab");
+    await app.page.keyboard.press("Enter"); await app.wait(300); await app.quiet();
+    await t.shot("picked");
+    const picked = (await kept(app)).chatWidth;
+    t.check(picked?.preset && picked.preset !== "standard", `a width is kept with Desktop's key, got ${JSON.stringify(picked)}`);
+    await app.page.keyboard.press("Escape"); await app.until((now) => now.title === "Release plan"); await app.quiet();
+    await t.shot("wider");
+    t.check(!before.equals(await app.page.screenshot()), "the chat is wider");
+    // Another tab goes back to Standard.
+    const other = await app.page.context().newPage();
+    await other.goto(`${t.gateway.origin}/boot.js`);
+    await other.evaluate(() => localStorage.setItem("nexus.settings", JSON.stringify({ chatWidth: { preset: "standard" } })));
+    await other.close(); await app.wait(500); await app.quiet();
+    await t.shot("standard again");
+    t.check(before.equals(await app.page.screenshot()), "a pick in another tab holds here at once");
+  },
+
   async "where nexus.inc still has them"(t) {
     t.gateway.boot.owns = t.gateway.boot.owns.slice(0, 2);
     const app = await t.open("/acme/sessions/cs_1");

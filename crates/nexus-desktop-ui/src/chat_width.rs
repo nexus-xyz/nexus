@@ -29,9 +29,14 @@ impl Global for Choice {}
 
 /// Read the saved choice, and follow the file. Before the first window opens.
 pub fn start(cx: &mut App) {
+    load(cx);
+    follow_file(cx);
+}
+
+/// Read the saved choice, for an app that hears by itself when it changes elsewhere (`apps/web`).
+pub fn load(cx: &mut App) {
     let file = saved();
     cx.set_global(Choice { now: file, file });
-    follow_file(cx);
 }
 
 /// The choice as saved; the default (Standard) when there is none.

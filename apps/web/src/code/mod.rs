@@ -318,12 +318,17 @@ impl CodeSession {
         }
     }
 
+    /// The conversation's width changed: every row is laid out again.
+    pub(crate) fn remeasure(&self) {
+        self.list.list.remeasure();
+    }
+
     /// A new fallback font shapes every answer again.
     fn settle_fonts(&mut self, loaded: usize) {
         if self.fonts != loaded {
             self.fonts = loaded;
             self.texts.clear();
-            self.list.list.remeasure();
+            self.remeasure();
         }
     }
 

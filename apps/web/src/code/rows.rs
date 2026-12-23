@@ -25,8 +25,8 @@ use nexus_desktop_ui::{chat_message, code_block, external_link, frost, motion};
 use nexus_session_types::event::SessionAgent;
 
 use super::{Asked, CodeSession};
-use crate::chat::column;
 use crate::fonts;
+use crate::lane::Lane;
 
 impl TranscriptHost for CodeSession {
     /// A file is on the cloud machine: the names in an answer stay text.
@@ -118,13 +118,13 @@ const TOP: f32 = 28.;
 
 impl CodeSession {
     /// The transcript, its fades, and the way back to its end.
-    pub(super) fn transcript(&mut self, gutter: Pixels, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn transcript(&mut self, lane: Lane, palette: Palette, cx: &mut Context<Self>) -> Div {
         self.settle_fonts(fonts::loaded());
         let tail = self.tail_hash(cx);
         transcript::sync(self, palette, tail, cx);
         let away = !self.is_loading(cx) && !self.list.at_end();
         let foot = foot(&frost::Look::now(&palette), false);
-        let item = cx.processor(move |this: &mut Self, ix: usize, _, cx| this.render_row(ix, gutter, palette, cx));
+        let item = cx.processor(move |this: &mut Self, ix: usize, _, cx| this.render_row(ix, lane, palette, cx));
         div()
             .relative()
             .flex_1()
@@ -157,9 +157,10 @@ impl CodeSession {
             })
     }
 
-    fn render_row(&mut self, ix: usize, gutter: Pixels, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&mut self, ix: usize, lane: Lane, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         self.make_text(ix, cx);
-        let row = column(gutter)
+        let row = lane
+            .column()
             .debug_selector(move || format!("code-item-{ix}"))
             .when(ix == 0, |row| row.pt(px(TOP)));
         // The list lays an item out by itself, where the column's own margins do not center it.

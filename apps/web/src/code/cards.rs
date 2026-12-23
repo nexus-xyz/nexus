@@ -30,7 +30,7 @@ use serde_json::Value;
 
 use super::CodeSession;
 use super::log::collapsed_approval_summary;
-use crate::chat::column;
+use crate::lane::Lane;
 
 /// Desktop's words while a session's machine comes up (`nexus-desktop-sessions/src/cloud/words.rs`).
 const STARTING: &str = "Starting a machine";
@@ -50,14 +50,14 @@ impl CodeSession {
     pub fn page(
         &mut self,
         composer: AnyElement,
-        gutter: Pixels,
+        lane: Lane,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.settle_dock(window, cx);
-        let transcript = self.transcript(gutter, palette, cx);
-        let dock = self.render_dock(composer, gutter, palette, cx);
+        let transcript = self.transcript(lane, palette, cx);
+        let dock = self.render_dock(composer, lane, palette, cx);
         let reviewing = self.dock.permissions.reviewing;
         v_flex()
             .relative()
@@ -84,7 +84,7 @@ impl CodeSession {
     fn render_dock(
         &mut self,
         composer: AnyElement,
-        gutter: Pixels,
+        lane: Lane,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -133,7 +133,7 @@ impl CodeSession {
             .w_full()
             .child(foot_fade::mark(foot_fade::foot(&frost::Look::now(&palette), false)))
             .child(
-                column(gutter).pb(px(FOOT)).child(
+                lane.column().pb(px(FOOT)).child(
                     v_flex()
                         .w_full()
                         .gap(px(8.))

@@ -148,3 +148,22 @@ fn a_picked_theme_draws_the_page_and_the_arrow_keys_pick_the_next(cx: &mut TestA
         nexus_desktop_ui::palette::ThemeChoice::System
     );
 }
+
+#[gpui_kit::test]
+fn a_picked_width_holds_for_the_chat_behind_settings(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    let wide = |cx: &mut VisualTestContext| cx.debug_bounds("composer-surface").expect("a composer").size.width;
+    let standard = wide(cx);
+    click("open-settings", cx);
+    assert!(app.read_with(cx, |app, _| app.width_sliders().is_none()));
+    click("chat-width-Custom", cx);
+    assert!(
+        app.read_with(cx, |app, _| app.width_sliders().is_some()),
+        "Custom has its sliders"
+    );
+    click("chat-width-FitWindow", cx);
+    assert!(app.read_with(cx, |app, _| app.width_sliders().is_none()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(wide(cx) > standard, "{:?} over {standard:?}", wide(cx));
+}

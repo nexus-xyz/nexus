@@ -190,6 +190,7 @@ pub struct NexusWeb {
     pub(crate) channels: ChannelsOpen,
     /// Settings, over the open chat or channel (`settings.rs`).
     pub(crate) settings: SettingsOpen,
+    pub(crate) lane: crate::lane::Width,
     /// What the next new session starts with (`start.rs`).
     pub(crate) start: crate::start::Start,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
@@ -292,6 +293,7 @@ impl NexusWeb {
             shell,
             channels: ChannelsOpen::default(),
             settings: SettingsOpen::new(cx),
+            lane: Default::default(),
             start: crate::start::Start::default(),
             transcript_focus,
             #[cfg(target_family = "wasm")]
@@ -1233,6 +1235,7 @@ impl Render for NexusWeb {
                 self.composer.update(cx, |composer, cx| composer.focus(window, cx));
             }
         }
+        self.sync_lane(window, cx);
         self.transcript.settle(fonts::loaded(), self.open.loading, &self.error);
         let title = match self.phase {
             Phase::Ready if self.settings.open => route::title(Some("Settings")),
@@ -1285,7 +1288,7 @@ impl Render for NexusWeb {
                 // A narrow window shows one column: the sidebar, or the open chat.
                 let main = (!narrow(window) || !self.list_open).then(|| {
                     if self.settings.open {
-                        self.render_settings(narrow(window), palette, cx)
+                        self.render_settings(palette, window, cx)
                     } else if self.channels.active() {
                         self.channels.element()
                     } else {

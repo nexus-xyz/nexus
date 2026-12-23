@@ -15,10 +15,10 @@ use nexus_desktop_ui::floating_dock::floating_dock;
 use nexus_desktop_ui::message_text::MessageText;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::{chat_message, code_block, external_link, frost, motion};
-use nexus_desktop_values::chat_width::STANDARD_PX as CHAT_WIDTH;
 
 use crate::app::{NexusWeb, narrow};
 use crate::composer::{PageDown, PageUp, Stop};
+use crate::lane::Lane;
 use crate::lines::{Kind, Line};
 use crate::transcript::Move;
 use crate::{direction, fonts, shell};
@@ -32,20 +32,6 @@ const QUEUE_CODE: &str = "Enter queues for after this turn";
 
 /// How long Copy shows its check mark.
 pub(crate) const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
-
-/// The room at each side of the column: Desktop's, or less in a narrow window, where the text needs it.
-fn gutter(window: &Window) -> Pixels {
-    px(if narrow(window) { 16. } else { chat_message::GUTTER })
-}
-
-/// The chat's centred column, `gutter` in from its sides.
-pub(crate) fn column(gutter: Pixels) -> Div {
-    v_flex()
-        .w_full()
-        .max_w(px(CHAT_WIDTH) + gutter * 2.)
-        .mx_auto()
-        .px(gutter)
-}
 
 /// The height of the composer's dock with one line in it: the box, its strip and the room under them. The first frame
 /// of a chat leaves this much room, so its last message does not start under the composer and jump up a frame later.
@@ -89,27 +75,28 @@ impl NexusWeb {
         if self.open().is_empty() {
             return chat.child(self.render_empty(palette, window, cx)).into_any_element();
         }
-        let gutter = gutter(window);
+        let lane = Lane::of(window);
         if let Some(code) = self.code.clone() {
             let composer = v_flex()
                 .w_full()
                 .child(self.render_queue(palette, cx))
                 .child(self.render_composer(palette, window, cx))
                 .into_any_element();
-            let page = code.update(cx, |code, cx| code.page(composer, gutter, palette, window, cx));
+            let page = code.update(cx, |code, cx| code.page(composer, lane, palette, window, cx));
             return chat
                 .capture_key_down(cx.listener(Self::code_key))
                 .child(page)
                 .into_any_element();
         }
         let away = !self.open().loading && self.transcript.is_away();
-        let dock = column(gutter)
+        let dock = lane
+            .column()
             // The dock floats over the transcript: a press on the composer must not reach it, or it takes the focus.
             .block_mouse_except_scroll()
             .pb(px(chat_message::FOOT))
             .child(self.render_queue(palette, cx))
             .child(self.render_composer(palette, window, cx));
-        chat.child(self.render_transcript(gutter, palette, cx))
+        chat.child(self.render_transcript(lane, palette, cx))
             .child(frost::top_fade(palette))
             .when_some(motion::presence("chat-jump", away, cx), |chat, phase| {
                 let jump =
@@ -126,9 +113,9 @@ impl NexusWeb {
             .into_any_element()
     }
 
-    fn render_transcript(&self, gutter: Pixels, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_transcript(&self, lane: Lane, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let item = cx.processor(move |app: &mut Self, ix: usize, _, cx| {
-            let row = column(gutter).debug_selector(|| group(ix).to_string());
+            let row = lane.column().debug_selector(|| group(ix).to_string());
             let row = if ix < app.open().rows() {
                 let row = row.pt(chat_message::space_over(ix == 0));
                 row.child(app.render_message(ix, palette, cx))
@@ -316,7 +303,7 @@ impl NexusWeb {
 
     /// An empty chat: the mark, the question and the composer together in the middle.
     fn render_empty(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let gutter = gutter(window);
+        let lane = Lane::of(window);
         let head = v_flex()
             .w_full()
             .items_center()
@@ -337,7 +324,7 @@ impl NexusWeb {
             .gap(px(20.))
             .child(motion::arrive(head, "empty-heading", 6.))
             .child(
-                column(gutter)
+                lane.column()
                     .gap(px(8.))
                     .child(self.render_composer(palette, window, cx))
                     .children(self.error.clone().map(|error| error_row(error, palette))),
@@ -346,13 +333,7 @@ impl NexusWeb {
 
     /// The line under the composer's box, as Desktop's: where a new session runs on the left, its model on the right.
     fn render_strip(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let sidebar = if self.sidebar_open(window) && !narrow(window) {
-            shell::sidebar_width(window)
-        } else {
-            0.
-        };
-        let room = f32::from(window.viewport_size().width - gutter(window) * 2.) - sidebar;
-        let tier = strip_tier(room.min(CHAT_WIDTH));
+        let tier = strip_tier(Lane::of(window).width);
         let place = self
             .open()
             .is_empty()

@@ -1,7 +1,7 @@
 use gpui_kit::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
-use nexus_desktop_ui::frost::INSET;
-use nexus_desktop_ui::tokens;
-use nexus_desktop_values::chat_width::STANDARD_PX;
+use nexus_desktop_ui::frost::{self, INSET};
+use nexus_desktop_ui::{chat_width, tokens};
+use nexus_desktop_values::chat_width::{ChatWidth, GUTTERS, Preset, STANDARD_PX};
 
 use crate::app::{NexusWeb, OpenChat};
 use crate::chat::{COPIED_FOR, RESTING_DOCK};
@@ -53,6 +53,34 @@ fn the_composer_moves_from_the_middle_to_the_foot(cx: &mut TestAppContext) {
     // Desktop's chat column, not the column less its gutters.
     assert_eq!(foot.size.width, px(STANDARD_PX));
     assert_eq!(middle.size.width, px(STANDARD_PX));
+}
+
+#[gpui_kit::test]
+fn a_wider_conversation_takes_the_room_beside_the_sidebar(cx: &mut TestAppContext) {
+    let (app, cx) = preview(cx);
+    app.update(cx, |app, cx| app.open_chat("preview-1".into(), cx));
+    let bounds = |selector, cx: &mut VisualTestContext| cx.debug_bounds(selector).expect("drawn");
+    let mut pick = |preset, window: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(window), px(900.)));
+        cx.update(|_, cx| chat_width::set(ChatWidth::preset(preset), cx).expect("kept"));
+        draw(cx);
+        bounds("composer-surface", cx)
+    };
+    let beside = tokens::SIDEBAR + frost::GUTTER;
+    let fit = pick(Preset::FitWindow, 1440., cx);
+    assert_eq!(fit.size.width, px(1440. - beside - GUTTERS));
+    // 85% of the room.
+    let wide = pick(Preset::Wide, 1440., cx);
+    assert!(
+        (f32::from(wide.size.width) - (1440. - beside) * 0.85).abs() < 1.,
+        "{wide:?}"
+    );
+    assert_eq!(pick(Preset::Standard, 1440., cx).size.width, px(STANDARD_PX));
+    // A phone has one column with small gutters, whatever is picked.
+    app.update(cx, |app, _| app.list_open = false);
+    for preset in Preset::ALL {
+        assert_eq!(pick(preset, 390., cx).size.width, px(390. - 32.), "{preset:?}");
+    }
 }
 
 /// A chat that did not load kept no messages, and showed the new chat's question over its error.
