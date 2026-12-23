@@ -492,7 +492,15 @@ impl NexusWeb {
                 #[cfg(target_family = "wasm")]
                 self.load_account(cx);
             }
-            Err(Failure::SignedOut) => self.leave(Phase::SignedOut, cx),
+            Err(Failure::SignedOut) => {
+                let ended = self.session.is_some();
+                self.leave(Phase::SignedOut, cx);
+                // nexus.inc's sign-in page comes back to this chat. A page that opens signed out offers it with a button,
+                // so the two never send the person around.
+                if ended {
+                    self.sign_in(cx);
+                }
+            }
             Err(Failure::NoAccess) => {
                 self.org = route.org.clone();
                 self.leave(Phase::NoAccess, cx);
