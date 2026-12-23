@@ -409,7 +409,7 @@ impl NexusWeb {
     pub(crate) fn follow_search_key(window: &Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
-        cx.on_action(move |_: &OpenSearch, cx: &mut App| {
+        App::on_action(cx, move |_: &OpenSearch, cx: &mut App| {
             let view = view.clone();
             // The window is busy with the key itself.
             cx.defer(move |cx| {
@@ -449,7 +449,7 @@ impl NexusWeb {
         self.search = None;
         if narrow(window) {
             // It would raise a phone's keyboard over the chat.
-            window.blur();
+            window.blur(cx);
         } else {
             self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         }
