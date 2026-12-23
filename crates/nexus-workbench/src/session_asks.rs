@@ -153,7 +153,7 @@ mod tests {
             json!({
                 "id": "sc_1", "title": "Tests", "prompt": "Run the tests", "agent": "claude", "model": null,
                 "mode": "plan", "provider": "subscription:claude:own", "worktree": true, "repo": "web",
-                "when": {"kind": "weekly", "days": [1, 5], "minute": 540}, "nextRunAt": "2026-12-21T07:00:00.000Z",
+                "when": {"kind": "weekly", "days": [1, 5], "minute": 540}, "nextRunAt": "2026-12-21T07:00:00Z",
                 "nextRun": "Mon 21 Dec 2026, 09:00", "maxRunsPerDay": 2, "catchUp": true, "webhook": true,
                 "overlap": "queue", "timeoutMinutes": 30,
             })
