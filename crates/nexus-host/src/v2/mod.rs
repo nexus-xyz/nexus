@@ -25,6 +25,8 @@ mod fuzz_tests;
 mod independence_tests;
 #[cfg(test)]
 mod played_folder;
+#[cfg(test)]
+mod row_facts_tests;
 mod terminals;
 #[cfg(test)]
 mod terminals_tests;

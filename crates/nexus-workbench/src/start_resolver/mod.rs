@@ -9,12 +9,15 @@
     reason = "a refusal is the protocol's own error, built once for a start"
 )]
 
+mod create;
 mod facts;
 mod gather;
 mod model;
 mod payer;
+pub mod rules;
 mod workspace;
 
+pub use create::{NotStarted, Started};
 pub use facts::{AgentFacts, ProjectFacts, SavedProvider, StartFacts};
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::rows::{Place, PlaceKind};
@@ -22,6 +25,7 @@ use nexus_protocol::start::{
     Choice, PlaceChoice, ResolveSessionStartAnswer, SessionStart, StartChoices, StartIntent, StartPlace, StartSource,
     StartText,
 };
+use rules::{first_agent, saved_agent, saved_mode};
 
 use crate::event::{PermissionMode, SessionAgent};
 use crate::harness::{EVERY_MODE, harness};
@@ -182,32 +186,12 @@ fn agent(
             .map(|agent| (agent, StartSource::Asked))
             .ok_or_else(|| refused("agent", format!("{asked} cannot run this session here.")));
     }
-    let supported = |agent: &SessionAgent| agent.supported_on_current_platform();
-    let project = facts.project.defaults.agent.filter(supported);
-    let person = facts.pick(&["agent"]).and_then(SessionAgent::parse).filter(supported);
-    let named = project
-        .map(|agent| (agent, StartSource::Project))
-        .or(person.map(|agent| (agent, StartSource::Person)));
-    match named {
+    let first = || first_agent(|agent| facts.agent(agent).map(|known| known.installed));
+    match saved_agent(&facts.picks, &facts.project.defaults) {
         // It stays when it is not installed, so the start says what to install.
         Some((agent, from)) if runs(facts, agent, elsewhere) => Ok((agent, from)),
-        Some(_) => Ok((first_run(facts), StartSource::Policy)),
-        None => Ok((first_run(facts), StartSource::Default)),
-    }
-}
-
-/// Claude. When it is known to be missing, the first coding agent that is installed.
-fn first_run(facts: &StartFacts) -> SessionAgent {
-    let missing = facts
-        .agent(SessionAgent::Claude)
-        .is_some_and(|claude| !claude.installed);
-    let mut others = SessionAgent::ALL
-        .into_iter()
-        .filter(|agent| *agent != SessionAgent::Nexus);
-    let installed = others.find(|agent| facts.installed(*agent) && agent.supported_on_current_platform());
-    match installed {
-        Some(agent) if missing => agent,
-        _ => SessionAgent::Claude,
+        Some(_) => Ok((first(), StartSource::Policy)),
+        None => Ok((first(), StartSource::Default)),
     }
 }
 
@@ -219,17 +203,7 @@ fn mode(intent: &StartIntent, facts: &StartFacts, agent: SessionAgent) -> Result
             .map(|mode| text(Some(mode.as_str()), StartSource::Asked))
             .ok_or_else(|| refused("mode", format!("{} has no mode {asked}.", crate::driver::label(agent))));
     }
-    // An agent with fewer modes keeps a pick of its own; the others share one.
-    let saved = match EVERY_MODE.iter().all(|mode| offered.contains(mode)) {
-        true => facts.pick(&["mode"]),
-        false => facts.pick(&["agentModes", agent.as_str()]),
-    };
-    let project = facts.project.defaults.mode.map(|mode| (mode, StartSource::Project));
-    let person = || Some((saved.and_then(PermissionMode::parse)?, StartSource::Person));
-    let (mode, from) = project
-        .or_else(person)
-        .filter(|(mode, _)| offered.contains(mode))
-        .unwrap_or((harness(agent).default_mode(), StartSource::Default));
+    let (mode, from) = saved_mode(&facts.picks, &facts.project.defaults, agent);
     Ok(text(Some(mode.as_str()), from))
 }
 
