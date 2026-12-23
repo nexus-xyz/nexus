@@ -209,7 +209,7 @@ mod tests {
                     let covers = |later: &Value, earlier: &Value| {
                         earlier
                             .as_object()
-                            .unwrap()
+                            .expect("fixture report object")
                             .iter()
                             .all(|(key, value)| later.get(key) == Some(value))
                     };
