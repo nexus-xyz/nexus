@@ -104,6 +104,7 @@ pub mod lease;
 pub use nexus_session_types::limit_stop;
 pub mod lines;
 pub mod link_menu;
+pub mod link_revokes;
 pub mod linked;
 pub mod machine_awake;
 pub use nexus_session_types::markdown_indent;
@@ -1252,8 +1253,12 @@ fn unanswered_changes(changes: &mut HashMap<String, (u64, Change)>) -> Vec<(u64,
     changes
 }
 
+const INCOMPLETE_APPROVAL_ERROR: &str =
+    "The agent did not send enough information to approve this request. You can deny it.";
+
 /// An open approval: the input the agent asked about, and the sub-agent that asked (None: the session's own agent).
 struct Asked {
+    deny_only: bool,
     /// The tool asked about: a question or a plan is not a permission ([`driver::answers_ask`]).
     tool: String,
     input: Value,
@@ -2644,6 +2649,12 @@ impl Workbench {
 
     fn store(&self) -> MutexGuard<'_, Store> {
         self.inner.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The store, held as a write in progress holds it: another crate's test makes a write wait for it.
+    #[cfg(feature = "test-support")]
+    pub fn store_held(&self) -> MutexGuard<'_, Store> {
+        self.store()
     }
 
     fn reader(&self) -> &Reader {
@@ -7605,8 +7616,11 @@ impl Workbench {
                 return fail(self, steps.take(), UNSAVED.into(), Some(error));
             }
         }
-        live.protocol()
-            .agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
+        {
+            let mut protocol = live.protocol();
+            protocol.agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
+            protocol.agent_working_directory(&launch.spawn.cwd);
+        }
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
         // Every process of this run carries it, also one that leaves the harness's process group ([`run_mark`]).
         let run = run_mark::RunMark::new();
@@ -8176,6 +8190,7 @@ impl Workbench {
                     tool,
                     input,
                     parent,
+                    feature,
                     ..
                 } = &event
                 {
@@ -8189,6 +8204,7 @@ impl Workbench {
                         return self.outs(thread_id, live, outs);
                     }
                     let asked = Asked {
+                        deny_only: !tool_rows::can_allow_request(tool, input, feature.as_deref()),
                         tool: tool.clone(),
                         input: input.clone(),
                         owner: parent.clone(),
@@ -8197,22 +8213,23 @@ impl Workbench {
                         ui: None,
                     };
                     // A one-time answer carries no permission rules.
-                    let unasked = self.record(thread_id).is_ok_and(|record| {
-                        let mut state = live.state();
-                        let LiveState {
-                            terminal_review_due,
-                            grant,
-                            ..
-                        } = &mut *state;
-                        driver::answers_ask(live.agent, record.summary.permission_mode, &asked.tool)
-                            || terminal::defer_review(
+                    let unasked = !asked.deny_only
+                        && self.record(thread_id).is_ok_and(|record| {
+                            let mut state = live.state();
+                            let LiveState {
                                 terminal_review_due,
-                                grant.as_ref(),
-                                live.agent,
-                                record.summary.permission_mode,
-                                &asked,
-                            )
-                    });
+                                grant,
+                                ..
+                            } = &mut *state;
+                            driver::answers_ask(live.agent, record.summary.permission_mode, &asked.tool)
+                                || terminal::defer_review(
+                                    terminal_review_due,
+                                    grant.as_ref(),
+                                    live.agent,
+                                    record.summary.permission_mode,
+                                    &asked,
+                                )
+                        });
                     if unasked {
                         let say = Say::Allow {
                             request_id: request_id.clone(),
@@ -9416,6 +9433,9 @@ impl Workbench {
                 return Ok(());
             }
             let asked = state.pending.get(request_id).ok_or(no_request)?;
+            if asked.deny_only && matches!(decision, Decision::Allow | Decision::AllowSession) {
+                return Err(INCOMPLETE_APPROVAL_ERROR.into());
+            }
             let terminal =
                 live.agent == SessionAgent::Claude && orchestra::claude_terminal_operation(&asked.tool).is_some();
             (asked.input.clone(), terminal)

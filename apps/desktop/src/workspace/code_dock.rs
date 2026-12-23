@@ -79,6 +79,7 @@ use nexus_desktop_transcript::prompts::plan::{OnPlan, PlanAct, PlanCard, plan_ca
 use nexus_desktop_transcript::prompts::question::{
     OnQuestion, QuestionAct, QuestionCard, QuestionDraft, SKIPPED, question_card,
 };
+use nexus_desktop_transcript::prompts::words::special_tool;
 
 /// A queue row's tooltip while its message waits for the session's machine. The row itself reads as any "On queue"
 /// row: the message waits behind another, which is what the person needs to see.
@@ -176,7 +177,7 @@ impl Workspace {
         let Some((_, request, tool, input)) = self.pending_request() else {
             return;
         };
-        if tool != QUESTION_TOOL {
+        if tool.as_deref() != Some(QUESTION_TOOL) {
             return;
         }
         let visible = self.org_scope.active_board().is_none();
@@ -263,19 +264,19 @@ impl Workspace {
         }
     }
 
-    /// The request the open session waits on: its thread, its id, its tool and input.
-    fn pending_request(&self) -> Option<(String, String, String, Value)> {
+    /// The open session's request: thread, request ID, special card name if any, and input.
+    fn pending_request(&self) -> Option<(String, String, Option<String>, Value)> {
         let View::Code(view) = &self.view else {
             return None;
         };
         let pending = view.dock.permissions.current(&view.blocks);
         match pending {
-            Some(Block::Approval {
-                request_id,
-                tool,
-                input,
-                ..
-            }) => Some((view.id.clone(), request_id.clone(), tool.clone(), input.clone())),
+            Some(block @ Block::Approval { request_id, input, .. }) => Some((
+                view.id.clone(),
+                request_id.clone(),
+                special_tool(block).map(str::to_owned),
+                input.clone(),
+            )),
             _ => None,
         }
     }
@@ -286,17 +287,18 @@ impl Workspace {
         if self.org_scope.active_board().is_some() {
             return;
         }
-        let tool = self.pending_request().map(|(_, _, tool, _)| tool);
+        let pending = self.pending_request();
+        let tool = pending.as_ref().and_then(|(_, _, tool, _)| tool.as_deref());
         let field = match (tool, self.dock_mut()) {
             // The card, not a field: only the step on screen has its field, and the card's keys pick and go on.
-            (Some(tool), Some(dock)) if tool == QUESTION_TOOL => {
+            (Some(QUESTION_TOOL), Some(dock)) => {
                 let card = dock.keys.card.clone();
                 window.focus(&card, cx);
                 return;
             }
-            (Some(tool), Some(dock)) if tool == PLAN_TOOL => Some(dock.change.clone()),
+            (Some(PLAN_TOOL), Some(dock)) => Some(dock.change.clone()),
             // A tool request: its Allow, so Enter answers it; the reason is a second step (Deny with a reason…).
-            (Some(_), Some(dock)) => {
+            (_, Some(dock)) if pending.is_some() => {
                 let allow = dock.keys.allow.clone();
                 window.focus(&allow, cx);
                 return;
@@ -458,7 +460,7 @@ impl Workspace {
         let Some((_, _, tool, input)) = self.pending_request() else {
             return false;
         };
-        if tool != QUESTION_TOOL || self.open_secret_request().is_some() {
+        if tool.as_deref() != Some(QUESTION_TOOL) || self.open_secret_request().is_some() {
             return false;
         }
         let View::Code(view) = &self.view else {
