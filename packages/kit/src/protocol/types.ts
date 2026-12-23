@@ -80,6 +80,14 @@ export type AnswerSessionPromptArgs = {
   idempotencyKey: string;
 };
 
+export type AnswerSessionRequestArgs = {
+  session: string;
+  /** The request's `id`. Answered or closed since: `prompt_not_open`. */
+  request: string;
+  answer: SessionRequestAnswer;
+  idempotencyKey: string;
+};
+
 export type AnswerUiRequestArgs = {
   /** The `uiRequest`'s `id`. Closed since: `prompt_not_open`. */
   request: string;
@@ -398,7 +406,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "agentWork" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1372,6 +1380,27 @@ export type SessionQueue = {
   queue: QueuedMessage[];
 };
 
+/** The person's answer. The first three answer a request to start a session, the last two a request to run an action. */
+export type SessionRequestAnswer = {
+  kind: "new";
+  /** Where: `computer` or `cloud`. Absent: the place that the request names. */
+  place?: StartPlace2 | null;
+  /** Do the same for each later request in this project. */
+  remember?: boolean;
+  /** With `remember`: where those start. */
+  later?: StartPlace2 | null;
+} | {
+  kind: "here";
+  /** Do the same for each later request in this project. */
+  remember?: boolean;
+} | {
+  kind: "dismiss";
+} | {
+  kind: "approve";
+} | {
+  kind: "decline";
+};
+
 /** One session, as lists and `getSession` give it. */
 export type SessionRow = {
   /** Opaque. Do not parse it. */
@@ -1572,6 +1601,8 @@ export type StartPlace = {
   value: Place;
   from: StartSource;
 };
+
+export type StartPlace2 = "computer" | "cloud" | "agent" | (string & {});
 
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
 
@@ -1806,6 +1837,14 @@ export type UndoAppActionArgs = {
   idempotencyKey: string;
 };
 
+export type UndoSessionActionArgs = {
+  /** The session whose agent ran the action. */
+  session: string;
+  /** The run's id. */
+  run: string;
+  idempotencyKey: string;
+};
+
 export type UnwatchArgs = {
   sub: number;
 };
@@ -2016,6 +2055,10 @@ export interface Operations {
   startFromSession: { args: StartFromSessionArgs; answer: RowAnswer };
 
   finishSession: { args: FinishSessionArgs; answer: FinishSessionAnswer };
+
+  answerSessionRequest: { args: AnswerSessionRequestArgs; answer: Empty };
+
+  undoSessionAction: { args: UndoSessionActionArgs; answer: Empty };
 
   changeTask: { args: ChangeTaskArgs; answer: ChangeTaskAnswer };
 
@@ -2475,6 +2518,30 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "relatedSessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "answerSessionRequest",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionRequests",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "undoSessionAction",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionRequests",
     "idempotencyKey": true,
     "pushes": []
   },

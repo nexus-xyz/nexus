@@ -611,6 +611,44 @@
       }
     },
     {
+      "name": "answerSessionRequest",
+      "summary": "Answers an agent's request to start a session or to run an app action.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessionRequests",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AnswerSessionRequestArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
+      "name": "undoSessionAction",
+      "summary": "Undoes an app action that a session's agent ran.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessionRequests",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/UndoSessionActionArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "changeTask",
       "summary": "Stops a sub-agent or a command of the agent, or moves its command to the background.",
       "level": "internal",
@@ -1843,6 +1881,30 @@
         "idempotencyKey"
       ]
     },
+    "AnswerSessionRequestArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "request": {
+          "type": "string",
+          "description": "The request's `id`. Answered or closed since: `prompt_not_open`."
+        },
+        "answer": {
+          "$ref": "#/$defs/SessionRequestAnswer"
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "request",
+        "answer",
+        "idempotencyKey"
+      ]
+    },
     "AnswerUiRequestArgs": {
       "type": "object",
       "properties": {
@@ -2778,6 +2840,7 @@
         "relatedSessions",
         "sessionCards",
         "workspaceExtras",
+        "sessionRequests",
         "agentWork"
       ],
       "x-nexus-open": true
@@ -5830,6 +5893,106 @@
       ],
       "description": "`sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`."
     },
+    "SessionRequestAnswer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new"
+            },
+            "place": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StartPlace2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where: `computer` or `cloud`. Absent: the place that the request names."
+            },
+            "remember": {
+              "type": "boolean",
+              "description": "Do the same for each later request in this project."
+            },
+            "later": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StartPlace2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With `remember`: where those start."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Start it in a session of its own."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "here"
+            },
+            "remember": {
+              "type": "boolean",
+              "description": "Do the same for each later request in this project."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The agent does it itself, in its own session."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "dismiss"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Neither. The agent hears that the person closed the request."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "approve"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Run the action."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "decline"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Do not run it."
+        }
+      ],
+      "description": "The person's answer. The first three answer a request to start a session, the last two a request to run an action."
+    },
     "SessionRow": {
       "type": "object",
       "properties": {
@@ -6438,6 +6601,15 @@
         "from"
       ],
       "description": "Where the session runs, and where that value came from."
+    },
+    "StartPlace2": {
+      "type": "string",
+      "enum": [
+        "computer",
+        "cloud",
+        "agent"
+      ],
+      "x-nexus-open": true
     },
     "StartSource": {
       "type": "string",
@@ -7202,6 +7374,27 @@
         }
       },
       "required": [
+        "run",
+        "idempotencyKey"
+      ]
+    },
+    "UndoSessionActionArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "The session whose agent ran the action."
+        },
+        "run": {
+          "type": "string",
+          "description": "The run's id."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
         "run",
         "idempotencyKey"
       ]

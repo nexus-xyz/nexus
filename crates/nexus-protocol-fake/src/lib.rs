@@ -205,6 +205,7 @@ impl FakeServer {
                 Feature::SessionLifecycle,
                 Feature::RelatedSessions,
                 Feature::SessionCards,
+                Feature::SessionRequests,
                 Feature::WorkspaceExtras,
                 Feature::AgentWork,
             ],

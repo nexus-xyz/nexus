@@ -125,6 +125,41 @@ fn fixture_with(store: Store, host: Arc<Quiet>) -> (Workbench, Arc<Live>) {
     (workbench, live)
 }
 
+#[cfg(feature = "vibe")]
+#[test]
+fn refusing_vibes_default_keeps_the_paired_thinking_level() {
+    use crate::event::{Effort, SessionAgent};
+    let (workbench, _) = fixture();
+    let (mut live, _input) = test_live(Quiet::default());
+    Arc::get_mut(&mut live).expect("fixture owns the live session").agent = SessionAgent::Vibe;
+    workbench
+        .inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert("t".into(), live);
+    workbench
+        .change("t", |record| {
+            record.summary.agent = SessionAgent::Vibe;
+            record.summary.model = Some("chosen".into());
+            record.summary.effort = Some(Effort::High);
+        })
+        .expect("model choice");
+
+    let result = workbench.update(
+        "t",
+        crate::ThreadPatch {
+            model: Some(None),
+            effort: Some(Some(Effort::Low)),
+            ..Default::default()
+        },
+    );
+    assert!(result.is_err());
+    let summary = workbench.record("t").expect("session").summary;
+    assert_eq!(summary.model.as_deref(), Some("chosen"));
+    assert_eq!(summary.effort, Some(Effort::High));
+}
+
 fn user_input(text: &str) -> Say {
     Say::User {
         text: text.into(),

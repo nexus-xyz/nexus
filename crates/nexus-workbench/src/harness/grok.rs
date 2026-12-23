@@ -125,6 +125,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     levels: Some(ThinkingLevels {
         listed_only: false,
         option: "reasoning_effort",
+        observed: None,
         value: nexus_local_agents::grok::reasoning_effort,
         unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
     }),
