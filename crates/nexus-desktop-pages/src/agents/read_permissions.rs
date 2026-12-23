@@ -1,6 +1,6 @@
 //! Preview and edit Antigravity's global Nexus tool grants.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -17,13 +17,15 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
 }
 
 fn config_path() -> Result<PathBuf, String> {
-    let home = if cfg!(windows) {
-        non_empty_env("USERPROFILE").or_else(|| non_empty_env("HOME"))
-    } else {
-        non_empty_env("HOME").or_else(|| non_empty_env("USERPROFILE"))
-    }
+    let home = crate::paths::person_dir("home", || {
+        if cfg!(windows) {
+            non_empty_env("USERPROFILE").or_else(|| non_empty_env("HOME"))
+        } else {
+            non_empty_env("HOME").or_else(|| non_empty_env("USERPROFILE"))
+        }
+    })
     .ok_or_else(|| "Could not find your home directory.".to_string())?;
-    Ok(nexus_client::local_agents::antigravity_config(Path::new(&home)))
+    Ok(nexus_client::local_agents::antigravity_config(&home))
 }
 
 pub(super) struct ReadPermissions {
