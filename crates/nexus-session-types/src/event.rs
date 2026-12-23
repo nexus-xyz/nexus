@@ -79,6 +79,36 @@ impl SessionAgent {
         }
     }
 
+    /// The agent as people name it.
+    pub fn label(self) -> &'static str {
+        match self.kind() {
+            SessionKind::Coding(agent) => agent.entry().identity.name,
+            SessionKind::Nexus => "Nexus",
+            SessionKind::Acp => "Custom ACP",
+        }
+    }
+
+    /// The maker's key in the brand marks, such as `anthropic`.
+    pub fn maker(self) -> &'static str {
+        match self {
+            SessionAgent::Claude => "anthropic",
+            SessionAgent::Codex => "openai",
+            SessionAgent::Nexus => "nexus",
+            SessionAgent::Acp => "acp",
+            SessionAgent::Antigravity => "google",
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode => "opencode",
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => "grok",
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => "copilot",
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => "mistral",
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => "meta",
+        }
+    }
+
     /// Parse an agent id on built-in request and storage paths. ACP requires a local profile.
     pub fn parse(value: &str) -> Option<SessionAgent> {
         match value {
