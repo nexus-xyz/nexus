@@ -158,7 +158,7 @@ pub struct NexusWeb {
     pub(crate) transcript: Transcript,
     /// The next frame puts the caret in the composer: a chat opened, so typing goes to it with no click first. Not in
     /// a narrow window, where it would raise a phone's keyboard over the chat.
-    wants_caret: bool,
+    pub(crate) wants_caret: bool,
     /// The height of the composer floating over the transcript's foot.
     pub(crate) dock: DockHeight,
     /// The message just copied: its button shows a check until the reset runs.
