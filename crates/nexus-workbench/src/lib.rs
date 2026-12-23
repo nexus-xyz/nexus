@@ -6191,6 +6191,12 @@ impl Workbench {
                 }
             }
         };
+        if !first {
+            // It waits in line only now, after its event: an app that read the log in between saw no message wait.
+            self.inner
+                .host
+                .moved(session_feed::Moved::Session(thread_id.to_owned()));
+        }
         if let Some(seq) = parked
             && let Err(error) = self.append_from(thread_id, live, WbEvent::QueueNoticeHold { seq, held: true })
         {
