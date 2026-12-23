@@ -204,6 +204,7 @@ impl FakeServer {
                 Feature::SessionLifecycle,
                 Feature::RelatedSessions,
                 Feature::SessionCards,
+                Feature::SessionRequests,
                 Feature::WorkspaceExtras,
             ],
             limits: self.limits,

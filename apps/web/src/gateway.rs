@@ -121,7 +121,7 @@ mod browser {
 
     use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
     use js_sys::Uint8Array;
-    use nexus_client_core::http::Bytes;
+    use nexus_client_core::http::{Bytes, call};
     use nexus_client_core::{Exchange, Http, Method, Result, Streamed, Transport, chat};
     use nexus_protocol_client::{BoxFuture, Tokens};
     use wasm_bindgen::{JsCast, JsValue};
@@ -266,6 +266,14 @@ mod browser {
         Ok(nexus_client_core::account::read(&Fetch::signed_in(token)).await?)
     }
 
+    /// The people of the person's organization, as Desktop's sidebar reads them.
+    pub async fn people(token: &str) -> std::result::Result<Vec<nexus_desktop_values::presence::Member>, Failure> {
+        let answer = call(&Fetch::signed_in(token), Method::GET, "/v1/presence", None).await?;
+        serde_json::from_value::<nexus_desktop_values::presence::Snapshot>(answer)
+            .map(|answer| answer.members)
+            .map_err(|error| Failure::Other(format!("unreadable answer ({error})")))
+    }
+
     /// Whether the organization of `token` lets its chats search the web.
     pub async fn web_search(token: &str) -> std::result::Result<bool, Failure> {
         let settings = nexus_client_core::org::settings(&Fetch::signed_in(token)).await?;
@@ -353,6 +361,14 @@ mod browser {
                     }
                 })
             })
+        }
+    }
+
+    impl SignIn {
+        /// The same tokens for the Board's client (`channels.rs`).
+        pub fn ask(&self) -> nexus_board_client::Shared<nexus_board_client::Ask> {
+            let sign_in = self.clone();
+            Rc::new(move |fresh| Tokens::token(&sign_in, fresh))
         }
     }
 

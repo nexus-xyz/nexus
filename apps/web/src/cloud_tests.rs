@@ -28,6 +28,8 @@ mod search;
 #[path = "image_tests.rs"]
 mod image;
 
+#[path = "channels_tests.rs"]
+mod channels;
 #[path = "model_tests.rs"]
 mod model;
 
@@ -212,6 +214,7 @@ fn signed_in_with<'a>(
     let route = Route {
         org: Some("acme".into()),
         chat: chat.map(str::to_owned),
+        board: false,
     };
     app.update(cx, |app, cx| {
         let cloud = app.cloud.clone();

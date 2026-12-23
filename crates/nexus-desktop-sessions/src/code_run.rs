@@ -415,6 +415,7 @@ pub mod secret_request;
 mod service_handoff;
 mod session_drafts;
 pub mod session_logs;
+mod session_requests;
 mod team_sessions;
 pub use projects::{Projects, project_defaults};
 pub use service_handoff::State as ServiceHandoff;
@@ -1700,6 +1701,9 @@ impl CodeRunner {
         self.ask(move |api| async move {
             if let Some(done) = logs.related_call(name, &args, &data).await {
                 return done;
+            }
+            if let Some(done) = logs.request_call(name, &args).await {
+                return done.map(|()| Value::Null);
             }
             if let Some(answer) = logs.delete_call(name, &args).await {
                 return answer;

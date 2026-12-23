@@ -19,6 +19,7 @@ use gpui_kit::{
 
 #[cfg(target_family = "wasm")]
 use crate::browser;
+use crate::channels::ChannelsOpen;
 use crate::chat::{ASK, hold_focus};
 use crate::chats::KeptSidebar;
 use crate::cloud::settings::{Settings, Subject};
@@ -133,7 +134,7 @@ pub struct NexusWeb {
     shown_title: String,
     /// In a narrow window, whether the chat list fills it (else the open chat does). It starts true on a home
     /// address, so a phone draws the list's empty column from the first frame, the same as the page's loading shell.
-    list_open: bool,
+    pub(crate) list_open: bool,
     /// Where the page is in the tab's history, for the head's Back and Forward.
     pub(crate) history: History,
     /// The window's text for screen readers and the browser's find.
@@ -177,6 +178,8 @@ pub struct NexusWeb {
     pub(crate) _copied_reset: Option<Task<()>>,
     /// Desktop's frame and sidebar (`shell.rs`).
     pub(crate) shell: crate::shell::Shell,
+    /// Channels, over the open chat (`channels.rs`).
+    pub(crate) channels: ChannelsOpen,
     /// What the next new session starts with (`start.rs`).
     pub(crate) start: crate::start::Start,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
@@ -225,7 +228,7 @@ impl NexusWeb {
             .list
             .set_scroll_handler(move |_, window, cx| hold_focus(&focus, window, cx));
         let (base, route, links) = address();
-        let list_open = route.chat.is_none();
+        let list_open = route.chat.is_none() && !route.board;
         let cloud = cx.new(Cloud::new);
         let chat = cloud.update(cx, |cloud, cx| cloud.new_chat(cx));
         let cloud_changes = cx.observe(&cloud, |this, _, cx| this.sync(cx));
@@ -273,6 +276,7 @@ impl NexusWeb {
             copied: None,
             _copied_reset: None,
             shell,
+            channels: ChannelsOpen::default(),
             start: crate::start::Start::default(),
             transcript_focus,
             #[cfg(target_family = "wasm")]
@@ -296,9 +300,10 @@ impl NexusWeb {
         let view = cx.entity().downgrade();
         let cx = cx.to_async();
         crate::a11y::Mirror::new(move |href| {
-            view.update(&mut cx.clone(), |this, cx| match Route::parse(&this.base, &href).chat {
-                Some(id) => this.open_chat(id, cx),
-                None => this.start_chat(cx),
+            view.update(&mut cx.clone(), |this, cx| match Route::parse(&this.base, &href) {
+                Route { board: true, .. } => this.open_channels(cx),
+                Route { chat: Some(id), .. } => this.open_chat(id, cx),
+                _ => this.start_chat(cx),
             })
             .ok();
         })
@@ -314,7 +319,7 @@ impl NexusWeb {
                 this.history.moved(browser::place());
                 cx.notify();
                 let route = Route::parse(&this.base, &browser::path());
-                this.show(route.chat, cx);
+                this.show(route, cx);
             })
             .ok();
         });
@@ -342,13 +347,25 @@ impl NexusWeb {
         cx.notify();
     }
 
-    /// Shows chat `id`, or a new chat, with no change to the address.
+    /// Shows what `route` names, a chat, a new chat or Channels, with no change to the address.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    fn show(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if self.phase != Phase::Ready || self.open.id == id {
+    pub(crate) fn show(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.phase != Phase::Ready {
             return;
         }
-        match id {
+        if route.board {
+            return self.want_channels(cx);
+        }
+        let left_channels = self.leave_channels();
+        if self.open.id == route.chat {
+            if left_channels {
+                self.list_open = route.chat.is_none();
+                self.wants_caret = true;
+                cx.notify();
+            }
+            return;
+        }
+        match route.chat {
             Some(id) => self.show_chat(id, cx),
             None => {
                 self.new_chat_draft(cx);
@@ -360,8 +377,12 @@ impl NexusWeb {
 
     /// The address of the open chat.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    fn route_path(&self) -> Option<String> {
-        self.path(self.open.id.clone())
+    pub(crate) fn route_path(&self) -> Option<String> {
+        self.route_to(Route {
+            chat: self.open.id.clone(),
+            board: self.channels.active(),
+            org: None,
+        })
     }
 
     /// The window's text for the accessibility copy (`a11y`).
@@ -381,17 +402,48 @@ impl NexusWeb {
             .or_else(|| self.paste_note.as_ref().map(|note| note.to_string()))
             .or_else(|| self.open.missing.then(|| NOT_FOUND_TEXT.to_string()));
         let whole = self.whole(cx);
+        let channels = self.channels.active().then(|| self.channels.spoken(cx));
+        let board = self.channels.offered().then(|| Link {
+            href: self
+                .route_to(Route {
+                    board: true,
+                    ..Route::default()
+                })
+                .unwrap_or_default(),
+            title: "Board".into(),
+            current: channels.is_some(),
+        });
+        let chats = crate::chats::listed(&whole).map(|chat| Link {
+            href: self.chat_path(&chat.id).unwrap_or_default(),
+            title: chat.title.clone(),
+            current: chat.open,
+        });
+        let chats = board.into_iter().chain(chats).collect();
+        if let Some(channels) = channels {
+            return Snapshot {
+                title: channels.title,
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                chat: Some(format!("board {}", channels.place)),
+                messages: channels
+                    .messages
+                    .into_iter()
+                    .map(|said| Line {
+                        mine: false,
+                        from: Some(said.who),
+                        text: said.text,
+                    })
+                    .collect(),
+                field: Some("Message"),
+                ..Snapshot::default()
+            };
+        }
         Snapshot {
             title: self.open.title.clone(),
             new_chat: self.path(None),
             pages: self.pages(),
-            chats: crate::chats::listed(&whole)
-                .map(|chat| Link {
-                    href: self.chat_path(&chat.id).unwrap_or_default(),
-                    title: chat.title.clone(),
-                    current: chat.open,
-                })
-                .collect(),
+            chats,
             chat: self.open.id.clone(),
             messages: self
                 .open
@@ -399,9 +451,11 @@ impl NexusWeb {
                 .iter()
                 .map(|message| Line {
                     mine: message.mine(),
+                    from: None,
                     text: message.words(),
                 })
                 .collect(),
+            field: None,
             attached: crate::images::names(self.drafts.images(&self.open.id)).map(|names| names.to_string()),
             error,
         }
@@ -436,18 +490,31 @@ impl NexusWeb {
 
     /// The address of a chat, or of a new one. None while nexus.inc has not named the org.
     fn path(&self, chat: Option<String>) -> Option<String> {
+        self.route_to(Route {
+            chat,
+            ..Route::default()
+        })
+    }
+
+    /// The address of `route` in the person's organization.
+    fn route_to(&self, route: Route) -> Option<String> {
         let org = if self.preview {
             PREVIEW_ORG.to_string()
         } else {
             self.org.clone()?
         };
-        let route = Route { org: Some(org), chat };
-        Some(route.path(&self.base))
+        Some(
+            Route {
+                org: Some(org),
+                ..route
+            }
+            .path(&self.base),
+        )
     }
 
     /// Adds the open chat's address to the tab's history (`push`), or puts it in place of the current one.
     #[cfg_attr(not(target_family = "wasm"), allow(unused_variables))]
-    fn set_address(&mut self, push: bool) {
+    pub(crate) fn set_address(&mut self, push: bool) {
         #[cfg(target_family = "wasm")]
         if let Some(path) = self.route_path()
             && path != browser::path()
@@ -464,12 +531,15 @@ impl NexusWeb {
     fn start(&mut self, route: Route, cx: &mut Context<Self>) {
         if route.org.as_deref() == Some(PREVIEW_ORG) {
             self.start_preview(cx);
-            self.show(route.chat, cx);
+            self.show(route, cx);
             return;
         }
         let org = route.org.clone().or_else(|| gateway::query("org"));
         let (sign_in, mut answers) = gateway::SignIn::new(self.links.session(), org);
         let socket = self.links.core(&browser::origin());
+        if let Some(board) = self.links.board(&browser::origin()) {
+            self.channels = ChannelsOpen::served_by(board, sign_in.ask());
+        }
         let config = nexus_protocol_client::Config::new("web-gpui", env!("CARGO_PKG_VERSION"), sign_in.clone());
         let client = nexus_desktop_protocol::connect(config, &socket, cx);
         self.cloud
@@ -585,7 +655,12 @@ impl NexusWeb {
         let same_org = route.org.is_none() || route.org == self.org;
         match route.chat.clone().filter(|_| same_org) {
             Some(id) => self.show_chat(id, cx),
-            None => self.set_address(false),
+            None => {
+                if route.board && same_org {
+                    self.want_channels(cx);
+                }
+                self.set_address(false)
+            }
         }
     }
 
@@ -593,6 +668,7 @@ impl NexusWeb {
     fn leave(&mut self, phase: Phase, cx: &mut Context<Self>) {
         let ended = self.session.take().is_some();
         self.phase = phase;
+        self.channels.sign_out();
         self.cloud.update(cx, |cloud, cx| cloud.close(cx));
         self.error = (ended && self.phase == Phase::SignedOut)
             .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
@@ -653,6 +729,7 @@ impl NexusWeb {
     pub(crate) fn show_conversation(&mut self, chat: Entity<Conversation>, cx: &mut Context<Self>) {
         self._chat_changes = vec![cx.observe(&chat, |this, _, cx| this.sync(cx))];
         self.chat = chat;
+        self.leave_channels();
         self.code = None;
         self.paste_note = None;
         self.shell.launch = None;
@@ -866,7 +943,7 @@ impl NexusWeb {
             cloud.rows(),
             cloud.projects(cx),
             arrangement,
-            self.open.id.as_deref(),
+            self.open.id.as_deref().filter(|_| !self.channels.active()),
             now,
         )
     }
@@ -890,7 +967,17 @@ impl NexusWeb {
         let token = session.token.clone();
         cx.spawn(async move |this, cx| match gateway::account(&token).await {
             Ok(account) => _ = this.update(cx, |this, cx| this.set_account(&token, account, cx)),
-            Err(error) => log::warn!("account: {error}"),
+            Err(error) => {
+                log::warn!("account: {error}");
+                // Channels need to know who the person is. The chats do not.
+                this.update(cx, |this, cx| {
+                    if this.leave_channels() {
+                        this.set_address(false);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
         })
         .detach();
         let token = session.token.clone();
@@ -927,6 +1014,10 @@ impl NexusWeb {
     /// Opens chat `id` and adds its address to the tab's history.
     pub(crate) fn open_chat(&mut self, id: String, cx: &mut Context<Self>) {
         if self.open.id.as_deref() == Some(id.as_str()) {
+            if self.leave_channels() {
+                self.wants_caret = true;
+                self.set_address(true);
+            }
             // In a narrow window the list covers the chat: a press on the open chat goes back to it.
             self.list_open = false;
             // The same row again is what a person tries first when the chat did not open.
@@ -1069,12 +1160,15 @@ impl Render for NexusWeb {
             if let Some(code) = &self.code {
                 self.wants_caret |= code.update(cx, |code, _| code.take_caret());
             }
-            if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing {
+            self.follow_channels(window, cx);
+            if std::mem::take(&mut self.wants_caret) && !narrow(window) && !self.open.missing && !self.channels.active()
+            {
                 self.composer.update(cx, |composer, cx| composer.focus(window, cx));
             }
         }
         self.transcript.settle(fonts::loaded(), self.open.loading, &self.error);
         let title = match self.phase {
+            Phase::Ready if self.channels.active() => route::title(Some("Board")),
             Phase::Ready => route::title(Some(self.open.title.as_str())),
             _ => route::title(self.no_access_title().as_deref()),
         };
@@ -1121,7 +1215,13 @@ impl Render for NexusWeb {
             Phase::NoAccess => root.items_center().justify_center().child(self.no_access(palette, cx)),
             Phase::Ready => {
                 // A narrow window shows one column: the sidebar, or the open chat.
-                let main = (!narrow(window) || !self.list_open).then(|| self.render_chat(palette, window, cx));
+                let main = (!narrow(window) || !self.list_open).then(|| {
+                    if self.channels.active() {
+                        self.channels.element()
+                    } else {
+                        self.render_chat(palette, window, cx)
+                    }
+                });
                 root.child(self.render_frame(palette, main, window, cx))
                     .children(self.search.as_ref().map(|open| open.search.clone()))
             }

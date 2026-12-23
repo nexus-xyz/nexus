@@ -770,38 +770,17 @@ impl Workspace {
     /// Reduce motion: every animation shows its end, and a repeating one holds still (`ui/zoom.rs`). The switch is the
     /// app's own; the system's setting applies too, as the Nexus app says.
     fn render_reduce_motion(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let on = crate::paths::reduce_motion();
-        let detail = if crate::zoom::system_reduces_motion() {
-            tr("Shows things in place, with no slides or breathing dots. Your system asks for it too.")
-        } else {
-            tr("Shows things in place, with no slides or breathing dots. Off, your system's setting still applies.")
-        };
-        let row = h_flex()
-            .pt(px(14.))
-            .gap(px(16.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(div().text_size(px(13.)).child(tr("Reduce motion")))
-                    .child(note(detail, palette)),
-            )
-            .children(self.row_status_tag("reduce-motion", palette))
-            .child(
-                ui::switch("settings-reduce-motion", on, false, palette).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let status = match crate::zoom::set_reduce_motion(!on, cx) {
-                            Ok(()) => RowStatus::Saved(std::time::Instant::now()),
-                            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
-                        };
-                        this.set_row_status("reduce-motion", status, cx);
-                    },
-                )),
-            );
-        v_flex().child(row).children(
-            self.row_failure("reduce-motion")
-                .map(|why| error_line(why, palette).mt(px(6.))),
+        nexus_desktop_settings::motion::render(
+            crate::paths::reduce_motion(),
+            self.settings.shell.status.get("reduce-motion"),
+            palette,
+            cx.listener(|this, on: &bool, _, cx| {
+                let status = match crate::zoom::set_reduce_motion(*on, cx) {
+                    Ok(()) => RowStatus::Saved(std::time::Instant::now()),
+                    Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+                };
+                this.set_row_status("reduce-motion", status, cx);
+            }),
         )
     }
 
