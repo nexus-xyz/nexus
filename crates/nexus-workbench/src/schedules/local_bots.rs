@@ -67,6 +67,67 @@ pub struct HeldRun {
     pub thread_id: Option<String>,
     /// The claim as Gateway answered it: the bot, the trigger and the prompt.
     pub claim: Value,
+    /// The Gateway session its agent spends in (`sess_…`), once its session opened one ([`run_body`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// The body every call about `run` starts from: its token, and its Gateway session once there is one. Gateway counts
+/// that session's spend against the bot's cap; an older Gateway ignores the field.
+pub fn run_body(run: &HeldRun) -> Value {
+    let mut body = json!({ "token": run.token });
+    if let Some(session) = &run.session_id {
+        body["sessionId"] = json!(session);
+    }
+    body
+}
+
+/// Gateway's refusal of a renew when the run's session spent past the bot's cap: it moved the run to wait for the
+/// person's decision, so the app stops the agent ([`OVER_CAP`]).
+const SPEND_CAP: &str = "spend_cap";
+
+/// What the run's session says when Gateway stopped the run at the bot's spending cap.
+pub const OVER_CAP: &str =
+    "This bot reached its spending cap, so Nexus stopped this run. Its chat asks what to do next.";
+
+/// Gateway's answer when it does not know the run's `sessionId` (stale, raced, or in a form it does not take).
+const NO_SESSION: &str = "no_session";
+
+/// The body to send again when Gateway refused `body` only for its `sessionId`: the same call without it. A session id
+/// Gateway can't place is bookkeeping, not a lost lease, so the run goes on. None for any other answer.
+pub fn without_unknown_session(error: &nexus_client::Error, body: &Value) -> Option<Value> {
+    let unknown = matches!(error, nexus_client::Error::Core(core) if core.status == 404 && core.code.as_deref() == Some(NO_SESSION));
+    let mut body = body.clone();
+    let had = body.as_object_mut()?.remove("sessionId").is_some();
+    (unknown && had).then_some(body)
+}
+
+/// POSTs `body` to the run's `action`, sent once more without `sessionId` when Gateway does not know that session
+/// ([`without_unknown_session`]).
+async fn post_run(
+    gateway: &nexus_client::Client,
+    run_id: &str,
+    action: &str,
+    body: Value,
+) -> nexus_client::Result<Value> {
+    let path = run_path(run_id, action);
+    match gateway.post(&path, body.clone()).await {
+        Err(error) => match without_unknown_session(&error, &body) {
+            Some(body) => {
+                eprintln!(
+                    "nexus-workbench: local bot run {run_id}: {action}: Gateway does not know its session; sent without it"
+                );
+                gateway.post(&path, body).await
+            }
+            None => Err(error),
+        },
+        answer => answer,
+    }
+}
+
+/// Whether `error` is Gateway's refusal of a renew at the bot's spending cap.
+pub fn over_cap(error: &nexus_client::Error) -> bool {
+    matches!(error, nexus_client::Error::Core(core) if core.status == 409 && core.code.as_deref() == Some(SPEND_CAP))
 }
 
 /// What a tick does with a run it holds.
@@ -331,6 +392,7 @@ impl Workbench {
                         began: false,
                         thread_id: None,
                         claim,
+                        session_id: None,
                     };
                     self.hold_bot_run(&run);
                     self.start_local_run(&gateway, run).await;
@@ -370,6 +432,7 @@ impl Workbench {
         };
         let now = self.config().schedule_clock.now();
         for mut run in runs {
+            self.note_run_session(&mut run);
             let (turn, live) = match &run.thread_id {
                 Some(thread_id) => {
                     let events: Vec<WbEvent> = self
@@ -395,29 +458,33 @@ impl Workbench {
                         let why = outcome.as_deref().unwrap_or_default();
                         eprintln!("nexus-workbench: local bot run {}: ended failed: {why}", run.run_id);
                     }
-                    let mut body = json!({ "token": run.token, "done": done });
+                    let mut body = run_body(&run);
+                    body["done"] = json!(done);
                     if let Some(outcome) = outcome {
                         body["outcome"] = json!(outcome);
                     }
                     if let Some(reply) = reply {
                         body["reply"] = json!(reply);
                     }
-                    if let Err(error) = gateway.post(&run_path(&run.run_id, "finish"), body).await {
+                    if let Err(error) = post_run(gateway, &run.run_id, "finish", body).await {
                         eprintln!("nexus-workbench: local bot run {}: finish: {error}", run.run_id);
                     }
                     self.release_bot_run(&run.run_id);
                 }
                 step @ (Step::Renew | Step::Start) => {
-                    match gateway
-                        .post(&run_path(&run.run_id, "renew"), json!({ "token": run.token }))
-                        .await
-                    {
+                    match post_run(gateway, &run.run_id, "renew", run_body(&run)).await {
                         Ok(lease) => {
                             run.lease_until_ms = lease["leaseUntilMs"].as_i64().unwrap_or(run.lease_until_ms);
                             self.hold_bot_run(&run);
                             if step == Step::Start {
                                 self.start_local_run(gateway, run).await;
                             }
+                        }
+                        // Past the bot's spending cap: Gateway holds the run for the person's decision, and the agent
+                        // stops spending now.
+                        Err(error) if over_cap(&error) => {
+                            self.stop_over_cap(&run);
+                            self.release_bot_run(&run.run_id);
                         }
                         // A lost lease (the run ended, or lapsed) is final: stop holding it.
                         Err(error) => {
@@ -452,11 +519,40 @@ impl Workbench {
             .collect()
     }
 
+    /// Saves the Gateway session `run`'s session opened, the first time a tick sees it: the first of its session's
+    /// Gateway sessions, the one its first turn spends in.
+    fn note_run_session(&self, run: &mut HeldRun) {
+        let Some(thread_id) = run.thread_id.as_deref().filter(|_| run.session_id.is_none()) else {
+            return;
+        };
+        let session = self
+            .record(thread_id)
+            .ok()
+            .and_then(|record| record.summary.nexus_sessions.first().cloned());
+        if session.is_some() {
+            run.session_id = session;
+            self.hold_bot_run(run);
+        }
+    }
+
+    /// Stops the agent of a run Gateway held at the bot's spending cap, saying so in its session.
+    fn stop_over_cap(&self, run: &HeldRun) {
+        let Some(thread_id) = &run.thread_id else { return };
+        if let Err(error) = self.append(thread_id, WbEvent::notice(OVER_CAP.to_string())) {
+            eprintln!("nexus-workbench: {thread_id}: {error}");
+        }
+        if let Err(error) = self.stop(thread_id) {
+            eprintln!("nexus-workbench: local bot run {}: stop: {error}", run.run_id);
+        }
+    }
+
     /// Fails a held run with `why`, and stops holding it.
     async fn fail_local_run(&self, gateway: &nexus_client::Client, run: &HeldRun, why: &str) {
         eprintln!("nexus-workbench: local bot run {}: {why}", run.run_id);
-        let body = json!({ "token": run.token, "done": false, "outcome": clip(why, MAX_OUTCOME) });
-        let _ = gateway.post(&run_path(&run.run_id, "finish"), body).await;
+        let mut body = run_body(run);
+        body["done"] = json!(false);
+        body["outcome"] = json!(clip(why, MAX_OUTCOME));
+        let _ = post_run(gateway, &run.run_id, "finish", body).await;
         self.release_bot_run(&run.run_id);
     }
 
@@ -471,10 +567,7 @@ impl Workbench {
             let why = format!("its project is not on this computer: {why}");
             return self.fail_local_run(gateway, &run, &why).await;
         }
-        if let Err(error) = gateway
-            .post(&run_path(&run.run_id, "begin"), json!({ "token": run.token }))
-            .await
-        {
+        if let Err(error) = post_run(gateway, &run.run_id, "begin", run_body(&run)).await {
             eprintln!("nexus-workbench: local bot run {}: begin: {error}", run.run_id);
             self.release_bot_run(&run.run_id);
             return;
