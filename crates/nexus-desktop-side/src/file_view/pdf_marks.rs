@@ -46,6 +46,10 @@ pub(super) struct PdfNotes {
     pub(super) notes: Option<Notes>,
     #[allow(dead_code, reason = "the markup features read the tool")]
     pub(super) tool: MarkupTool,
+    /// The note selected (a card, or a highlight): Enter edits it, ⌫ deletes it, the colour keys recolour it.
+    pub(super) selected: Option<pdf_notes::NoteId>,
+    /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
+    pub(super) cards: super::pdf_cards::Cards,
     /// The revision last saved, or being saved: a change past it saves again.
     saved: Option<u64>,
     _load: Option<Task<()>>,
@@ -141,8 +145,7 @@ impl FileView {
 
 /// The markup tools, in the toolbar before Find (Note, Pen and Eraser in the mock), each choosing a `MarkupTool`.
 pub(super) fn markup_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Vec<AnyElement> {
-    let _ = (pdf, palette, cx);
-    Vec::new()
+    vec![super::pdf_cards::note_button(pdf, palette, cx).into_any_element()]
 }
 
 /// A page shown, to paint its notes on: `page`, its index FROM 0 (as the canvas and the engine count pages), its top
@@ -187,17 +190,16 @@ pub(super) struct PageMarks {
 /// The hook for each page shown, on the canvas (Continuous, Book) and one page at a time (`paint_sheets`): its notes,
 /// at `place`. The notes on it: `notes.on_page(place.file_page())`.
 pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<FileView>) -> PageMarks {
-    let marks = PageMarks::default();
+    let mut marks = PageMarks::default();
     let Some(notes) = pdf.notes.notes.as_ref() else {
         return marks;
     };
-    let _ = (notes, place, cx);
-
     // Highlights, and passage notes' underlines and line flags (`marks.under`).
 
     // Ink on the page: its bitmap, and the stroke being drawn (`marks.ink`).
 
     // Cards stuck on the page, and a lifted card's outline (`marks.over`).
+    marks.over.extend(super::pdf_cards::spot_cards(pdf, notes, place, cx));
 
     marks
 }
