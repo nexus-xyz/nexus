@@ -2,11 +2,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use nexus_protocol::args::SessionArgs;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::terminals::{
-    ChangeTerminalArgs, CloseTerminalArgs, OpenTerminalArgs, ResizeTerminalArgs, TerminalChange, WatchTerminalArgs,
-    WriteTerminalArgs,
+    ChangeTerminalArgs, CloseTerminalArgs, ListAgentInputsArgs, ListTerminalsArgs, OpenTerminalArgs,
+    ResizeTerminalArgs, TerminalChange, WatchTerminalArgs, WriteTerminalArgs,
 };
 use nexus_protocol::workspace::{
     Against, ChangedFile, Encoding, GetSessionChangesArgs, GetSessionDiffArgs, GetSessionGitArgs, ListSessionDiffsArgs,
@@ -21,6 +20,9 @@ use crate::workspace::{Ask, Reader, page, total};
 use crate::{FakeServer, Follows, Watch, text};
 
 type Answer = Result<Value, ErrorObject>;
+
+/// The most ended commands in one page of `listTerminals`.
+const COMMANDS: u32 = 200;
 
 /// A limit's value. The example limits name every one.
 pub fn most(limit: Option<u32>) -> u32 {
@@ -120,11 +122,34 @@ impl FakeServer {
                 self.session(&args.session)?.workspace.git(args.repo.as_deref(), reader)
             }
             "listTerminals" => {
-                let args: SessionArgs = parse(args)?;
+                let args: ListTerminalsArgs = parse(args)?;
                 let terminals = &self.session(&args.session)?.terminals;
-                let listed = terminals.iter().filter(|terminal| !terminal.off_the_list);
-                let terminals: Vec<Value> = listed.map(Terminal::view).collect();
-                Ok(json!({"terminals": terminals}))
+                let older = match args.cursor.as_deref() {
+                    None => terminals.len(),
+                    Some(cursor) => terminals.iter().position(|one| one.id == cursor).ok_or_else(|| {
+                        ErrorObject::new("invalid_request", "cursor is not from an earlier page.").with_param("cursor")
+                    })?,
+                };
+                let listed = || terminals[..older].iter().filter(|terminal| !terminal.off_the_list);
+                let ended: Vec<&str> = listed()
+                    .filter(|terminal| terminal.is_ended_command())
+                    .map(|terminal| terminal.id.as_str())
+                    .collect();
+                let most = args.limit.unwrap_or(COMMANDS).clamp(1, COMMANDS) as usize;
+                let page = &ended[ended.len().saturating_sub(most)..];
+                let shown = listed().filter(|terminal| match terminal.is_ended_command() {
+                    true => page.contains(&terminal.id.as_str()),
+                    false => args.cursor.is_none(),
+                });
+                let terminals: Vec<Value> = shown.map(Terminal::view).collect();
+                let next = (page.len() < ended.len()).then(|| page[0].to_owned());
+                Ok(with_next(json!({"terminals": terminals}), next))
+            }
+            "listAgentInputs" => {
+                let args: ListAgentInputsArgs = parse(args)?;
+                let inputs = &self.terminal(&args.session, &args.terminal)?.agent_inputs;
+                let inputs: Vec<Value> = inputs.iter().map(|text| json!({"text": text})).collect();
+                Ok(json!({"inputs": inputs, "truncated": false}))
             }
             "watchTerminal" => {
                 let args: WatchTerminalArgs = parse(args)?;

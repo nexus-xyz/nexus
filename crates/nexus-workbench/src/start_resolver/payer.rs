@@ -29,7 +29,7 @@ impl Payer<'_> {
 }
 
 /// A route by its provider id. The plan is always named, so a start sent back as an intent keeps who pays.
-fn route_id(via: Via, agent: SessionAgent) -> InstanceId {
+pub fn route_id(via: Via, agent: SessionAgent) -> InstanceId {
     match (via, agent.coding()) {
         (Via::Subscription, Some(coding)) => InstanceId::subscription_own(coding),
         _ => InstanceId::nexus(),

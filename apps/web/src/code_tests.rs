@@ -140,8 +140,8 @@ fn a_session_sits_under_its_project_with_its_subsessions(cx: &mut TestAppContext
     assert!(drawn("projects-head", cx), "Projects is over them");
     assert!(drawn("session-agent-cs_c", cx), "the row has its agent's logo");
     assert!(
-        !drawn("project-pr_2", cx),
-        "a project with no session has nothing to do here"
+        drawn("project-pr_2", cx) && !drawn("project-count-pr_2", cx),
+        "an empty project is here to start in, with no count"
     );
     let bounds = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).expect(selector);
     let (parent, child) = (bounds("code-cs_c-title", cx), bounds("code-cs_d-title", cx));

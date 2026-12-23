@@ -10,6 +10,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_new_session::menus::LaunchMenu;
 use nexus_desktop_sidebar::edge_cue::{Cue, EdgeCue, Snapshot, Target};
 use nexus_desktop_sidebar::filter::SidebarFilter;
 use nexus_desktop_sidebar::host::SidebarHost;
@@ -124,6 +125,8 @@ pub struct Shell {
     pub(crate) side_tabs: Vec<Tab>,
     /// The menu or the name field open on a chat's row.
     pub(crate) row: Option<RowOpen>,
+    /// The menu open under a new chat's composer (`start.rs`).
+    pub(crate) launch: Option<LaunchMenu>,
     marks: Entity<nexus_desktop_ui::status_marks::Overlay>,
     edge_cue: Entity<EdgeCue>,
 }
@@ -147,6 +150,7 @@ impl Shell {
             side_tab: Tab::Changes,
             side_tabs: Vec::new(),
             row: None,
+            launch: None,
             marks: overlay,
             edge_cue,
         };
@@ -163,12 +167,12 @@ impl Shell {
 
     /// A menu or a name field is open: Escape is for it.
     pub(crate) fn has_menu(&self) -> bool {
-        self.person_menu || self.row.is_some()
+        self.person_menu || self.row.is_some() || self.launch.is_some()
     }
 
     /// Closes the open menu or name field. False: none was open.
     pub(crate) fn close_menus(&mut self) -> bool {
-        std::mem::take(&mut self.person_menu) | self.row.take().is_some()
+        std::mem::take(&mut self.person_menu) | self.row.take().is_some() | self.launch.take().is_some()
     }
 }
 

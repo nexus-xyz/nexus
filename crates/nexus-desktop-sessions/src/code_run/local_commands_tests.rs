@@ -146,16 +146,23 @@ async fn stop_and_answers_go_over_the_protocol() {
     until("the prompts", || has("p3").is_some()).await;
 
     let keep = Decision::AllowSession;
-    assert_eq!(logs.answer(id, "p1", keep, None, Some(0)).await, None, "no word for it");
-    assert_eq!(logs.answer(id, "p1", keep, None, Some(1)).await, Some(Ok(())));
     assert_eq!(
-        logs.answer(id, "p1", Decision::Deny, None, None).await,
+        logs.answer(id, "p1", keep, None, Some(0), None).await,
+        None,
+        "no word for it"
+    );
+    assert_eq!(logs.answer(id, "p1", keep, None, Some(1), None).await, Some(Ok(())));
+    assert_eq!(
+        logs.answer(id, "p1", Decision::Deny, None, None, None).await,
         None,
         "answered"
     );
-    assert_eq!(logs.answer(id, "p2", Decision::Allow, None, None).await, Some(Ok(())));
+    assert_eq!(
+        logs.answer(id, "p2", Decision::Allow, None, None, None).await,
+        Some(Ok(()))
+    );
     let no = logs
-        .answer(id, "p3", Decision::Deny, Some("Not that".into()), None)
+        .answer(id, "p3", Decision::Deny, Some("Not that".into()), None, None)
         .await;
     assert_eq!(no, Some(Ok(())));
     let resolved: Vec<Value> = stored(&app, id)
@@ -227,18 +234,91 @@ async fn the_older_calls_go_over_the_protocol() {
     // The older way has these: no word, files, an id of its own, a restart.
     let file = json!([{"name": "a.txt"}]);
     for (name, args) in [
-        ("wb_rewind_message", json!({"seq": 3})),
         ("wb_send_files", json!({"text": "Look", "images": [], "files": file})),
         ("wb_send", json!({"text": "Look", "images": [], "messageId": "m1"})),
         ("wb_stop", json!({"restart": true})),
-        (
-            "wb_approve",
-            json!({"requestId": "p1", "decision": "allow", "answers": {"Which?": "A"}}),
-        ),
     ] {
         assert_eq!(call(name, args).await, None, "{name}");
     }
     assert_eq!(call("wb_interrupt", json!({})).await, done);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_form_keeps_an_answer_for_each_question() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-6";
+    let app = open(id).await;
+    let logs = app.logs();
+    let asks = json!({
+        "kind": "approval", "requestId": "q1", "tool": nexus_workbench::event::QUESTION_TOOL,
+        "input": {"questions": [
+            {"question": "Which color?", "options": [{"label": "Red"}, {"label": "Blue"}], "multiSelect": true},
+            {"id": "size", "question": "Which size?", "options": [{"label": "Small"}]},
+        ]},
+        "description": null, "suggestions": [], "parent": null, "toolUseId": null,
+    });
+    app.session.does(event(asks)).expect("a form");
+    let answer = |answers: Value| {
+        let args = json!({
+            "threadId": id, "requestId": "q1", "decision": "allow", "message": "Red, Blue. Small.", "answers": answers,
+        });
+        async move { logs.call("wb_approve", &args).await }
+    };
+    // One question has no answer: the engine refuses, and the older way says why.
+    assert_eq!(answer(json!({"Which color?": "Red"})).await, None);
+    assert_eq!(answer(json!({"Which color?": 1, "size": ["Small"]})).await, None);
+    let whole = json!({"Which color?": "Red, Blue", "size": ["Small"]});
+    assert_eq!(answer(whole).await, Some(Ok(())));
+    let resolved = stored(&app, id).pop().expect("an event");
+    assert_eq!(
+        (&resolved["kind"], &resolved["message"]),
+        (&json!("approvalResolved"), &json!("Red, Blue. Small.")),
+        "{resolved:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewind_goes_over_the_protocol() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-8";
+    let app = App::new(id);
+    let mut connections = app.is_served();
+    app.opens();
+    let mut side = watched(&mut connections, id, 2).await;
+    live(&side, id, 2, json!([]));
+    until("the engine", || app.logs().client().is_some()).await;
+    let logs = app.logs().clone();
+    let args = json!({"threadId": id, "seq": 1});
+    let rewound = tokio::spawn(async move { logs.call("wb_rewind_message", &args).await });
+    let asked = call(&mut side).await;
+    assert_eq!(
+        (&asked["call"], &asked["args"]["session"], &asked["args"]["to"]),
+        (&json!("rewindSession"), &json!(id), &json!(1))
+    );
+    // Stop goes the older way meanwhile, so it does not wait behind the rewind.
+    assert_eq!(app.logs().interrupt(id, || true).await, None);
+    side.send(Incoming::Text(json!({"id": asked["id"], "ok": {}}).to_string()));
+    assert_eq!(rewound.await.expect("an end"), Some(Ok(())));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_that_drops_answers_gets_no_form() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let id = "commands-7";
+    let app = App::new(id);
+    let mut connections = app.is_served();
+    app.opens();
+    let mut side = watched(&mut connections, id, 2).await;
+    live(&side, id, 2, json!([]));
+    until("the engine", || app.logs().client().is_some()).await;
+    let answers = json!({"Which color?": "Red"});
+    let sent = app
+        .logs()
+        .answer(id, "q1", Decision::Allow, Some("Red".into()), None, answers.as_object())
+        .await;
+    assert_eq!(sent, None);
+    let next = tokio::time::timeout(Duration::from_millis(100), side.receive()).await;
+    assert!(next.is_err(), "{next:?}");
 }
 
 /// The next call of the app, past its watch.

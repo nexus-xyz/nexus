@@ -1,5 +1,6 @@
 //! New-session harness readiness and the native Nexus installer.
 use gpui_kit::prelude::*;
+use nexus_remote::machine::Status;
 use nexus_workbench::api::AgentInfo;
 use nexus_workbench::event::SessionAgent;
 
@@ -32,30 +33,43 @@ impl Workspace {
         super::code_picker::target_machine(session.is_some(), session.flatten(), self.harness_machine())
     }
 
+    /// Whether the open session's cloud machine is away, and the server takes the change for it. The picker then lists
+    /// what a new cloud session's does: a machine that sleeps cannot say what it has.
+    pub(super) fn picker_machine_away(&self) -> bool {
+        let View::Code(view) = &self.view else {
+            return false;
+        };
+        self.cloud_machine_of_session(&view.id)
+            .is_some_and(|machine| !matches!(machine.status, Status::Connected { .. }) && self.tells_settings(machine))
+    }
+
     pub(super) fn picker_harness_info(&self, agent: SessionAgent) -> Option<&AgentInfo> {
-        match self.picker_machine() {
-            Some(machine) => self
-                .code_form
-                .harness
-                .as_ref()
-                .filter(|snapshot| snapshot.machine == machine)
-                .and_then(|snapshot| snapshot.agents.iter().find(|info| info.agent == agent)),
-            None => self.code_agents.iter().find(|info| info.agent == agent),
-        }
+        let here = || self.code_agents.iter().find(|info| info.agent == agent);
+        let Some(machine) = self.picker_machine() else {
+            return here();
+        };
+        let read = self
+            .code_form
+            .harness
+            .as_ref()
+            .filter(|snapshot| snapshot.machine == machine)
+            .and_then(|snapshot| snapshot.agents.iter().find(|info| info.agent == agent));
+        read.or_else(|| self.picker_machine_away().then(here).flatten())
     }
 
     pub(super) fn picker_harness_waiting(&self) -> bool {
-        self.picker_machine().is_some_and(|machine| {
-            self.code_form
-                .harness
-                .as_ref()
-                .filter(|snapshot| snapshot.machine == machine)
-                .is_none_or(|snapshot| snapshot.waiting())
-        })
+        !self.picker_machine_away()
+            && self.picker_machine().is_some_and(|machine| {
+                self.code_form
+                    .harness
+                    .as_ref()
+                    .filter(|snapshot| snapshot.machine == machine)
+                    .is_none_or(|snapshot| snapshot.waiting())
+            })
     }
 
     pub(super) fn picker_harness_error(&self) -> Option<&str> {
-        let machine = self.picker_machine()?;
+        let machine = self.picker_machine().filter(|_| !self.picker_machine_away())?;
         self.code_form
             .harness
             .as_ref()
@@ -64,7 +78,8 @@ impl Workspace {
     }
 
     pub(super) fn refresh_picker_harness(&mut self, cx: &mut Context<Self>) {
-        self.refresh_harness_for(self.picker_machine(), cx);
+        let machine = self.picker_machine().filter(|_| !self.picker_machine_away());
+        self.refresh_harness_for(machine, cx);
     }
 
     pub(super) fn launch_harness_info(&self, agent: SessionAgent) -> Option<&AgentInfo> {
