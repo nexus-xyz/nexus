@@ -238,21 +238,25 @@ pub fn new_thread(claim: &Value, orchestration: bool, links: &[ProjectLink]) -> 
 pub struct TurnEnded {
     /// It completed.
     pub done: bool,
-    /// The agent's last message before the end.
+    /// The agent's last message before the end (its own, not a sub-agent's).
     pub last: Option<String>,
-    /// Why a failed turn failed, as a fixed line ([`run_failure::failure_line`]). None for a completed turn.
+    /// Why a turn that did not complete ended, as a fixed line ([`run_failure::failure_line`]). None for a completed
+    /// turn.
     pub failure: Option<&'static str>,
 }
 
-/// The first turn's end in `events`.
-pub fn first_turn(events: &[WbEvent]) -> Option<TurnEnded> {
+/// The first turn's end in `events`. A turn that a passing provider fault ended, with a retry on its way
+/// ([`crate::provider_retry`]), has not ended yet: the retry goes on with it. `limited`: the session stopped at its
+/// plan's usage limit.
+pub fn first_turn(events: &[WbEvent], limited: bool) -> Option<TurnEnded> {
     let mut last = None;
     for (at, event) in events.iter().enumerate() {
         match event {
-            WbEvent::Text { text, .. } if !text.trim().is_empty() => last = Some(text.clone()),
+            WbEvent::Text { text, parent: None, .. } if !text.trim().is_empty() => last = Some(text.clone()),
+            WbEvent::TurnEnd { error: Some(error), .. } if crate::provider_retry::retrying(error) => {}
             WbEvent::TurnEnd { status, .. } => {
                 let done = *status == TurnStatus::Completed;
-                let failure = (!done).then(|| run_failure::failure_line(&events[..=at]));
+                let failure = (!done).then(|| run_failure::failure_line(&events[..=at], limited));
                 return Some(TurnEnded { done, last, failure });
             }
             _ => {}
@@ -265,24 +269,22 @@ fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-/// The outcome line in the agent's last message: its last `OUTCOME:` line, else its last non-empty line.
+/// The outcome line in the agent's last message: its own `OUTCOME:` line ([`marked_outcome`]), else its last
+/// non-empty line.
 pub fn outcome_of(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let line = lines
-        .iter()
-        .rev()
-        .find_map(|line| line.strip_prefix(OUTCOME).map(str::trim))
-        .or_else(|| lines.last().copied())?;
-    (!line.is_empty()).then(|| clip(line, MAX_OUTCOME))
+    marked_outcome(text).or_else(|| {
+        let line = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+        (line.strip_prefix(OUTCOME).is_none()).then(|| clip(line, MAX_OUTCOME))
+    })
 }
 
-/// The agent's own outcome line in `text`: its last non-empty `OUTCOME:` line, without the marker.
+/// The agent's own outcome line in `text`: the last `OUTCOME:` line with words after the marker, without it.
 fn marked_outcome(text: &str) -> Option<String> {
-    let line = text
-        .lines()
+    text.lines()
         .rev()
-        .find_map(|line| line.trim().strip_prefix(OUTCOME).map(str::trim))?;
-    (!line.is_empty()).then(|| clip(line, MAX_OUTCOME))
+        .filter_map(|line| line.trim().strip_prefix(OUTCOME).map(str::trim))
+        .find(|line| !line.is_empty())
+        .map(|line| clip(line, MAX_OUTCOME))
 }
 
 impl Workbench {
@@ -352,7 +354,12 @@ impl Workbench {
                         .events_after(thread_id, 0)
                         .map(|events| events.into_iter().map(|stored| stored.event).collect())
                         .unwrap_or_default();
-                    (first_turn(&events), self.live(thread_id).is_some())
+                    {
+                        let limited = self
+                            .record(thread_id)
+                            .is_ok_and(|record| record.summary.limited.is_some());
+                        (first_turn(&events, limited), self.live(thread_id).is_some())
+                    }
                 }
                 None => (None, false),
             };
