@@ -301,7 +301,29 @@ impl Workspace {
             self.side.files_key = Some(key);
         }
     }
+    /// A session can open before the app knows its machine. From then on its tools read there.
+    fn settle_machine(&mut self, cx: &App) {
+        if self.side.server.is_some() || self.side.files.is_some() || self.side.files_blocked {
+            return;
+        }
+        let Some(scope @ Scope::Session(_)) = &self.side.scope else {
+            return;
+        };
+        self.side.server = self.scope_machine(scope);
+        // A failed read of Changes was of a folder on this computer.
+        if self.side.server.is_some()
+            && self
+                .side
+                .changes
+                .as_ref()
+                .is_some_and(|changes| changes.read(cx).failed())
+        {
+            self.side.changes = None;
+            self.side._changes = None;
+        }
+    }
     pub(super) fn sync_files_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle_machine(cx);
         if self.side.server.is_some() && matches!(self.side.scope, Some(Scope::Session(_))) {
             return self.adopt_machine_files(window, cx);
         }

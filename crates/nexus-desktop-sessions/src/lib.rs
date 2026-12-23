@@ -9,7 +9,7 @@ pub mod answer_links;
 pub mod app_socket;
 pub mod cloud;
 pub mod code;
-pub mod code_folds;
+pub use nexus_desktop_transcript::code_folds;
 pub mod code_media;
 pub mod code_run;
 mod core_workspace;

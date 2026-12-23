@@ -79,6 +79,23 @@ fn a_machines_files_move_to_a_window_and_return(cx: &mut TestAppContext) {
     workspace.read_with(cx, |workspace, _| assert!(workspace.returns.files.is_none()));
 }
 #[gpui_kit::test]
+fn a_session_that_opens_before_its_machine_is_known_shows_its_files_then(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let source = SourceStore::new(&probe);
+    cx.executor().allow_parking();
+    let (workspace, _, cx) = setup(cx, &probe, &source, &Rpc::default());
+    lifecycle::isolate_navigation(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| select(workspace, REMOTE, window, cx));
+    sync(&workspace, cx);
+    workspace.update(cx, |workspace, _| workspace.fixture_open_files_pane());
+    sync(&workspace, cx);
+    assert!(attached(&workspace, cx).is_none(), "no computer has the session yet");
+    hold(&workspace, cx);
+    sync(&workspace, cx);
+    attached(&workspace, cx).expect("the machine's Files pane");
+}
+#[gpui_kit::test]
 fn a_machines_window_says_it_is_away_and_recovers(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
