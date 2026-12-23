@@ -46,6 +46,10 @@ pub(super) struct PdfNotes {
     pub(super) notes: Option<Notes>,
     #[allow(dead_code, reason = "the markup features read the tool")]
     pub(super) tool: MarkupTool,
+    /// The note selected (a card, or a highlight): Enter edits it, ⌫ deletes it, the colour keys recolour it.
+    pub(super) selected: Option<pdf_notes::NoteId>,
+    /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
+    pub(super) cards: super::pdf_cards::Cards,
     /// Ink: the stroke being drawn, what ⌘Z takes back, and each page's ink bitmaps (`pdf_ink.rs`).
     pub(super) ink: super::pdf_ink::PdfInk,
     /// The revision last saved, or being saved: a change past it saves again.
@@ -141,7 +145,9 @@ impl FileView {
 
 /// The markup tools, in the toolbar before Find (Note, Pen and Eraser in the mock), each choosing a `MarkupTool`.
 pub(super) fn markup_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileView>) -> Vec<AnyElement> {
-    super::pdf_ink::ink_tools(pdf, palette, cx)
+    let mut tools = vec![super::pdf_cards::note_button(pdf, palette, cx).into_any_element()];
+    tools.extend(super::pdf_ink::ink_tools(pdf, palette, cx));
+    tools
 }
 
 /// A page shown, to paint its notes on: `page`, its index FROM 0 (as the canvas and the engine count pages), its top
@@ -197,10 +203,12 @@ pub(super) fn paint_page(pdf: &PdfPages, place: PagePlace, cx: &mut Context<File
     let ink = super::pdf_ink::paint_page(pdf, notes, place, cx);
     marks.ink.extend(ink.ink);
 
-    // Cards stuck on the page, and a lifted card's outline (`marks.over`).
-
-    // With the Pen or the Eraser in hand, the surface that takes the pointer for them, over all of it.
+    // With the Pen or the Eraser in hand, the surface that takes the pointer for them, over the page and its links but
+    // under the cards (a card typed in takes the pen itself, `pdf_ink::card_surface`).
     marks.over.extend(ink.over);
+
+    // Cards stuck on the page, and a lifted card's outline (`marks.over`).
+    marks.over.extend(super::pdf_cards::spot_cards(pdf, notes, place, cx));
 
     marks
 }

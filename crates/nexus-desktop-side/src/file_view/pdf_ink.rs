@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use super::super::pdf_engine::{Key, bucket_scale, capped_bucket};
 use super::super::pdf_layout::Zoom;
-use super::super::pdf_notes::{Full, Hue, Ink, Kind, Note, NoteId, Notes, PEN_WIDTH, snap};
+use super::super::pdf_notes::{CARD_INK, Full, Hue, Ink, Kind, Note, NoteId, Notes, PEN_WIDTH, snap};
 use super::pdf_canvas::free_image;
 use super::pdf_marks::{MarkupTool, PagePlace};
 use super::pdf_memory::{self, Held, Holder, Rank, Slot};
@@ -32,10 +32,6 @@ actions!(file_view, [PdfPenTool, PdfEraserTool, UndoPdfInk]);
 pub const PEN_KEYS: &str = "p";
 pub const ERASER_KEYS: &str = "e";
 pub const UNDO_INK_KEYS: &str = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
-
-/// Where those keys work: on the page, never while a note card's words are being typed (its editor's own context).
-pub const INK_KEYS_CONTEXT: &str = "PdfPage && !PdfNoteEditor";
-
 /// PROVISIONAL: ink on a page, as 0xRRGGBB: a near black, as a pen on paper, the same as a card's. On Sepia and Dark
 /// pages it takes the theme's ink as the page's own text does (`Theme::recolour`): a dark brown on Sepia, a light grey
 /// on Dark, so it stays legible on every page.
@@ -67,7 +63,6 @@ pub(super) type Strokes = Vec<Vec<[f32; 2]>>;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Target {
     Page(usize),
-    #[allow(dead_code, reason = "a card's ink is drawn once the note cards are")]
     Card(NoteId),
 }
 
@@ -134,7 +129,7 @@ impl Live {
             .points
             .last()
             .is_none_or(|last| (at[0] - last[0]).hypot(at[1] - last[1]) >= step);
-        if far && self.points.len() > 1 {
+        if far {
             self.points.push(at);
         }
     }
@@ -207,10 +202,10 @@ pub(super) struct PdfInk {
 }
 
 impl PdfInk {
-    /// Whether Escape is the ink's: a stroke being drawn or an eraser being dragged to cancel, or the Pen or the
-    /// Eraser to put down.
-    pub(super) fn takes_escape(&self, tool: MarkupTool) -> bool {
-        self.live.is_some() || self.erasing.is_some() || matches!(tool, MarkupTool::Pen | MarkupTool::Eraser)
+    /// Whether Escape is the ink's: a stroke being drawn or an eraser being dragged, to cancel. (The tool in hand is
+    /// put down as any markup tool is, `FileView::escape_note_tools`.)
+    pub(super) fn takes_escape(&self) -> bool {
+        self.live.is_some() || self.erasing.is_some()
     }
 
     fn dragging(&self) -> Option<&Target> {
@@ -648,11 +643,23 @@ fn page_place(pdf: &PdfPages, page: usize) -> Option<(PagePlace, [f32; 2])> {
     Some((place, [(right - left) / layout.scale, (bottom - top) / layout.scale]))
 }
 
-/// Where a card is drawn, as a place for its points (its top left the origin) and its size in points. None until the
-/// note cards draw their cards: card ink is wired with them.
+/// Where the card of `id` is drawn, as a place for its own points (its top left the origin), and its size in points: a
+/// card stuck on a page at its spot, a passage's at its offset from the passage's first line as marked.
 fn card_place(pdf: &PdfPages, id: &NoteId) -> Option<(PagePlace, [f32; 2])> {
-    let _ = (pdf, id);
-    None
+    let note = pdf.notes.notes.as_ref()?.get(id)?;
+    let card = note.card.as_ref()?;
+    let at = match &note.kind {
+        Kind::Spot { at } => [at.x, at.y],
+        Kind::Passage(passage) => [passage.at.x + card.offset[0], passage.at.y + card.offset[1]],
+        Kind::Desk { .. } | Kind::Ink { .. } => return None,
+    };
+    let (page, _) = page_place(pdf, note.page()?.checked_sub(1)?)?;
+    let place = PagePlace {
+        page: page.page,
+        origin: page.at(at),
+        scale: page.scale,
+    };
+    Some((place, card.size))
 }
 
 fn target_place(pdf: &PdfPages, target: &Target) -> Option<(PagePlace, [f32; 2])> {
@@ -846,7 +853,7 @@ pub(super) fn ink_tools(pdf: &PdfPages, palette: Palette, cx: &mut Context<FileV
             .into_any_element()
     };
     vec![
-        tool("pdf-pen", Lucide::Pen, "Pen", PEN_KEYS, MarkupTool::Pen),
+        tool("pdf-pen", Lucide::PenLine, "Pen", PEN_KEYS, MarkupTool::Pen),
         tool("pdf-eraser", Lucide::Eraser, "Eraser", ERASER_KEYS, MarkupTool::Eraser),
     ]
 }
@@ -865,18 +872,65 @@ pub(super) fn with_ink_keys<E: InteractiveElement>(element: E, cx: &mut Context<
         }))
 }
 
+/// Over a card typed in, while the Pen or the Eraser is in hand: the surface that takes the pointer for the card's own
+/// ink instead of its words or a drag, and the stroke being drawn on it. Drawn inside the card (`pdf_cards::card`), in
+/// the card's own points at `scale`, over its words and ink.
+pub(super) fn card_surface(pdf: &PdfPages, note: &Note, scale: f32, cx: &mut Context<FileView>) -> Option<AnyElement> {
+    let tool = pdf.notes.tool;
+    if !matches!(tool, MarkupTool::Pen | MarkupTool::Eraser) || pdf.notes.editing() != Some(&note.id) {
+        return None;
+    }
+    let id = note.id.clone();
+    let live = pdf
+        .notes
+        .ink
+        .live
+        .as_ref()
+        .filter(|live| live.target == Target::Card(id.clone()))
+        .map(|live| live.points.clone());
+    let width = note.card.as_ref().map_or(PEN_WIDTH, |card| card.ink.width);
+    let colour: Hsla = rgb(CARD_INK).into();
+    let name = SharedString::from(format!("pdf-note-ink-{}", id.0));
+    Some(
+        div()
+            .id(name.clone())
+            .debug_selector(move || name.to_string())
+            .absolute()
+            .inset_0()
+            .cursor(CursorStyle::Crosshair)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.ink_press_on(Target::Card(id.clone()), event.position, window, cx);
+                }),
+            )
+            .children(live.map(|points| {
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let at = |[x, y]: [f32; 2]| {
+                            gpui_kit::point(bounds.origin.x + px(x * scale), bounds.origin.y + px(y * scale))
+                        };
+                        if let Some(path) = stroke_path(&points, at, (width * scale).max(0.75)) {
+                            window.paint_path(path, colour);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full()
+            }))
+            .into_any_element(),
+    )
+}
+
 impl FileView {
-    /// Take up the Pen or the Eraser, or put it down when it is in hand; the page takes the keys.
+    /// Take up the Pen or the Eraser, or put it down when it is in hand, as any markup tool; a stroke being drawn is
+    /// dropped.
     pub(super) fn toggle_ink_tool(&mut self, tool: MarkupTool, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_ink(cx);
-        let Some(pdf) = self.pdf_mut() else {
-            return;
-        };
-        pdf.notes.tool = if pdf.notes.tool == tool { MarkupTool::None } else { tool };
-        if let Some(focus) = &pdf.focus {
-            window.focus(focus, cx);
-        }
-        cx.notify();
+        self.toggle_markup_tool(tool, window, cx);
     }
 
     fn canvas_scale(&self) -> Option<f32> {
@@ -897,13 +951,26 @@ impl FileView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ink_press_on(Target::Page(page + 1), position, window, cx);
+    }
+
+    /// A press on `target` (a page, or a card typed in) with the Pen or the Eraser in hand.
+    pub(super) fn ink_press_on(
+        &mut self,
+        target: Target,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pdf) = self.pdf_mut() else {
             return;
         };
-        if let Some(focus) = &pdf.focus {
+        // On a page the keys go to it; on a card typed in, its words keep them.
+        if matches!(target, Target::Page(_))
+            && let Some(focus) = &pdf.focus
+        {
             window.focus(focus, cx);
         }
-        let target = Target::Page(page + 1);
         let Some((at, scale)) = target_point(pdf, &target, position) else {
             return;
         };
@@ -1005,19 +1072,6 @@ impl FileView {
             put_back(notes, &erasing.target, erasing.removed);
             self.notes_changed(cx);
         }
-        cx.notify();
-        true
-    }
-
-    /// Escape with the Pen or the Eraser in hand: back to the pointer. Answers whether one was.
-    pub(super) fn drop_ink_tool(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(pdf) = self.pdf_mut() else {
-            return false;
-        };
-        if !matches!(pdf.notes.tool, MarkupTool::Pen | MarkupTool::Eraser) {
-            return false;
-        }
-        pdf.notes.tool = MarkupTool::None;
         cx.notify();
         true
     }

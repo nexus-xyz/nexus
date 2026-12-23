@@ -617,7 +617,7 @@ fn escape_cancels_a_stroke_being_drawn_then_puts_the_pen_down(cx: &mut TestAppCo
         let (from, to) = (at(view, 0, [100., 400.]), at(view, 0, [300., 420.]));
         view.ink_press(0, from, window, cx);
         view.ink_drag(to, true, cx);
-        assert!(pdf_of(view).notes.ink.takes_escape(MarkupTool::Pen));
+        assert!(pdf_of(view).notes.ink.takes_escape());
         assert!(view.cancel_ink(cx));
         assert_eq!(strokes(view, 1).len(), 1, "only the stroke let go before");
         assert_eq!(pdf_of(view).notes.tool, MarkupTool::Pen);
@@ -632,16 +632,92 @@ fn escape_cancels_a_stroke_being_drawn_then_puts_the_pen_down(cx: &mut TestAppCo
         assert!(strokes(view, 1).is_empty());
         assert!(view.cancel_ink(cx));
         assert_eq!(strokes(view, 1).len(), 1);
-        // Then Escape puts the tool down, and the next has nothing to do.
+        // Then Escape puts the tool down, as any markup tool, and the next has nothing to do.
         assert!(!view.cancel_ink(cx));
-        assert!(view.drop_ink_tool(cx));
+        assert!(!pdf_of(view).notes.ink.takes_escape());
+        assert!(pdf_of(view).notes.takes_escape());
+        assert!(view.escape_note_tools(window, cx));
         assert_eq!(pdf_of(view).notes.tool, MarkupTool::None);
-        assert!(!pdf_of(view).notes.ink.takes_escape(MarkupTool::None));
-        assert!(!view.drop_ink_tool(cx));
+        assert!(!view.escape_note_tools(window, cx));
         // ⌘Z takes back the stroke kept; with nothing left it lets the key go on.
         assert!(view.undo_ink(cx));
         assert!(strokes(view, 1).is_empty());
         assert!(!view.undo_ink(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn the_pen_draws_on_a_card_typed_in_in_the_cards_own_points_and_the_eraser_rubs_it_out(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("paper.pdf"), crate::pdf::tests::pdf(4)).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "paper.pdf", cx);
+    // A card stuck at 100, 120 on the first page, open to type in; the Pen taken from its strip.
+    let id = view
+        .update_in(cx, |view, window, cx| {
+            view.place_note(1, [100., 120.], None, window, cx)
+        })
+        .expect("a card");
+    view.update_in(cx, |view, window, cx| view.toggle_ink_tool(MarkupTool::Pen, window, cx));
+    let on_card = |view: &mut FileView, point: [f32; 2]| {
+        let pdf = pdf_of(view);
+        let (place, _) = card_place(pdf, &id).expect("the card is shown");
+        let origin = container_origin(pdf).expect("painted");
+        let [x, y] = place.at(point);
+        gpui_kit::point(origin.x + px(x), origin.y + px(y))
+    };
+    let scribble = line([20., 30.], [110., 60.], 10);
+    let first = view.update(cx, |view, cx| {
+        let pdf = pdf_of(view);
+        let note = pdf.notes.notes.as_ref().unwrap().get(&id).unwrap().clone();
+        assert!(
+            card_surface(pdf, &note, 1., cx).is_some(),
+            "the pen takes the card typed in"
+        );
+        on_card(view, scribble[0])
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.ink_press_on(Target::Card(id.clone()), first, window, cx)
+    });
+    for (n, point) in scribble.iter().enumerate().skip(1) {
+        cx.executor().advance_clock(std::time::Duration::from_millis(8));
+        view.update(cx, |view, cx| {
+            let position = on_card(view, *point);
+            view.ink_drag(position, n + 1 < scribble.len(), cx);
+        });
+    }
+    let card_strokes = |view: &mut FileView| {
+        let notes = pdf_of(view).notes.notes.as_ref().unwrap();
+        notes.get(&id).unwrap().card.as_ref().unwrap().ink.strokes.clone()
+    };
+    view.update(cx, |view, _| {
+        let drawn = card_strokes(view);
+        assert_eq!(drawn.len(), 1, "the stroke is the card's");
+        assert_eq!(drawn[0][0], [20., 30.], "in the card's own points");
+        assert_eq!(*drawn[0].last().unwrap(), [110., 60.]);
+        assert!(strokes(view, 1).is_empty(), "nothing on the page");
+        assert!(pdf_of(view).notes.editing() == Some(&id), "still typed in");
+    });
+    // ⌘Z takes it back; drawn again, the Eraser on the card rubs it out.
+    view.update(cx, |view, cx| {
+        assert!(view.undo_ink(cx));
+        assert!(card_strokes(view).is_empty());
+    });
+    view.update_in(cx, |view, window, cx| {
+        let from = on_card(view, [20., 30.]);
+        view.ink_press_on(Target::Card(id.clone()), from, window, cx);
+        let to = on_card(view, [60., 80.]);
+        view.ink_drag(to, false, cx);
+        assert_eq!(card_strokes(view).len(), 1);
+        view.toggle_ink_tool(MarkupTool::Eraser, window, cx);
+        let on = on_card(view, [40., 55.]);
+        view.ink_press_on(Target::Card(id.clone()), on, window, cx);
+        view.ink_drag(on, false, cx);
+        assert!(card_strokes(view).is_empty(), "rubbed out");
+        assert!(view.undo_ink(cx));
+        assert_eq!(card_strokes(view).len(), 1, "and back");
     });
 }
 
