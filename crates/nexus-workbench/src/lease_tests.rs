@@ -291,9 +291,10 @@ fn an_incomplete_approval_stays_pending_until_denied() {
         }),
     )
     .expect("the incomplete request is pending");
+    assert!(live.state().pending.contains_key("incomplete"));
     for decision in [Decision::Allow, Decision::AllowSession] {
         let error = wb.approve("t", "incomplete", decision, None, None, None).unwrap_err();
-        assert!(error.contains("You can deny this request"));
+        assert!(error.contains("You can deny it."), "{error}");
         assert!(live.state().pending.contains_key("incomplete"));
     }
     wb.approve("t", "incomplete", Decision::Deny, None, None, None).unwrap();
