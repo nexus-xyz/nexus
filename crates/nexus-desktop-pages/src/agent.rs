@@ -1453,7 +1453,7 @@ impl AgentPage {
     }
 
     /// Sends a line the person picked, a starter or a quick reply.
-    fn sends(&self, cx: &mut Context<Self>) -> impl Fn(&String, &mut Window, &mut App) + use<> {
+    fn sends(&self, cx: &Context<Self>) -> impl Fn(&String, &mut Window, &mut App) + 'static {
         cx.listener(|this, line: &String, window, cx| this.start_with(line, window, cx))
     }
 
