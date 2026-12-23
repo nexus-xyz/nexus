@@ -311,8 +311,8 @@ pub fn on_leave(leaves: impl FnMut() + 'static) {
     }
 }
 
-/// What this tab kept for its next page (`composer::Kept`), by organization. It lives in the tab's own storage: it survives the way through
-/// sign-in, and goes with the tab.
+/// What this tab kept for its next page (`composer::Kept`), by organization. It lives in the tab's own storage: it
+/// survives the way through sign-in, and goes with the tab.
 pub fn drafts(org: &str) -> Option<String> {
     tab_storage()?.get_item(&drafts_key(org)).ok()?
 }
