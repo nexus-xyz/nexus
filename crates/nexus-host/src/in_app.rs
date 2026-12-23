@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{Error, Message};
 
 use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server};
+use crate::typed_input::Typed;
 
 /// What the server tells its one client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +45,12 @@ impl InApp {
             Emit::Thread(thread) => self.moved(Moved::Session(thread.id.clone())),
             _ => {}
         }
+    }
+
+    /// The next command with `key` carries what the person typed in this app, signed in to `account`. Keep the answer
+    /// until the command has its own ([`crate::typed_input`]).
+    pub fn typed(&self, key: &str, account: String) -> Typed {
+        self.hub.typed.note(key, account)
     }
 
     /// Serves one client: `frames` is what it sends, and `say` gives it the answers. Ends when `frames` does.

@@ -613,6 +613,8 @@ pub struct Launch {
     pub notice: Option<String>,
     pub instructions: Option<String>,
     pub env: Vec<(String, String)>,
+    #[cfg(feature = "muse")]
+    pub(crate) muse: Option<crate::muse::ProjectTrust>,
 }
 
 /// Where a Claude or OpenCode session starts, as far as the project's settings go.
@@ -637,7 +639,7 @@ struct Limiter {
     review: &'static str,
     changed: &'static str,
     scan: fn(&Path) -> Found,
-    turned_on: fn(&Path) -> BTreeSet<String>,
+    turned_on: fn(&Path) -> Option<BTreeSet<String>>,
 }
 
 const CLAUDE: Limiter = Limiter {
@@ -646,7 +648,7 @@ const CLAUDE: Limiter = Limiter {
     review: REVIEW_NOTICE,
     changed: CHANGED_NOTICE,
     scan,
-    turned_on,
+    turned_on: |folder| Some(turned_on(folder)),
 };
 
 const OPENCODE: Limiter = Limiter {
@@ -655,7 +657,17 @@ const OPENCODE: Limiter = Limiter {
     review: "This pull request's own OpenCode config is off",
     changed: "This worktree's OpenCode config differs from the project's",
     scan: scan_opencode,
-    turned_on: opencode_turned_on,
+    turned_on: |folder| Some(opencode_turned_on(folder)),
+};
+
+#[cfg(feature = "muse")]
+const MUSE: Limiter = Limiter {
+    name: "Muse Code",
+    notice: "This project's own Muse Code config is off",
+    review: "This pull request's own Muse Code config is off",
+    changed: "This worktree's Muse Code config differs from the project's",
+    scan: crate::muse::scan,
+    turned_on: crate::muse::turned_on,
 };
 
 /// The notice a session gets in a project nobody answered yet, read back so a window can offer the answer beside it.
@@ -671,7 +683,14 @@ pub struct TrustNotice {
 /// The notice `text` when it is the one for a project nobody answered yet ([`limited`]); None for any other notice,
 /// a review's or a changed worktree's included: trusting the project does not change those.
 pub fn trust_notice(text: &str) -> Option<TrustNotice> {
-    [CLAUDE, OPENCODE].into_iter().find_map(|agent| {
+    [
+        CLAUDE,
+        OPENCODE,
+        #[cfg(feature = "muse")]
+        MUSE,
+    ]
+    .into_iter()
+    .find_map(|agent| {
         let rest = text.strip_prefix(agent.notice)?.strip_prefix(" (")?;
         let (found, _) = rest.split_once("). ")?;
         Some(TrustNotice {
@@ -724,7 +743,8 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
             }),
             Some(true)
                 if place.folder != place.root
-                    && !(agent.turned_on)(place.folder).is_subset(&(agent.turned_on)(place.root)) =>
+                    && (agent.turned_on)(place.folder)
+                        .is_none_or(|items| !items.is_subset(&(agent.turned_on)(place.root).unwrap_or_default())) =>
             {
                 once(
                     agent.changed,
@@ -753,7 +773,7 @@ pub fn launch(place: Place, events: &[StoredEvent]) -> Launch {
         notice,
         // A review branch's text comes from the pull request's author: the person's own checkout stands in for it.
         instructions: project_instructions(if place.review { place.root } else { place.folder }),
-        env: Vec::new(),
+        ..Launch::default()
     }
 }
 
@@ -777,6 +797,20 @@ type SettingsLimit = fn(Place, &[StoredEvent]) -> Launch;
 pub(crate) fn settings_limit(agent: SessionAgent) -> Option<SettingsLimit> {
     match agent {
         SessionAgent::Claude => Some(launch),
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => Some(|place, events| {
+            use crate::muse::ProjectTrust;
+            let limit = limited(&MUSE, place, events);
+            Launch {
+                muse: Some(if limit.is_some() {
+                    ProjectTrust::Limited
+                } else {
+                    ProjectTrust::Trusted
+                }),
+                notice: limit.flatten(),
+                ..Launch::default()
+            }
+        }),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => Some(opencode_launch),
         #[cfg(feature = "vibe")]
@@ -822,7 +856,7 @@ impl Workbench {
     }
 
     /// A launch's settings limit ([`launch`]) for the session `thread` of `project` in `folder` (a review worktree
-    /// when `review`), for Claude and OpenCode; nothing for another agent. A store that does not read is no answer, so
+    /// when `review`), for agents with their own project settings. A store that does not read is no answer, so
     /// the project's settings stay off. A session `nexus devices serve` started under the desktop app's computer takes
     /// the desktop's answer, which is not kept here ([`Workbench::desktop_trust`]).
     pub(crate) fn claude_trust_launch(
@@ -1054,7 +1088,7 @@ mod tests {
                 args: setting_sources(None),
                 notice: None,
                 instructions: None,
-                env: vec![]
+                ..Launch::default()
             }
         );
         for dir in [root, review, empty] {
@@ -1274,7 +1308,7 @@ mod tests {
                 args: vec![],
                 notice: None,
                 instructions: None,
-                env: vec![]
+                ..Launch::default()
             }
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1286,7 +1320,7 @@ mod tests {
                 args: setting_sources(None),
                 notice: None,
                 instructions: None,
-                env: vec![]
+                ..Launch::default()
             }
         );
         std::fs::remove_dir_all(empty).ok();

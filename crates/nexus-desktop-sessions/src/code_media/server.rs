@@ -226,7 +226,7 @@ impl ServerPlace {
     }
 }
 
-fn diff_args(thread: &str, source: Value) -> Value {
+pub(crate) fn diff_args(thread: &str, source: Value) -> Value {
     json!({ "threadId": thread, "source": source })
 }
 
@@ -239,7 +239,7 @@ pub fn diff_of(answer: &Value) -> (String, bool) {
 }
 
 /// A `wb_file_search` answer with required fields checked before drawing it.
-fn search_of(answer: Value) -> Result<nexus_workbench::project_files::SearchResult, String> {
+pub(crate) fn search_of(answer: Value) -> Result<nexus_workbench::project_files::SearchResult, String> {
     #[derive(serde::Deserialize)]
     struct Match {
         path: String,

@@ -576,21 +576,17 @@ impl Driver {
     }
 
     /// Report skipped servers when the conversation first opens.
-    fn skipped_notices(&self) -> Vec<Out> {
-        if self.resume {
-            return Vec::new();
-        }
-        let remote = (!self.mcp.remote.is_empty()).then(|| {
+    pub(crate) fn skipped_mcp_notices(mcp: &SessionMcp, agent: &str) -> Vec<Out> {
+        let remote = (!mcp.remote.is_empty()).then(|| {
             format!(
                 "{} sessions in Nexus take only local MCP servers. Skipped: {}. \
                  To use one, add it in Settings as a Local command.",
-                self.profile.name,
-                self.mcp.remote.join(", ")
+                agent,
+                mcp.remote.join(", ")
             )
         });
-        let invalid_names = (!self.mcp.invalid_names.is_empty()).then(|| {
-            let names: Vec<_> = self
-                .mcp
+        let invalid_names = (!mcp.invalid_names.is_empty()).then(|| {
+            let names: Vec<_> = mcp
                 .invalid_names
                 .iter()
                 .map(|name| {
@@ -610,7 +606,7 @@ impl Driver {
         remote
             .into_iter()
             .chain(invalid_names)
-            .chain(self.mcp.unavailable_notice())
+            .chain(mcp.unavailable_notice())
             .map(|text| Out::Event(WbEvent::notice(text)))
             .collect()
     }
@@ -818,7 +814,9 @@ impl Driver {
         }
         out.extend(offered);
         out.extend(self.app_discovery_opened());
-        out.extend(self.skipped_notices());
+        if !self.resume {
+            out.extend(Self::skipped_mcp_notices(&self.mcp, &self.profile.name));
+        }
         let mut settings = Vec::new();
         if let Some(model) = self
             .wanted_model

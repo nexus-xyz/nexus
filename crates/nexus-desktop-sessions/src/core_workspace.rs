@@ -9,6 +9,8 @@ mod draft;
 mod files;
 mod git;
 
+pub use git::GitFacts;
+
 use std::time::Duration;
 
 use nexus_protocol::error::{ErrorObject, ErrorType};
@@ -25,7 +27,7 @@ const TRIES: usize = 3;
 /// The longest wait before a call that came too soon goes out again.
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// Nobody knows whether the change was made.
-const ANSWER_LOST: &str = "The answer was lost, so this may have been done. Check before you try again.";
+pub(crate) const ANSWER_LOST: &str = "The answer was lost, so this may have been done. Check before you try again.";
 
 /// What a host's hello names for the calls that [`CoreWorkspace`] makes. A server with `fullWorkspace` does them all.
 const FEATURES: [&str; 6] = [

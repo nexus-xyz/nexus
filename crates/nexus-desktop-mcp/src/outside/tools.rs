@@ -10,7 +10,7 @@ use nexus_workbench::shown_turns::{self, ShownTurn};
 use serde_json::{Map, Value, json};
 
 use super::grants::Scope;
-use super::pull_owner::{PullKey, pull_key};
+use nexus_workbench::pull_owner::{PullKey, pull_key};
 
 pub const LIST: &str = "list_sessions";
 pub const SHOW: &str = "show_session";

@@ -349,3 +349,36 @@ fn an_interrupt_does_not_wait_behind_a_pull() {
     assert!(write.comes().now_or_never().is_none(), "one folder has one order");
     drop(pull);
 }
+
+#[test]
+fn only_a_call_that_ends_a_terminal_stops_waiting_for_the_keys_before_it() {
+    on_a_still_clock(async {
+        let mut lanes = Lanes::default();
+        let mut line_up = |name: &str, change: Value| {
+            let args = json!({"session": "a", "terminal": "t", "change": change});
+            let call = json!({"id": 1, "call": name, "args": args});
+            lanes.line_up(&serde_json::from_value(call).expect("a call"))
+        };
+        let ends = [
+            ("closeTerminal", Value::Null),
+            ("changeTerminal", json!({"kind": "stop"})),
+        ];
+        for (name, change) in ends {
+            let keys = line_up("writeTerminal", Value::Null);
+            let mut end = line_up(name, change.clone());
+            assert!(end.comes().now_or_never().is_none(), "{name} keeps the order at first");
+            drop(keys);
+            let keys = line_up("writeTerminal", Value::Null);
+            let mut end = line_up(name, change);
+            let waited = tokio::time::Instant::now();
+            end.comes().await;
+            assert_eq!(waited.elapsed().as_secs(), 1, "{name}");
+            drop(keys);
+        }
+        let keys = line_up("writeTerminal", Value::Null);
+        let mut rename = line_up("changeTerminal", json!({"kind": "rename", "title": "x"}));
+        let waits = tokio::time::timeout(std::time::Duration::from_secs(60), rename.comes()).await;
+        assert!(waits.is_err(), "any other call waits");
+        drop(keys);
+    });
+}
