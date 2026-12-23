@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use super::model_menu::{maker_mark, provider_model_maker};
 use super::{Place, View, Workspace, glyph};
-use crate::catalog::{CatalogModel, CatalogProvider};
+use crate::catalog::{CatalogModel, CatalogProvider, ModelCategory, Policy};
 use crate::model::{maker_name, older_ids};
 use crate::palette::Palette;
 
@@ -101,7 +101,10 @@ impl Workspace {
                 makers.push(&model.maker);
             }
         }
-        let lines: Vec<(&str, bool)> = models.iter().map(|model| (model.id.as_str(), model.allowed)).collect();
+        let lines: Vec<(&str, bool)> = models
+            .iter()
+            .map(|model| (model.id.as_str(), model.supported && model.policy != Policy::Denied))
+            .collect();
         let older = older_ids(&lines);
         let searching = !state.query.trim().is_empty();
         let shown: Vec<&CatalogModel> = models
@@ -119,6 +122,7 @@ impl Workspace {
             .into_iter()
             .filter(|model| searching || state.show_older || !older.contains(&model.id))
             .collect();
+        let groups = group_catalog(&rows);
 
         let chip = |id: SharedString, label: String, picked: bool| {
             div()
@@ -232,22 +236,17 @@ impl Workspace {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.faint)
                 .child(identity(
-                    div().debug_selector(|| "models-heading".into()).child("Model"),
+                    div()
+                        .debug_selector(|| "models-heading".into())
+                        .whitespace_nowrap()
+                        .child("Model"),
                     div().child("ID"),
                 ))
                 .when(!stacked, |row| row.child(numbers(None, false, palette)));
             v_flex()
                 .gap(px(2.))
-                .child(head)
-                .children(rows.iter().map(|model| {
-                    // Only the exceptions, as a tag by the name: a column for them stood empty on most rows.
-                    let status = if !model.supported {
-                        Some("Coming soon")
-                    } else if !model.allowed {
-                        Some("Off by policy")
-                    } else {
-                        None
-                    };
+                .when(!groups.comparisons.is_empty(), |list| list.child(head))
+                .children(groups.comparisons.iter().map(|model| {
                     let mut sub = maker_name(&model.maker);
                     if !model.default_for.is_empty() {
                         sub = format!("{sub} · default for {}", model.default_for.join(", "));
@@ -260,7 +259,9 @@ impl Workspace {
                         .rounded(px(8.))
                         .text_size(px(13.))
                         .hover(|style| style.bg(palette.hover))
-                        .when(!model.allowed, |row| row.opacity(0.6))
+                        .when(!model.supported || model.policy == Policy::Denied, |row| {
+                            row.opacity(0.6)
+                        })
                         .child(identity(
                             v_flex()
                                 .debug_selector(|| "models-identity".into())
@@ -282,19 +283,7 @@ impl Workspace {
                                                 .text_color(palette.strong)
                                                 .child(model.name.clone()),
                                         )
-                                        .children(status.map(|status| {
-                                            div()
-                                                .debug_selector(|| format!("models-status-{}", model.id))
-                                                .flex_none()
-                                                .max_w_full()
-                                                .px(px(6.))
-                                                .rounded(px(4.))
-                                                .bg(palette.hover)
-                                                .text_size(px(11.))
-                                                .line_height(px(18.))
-                                                .text_color(palette.muted)
-                                                .child(status)
-                                        })),
+                                        .when_some(tag_list(model, palette), |row, tags| row.child(tags)),
                                 )
                                 .child(
                                     div()
@@ -312,6 +301,17 @@ impl Workspace {
                         ))
                         .child(numbers(Some(model), stacked, palette))
                 }))
+                .when(!groups.other.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .debug_selector(|| "models-other-section".into())
+                            .mt(px(16.))
+                            .text_size(px(13.))
+                            .text_color(palette.muted)
+                            .child("Other catalog entries without comparable chat prices"),
+                    )
+                    .children(groups.other.iter().map(|model| other_row(model, palette)))
+                })
                 .when(folded > 0 || (state.show_older && !searching), |list| {
                     let label = if state.show_older {
                         "Hide older models".to_string()
@@ -375,17 +375,7 @@ impl Workspace {
                 _ => message("Reading the catalog…", "", palette).into_any_element(),
             }
         };
-        let available = models.iter().filter(|model| model.allowed).count();
-        let count = if providers {
-            "Who serves each model, and how they charge.".to_string()
-        } else if models.is_empty() {
-            "Every model on Nexus Gateway, its price and whether you can use it.".to_string()
-        } else {
-            format!(
-                "{} models, {available} available to you. Prices are dollars per million tokens.",
-                models.len()
-            )
-        };
+        let count = catalog_count(models, providers);
         // Measure the scroll viewport, not its content. A tracked scroller keeps its child bounds for itself.
         let pane = div()
             .size_full()
@@ -454,6 +444,109 @@ impl Workspace {
     }
 }
 
+struct CatalogGroups<'a> {
+    comparisons: Vec<&'a CatalogModel>,
+    other: Vec<&'a CatalogModel>,
+}
+
+fn group_catalog<'a>(rows: &[&'a CatalogModel]) -> CatalogGroups<'a> {
+    let (comparisons, other) = rows.iter().copied().partition(|model| model.comparison().is_some());
+    CatalogGroups { comparisons, other }
+}
+fn model_tags(model: &CatalogModel) -> Vec<&'static str> {
+    let mut tags = match model.comparison() {
+        Some(_) => Vec::new(),
+        None => match model.category {
+            ModelCategory::SupportedChat => vec!["Price unavailable"],
+            ModelCategory::NonChatService => vec!["Service"],
+            ModelCategory::Upcoming => vec!["Coming soon"],
+            ModelCategory::Unknown => vec!["Unknown"],
+        },
+    };
+    if model.policy == Policy::Denied {
+        tags.push("Off by policy");
+    }
+    tags
+}
+fn tag_list(model: &CatalogModel, palette: Palette) -> Option<Div> {
+    let labels = model_tags(model);
+    if labels.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .debug_selector(|| format!("models-status-{}", model.id))
+            .flex_none()
+            .max_w_full()
+            .px(px(6.))
+            .rounded(px(4.))
+            .bg(palette.hover)
+            .text_size(px(11.))
+            .line_height(px(18.))
+            .text_color(palette.muted)
+            .child(
+                div()
+                    .debug_selector(|| format!("models-tags-{}", model.id))
+                    .max_w_full()
+                    .child(labels.join(" · ")),
+            ),
+    )
+}
+fn other_row(model: &CatalogModel, palette: Palette) -> Stateful<Div> {
+    row_shape()
+        .id(SharedString::from(format!("models-row-{}", model.id)))
+        .debug_selector(|| format!("models-row-{}", model.id))
+        .py(px(4.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .when(!model.supported || model.policy == Policy::Denied, |row| {
+            row.opacity(0.6)
+        })
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_x(px(8.))
+                        .child(div().text_color(palette.strong).child(model.name.clone()))
+                        .when_some(tag_list(model, palette), |row, tags| row.child(tags)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "models-other-context".into())
+                        .text_size(px(12.))
+                        .text_color(palette.faint)
+                        .child(format!(
+                            "{} · {} · Context {}",
+                            maker_name(&model.maker),
+                            model.id,
+                            format::context_window(model.context)
+                        )),
+                ),
+        )
+}
+fn catalog_count(models: &[CatalogModel], providers: bool) -> String {
+    if providers {
+        return "Who serves each model, and how they charge.".to_string();
+    }
+    if models.is_empty() {
+        return "Every model on Nexus Gateway, its price and whether you can use it.".to_string();
+    }
+    if models.iter().any(|model| model.policy == Policy::Unknown) {
+        return format!("{} models. Prices are dollars per million tokens.", models.len());
+    }
+    let available = models
+        .iter()
+        .filter(|model| model.category == ModelCategory::SupportedChat && model.policy == Policy::Allowed)
+        .count();
+    format!(
+        "{} models, {available} available to you. Prices are dollars per million tokens.",
+        models.len()
+    )
+}
+
 /// A row of the table: no rules between rows, a hover fill instead.
 fn row_shape() -> Div {
     h_flex().w_full().flex_wrap().gap_x(px(12.)).gap_y(px(4.)).px(px(8.))
@@ -514,12 +607,17 @@ fn numbers(model: Option<&CatalogModel>, stacked: bool, palette: Palette) -> Div
     } else {
         h_flex().gap_x(px(12.)).flex_none()
     };
+    let rates = model.and_then(CatalogModel::comparison);
     group
-        .child(cell("input", "In/1M", model.map(|m| format::usd_per_million(m.input))))
+        .child(cell(
+            "input",
+            "In/1M",
+            model.map(|_| format::usd_per_million(rates.map(|(input, _)| input))),
+        ))
         .child(cell(
             "output",
             "Out/1M",
-            model.map(|m| format::usd_per_million(m.output)),
+            model.map(|_| format::usd_per_million(rates.map(|(_, output)| output))),
         ))
         .child(cell(
             "context",

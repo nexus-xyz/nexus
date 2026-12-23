@@ -20,6 +20,7 @@ fn input(project: &str) -> ScheduleInput {
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when: When::Interval { minutes: 60 },
         enabled: true,
         max_runs_per_day: None,

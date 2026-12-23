@@ -23,6 +23,9 @@ pub struct AgentSchedule {
     pub catch_up: Option<bool>,
     pub overlap: Option<Overlap>,
     pub timeout_minutes: Option<u32>,
+    /// In a project that is a folder of repositories, the one each run's worktree comes from, by folder name. None:
+    /// each run starts in the folder.
+    pub repo: Option<String>,
 }
 
 const REVIEW_SCHEDULE: &str = "A review session can't add schedules.";
@@ -96,6 +99,9 @@ impl Workbench {
             },
             via: child_via(agent, summary.via),
             worktree: true,
+            // In a folder of repositories: a worktree of the one the agent names ([`Self::save_schedule`] refuses
+            // a name that is not one of them), or none, and each run starts in the folder. Never guessed.
+            repo: request.repo,
             when: request.when,
             enabled: false,
             max_runs_per_day: request.max_runs_per_day,

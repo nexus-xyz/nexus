@@ -143,6 +143,7 @@ impl NexusWeb {
         self.leave_channels();
         self.leave_assistant();
         self.leave_settings();
+        self.elsewhere = None;
         self.list_open = false;
         self.inbox.open = true;
         self.inbox.state.note = None;

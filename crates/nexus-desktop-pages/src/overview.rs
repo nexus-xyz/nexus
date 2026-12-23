@@ -30,6 +30,9 @@ pub const NATIVE: bool = true;
 /// How often the figures are read again.
 const LIVE: Duration = Duration::from_secs(30);
 
+const ROUTES_MIN_W: f32 = 600.;
+const LOGIN_COMMAND: &str = "nexus auth login";
+
 pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let _ = window;
     let view = cx.new(|cx| OverviewPage::new(ctx, cx));
@@ -536,6 +539,7 @@ struct OverviewPage {
     products: Load<Products>,
     setup: Setup,
     dismissed: bool,
+    copied_login: bool,
     _poll: Task<()>,
 }
 
@@ -562,6 +566,7 @@ impl OverviewPage {
             products: Load::Loading,
             setup: Setup::default(),
             dismissed: false,
+            copied_login: false,
             _poll: poll,
         };
         page.load_once(cx);
@@ -734,12 +739,14 @@ impl Render for OverviewPage {
             .unwrap_or_default();
         let mut middle = h_flex()
             .items_start()
+            .flex_wrap()
             .gap(px(16.))
             .child(self.render_routes(routes, palette, cx));
         if let Some(setup) = self.render_setup(palette, cx) {
             middle = middle.child(setup);
         }
         let body = v_flex()
+            .debug_selector(|| "overview-body".into())
             .gap(px(16.))
             .child(self.render_code_lead(palette, cx))
             .child(self.render_hero(palette))
@@ -879,12 +886,17 @@ impl OverviewPage {
 
     fn render_routes(&self, routes: Option<(Routes, &'static str)>, palette: Palette, cx: &mut Context<Self>) -> Div {
         let span = routes.as_ref().map(|(_, s)| *s).unwrap_or("Last hour");
-        let mut card = ui::card(palette).flex_1().min_w(px(0.)).child(
-            card_head("Live routes", span, palette).child(
-                ui::web_link("overview-open-usage", "Open in Usage", palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.open(PageId::Usage, window, cx))),
-            ),
-        );
+        let mut card = ui::card(palette)
+            .flex_1()
+            .flex_basis(px(ROUTES_MIN_W))
+            .min_w(px(0.))
+            .debug_selector(|| "overview-routes".into())
+            .child(
+                card_head("Live routes", span, palette).child(
+                    ui::web_link("overview-open-usage", "Open in Usage", palette)
+                        .on_click(cx.listener(|this, _, window, cx| this.open(PageId::Usage, window, cx))),
+                ),
+            );
         let Some((routes, _)) = routes else {
             if let Some(Load::Failed(error)) = &self.calls {
                 return card.child(ui::failed(error.clone(), palette));
@@ -1071,7 +1083,7 @@ impl OverviewPage {
                 "cli",
                 "Sign in with nexus auth login",
                 s.cli == Some(true),
-                Some("nexus auth login"),
+                Some(LOGIN_COMMAND),
                 None,
             ),
             (
@@ -1105,19 +1117,25 @@ impl OverviewPage {
             return None;
         }
         let next = steps.iter().find(|step| !step.2).map(|step| step.0);
-        let mut card = ui::card(palette).w(px(320.)).flex_none().child(
-            card_head("Finish setup", format!("{done}/{}", steps.len()), palette).child(
-                div()
-                    .id("overview-setup-dismiss")
-                    .cursor_pointer()
-                    .aria_label("Dismiss")
-                    .child(ui::icon(gpui_kit::assets::IconName::Close, palette.icon))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.dismissed = true;
-                        cx.notify();
-                    })),
-            ),
-        );
+        let mut card = ui::card(palette)
+            .w(px(320.))
+            .max_w_full()
+            .flex_none()
+            .debug_selector(|| "overview-setup".into())
+            .child(
+                card_head("Finish setup", format!("{done}/{}", steps.len()), palette).child(
+                    div()
+                        .id("overview-setup-dismiss")
+                        .debug_selector(|| "overview-setup-dismiss".into())
+                        .cursor_pointer()
+                        .aria_label("Dismiss")
+                        .child(ui::icon(gpui_kit::assets::IconName::Close, palette.icon))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismissed = true;
+                            cx.notify();
+                        })),
+                ),
+            );
         card = card.child(
             meter(
                 288.,
@@ -1136,18 +1154,51 @@ impl OverviewPage {
             };
             let action: AnyElement = match (is_done, command, link) {
                 (true, ..) => div().into_any_element(),
-                (false, Some(command), _) => div()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(palette.hover)
-                    .font_family("Geist Mono")
-                    .text_size(px(11.))
-                    .text_color(palette.foreground)
-                    .child(command)
-                    .into_any_element(),
+                (false, Some(command), _) => {
+                    let copied = self.copied_login;
+                    let clipboard = command.to_string();
+                    h_flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .max_w_full()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .debug_selector(|| "overview-setup-command".into())
+                                .flex_none()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(palette.hover)
+                                .font_family("Geist Mono")
+                                .text_size(px(11.))
+                                .text_color(palette.foreground)
+                                .child(command),
+                        )
+                        .child(
+                            crate::row::icon_button(
+                                "overview-setup-copy",
+                                if copied {
+                                    gpui_kit::assets::IconName::Check
+                                } else {
+                                    gpui_kit::assets::IconName::Copy
+                                },
+                                if copied { "Copied" } else { "Copy login command" },
+                                palette,
+                            )
+                            .debug_selector(|| "overview-setup-copy".into())
+                            .role(Role::Button)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(clipboard.clone()));
+                                this.copied_login = true;
+                                cx.notify();
+                            })),
+                        )
+                        .into_any_element()
+                }
                 (false, None, Some((page, label, permission))) if self.can(permission) => h_flex()
                     .id(("overview-setup-go", ix))
+                    .debug_selector(move || format!("overview-setup-go-{key}"))
                     .gap(px(4.))
                     .text_size(px(12.))
                     .text_color(palette.muted)
@@ -1163,18 +1214,22 @@ impl OverviewPage {
                         .fix(label, crate::setup::Fix::open(page).needs(permission))
                         .ask(ask_step(title, &self.ctx.org_name))
                         .render(&self.ctx.fixer, palette, cx)
+                        .debug_selector(move || format!("overview-setup-locked-{key}"))
                         .into_any_element()
                 }
                 (false, None, None) => div().into_any_element(),
             };
             card = card.child(
                 h_flex()
+                    .flex_wrap()
                     .gap(px(8.))
                     .py(px(6.))
                     .child(mark)
                     .child(
                         div()
                             .flex_1()
+                            .flex_basis(px(106.))
+                            .min_w(px(0.))
                             .text_size(px(13.))
                             .text_color(if is_done {
                                 palette.faint
@@ -1408,6 +1463,10 @@ impl OverviewPage {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "overview_layout_tests.rs"]
+mod overview_layout_tests;
 
 #[cfg(test)]
 mod tests {

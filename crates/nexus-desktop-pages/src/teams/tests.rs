@@ -125,7 +125,7 @@ fn flattens_the_tree_by_name() {
     let order: Vec<&str> = rows.iter().map(|row| row.slug.as_str()).collect();
     assert_eq!(order, ["eng", "api", "edge", "web", "ops"]);
     assert_eq!(rows[0].leads, ["Ada", "new@acme.com · pending"]);
-    assert_eq!(rows[0].headcount, 5);
+    assert_eq!(row_counts(&rows[0]), "2 +1 pending");
     assert_eq!(rows[2].depth, 3);
     assert!(rows[3].is_default);
     assert_eq!(rows[3].my_role, "lead");
@@ -165,7 +165,7 @@ fn reads_one_team() {
     assert_eq!(detail.pending_list.len(), 1);
     assert!(detail.pending_list[0].lead && detail.pending_list[0].home);
     assert_eq!(detail.path, [("root".to_string(), "Acme".to_string())]);
-    assert_eq!(detail.children[0].members, 2);
+    assert_eq!(counts_text(detail.children[0].members, detail.children[0].pending), "2");
 }
 
 #[test]
@@ -481,4 +481,190 @@ fn cancelling_a_pending_invitation_confirms_and_escape_disarms_without_writing(c
     assert_eq!(count(&gateway, Verb::Delete, &target), 0);
     click(cx, "teams-entry-cancel-0");
     assert_eq!(count(&gateway, Verb::Delete, &target), 1);
+}
+
+/// Nested teams, one joined and one pending, the same people in two teams, and an empty row.
+fn count_tree() -> Value {
+    parse(
+        r#"{
+        "tree": [
+            { "id": "t_platform", "slug": "platform", "name": "Platform", "level": "department", "depth": 1,
+              "members": 0, "pending": 0, "headcount": 3, "leads": [],
+              "children": [
+                { "id": "t_api", "slug": "api", "name": "API", "level": "team", "depth": 2,
+                  "members": 1, "pending": 0, "headcount": 1, "leads": [], "children": [] },
+                { "id": "t_web", "slug": "web", "name": "Web", "level": "team", "depth": 2,
+                  "members": 1, "pending": 1, "headcount": 2,
+                  "leads": [{ "userId": "u_ada", "name": "Ada" }], "children": [] }
+              ] },
+            { "id": "t_ops", "slug": "ops", "name": "Operations", "level": "team", "depth": 1,
+              "members": 1, "pending": 1, "headcount": 2,
+              "leads": [{ "userId": "u_ada", "name": "Ada" }], "children": [] },
+            { "id": "t_empty", "slug": "empty", "name": "Empty", "level": "team", "depth": 1,
+              "members": 0, "pending": 0, "headcount": 0, "leads": [], "children": [] }
+        ]
+    }"#,
+    )
+}
+
+fn count_detail() -> Value {
+    parse(
+        r#"{
+        "id": "t_ops", "slug": "ops", "name": "Operations", "level": "team", "createdAt": "2026-01-01T00:00:00Z",
+        "members": 1, "pending": 1,
+        "memberList": [{ "userId": "u_ada", "name": "Ada", "email": "ada@example.test", "role": "lead" }],
+        "pendingList": [{ "id": "p_1", "team": "ops", "email": "new@example.test", "role": "member", "home": true, "createdAt": "2026-01-02T00:00:00Z" }],
+        "path": [],
+        "children": [{ "id": "t_web", "slug": "web", "name": "Web", "level": "team", "members": 2, "pending": 3, "childCount": 0 }]
+    }"#,
+    )
+}
+
+#[test]
+fn tree_rows_report_direct_members_and_pending_not_inclusive_headcount() {
+    let rows = parse_tree(&count_tree());
+    let row = |slug: &str| rows.iter().find(|row| row.slug == slug).expect("fixture team");
+    assert_eq!(row("web").leads, ["Ada"]);
+    assert_eq!(row("ops").leads, ["Ada"], "the same person leads two teams");
+    assert_eq!(tree_summary(&rows, 2), "5 teams · 2 levels · 3 memberships · 2 pending");
+    assert_eq!(row_counts(row("ops")), "1 +1 pending");
+    assert_eq!(row_counts(row("web")), "1 +1 pending");
+    assert_eq!(
+        row_counts(row("platform")),
+        "0",
+        "the parent does not report its subtree headcount"
+    );
+    assert_eq!(row_counts(row("api")), "1");
+    assert_eq!(row_counts(row("empty")), "0");
+}
+
+#[test]
+fn detail_reports_direct_members_pending_and_child_counts() {
+    let detail = parse_detail(&count_detail());
+    assert_eq!(counts_text(detail.members, detail.pending), "1 +1 pending");
+    assert_eq!(detail.member_list.len(), 1);
+    assert_eq!(detail.pending_list.len(), 1);
+    assert_eq!(
+        counts_text(detail.children[0].members, detail.children[0].pending),
+        "2 +3 pending"
+    );
+}
+
+#[test]
+fn absent_and_null_direct_counts_show_an_unknown_marker() {
+    let rows = parse_tree(&parse(
+        r#"{
+        "tree": [
+            { "slug": "absent", "name": "Absent", "pending": 1, "headcount": 2, "children": [] },
+            { "slug": "nulled", "name": "Nulled", "members": null, "pending": 1, "headcount": 2,
+              "children": [] },
+            { "slug": "no-pending", "name": "No pending", "members": 1, "headcount": 1, "children": [] },
+            { "slug": "zero", "name": "Zero", "members": 0, "pending": 0, "headcount": 3, "children": [] },
+            { "slug": "complete", "name": "Complete", "members": 2, "pending": 1, "headcount": 9,
+              "children": [] }
+        ]
+    }"#,
+    ));
+    let row = |slug: &str| rows.iter().find(|row| row.slug == slug).expect("fixture team");
+    assert_eq!(row_counts(row("absent")), "—", "missing members is not zero");
+    assert_eq!(row_counts(row("nulled")), "—", "null members is not zero");
+    assert_eq!(row_counts(row("no-pending")), "—", "missing pending is not zero");
+    assert_eq!(row_counts(row("zero")), "0", "explicit zero stays a count");
+    assert_eq!(
+        row_counts(row("complete")),
+        "2 +1 pending",
+        "complete counts stay intact"
+    );
+}
+
+#[test]
+fn tree_summary_does_not_sum_unknown_counts_as_zero() {
+    let mixed = parse_tree(&parse(
+        r#"{
+        "tree": [
+            { "slug": "one", "name": "One", "members": 1, "pending": 1, "headcount": 4, "children": [] },
+            { "slug": "two", "name": "Two", "pending": 2, "headcount": 3, "children": [] }
+        ]
+    }"#,
+    ));
+    assert_eq!(
+        tree_summary(&mixed, 1),
+        "2 teams · 1 level · — memberships · 3 pending",
+        "known pending still sums while missing members blocks only that total"
+    );
+    let incomplete = parse_tree(&parse(
+        r#"{
+        "tree": [
+            { "slug": "one", "name": "One", "members": 1, "pending": null, "headcount": 4, "children": [] },
+            { "slug": "two", "name": "Two", "members": null, "pending": 2, "headcount": 3, "children": [] }
+        ]
+    }"#,
+    ));
+    assert_eq!(
+        tree_summary(&incomplete, 1),
+        "2 teams · 1 level · — memberships · — pending",
+        "null counts do not become zero totals"
+    );
+    assert_eq!(
+        tree_summary(&parse_tree(&count_tree()), 2),
+        "5 teams · 2 levels · 3 memberships · 2 pending",
+        "complete data keeps its totals"
+    );
+}
+
+#[test]
+fn direct_emptiness_ignores_inclusive_headcount() {
+    let rows = parse_tree(&parse(
+        r#"{
+        "tree": [
+            { "slug": "parent", "name": "Parent", "members": 0, "pending": 0, "headcount": 3,
+              "children": [
+                { "slug": "child", "name": "Child", "members": 0, "pending": 0, "headcount": 0,
+                  "children": [] }
+              ] },
+            { "slug": "joined", "name": "Joined", "members": 1, "pending": 0, "headcount": 0, "children": [] },
+            { "slug": "unknown", "name": "Unknown", "pending": 0, "headcount": 0, "children": [] }
+        ]
+    }"#,
+    ));
+    let row = |slug: &str| rows.iter().find(|row| row.slug == slug).expect("fixture team");
+    assert!(
+        row_is_empty(row("parent")),
+        "headcount 3 cannot hide direct 0/0 with descendants"
+    );
+    assert!(row_is_empty(row("child")), "direct 0/0 is empty");
+    assert!(
+        !row_is_empty(row("joined")),
+        "a joined member with headcount 0 is not empty"
+    );
+    assert!(!row_is_empty(row("unknown")), "an unknown direct count is not empty");
+}
+
+#[test]
+fn detail_absent_and_null_counts_are_unknown() {
+    let detail = parse_detail(&parse(
+        r#"{
+        "id": "t_ops", "slug": "ops", "name": "Operations",
+        "pending": 1,
+        "memberList": [],
+        "pendingList": [],
+        "children": [{ "slug": "web", "name": "Web", "members": 2, "pending": null, "childCount": 0 }]
+    }"#,
+    ));
+    assert_eq!(
+        counts_text(detail.members, detail.pending),
+        "—",
+        "absent members is not zero"
+    );
+    assert_eq!(
+        counts_text(detail.children[0].members, detail.children[0].pending),
+        "—",
+        "null pending is not zero"
+    );
+    let complete = parse_detail(&count_detail());
+    assert_eq!(counts_text(complete.members, complete.pending), "1 +1 pending");
+    assert_eq!(
+        counts_text(complete.children[0].members, complete.children[0].pending),
+        "2 +3 pending"
+    );
 }

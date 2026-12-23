@@ -196,7 +196,9 @@ class ScriptTest(unittest.TestCase):
         proc = subprocess.run([sys.executable, str(script), self.before], cwd=self.repo, env=env,
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        return out.read_text()
+        run, _, rest = out.read_text().partition("\n")
+        self.assertEqual(rest, "draft=false\n")
+        return f"{run}\n"
 
     def test_a_push_the_queue_ran_skips(self) -> None:
         self.commit("crates/a/src/lib.rs")

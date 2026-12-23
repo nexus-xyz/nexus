@@ -297,54 +297,64 @@ impl ConnectorsPage {
             let asking = can_change
                 && self.confirm.as_ref() == Some(&(item.connector.clone(), item.account.clone(), item.scope.clone()));
             // Keep status and actions inside the account row, even at the narrowest drawer width.
-            let lines = if asking {
-                v_flex()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(palette.strong)
-                            .truncate()
-                            .child(format!("Disconnect {}?", item.name)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.destructive)
-                            .child("Calls stop using it at once."),
-                    )
-            } else {
-                v_flex()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(14.))
-                            .text_color(palette.strong)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(item.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(if state.tone == Tone::Warn {
-                                tone_color(state.tone, palette)
+            let lines =
+                if asking {
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(div().text_size(px(13.)).text_color(palette.strong).truncate().child(
+                            if scope == "org" {
+                                format!(
+                                    "Disconnect {}'s shared {} account {}?",
+                                    self.org_words(),
+                                    card.name,
+                                    item.name
+                                )
                             } else {
-                                palette.muted
-                            })
-                            .child(state.label),
-                    )
-                    .when(!sub.is_empty(), |lines| {
-                        lines.child(
+                                format!("Disconnect your {} account {}?", card.name, item.name)
+                            },
+                        ))
+                        .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(palette.muted)
-                                .child(sub.join(" · ")),
+                                .text_color(palette.destructive)
+                                .child(if scope == "org" {
+                                    "Everyone who relies on it loses it at once."
+                                } else {
+                                    "Nexus stops using it at once."
+                                }),
                         )
-                    })
-            };
+                } else {
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .text_color(palette.strong)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(item.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(if state.tone == Tone::Warn {
+                                    tone_color(state.tone, palette)
+                                } else {
+                                    palette.muted
+                                })
+                                .child(state.label),
+                        )
+                        .when(!sub.is_empty(), |lines| {
+                            lines.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(palette.muted)
+                                    .child(sub.join(" · ")),
+                            )
+                        })
+                };
             let mut row = h_flex()
                 .min_h(px(65.))
                 .gap(px(7.))

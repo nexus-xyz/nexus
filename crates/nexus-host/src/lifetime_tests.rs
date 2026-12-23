@@ -62,6 +62,7 @@ fn schedule(server: &Server, project: &std::path::Path, when: When) -> (Schedule
         effort: None,
         via: Via::Nexus,
         worktree: false,
+        repo: None,
         when,
         enabled: true,
         max_runs_per_day: None,

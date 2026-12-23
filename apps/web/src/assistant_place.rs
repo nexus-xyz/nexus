@@ -129,6 +129,7 @@ impl NexusWeb {
         self.leave_channels();
         self.leave_inbox();
         self.leave_settings();
+        self.elsewhere = None;
         self.list_open = false;
         self.assistant.shown = true;
         self.assistant.wanted = Some(want);
@@ -143,7 +144,11 @@ impl NexusWeb {
 
     /// Puts the chat back, whatever covered it. False: nothing did.
     pub(crate) fn uncover_chat(&mut self) -> bool {
-        self.leave_channels() | self.leave_inbox() | self.leave_assistant() | self.leave_settings()
+        self.leave_channels()
+            | self.leave_inbox()
+            | self.leave_assistant()
+            | self.leave_settings()
+            | self.elsewhere.take().is_some()
     }
 
     /// Opens what was asked for since the last frame.

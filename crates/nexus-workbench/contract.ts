@@ -164,6 +164,11 @@ export interface ScheduleInput {
   via: Via;
   /** Each run in a new worktree of its own. Default: true. */
   worktree?: boolean;
+  /**
+   * In a project that is a folder of repositories, the one each run's worktree comes from: its folder name. Null or
+   * blank: none, and each run starts in the project's folder instead.
+   */
+  repo?: string | null;
   when: ScheduleWhen;
   /** Default: true. */
   enabled?: boolean;
@@ -205,6 +210,8 @@ export interface Schedule {
   effort: Effort | null;
   via: Via;
   worktree: boolean;
+  /** The repository each run's worktree comes from, in a project that is a folder of repositories. */
+  repo?: string;
   when: ScheduleWhen;
   enabled: boolean;
   maxRunsPerDay: number;
@@ -248,6 +255,7 @@ export interface ScheduleCard {
   model: string | null;
   permissionMode: PermissionMode;
   worktree: boolean;
+  repo?: string;
   when: ScheduleWhen;
   nextRunAt: number | null;
   nextRun: string | null;
