@@ -190,6 +190,86 @@ where
     Ok(sent)
 }
 
+/// The most bytes in one [`Piece`]: the core protocol's limit for `uploadAttachment`.
+const PIECE_BYTES: usize = 512 * 1024;
+
+/// The next bytes of one file of [`send_ahead`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    /// Which of the files.
+    pub file: usize,
+    pub upload: String,
+    pub offset: usize,
+    /// In base64.
+    pub data: String,
+    pub done: bool,
+}
+
+/// Why [`send_ahead`] stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stopped<E> {
+    /// The person cancelled the send.
+    Cancelled,
+    Failed(E),
+}
+
+/// Sends `files` before their session exists, each in pieces through `send`, and gives the ids that `send` got for
+/// them. `run` counts the pieces of the files that show progress and stops at a cancel. What went up stays until it is
+/// stale: no message names it.
+pub async fn send_ahead<S, F, E>(
+    files: &[Outgoing<'_>],
+    run: &UploadRun,
+    mut send: S,
+) -> Result<Vec<String>, Stopped<E>>
+where
+    S: FnMut(Piece) -> F,
+    F: Future<Output = Result<Option<String>, E>>,
+{
+    let shown = files.iter().filter(|file| file.bytes.len() > CHUNK_BYTES);
+    run.begin(shown.map(|file| file.id));
+    let sent = pieces(files, run, &mut send).await;
+    run.finish(match (&sent, run.cancelled()) {
+        (Err(Stopped::Cancelled), Some(id)) => Outcome::Cancelled(id),
+        (Err(_), _) => Outcome::Failed,
+        (Ok(_), _) => Outcome::Uploaded,
+    });
+    sent
+}
+
+async fn pieces<S, F, E>(files: &[Outgoing<'_>], run: &UploadRun, send: &mut S) -> Result<Vec<String>, Stopped<E>>
+where
+    S: FnMut(Piece) -> F,
+    F: Future<Output = Result<Option<String>, E>>,
+{
+    let mut sent = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let size = file.bytes.len();
+        let upload = uuid::Uuid::new_v4().to_string();
+        let mut id = None;
+        // An empty file is one piece too.
+        for offset in (0..size.max(1)).step_by(PIECE_BYTES) {
+            if run.cancelled().is_some() {
+                return Err(Stopped::Cancelled);
+            }
+            let end = (offset + PIECE_BYTES).min(size);
+            let piece = Piece {
+                file: index,
+                upload: upload.clone(),
+                offset,
+                data: STANDARD.encode(&file.bytes[offset..end]),
+                done: end == size,
+            };
+            id = send(piece).await.map_err(Stopped::Failed)?;
+            run.report(file.id, end, size);
+        }
+        sent.push(id.unwrap_or(upload));
+    }
+    match run.cancelled() {
+        Some(_) => Err(Stopped::Cancelled),
+        None => Ok(sent),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -205,6 +285,31 @@ mod tests {
             received: 0,
             done: false,
         })
+    }
+
+    #[test]
+    fn files_sent_ahead_go_in_pieces_and_stop_at_a_cancel() {
+        let big = vec![3u8; PIECE_BYTES + 1];
+        let files = [("empty.txt", &[][..]), ("big.bin", &big[..])];
+        let files: Vec<Outgoing> = (0..)
+            .zip(files)
+            .map(|(id, (name, bytes))| Outgoing { id, name, bytes })
+            .collect();
+        let seen = RefCell::new(Vec::new());
+        let send = |piece: Piece| {
+            seen.borrow_mut().push((piece.file, piece.offset, piece.done));
+            let id = piece.done.then(|| format!("a_{}", piece.file));
+            async { Ok::<_, String>(id) }
+        };
+        let sent = block(send_ahead(&files, &UploadRun::default(), send));
+        assert_eq!(sent, Ok(vec!["a_0".to_owned(), "a_1".to_owned()]));
+        assert_eq!(*seen.borrow(), [(0, 0, true), (1, 0, false), (1, PIECE_BYTES, true)]);
+
+        let run = UploadRun::default();
+        run.cancel(1);
+        let sent = block(send_ahead(&files, &run, |_| async { Ok::<_, String>(None) }));
+        assert_eq!(sent, Err(Stopped::Cancelled));
+        assert_eq!(run.outcome(), Some(Outcome::Cancelled(1)));
     }
 
     #[test]

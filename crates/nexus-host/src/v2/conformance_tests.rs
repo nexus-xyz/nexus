@@ -46,6 +46,10 @@ const SKIPPED: &[(&str, &str)] = &[
     ),
     ("ui-who-answers", GUEST),
     (
+        "sign-in-engine",
+        "a cloud machine signs itself in, and `sign_in_tests.rs` plays the service of a computer",
+    ),
+    (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
     ),
@@ -318,7 +322,10 @@ impl Host {
 
 impl AsyncTarget for Host {
     fn vars(&self) -> Vars {
-        Vars::from([("token".to_owned(), self.server.token.clone().into())])
+        Vars::from([
+            ("token".to_owned(), self.server.token.clone().into()),
+            ("folder".to_owned(), self.folder.to_string_lossy().into()),
+        ])
     }
 
     async fn setup(&mut self, setup: &Setup) {

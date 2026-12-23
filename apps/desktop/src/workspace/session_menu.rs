@@ -145,7 +145,10 @@ impl Workspace {
             return None;
         }
         let machine = self.cloud_machine_of_session(id)?;
-        super::session_menu_offer::cloud_stand_in(id, machine, &super::sidebar_machines::cloud_title(machine))
+        let title = super::sidebar_machines::cloud_title(machine);
+        let row = machine.info.session_id.as_deref();
+        let row = row.and_then(|session| self.machine_source.session_row(session));
+        super::session_menu_offer::cloud_stand_in(id, machine, &title, row.as_ref())
     }
 
     pub(super) fn remember_session_anchor(&mut self, id: &str, in_title: bool, cx: &mut Context<Self>) {
@@ -666,7 +669,10 @@ impl Workspace {
         let groups = [Aside::Snoozed, Aside::Settled].map(|group| (group, self.aside_members(group, now)));
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
-            .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
+            .map(|(group, sessions)| {
+                let sessions = sessions.iter().map(|session| &**session).collect();
+                self.render_aside_slot(sb, group, sessions, palette, window, cx)
+            })
             .collect();
         // During a drag that rests over "Snoozed", its presets open under it (`session_snooze_drops.rs`).
         drawn.insert(1, self.render_snooze_drops(sb, palette, cx));

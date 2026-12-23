@@ -1,0 +1,26 @@
+{
+  "name": "add-project",
+  "about": "A Nexus app adds a folder as a project. The same folder again is the same project, also with a new key. A path that is not a full path, or is no folder, gets invalid_request with folder in param.",
+  "covers": ["projects", "idempotency", "errors"],
+  "needs": ["ownComputer"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "listProjects", "args": {}}},
+    {"expect": {"id": 1, "ok": {"projects": []}}},
+    {"send": {"id": 2, "call": "addProject", "args": {"folder": "$var:folder", "picked": true, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"project": {"id": "$save:project", "name": "$save:name", "org": null}}}},
+    {"send": {"id": 3, "call": "addProject", "args": {"folder": "$var:folder", "picked": true, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 3, "ok": {"project": {"id": "$var:project"}}}},
+    {"send": {"id": 4, "call": "addProject", "args": {"folder": "$var:folder", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 4, "ok": {"project": {"id": "$var:project"}}}},
+    {"send": {"id": 5, "call": "listProjects", "args": {}}},
+    {"expect": {"id": 5, "ok": {"projects": [{"id": "$var:project", "name": "$var:name", "org": null}]}}},
+    {"send": {"id": 6, "call": "addProject", "args": {"folder": "website", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 6, "error": {"code": "invalid_request", "param": "folder"}}},
+    {"send": {"id": 7, "call": "addProject", "args": {"folder": "/no/such/folder", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 7, "error": {"code": "invalid_request", "param": "folder"}}},
+    {"send": {"id": 8, "call": "addProject", "args": {"folder": "$var:folder"}}},
+    {"expect": {"id": 8, "error": {"code": "idempotency_key_required", "param": "idempotencyKey"}}}
+  ]
+}

@@ -16,6 +16,7 @@ use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::store::Store;
 
 pub mod cloud_children;
+pub mod cloud_rows;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
