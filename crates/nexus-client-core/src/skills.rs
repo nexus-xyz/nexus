@@ -45,7 +45,7 @@ pub async fn read<H: Http>(http: &H) -> Result<Vec<Skill>> {
 }
 
 /// The `/name` at the caret, by its bytes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
     pub start: usize,
     pub end: usize,

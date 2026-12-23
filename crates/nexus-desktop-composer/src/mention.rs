@@ -34,7 +34,7 @@ use nexus_session_types::source_host::PullRequestInfo;
 use gpui_kit::component::input::TextareaState;
 
 use crate::menu::{Glyph, MenuRow, RowKind};
-use nexus_desktop_ui::file_icons::FileIcon;
+use nexus_desktop_ui::file_mark::FileMark;
 use nexus_session_types::code_sessions::{CodeSession, Status};
 
 mod files;
@@ -793,8 +793,8 @@ pub fn menu_rows(rows: &[Choice], query: &str) -> Vec<MenuRow> {
             let icon = match choice.kind {
                 Kind::Session => choice.status.map_or(Lucide::MessageSquare.into(), Glyph::Status),
                 // The file's type icon. Its hint is its folder, so the folder can pick it (`.config/…`).
-                Kind::File => Glyph::File(FileIcon::file(&format!("{}/{}", choice.hint, choice.name))),
-                Kind::Folder => Glyph::File(FileIcon::folder(&choice.name, false)),
+                Kind::File => Glyph::File(FileMark::file(&format!("{}/{}", choice.hint, choice.name))),
+                Kind::Folder => Glyph::File(FileMark::folder(&choice.name)),
                 Kind::PullRequest => Lucide::GitFork.into(),
                 Kind::Note | Kind::Loading => Glyph::None,
             };

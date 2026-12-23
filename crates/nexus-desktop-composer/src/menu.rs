@@ -14,7 +14,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use nexus_desktop_ui::file_icons::FileIcon;
+use nexus_desktop_ui::file_mark::FileMark;
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::menu::menu_item_hover;
 use nexus_desktop_ui::palette::Palette;
@@ -64,7 +64,7 @@ pub enum Glyph {
     #[default]
     None,
     Icon(Lucide),
-    File(FileIcon),
+    File(FileMark),
     Status(Status),
 }
 
@@ -131,10 +131,7 @@ fn glyph(icon: Glyph, on: bool, palette: Palette) -> Option<AnyElement> {
             .size(px(14.))
             .text_color(if on { palette.foreground } else { palette.icon })
             .into_any_element(),
-        Glyph::File(icon) => img(icon.asset(palette.dark))
-            .flex_none()
-            .size(px(14.))
-            .into_any_element(),
+        Glyph::File(mark) => mark.render(px(14.), palette),
         Glyph::Status(status) => status_dot(status, palette),
     })
 }

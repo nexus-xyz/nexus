@@ -9,15 +9,12 @@
 
 use std::ops::Range;
 
-#[cfg(target_family = "wasm")]
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InlineToken, InlineTokenContext, InputContent};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-#[cfg(not(target_family = "wasm"))]
-use nexus_desktop_ui::file_icons::FileIcon;
+use nexus_desktop_ui::file_mark::FileMark;
 use nexus_desktop_ui::glass::FloatingGround;
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::tooltip::Tip as _;
@@ -247,32 +244,9 @@ fn glyph(mentioned: &Mentioned, status: Option<Status>, palette: Palette) -> Any
             }
             .into_any_element()
         }
-        Mentioned::File(path) => file_mark(path, false, palette),
-        Mentioned::Folder(path) => file_mark(path, true, palette),
+        Mentioned::File(path) => FileMark::file(path).render(px(13.), palette),
+        Mentioned::Folder(path) => FileMark::folder(path).render(px(13.), palette),
     }
-}
-
-/// A file's icon by its name, as the Files tab has it.
-#[cfg(not(target_family = "wasm"))]
-fn file_mark(path: &str, folder: bool, palette: Palette) -> AnyElement {
-    let icon = if folder {
-        FileIcon::folder(path, false)
-    } else {
-        FileIcon::file(path)
-    };
-    img(icon.asset(palette.dark))
-        .flex_none()
-        .size(px(13.))
-        .into_any_element()
-}
-
-/// The browser app has no icon for each kind of file: they would be a sixth of its download.
-#[cfg(target_family = "wasm")]
-fn file_mark(_: &str, folder: bool, palette: Palette) -> AnyElement {
-    let icon = if folder { Lucide::Folder } else { Lucide::File };
-    nexus_desktop_ui::buttons::glyph(icon, palette.icon)
-        .size(px(13.))
-        .into_any_element()
 }
 
 /// What a pill's hover card says: a file's or folder's full path, a session's title and project.
