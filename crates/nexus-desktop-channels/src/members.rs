@@ -4,7 +4,7 @@ use nexus_desktop_core::presence::Member;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Members {
+pub struct Members {
     pub people: BTreeMap<String, String>,
     pub handles: BTreeMap<String, String>,
 }
@@ -15,7 +15,7 @@ fn handle(email: &str) -> Option<String> {
 }
 
 impl Members {
-    pub(super) fn new(members: Vec<Member>, user: &str, email: &str) -> Self {
+    pub fn new(members: Vec<Member>, user: &str, email: &str) -> Self {
         let mut list = Self::default();
         if let Some(name) = handle(email) {
             list.handles.insert(user.to_owned(), name);
@@ -50,7 +50,7 @@ impl Members {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::gateway_access::AccountGateway;
+    use crate::AccountGateway;
     use std::sync::Arc;
 
     #[gpui_kit::test]

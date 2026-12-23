@@ -1,0 +1,38 @@
+# Nexus Desktop's Channels (`apps/desktop/ARCHITECTURE.md`, step 8): a Board's channels, threads and direct messages.
+# The window that shows it is its host (`src/lib.rs`, `Host`). Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-channels"
+description = "Nexus Desktop's Channels: a Board's channels, threads and direct messages."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
+nexus-board-client = { path = "../nexus-board-client" }
+nexus-task = { path = "../nexus-task" }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+nexus-desktop-services = { path = "../nexus-desktop-services" }
+nexus-desktop-core = { path = "../nexus-desktop-core" }
+# The private Nexus pane (`nexus.rs`): what it holds, and its calls with the person's own sign-in.
+nexus-desktop-models = { path = "../nexus-desktop-models" }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway" }
+tokio = { version = "=1.53.3", features = ["sync", "time", "macros"] }
+futures = "=0.3.34"
+# A message's time in this computer's time zone (`view/display.rs`).
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+log = { version = "=0.4.35", features = ["std"] }
+regex = "=1.13.1"
+# A message's id, so a post sent again is stored once (`composer.rs`).
+uuid = { version = "=1.28.0", features = ["v4"] }
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
+nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }
+nexus-desktop-gateway = { path = "../nexus-desktop-gateway", features = ["test-support"] }
+tempfile = "=3.27.0"

@@ -122,7 +122,7 @@ pub(super) fn emoji_mark(name: &str) -> &str {
 
 /// The service may canonicalize the emoji on write. A second click must use
 /// the key that owns the existing count, including when invoked from the picker.
-pub(in crate::workspace::channels) fn reaction_key<'a>(message: &'a Message, name: &'a str) -> &'a str {
+pub(crate) fn reaction_key<'a>(message: &'a Message, name: &'a str) -> &'a str {
     message
         .reactions
         .keys()
@@ -131,7 +131,7 @@ pub(in crate::workspace::channels) fn reaction_key<'a>(message: &'a Message, nam
 }
 
 impl Channels {
-    pub(in crate::workspace::channels) fn author_name<'m>(&'m self, m: &'m Message) -> &'m str {
+    pub(crate) fn author_name<'m>(&'m self, m: &'m Message) -> &'m str {
         if let Some(profile) = m.by.profile.as_deref().filter(|name| !name.is_empty()) {
             return if profile == "nexus" { "Nexus" } else { profile };
         }
@@ -162,7 +162,7 @@ impl Channels {
             .unwrap_or("Unknown member")
     }
 
-    pub(in crate::workspace::channels) fn channel_title(&self) -> String {
+    pub(crate) fn channel_title(&self) -> String {
         let Some(path) = self.destination.path.as_deref() else {
             return if crate::paths::new_design() { "Chat" } else { "Board" }.into();
         };
@@ -173,7 +173,7 @@ impl Channels {
         }
     }
 
-    pub(in crate::workspace::channels) fn placeholder(&self, pane: Pane) -> String {
+    pub(crate) fn placeholder(&self, pane: Pane) -> String {
         if pane == Pane::Thread {
             "Reply in thread".into()
         } else if let Some(path) = self.destination.path.as_deref() {
