@@ -39,19 +39,16 @@ pub enum RequestFolder<'a> {
 
 pub const FOLDER_KEYS: [&str; 3] = ["cwd", "workdir", "working_directory"];
 
-/// Read an agreed folder from all inputs shown for the request.
+/// Read the request's folder when its folder fields agree.
 pub fn request_folder(input: &serde_json::Value) -> RequestFolder<'_> {
-    fn one(input: &serde_json::Value) -> RequestFolder<'_> {
-        let mut fields = FOLDER_KEYS.iter().filter_map(|key| input.get(key));
-        let Some(first) = fields.next() else {
-            return RequestFolder::Absent;
-        };
-        match first.as_str() {
-            Some(folder) if !folder.is_empty() && fields.all(|field| field == first) => RequestFolder::Reported(folder),
-            _ => RequestFolder::Uncertain,
-        }
+    let mut fields = FOLDER_KEYS.iter().filter_map(|key| input.get(key));
+    let Some(first) = fields.next() else {
+        return RequestFolder::Absent;
+    };
+    match first.as_str() {
+        Some(folder) if !folder.is_empty() && fields.all(|field| field == first) => RequestFolder::Reported(folder),
+        _ => RequestFolder::Uncertain,
     }
-    one(input)
 }
 
 /// An opened call's output, cut (`previewOutput`).
