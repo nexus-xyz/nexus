@@ -42,9 +42,30 @@ jobs:
     # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
     # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
     # ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (contains(fromJSON('["1","3","5"]'), format('{0}', github.run_attempt)) && 'boat' || 'boat-large') || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
+      # ENG-33638, trial only: one line every 2 s, and the largest processes at each new low of MemAvailable.
+      - name: "measure: start the memory sampler"
+        working-directory: /tmp
+        run: |
+          echo "MEASURE-START attempt=${{ github.run_attempt }} runner=${{ runner.name }} nproc=$(nproc)"; free -m; df -h / /dev/shm | cat
+          grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat > /tmp/vmstat.start
+          cat > /tmp/sampler.sh <<'EOF'
+          low=999999999
+          while :; do
+            line="$(awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree|Shmem):/{printf "%s ", $2}' /proc/meminfo)"
+            shm="$(df -k --output=used /dev/shm | tail -1)"
+            echo "$(date +%s) $line $shm $(cut -d' ' -f1 /proc/loadavg)"
+            avail="$(echo "$line" | cut -d' ' -f2)"
+            if [ "$avail" -lt $((low - 200000)) ]; then
+              low="$avail"
+              { echo "at $(date +%T) available_kb=$avail"; ps -eo rss,etimes,comm --sort=-rss | head -7; } > /tmp/low.txt
+            fi
+            sleep 2
+          done
+          EOF
+          nohup bash /tmp/sampler.sh > /tmp/mem.log 2>/tmp/sampler.err &
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
@@ -139,7 +160,20 @@ jobs:
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
       - name: cargo nextest
         if: ${{ steps.paths.outputs.run != 'false' }}
+        env:
+          NEXTEST_NO_FAIL_FAST: "1"
         run: cargo nextest run --locked $CRATES --all-features
       - name: cargo deny (licenses and sources)
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: cargo deny --locked check licenses sources
+      - name: "measure: memory and swap"
+        if: always()
+        working-directory: /tmp
+        run: |
+          free -m; cat /tmp/sampler.err /tmp/low.txt
+          # Columns of mem.log: time, MemTotal, MemAvailable, SwapTotal, SwapFree, Shmem, /dev/shm used, load. All kB.
+          awk '{ if (NR==1 || $3<min) {min=$3; at=$1} sw=$4-$5; if (sw>maxsw) maxsw=sw; if ($6>maxshmem) maxshmem=$6; if ($7>maxshm) maxshm=$7; if ($8>load) load=$8 } END { printf "MEASURE min_available_kb=%d at=%s peak_swap_kb=%d peak_shmem_kb=%d peak_dev_shm_kb=%d peak_load1=%s samples=%d\n", min, strftime("%H:%M:%S", at), maxsw, maxshmem, maxshm, load, NR }' /tmp/mem.log
+          echo "MEASURE vmstat start $(tr '\n' ' ' < /tmp/vmstat.start)"
+          echo "MEASURE vmstat end $(grep -E '^(pswpin|pswpout|oom_kill) ' /proc/vmstat | tr '\n' ' ')"
+          echo "Lowest MemAvailable and highest swap (MB) and load in each 30 s:"
+          awk '{ b=int($1/30)*30; if (!(b in m)) {o[++n]=b; m[b]=$3} if ($3<m[b]) m[b]=$3; s=$4-$5; if (s>w[b]) w[b]=s; if ($8>l[b]) l[b]=$8 } END { for (i=1;i<=n;i++) print strftime("%H:%M:%S", o[i]), int(m[o[i]]/1024), int(w[o[i]]/1024), l[o[i]] }' /tmp/mem.log
