@@ -336,6 +336,10 @@ fn a_saved_write_without_detail_wraps_its_full_id_in_narrow_settings(cx: &mut Te
     let caption = visual.debug_bounds("saved-write-caption").expect("retained write");
     assert!(caption.right() <= px(320.), "{caption:?}");
     assert!(caption.size.height > px(40.), "{caption:?}");
+    assert!(
+        visual.debug_bounds("listed-write-count").is_none(),
+        "No count without verified writes"
+    );
 }
 
 #[gpui_kit::test]
