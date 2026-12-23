@@ -437,6 +437,7 @@ fn a_waiting_agent_says_what_it_asks() {
         tool: tool.into(),
         input,
         description: description.map(str::to_string),
+        feature: None,
         at: 0,
     };
     node.needs = vec![need("Bash", json!({"command": "cargo test\nmore"}), None)];

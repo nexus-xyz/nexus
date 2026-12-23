@@ -1,7 +1,8 @@
 use serde_json::Value;
 
 use super::super::{LaunchSteps, SpawnFacts};
-use crate::driver::Protocol;
+use crate::claude_trust::Place;
+use crate::driver::{Protocol, Start};
 use crate::event::PermissionMode;
 use crate::mcp_servers::{SessionMcp, nexus_read_only_tools};
 use crate::orchestra;
@@ -22,6 +23,20 @@ impl Steps {
 }
 
 impl LaunchSteps for Steps {
+    fn refuse_start<'a>(&self, _start: &Start, project: &dyn Fn() -> Place<'a>) -> Result<(), String> {
+        let project = project();
+        if project.review {
+            return Err("GitHub Copilot cannot start in a pull request review worktree.".into());
+        }
+        if project.trusted != Some(true) {
+            return Err(format!(
+                "GitHub Copilot cannot start in the untrusted project {}. Right-click the project in the Nexus sidebar and choose Trust project.",
+                project.root.display()
+            ));
+        }
+        Ok(())
+    }
+
     fn prepare_spawn(
         &mut self,
         spawn: &mut Spawn,

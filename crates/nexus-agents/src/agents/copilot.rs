@@ -62,7 +62,7 @@ static COPILOT: AgentEntry = AgentEntry {
     session: Session {
         permission_settings: None,
         platforms: if cfg!(feature = "copilot") {
-            &[Platform::Linux, Platform::MacOs]
+            &[Platform::Linux, Platform::MacOs, Platform::Windows]
         } else {
             &[]
         },

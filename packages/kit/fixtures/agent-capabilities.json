@@ -188,6 +188,43 @@
     },
     {
       "access": {
+        "agent": "copilot",
+        "name": "GitHub Copilot",
+        "install": "curl -fsSL https://gh.io/copilot-install | bash",
+        "route": "subscription",
+        "from": "default",
+        "routes": [
+          {
+            "route": "gateway",
+            "access": null,
+            "available": false,
+            "reason": "GitHub Copilot runs only on your GitHub Copilot plan through Nexus for now"
+          },
+          {
+            "route": "subscription",
+            "access": "subscription",
+            "available": true,
+            "plan": "GitHub Copilot",
+            "vendor": "GitHub",
+            "login": "copilot login",
+            "loginStatus": "copilot"
+          }
+        ]
+      },
+      "executable": "copilot",
+      "cliLauncher": false,
+      "configuredProvider": null,
+      "logout": "copilot, then /logout",
+      "resume": "--resume=",
+      "capabilities": {
+        "gateway": null,
+        "usageReporting": null,
+        "sessionLog": false,
+        "promptArgument": false
+      }
+    },
+    {
+      "access": {
         "agent": "vibe",
         "name": "Mistral Vibe",
         "install": "curl -LsSf https://mistral.ai/vibe/install.sh | bash",

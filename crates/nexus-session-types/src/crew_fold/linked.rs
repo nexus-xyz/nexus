@@ -173,6 +173,7 @@ impl LinkedAsks {
                     tool,
                     input,
                     description,
+                    feature,
                     ..
                 } => {
                     self.open.retain(|need| need.request_id != *request_id);
@@ -182,6 +183,7 @@ impl LinkedAsks {
                         tool: tool.clone(),
                         input: input.clone(),
                         description: description.clone(),
+                        feature: feature.clone(),
                         at: event.at,
                     });
                 }
@@ -195,10 +197,12 @@ impl LinkedAsks {
     }
 }
 
-/// Whether `need` is answered with Allow or Deny, so its card can answer it in place: a tool request. A question or a
-/// plan to approve needs its own form, in the subsession's conversation.
+/// Whether the card can answer a tool request in place.
 pub fn answers_in_place(need: &NeedRef) -> bool {
-    need.tool != crate::event::QUESTION_TOOL && need.tool != crate::event::PLAN_TOOL
+    !matches!(
+        need.tool.as_str(),
+        crate::event::QUESTION_TOOL | crate::event::PLAN_TOOL
+    ) && !need.requires_review()
 }
 
 /// A child that runs on another machine, as the app knows it: a cloud child under a local session.
@@ -352,6 +356,26 @@ mod tests {
                 feature: None,
             },
         )
+    }
+
+    #[test]
+    fn requests_that_require_review_open_the_childs_conversation() {
+        for feature in [
+            crate::event::REVIEW_FULL_APPROVAL_FEATURE,
+            crate::event::DENY_ONLY_APPROVAL_FEATURE,
+        ] {
+            let mut event = ask(1, "r1", "Bash");
+            let WbEvent::Approval { feature: marker, .. } = &mut event.event else {
+                unreachable!()
+            };
+            *marker = Some(feature.to_owned());
+            let mut asks = LinkedAsks::default();
+            asks.push(std::slice::from_ref(&event));
+            assert!(!answers_in_place(&asks.open[0]));
+            let crew = crate::crew_fold::fold_crew(&[event], SessionAgent::Claude);
+            let lead = crew.nodes.iter().find(|node| node.id == LEAD_ID).expect("lead");
+            assert!(!answers_in_place(&lead.needs[0]));
+        }
     }
 
     #[test]

@@ -25,12 +25,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui_kit::prelude::*;
-use nexus_workbench::crew_fold::{AgentNode, AgentStatus};
+use nexus_workbench::crew_fold::{AgentNode, AgentStatus, answers_in_place};
 use nexus_workbench::event::{Decision, StoredEvent};
 use nexus_workbench::session_results::{ReadResult, session_results};
 use serde_json::json;
 
-use super::code_dock::{PLAN_TOOL, QUESTION_TOOL};
 use super::{View, Workspace};
 use crate::code::Status;
 use rules::{CardState, Changes, Reach};
@@ -267,7 +266,7 @@ fn live_of(log: Arc<Mutex<ChildLog>>, lead: &AgentNode, for_session: Option<usiz
         .map(|need| Ask {
             request_id: need.request_id.clone(),
             line: super::agents_tool::model::need_line(lead),
-            inline: need.tool != QUESTION_TOOL && need.tool != PLAN_TOOL,
+            inline: answers_in_place(need),
             for_session,
         });
     Live {

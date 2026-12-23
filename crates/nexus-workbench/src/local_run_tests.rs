@@ -225,6 +225,9 @@ if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
     #[cfg(feature = "vibe")]
     if agent == SessionAgent::Vibe {
         std::os::unix::fs::symlink(root.join("fake-agent"), root.join("vibe-acp")).expect("Vibe ACP fixture");
+    }
+    #[cfg(any(feature = "vibe", feature = "copilot"))]
+    if matches!(path, PathTaken::SharedPayer(_)) {
         workbench
             .set_claude_trust(&project.id, true)
             .expect("fixture project trust");

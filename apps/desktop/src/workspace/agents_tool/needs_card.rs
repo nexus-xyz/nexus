@@ -139,23 +139,23 @@ impl Workspace {
                         .on_click(answer(Decision::Allow)),
                 );
         }
+        let label = if node.needs.first().is_some_and(|need| need.requires_review()) {
+            "Open"
+        } else {
+            "Answer in conversation"
+        };
         row.child(
-            text_button(
-                SharedString::from(format!("needs-answer-{id}")),
-                "Answer in conversation",
-                true,
-                p,
-            )
-            .bg(p.background)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                if let Some(id) = &linked {
-                    // #778: switch to open_subsession_beside
-                    this.select_agent(id.clone(), cx);
-                } else {
-                    this.answer_in_conversation(window, cx);
-                }
-            })),
+            text_button(SharedString::from(format!("needs-answer-{id}")), label, true, p)
+                .bg(p.background)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(id) = &linked {
+                        // #778: switch to open_subsession_beside
+                        this.select_agent(id.clone(), cx);
+                    } else {
+                        this.answer_in_conversation(window, cx);
+                    }
+                })),
         )
     }
 }

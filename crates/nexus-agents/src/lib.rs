@@ -391,13 +391,12 @@ mod tests {
     #[test]
     fn copilot_platform_support_requires_the_session_feature() {
         let copilot = Agent::Copilot.entry();
-        for platform in [Platform::Linux, Platform::MacOs] {
+        for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
             assert_eq!(
                 copilot.platform_refusal(Some(platform)).is_none(),
                 cfg!(feature = "copilot"),
             );
         }
-        assert!(copilot.platform_refusal(Some(Platform::Windows)).is_some());
     }
 
     #[test]
