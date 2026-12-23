@@ -71,14 +71,15 @@ pub const UI_FONT: &str = if cfg!(any(target_os = "macos", target_os = "windows"
 
 pub const HEAD: f32 = 44.;
 
-/// A hairline's weight: the dividers between panes and the rule under the window's head. Colour is `Palette::border`.
+/// A hairline's weight: the dividers between panes. Colour is `Palette::border`.
 pub const HAIRLINE: f32 = 1.;
 
 /// The sidebar pane's width.
 pub const SIDEBAR: f32 = 256.;
 
-/// How far in the macOS traffic lights start, in the app's pixels (`window_head::traffic_lights`).
-pub const TRAFFIC_LIGHT_X: f32 = 20.;
+/// How far in the macOS traffic lights start, in the app's pixels (`window_head::traffic_lights`): over the left edge
+/// of the sidebar's icons, and as far in from the card's side as they are from its top.
+pub const TRAFFIC_LIGHT_X: f32 = 24.;
 
 /// The traffic lights' height, and the three with their gaps end to end, in macOS points. The system draws them at
 /// this size at every text size of the app's.

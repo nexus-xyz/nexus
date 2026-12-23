@@ -13,7 +13,7 @@ use nexus_desktop_sidebar::session_tree::{self, HANDOFF_CAPTION_HEIGHT, Nested};
 use nexus_desktop_sidebar::view::Sidebar;
 use nexus_desktop_sidebar::{chat_rows, sessions_list};
 use nexus_desktop_transcript::marks::maker_mark;
-use nexus_desktop_ui::buttons::{disclosure, focusable, glyph};
+use nexus_desktop_ui::buttons::{disclosure, focusable, glyph, icon_slot};
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
@@ -60,14 +60,14 @@ impl NexusWeb {
                 let folded = sb.folded_projects.contains(&id);
                 sb.fold_project(&id, !folded, cx);
             }))
-            .child(glyph(
+            .child(icon_slot(glyph(
                 if group.folded {
                     Lucide::Folder
                 } else {
                     Lucide::FolderOpen
                 },
                 palette.icon,
-            ))
+            )))
             .child(div().flex_1().min_w(px(0.)).truncate().child(group.name.clone()))
             .children(mark.map(|mark| status_mark(&format!("project-{}", group.id), mark, palette)))
             .children((total > 0).then(|| project_count(&group.id, total, palette)))

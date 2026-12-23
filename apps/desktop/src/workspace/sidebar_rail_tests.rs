@@ -108,6 +108,15 @@ fn on_the_rail_draws_and_its_tabs_change_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_lists_buttons_line_up_with_the_heads(cx: &mut TestAppContext) {
+    crate::paths::set_new_design_in_memory(true);
+    let (_workspace, cx) = fixture(cx, vec![project("app", vec![session("one", "app")])]);
+    let new = cx.debug_bounds("rail-work-new").expect("Work's plus");
+    let forward = cx.debug_bounds("forward").expect("Forward, over it");
+    assert_eq!(new.center().x, forward.center().x);
+}
+
+#[gpui_kit::test]
 fn archived_stays_under_the_work_list(cx: &mut TestAppContext) {
     crate::paths::set_new_design_in_memory(true);
     let sessions = (0..30).map(|n| session(&format!("s{n}"), "app")).collect();

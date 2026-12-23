@@ -3188,8 +3188,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                 )
         });
-        // The rule under the session and the Workbench is `under_head`'s, beside the sidebar card. The head is
-        // art-free: a screen's art starts under it.
+        // The head is art-free: a screen's art starts under it.
         window_head::bar().child(
             window_head::content()
                 // A double click follows the desktop's setting (`title_bar.rs`), before GPUI Kit's bar maximizes.
@@ -3367,7 +3366,6 @@ impl Render for Workspace {
                 .size_full()
                 .child(self.render_sidebar(cx))
                 .child(with_bottom_panel(
-                    palette,
                     side_pane.into_iter().collect(),
                     bottom,
                     bottom_maximized,
@@ -3405,7 +3403,6 @@ impl Render for Workspace {
                     .size_full()
                     .when(!compact, |body| body.child(self.render_sidebar(cx)))
                     .child(with_bottom_panel(
-                        palette,
                         std::iter::once(main.into_any_element()).chain(side_pane).collect(),
                         bottom,
                         bottom_maximized,
@@ -3704,11 +3701,11 @@ pub(super) fn hairline(palette: Palette) -> Div {
 pub(super) use nexus_desktop_ui::window_head::under_head;
 
 /// [`under_head`] holding `row`, with the bottom panel under it; maximized, the panel alone.
-fn with_bottom_panel(palette: Palette, row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
+fn with_bottom_panel(row: Vec<AnyElement>, panel: Option<AnyElement>, maximized: bool) -> Div {
     let Some(panel) = panel else {
-        return under_head(palette).children(row);
+        return under_head().children(row);
     };
-    under_head(palette).child(
+    under_head().child(
         v_flex()
             .flex_1()
             .min_w(px(0.))

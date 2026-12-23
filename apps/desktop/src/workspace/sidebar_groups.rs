@@ -1128,7 +1128,7 @@ impl Workspace {
                 .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
-                .child(glyph(Lucide::Folder, palette.icon))
+                .child(crate::ui::buttons::icon_slot(glyph(Lucide::Folder, palette.icon)))
                 .child(
                     div()
                         .flex_1()
@@ -1253,10 +1253,10 @@ impl Workspace {
             )
             // A project just made scrolls the list to its head (sidebar crate, `reveal.rs`).
             .children(sb.reveal.marker(|key| key == project.id, &sb.filter.scroll))
-            .child(glyph(
+            .child(crate::ui::buttons::icon_slot(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },
                 palette.icon,
-            ))
+            )))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
             // The cloud status chip (`projects_mode.rs`), nothing while projects are off, as on a Code project.
             .children(super::projects_mode::status_slot(
@@ -1271,7 +1271,7 @@ impl Workspace {
                         .min_w(px(16.))
                         .flex_none()
                         .flex()
-                        .justify_end()
+                        .justify_center()
                         .child(hint(chats.len().to_string(), palette)),
                 )
             })

@@ -93,6 +93,9 @@ pub fn chat_title() -> Div {
         .text_size(px(13.))
 }
 
+/// The room after the head's last button, so its icon is as far in from the window's right edge as from its top.
+pub const TRAIL: f32 = 8. + frost::INSET;
+
 /// A 28px icon button in the title bar.
 pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div> {
     div()
@@ -139,17 +142,15 @@ pub fn without_text_selection<E: InteractiveElement>(element: E) -> E {
     })
 }
 
-/// The columns under the window's head, beside the sidebar card: the session and the Workbench. One hairline runs along
-/// their top, under both column heads, and meets the divider between them, which starts under it.
-pub fn under_head(palette: Palette) -> Div {
+/// The columns under the window's head, beside the sidebar card: the session and the Workbench. No line parts them from
+/// the head: the divider between them runs up through it.
+pub fn under_head() -> Div {
     h_flex()
         .relative()
         .flex_1()
         .min_w(px(0.))
         .h_full()
         .debug_selector(|| "under-head".into())
-        .border_t(px(tokens::HAIRLINE))
-        .border_color(palette.border)
 }
 
 #[cfg(test)]
@@ -160,7 +161,7 @@ mod tests {
 
     #[test]
     fn the_traffic_lights_center_on_the_heads_icons_at_every_text_size() {
-        assert_eq!(traffic_lights(0., 1.), point(px(20.), px(15.)));
+        assert_eq!(traffic_lights(0., 1.), point(px(24.), px(15.)));
         for zoom in [0.5, 0.8, 1., 1.3, 2.] {
             let at = traffic_lights(frost::INSET, zoom);
             let lights = f32::from(at.y) + tokens::TRAFFIC_LIGHT_SIZE / 2.;

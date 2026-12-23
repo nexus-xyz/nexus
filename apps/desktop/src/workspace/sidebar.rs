@@ -1183,7 +1183,7 @@ impl Workspace {
                     &sb.filter.scroll,
                 ))
                 // A Gateway project is a folder wherever its copies run: where a session runs is its own tag.
-                .child(if crate::paths::new_design() {
+                .child(crate::ui::buttons::icon_slot(if crate::paths::new_design() {
                     // The new design marks a project by its kind: a repository's, or a plain folder's.
                     let repo = gateway || !project.remotes.is_empty();
                     glyph(if repo { Lucide::FolderGit2 } else { Lucide::Folder }, palette.icon).into_any_element()
@@ -1191,7 +1191,7 @@ impl Workspace {
                     glyph(Lucide::Folder, palette.icon).into_any_element()
                 } else {
                     self.project_place_icon(&places, folded, palette)
-                })
+                }))
                 // The name, or the field that renames it (Gateway and Code projects alike).
                 .child(super::gateway_rows::name(
                     project,
