@@ -4076,6 +4076,14 @@ impl Workbench {
         Ok(())
     }
 
+    /// The account that is signed in now, for [`Self::check_start_scope`].
+    pub fn start_authority(&self) -> api::StartAuthority {
+        api::StartAuthority {
+            scope: self.config().scope,
+            identity: self.inner.host.session_choice_identity(),
+        }
+    }
+
     pub fn check_start_scope(&self, source: &api::StartAuthority) -> Result<()> {
         if self.in_scope(&source.scope) && self.inner.host.session_choice_identity() == source.identity {
             Ok(())

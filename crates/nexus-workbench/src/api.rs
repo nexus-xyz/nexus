@@ -166,6 +166,14 @@ pub struct StartAuthority {
     pub identity: Option<String>,
 }
 
+impl StartAuthority {
+    /// The account's name in the core protocol (`createSession`'s `account`). It says nothing of who it is.
+    pub fn account(&self) -> String {
+        let of = format!("{}\n{}", self.scope, self.identity.as_deref().unwrap_or_default());
+        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, of.as_bytes()).to_string()
+    }
+}
+
 /// `wb_thread_update`'s arguments. `model: ""` and `effort: ""` go back to the default; a missing one is left.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

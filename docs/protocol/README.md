@@ -429,6 +429,10 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 - `createSession` takes the same intent and the same rules.
   It answers the row, the `start` it used and the first message's `turn`.
 - Upload attachments first with `uploadAttachment`, with no `session`. Name them by id in `attachments`.
+- The engine's `account` names who is signed in, for the start that `resolveSessionStart` shows.
+  Send it in `createSession`. After a change of account, the server starts nothing: `start_refused`, with `account` in `param`.
+  On Gateway each connection has one account, so it leaves the field out.
+- The engine also takes a pull request's number as `review`, for the project's own repository.
 - A caller can only narrow the person's choices. A value it may not use gets `start_refused`, with `param` naming the field.
   The server never puts another value in the place of one that was asked for.
 - When a setting names a value that the caller may not use, the server takes one that it may. `from` is then `policy`.

@@ -2173,6 +2173,7 @@ async fn a_start_resolves_from_the_project_and_names_what_it_refuses() {
 async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {
     use nexus_protocol::args::UploadAttachmentArgs;
     use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+    use nexus_workbench::start_resolver::NotStarted;
 
     let s = setup("start-create");
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
@@ -2184,10 +2185,26 @@ async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {
     let notes = s.api.upload_attachment(upload).await.expect("sent").expect("its id");
     let intent = json!({ "project": project["id"], "text": "Read it", "mode": "plan", "attachments": [notes] });
     let shown: StartIntent = serde_json::from_value(intent.clone()).expect("an intent");
-    let shown = s.api.resolve_session_start(&shown).await.expect("resolved").start;
+    let preview = s.api.resolve_session_start(&shown).await.expect("resolved");
+    let (shown, account) = (preview.start, preview.account.expect("an account"));
+
+    // The person saw the start of one organization, and another one is signed in when they send.
+    s.api.workbench().set_scope("gw|other");
+    let mut args = intent.clone();
+    args["account"] = account.clone().into();
+    args["idempotencyKey"] = "k-0".into();
+    let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+    let refused = s.api.create_session(args).await.expect_err("another account");
+    let NotStarted::Refused(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.param.as_deref(), Some("account"));
+    s.api.workbench().set_scope("gw|org");
+    assert!(s.api.workbench().threads().expect("sessions").is_empty());
 
     let create = async || {
         let mut args = intent.clone();
+        args["account"] = account.clone().into();
         args["idempotencyKey"] = "k-1".into();
         let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
         s.api.create_session(args).await.expect("started")
