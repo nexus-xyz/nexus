@@ -403,6 +403,8 @@ pub mod web_icons {
         // Channels.
         AtSign, Bold, Code, Download, FaceSlightlySmiling, FolderPlus, Hash, Italic, Link, List, MessagesSquare, Reply,
         SquareArrowOutUpRight, Strikethrough, Users,
+        // What the search finds.
+        Share2, UsersRound,
         // The mode a session runs in, on its model chip.
         Shield, ShieldX,
     ]);

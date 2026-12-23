@@ -73,3 +73,57 @@ fn a_pick_of_show_replies_holds_for_the_open_chat(cx: &mut TestAppContext) {
     click("show-replies-Word", cx);
     assert_eq!(cx.read(settings::replies), ReplyStreaming::Word);
 }
+
+#[gpui_kit::test]
+fn a_search_over_settings_gives_them_the_keys_back_and_a_session_leaves_them(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    click("open-settings", cx);
+    click("search-button", cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(
+        drawn("settings", cx) && !drawn("search", cx),
+        "Escape was for the search"
+    );
+    cx.simulate_input("typed");
+    let typed = app.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+    assert_eq!(typed, "", "the message behind Settings takes no words");
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!drawn("settings", cx), "this Escape was for Settings");
+
+    // The session that is behind Settings.
+    click("open-settings", cx);
+    cx.simulate_keystrokes("ctrl-k");
+    let to = crate::search::To::Session("cs_1".into());
+    app.update(cx, |app, cx| {
+        let search = app.search.as_ref().expect("the search").search.clone();
+        search.update(cx, |_, cx| cx.emit(crate::search::Told::Go(to)));
+    });
+    draw(cx);
+    assert!(!drawn("settings", cx) && drawn("composer-surface", cx));
+    cx.simulate_input("my words");
+    let typed = app.read_with(cx, |app, cx| app.composer.read(cx).value().to_string());
+    assert_eq!(typed, "my words", "the caret is in the message");
+}
+
+#[gpui_kit::test]
+fn the_switchers_key_opens_no_menu_that_settings_hide(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    app.update(cx, |app, cx| {
+        let none = || Box::pin(std::future::pending()) as futures::future::LocalBoxFuture<'static, _>;
+        app.read_orgs = Some(std::rc::Rc::new(none));
+        cx.notify();
+    });
+    draw(cx);
+    click("open-settings", cx);
+    cx.simulate_keystrokes("ctrl-alt-o");
+    assert!(app.read_with(cx, |app, _| app.shell.org_menu.is_none()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-alt-o");
+    assert!(
+        app.read_with(cx, |app, _| app.shell.org_menu.is_some()),
+        "with the sidebar back, it opens"
+    );
+}

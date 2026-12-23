@@ -1,16 +1,18 @@
 //! What a Code session's stored events and open prompts say, in the blocks Desktop's transcript draws
 //! (`nexus_desktop_transcript::read`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use nexus_desktop_transcript::agent_questions::QUESTION_TOOL;
 use nexus_desktop_transcript::code_blocks::Block;
+use nexus_desktop_transcript::permission_input::input_summary;
 use nexus_desktop_transcript::prompts::permission::Choices;
 use nexus_desktop_transcript::read;
 use nexus_protocol::session::StoredEvent;
 use nexus_protocol::turns::{Decision, OpenPrompt, PromptKind};
 use nexus_protocol::wire::Seq;
-use nexus_session_types::event::WbEvent;
+use nexus_session_types::event::{SessionAgent, WbEvent};
 use nexus_view_models::millis;
 use nexus_view_models::session::Row;
 use serde_json::Value;
@@ -37,7 +39,7 @@ impl Log {
             .any(|row| matches!(row, Row::Event(WbEvent::ToolResult { .. } | WbEvent::TurnEnd { .. })))
     }
 
-    pub fn read(events: &[StoredEvent]) -> Log {
+    pub fn read(events: &[StoredEvent], agent: Option<SessionAgent>) -> Log {
         let events: Vec<(i64, i64, WbEvent)> = events
             .iter()
             .map(|stored| {
@@ -51,7 +53,7 @@ impl Log {
             })
             .collect();
         let reads = read::reads(&events);
-        let (blocks, starts, _) = read::read_blocks(events, true);
+        let (blocks, starts, _) = read::read_blocks_for_agent(events, true, agent);
         let queued = blocks
             .iter()
             .filter_map(|block| match block {
@@ -168,6 +170,19 @@ impl Asks {
             deny: false,
         };
         self.choices.get(request).copied().unwrap_or(none)
+    }
+}
+
+pub(super) fn collapsed_approval_summary<'a>(
+    agent: SessionAgent,
+    tool: &str,
+    input: &Value,
+    summary: &'a str,
+) -> Cow<'a, str> {
+    if matches!(tool, "Bash" | "exec_command") {
+        Cow::Owned(input_summary(Some(agent), tool, input))
+    } else {
+        Cow::Borrowed(summary)
     }
 }
 

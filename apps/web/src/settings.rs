@@ -132,6 +132,11 @@ impl NexusWeb {
         cx.notify();
     }
 
+    /// What has the keys in Settings while they are open.
+    pub(crate) fn settings_keys(&self) -> Option<FocusHandle> {
+        self.settings.open.then(|| self.settings.keys.clone())
+    }
+
     /// Gives Settings the keys once they show, so Escape and Tab reach them.
     pub(crate) fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.open && std::mem::take(&mut self.settings.wants_keys) {

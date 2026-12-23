@@ -262,6 +262,10 @@ impl Protocol for Titled {
         self.filter(out)
     }
 
+    fn child_ready(&mut self) {
+        self.inner.child_ready();
+    }
+
     fn can_run_unreserved_steer(&self) -> bool {
         self.inner.can_run_unreserved_steer()
     }

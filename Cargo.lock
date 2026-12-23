@@ -6367,6 +6367,7 @@ dependencies = [
  "nexus-session-store",
  "nexus-task",
  "nexus-theme-rules",
+ "nexus-view-models",
  "nexus-workbench",
  "notify 8.2.1",
  "objc2 0.6.5",

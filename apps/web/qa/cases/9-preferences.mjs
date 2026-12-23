@@ -71,4 +71,15 @@ export default {
     await t.shot("list");
     t.check(app.url === SETTINGS, "the list is Settings' own");
   },
+
+  async "search over Settings"(t) {
+    const app = await t.open(SETTINGS);
+    await app.until((text) => text.title === "Settings"); await app.quiet();
+    await app.page.keyboard.press("Control+k"); await app.wait(500); await app.quiet(); await t.shot("search");
+    await app.page.keyboard.press("Escape"); await app.wait(400);
+    t.check(app.url === SETTINGS, `the first Escape closes the search, got ${app.url}`);
+    await app.page.keyboard.press("Escape");
+    const back = await app.until((text) => text.title !== "Settings");
+    t.check(app.url === "/acme" && back.title === "New chat", `the second one leaves Settings, got ${app.url}, "${back.title}"`);
+  },
 };
