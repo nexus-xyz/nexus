@@ -16,6 +16,7 @@ use nexus_workbench::session_scope::SessionScope;
 use nexus_workbench::store::Store;
 
 pub mod cloud_children;
+pub mod cloud_rows;
 #[cfg(test)]
 mod overview_tests;
 mod source_memo;
@@ -27,11 +28,7 @@ use crate::services::auto_preview::{self, Signal};
 pub const EVENTS: usize = 600;
 
 /// The local machine name used by Workbench surfaces.
-pub const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This computer"
-};
+pub use nexus_desktop_values::THIS_COMPUTER;
 
 /// The Desktop label when a custom session has no approved profile name.
 pub const CUSTOM_AGENT_LABEL: &str = "Custom agent";

@@ -462,8 +462,10 @@ impl SessionLogs {
     pub(super) fn engine_ready(&self) {
         let mut state = self.state();
         state.logs.retain(|_, log| !log.refused);
-        if let Some(client) = &state.client {
-            client.reconnect();
+        match &state.client {
+            Some(client) => client.reconnect(),
+            // Opened now, so the first call finds it up and does not go the older way.
+            None => drop(state.client()),
         }
     }
 
@@ -538,7 +540,7 @@ fn forget_text(id: &str) {
     }
 }
 
-fn millis(time: &Time) -> i64 {
+pub(super) fn millis(time: &Time) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&time.0).map_or(0, |time| time.timestamp_millis())
 }
 

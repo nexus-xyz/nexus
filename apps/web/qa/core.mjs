@@ -59,7 +59,7 @@ export class Core {
     this.seeded = true;
     // A session on someone's computer. The web never shows one.
     const local = { id: "cs_local", title: "On my laptop", row: { where: { kind: "local", machine: "laptop" } } };
-    this.fake.setup({ sessions: [...this.gateway.chats, local].map(session), projects: this.gateway.projects });
+    this.fake.setup({ sessions: [...this.gateway.chats, local].map(session), projects: this.gateway.projects, start: this.gateway.start });
     // The fake's clock starts on a fixed day. It goes on with the real one from here.
     this.engine = this.fake.open();
     const { hello } = this.ask({ hello: { protocol: 2, token: "engine" } });

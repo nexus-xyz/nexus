@@ -5,7 +5,7 @@
 //! `nexus-protocol`'s, and its scenarios run against this module (`conformance_tests.rs`).
 //!
 //! The host trusts the computer's own user, as in version 1: a client that has the host's token gets full access. A
-//! hello never signs the host in, and changes none of its settings.
+//! hello never signs the host in, and changes none of its settings: the call `signInEngine` does the first.
 #![expect(
     clippy::result_large_err,
     reason = "an error is what the client is told, built once for its call and sent at once"
@@ -34,6 +34,8 @@ mod row_facts_tests;
 mod security_tests;
 #[cfg(test)]
 mod session_facts_tests;
+#[cfg(test)]
+mod sign_in_tests;
 mod terminals;
 #[cfg(test)]
 mod terminals_tests;
@@ -155,7 +157,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         features.push(Feature::Terminals);
     }
     if shares {
-        features.push(Feature::SharedCommands);
+        features.extend([Feature::SharedCommands, Feature::CommandHistory]);
     }
     ServerHello {
         protocol: PROTOCOL_VERSION,
@@ -384,9 +386,11 @@ pub(crate) async fn serve<Si, St>(
                             } else {
                                 // Each call runs on its own, so one that waits holds back no other.
                                 nexus_task::spawn(async move {
+                                    let runs = client.holds_for_ui(&call);
                                     let id = call.id;
                                     let frame = answered(id, client.answer(call).await);
                                     let _ = outbox.send(Out::answer(frame)).await;
+                                    drop(runs);
                                 });
                                 continue;
                             }

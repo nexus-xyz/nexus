@@ -395,6 +395,8 @@ pub mod web_icons {
         FileDiff, Files, GitBranch,
         // A session put aside comes back.
         AlarmClockOff,
+        // What starts one.
+        Cloud, MessageSquare,
     ]);
 
     /// What the browser app draws with: [`WebIcons`], the makers' marks and the app's own [`super::drawing`]s.

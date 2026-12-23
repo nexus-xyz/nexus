@@ -17,6 +17,18 @@ export type AccountChanged = {
 
 export type ActionTier = "read" | "reversible" | "confirm" | (string & {});
 
+export type AddProjectArgs = {
+  /** The folder's full path on the engine's computer. `~` stands for the person's home folder. */
+  folder: string;
+  /**
+   * The person picked this folder themselves, so the engine trusts it unless they said no before. Absent: it asks,
+   * as for any folder. An app never sets it for a folder that an agent named. The engine takes it only from an app
+   * on its own computer.
+   */
+  picked?: boolean;
+  idempotencyKey: string;
+};
+
 /** What the files are compared against. */
 export type Against = {
   kind: "turn";
@@ -30,6 +42,11 @@ export type Against = {
 } | {
   kind: "commit";
   id: string;
+};
+
+/** One time that the agent typed. It says what the agent sent, not that a command ran. */
+export type AgentInput = {
+  text: string;
 };
 
 /** An agent the person can pick, and its models. */
@@ -313,7 +330,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -519,6 +536,18 @@ export type Limits = {
   terminalKeptBytes?: number | null;
 };
 
+/** The last inputs, the oldest first. What the person types is never in it. */
+export type ListAgentInputsAnswer = {
+  inputs: AgentInput[];
+  /** The agent typed more before these. */
+  truncated?: boolean;
+};
+
+export type ListAgentInputsArgs = {
+  session: string;
+  terminal: string;
+};
+
 export type ListAppActionsAnswer = {
   actions: AppAction[];
 };
@@ -628,8 +657,22 @@ export type ListSessionsArgs = {
   limit?: number | null;
 };
 
+/**
+ * The first page has every open terminal, and the shared commands that ended last. Each later page has the commands
+ * that ended and are older. A page starts with its oldest.
+ */
 export type ListTerminalsAnswer = {
   terminals: Terminal[];
+  /** The cursor of the next page. Absent on the last page, and from a server without the `commandHistory` feature. */
+  next?: string | null;
+};
+
+export type ListTerminalsArgs = {
+  session: string;
+  /** The `next` of the page before. Only for a server with the `commandHistory` feature. */
+  cursor?: string | null;
+  /** The most shared commands that ended, at most 200. Only for a server with the `commandHistory` feature. */
+  limit?: number | null;
 };
 
 /** Where people put a session in their lists. It belongs to the session, so every person and device sees the same. */
@@ -746,6 +789,10 @@ export type Project = {
   id: string;
   name: string;
   org?: string | null;
+};
+
+export type ProjectAnswer = {
+  project: Project;
 };
 
 export type PromptKind = "approval" | "question" | "ui" | (string & {});
@@ -1216,6 +1263,16 @@ export type SessionsChanged = {
   removed?: string[];
 };
 
+/** Whose account the engine works for from now on. */
+export type SignInEngineArgs = {
+  /** Gateway's address, such as `https://gateway.example.com`. */
+  gateway: string;
+  /** The person's Gateway token. The engine keeps it in memory only. */
+  token: string;
+  /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
+  org: string;
+};
+
 /**
  * The values this caller may pick for each field, for the start beside it: `model` lists the models of its agent.
  * An empty list: leave the field out. `branch` and `review` take any text, so they have no list.
@@ -1349,6 +1406,13 @@ export type Terminal = {
   record?: boolean;
   /** Why the agent ran it with its own tools and not here. */
   bypass?: string | null;
+  /** The same as a code, such as `agent_own_shell`. Only from a server with the `commandHistory` feature. */
+  bypassCode?: string | null;
+  /**
+   * How many times the agent typed in it. `listAgentInputs` has the text. Only from a server with the
+   * `commandHistory` feature.
+   */
+  agentInputs?: number;
   /** When its process started. */
   startedAt?: Time | null;
   endedAt?: Time | null;
@@ -1628,6 +1692,8 @@ export interface Operations {
 
   listProjects: { args: ListProjectsArgs; answer: ListProjectsAnswer };
 
+  addProject: { args: AddProjectArgs; answer: ProjectAnswer };
+
   watchAccount: { args: Empty; answer: WatchAnswer };
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
@@ -1678,6 +1744,8 @@ export interface Operations {
 
   answerUiRequest: { args: AnswerUiRequestArgs; answer: Empty };
 
+  signInEngine: { args: SignInEngineArgs; answer: Empty };
+
   listSessionFiles: { args: ListSessionFilesArgs; answer: ListSessionFilesAnswer };
 
   searchSessionFiles: { args: SearchSessionFilesArgs; answer: SearchSessionFilesAnswer };
@@ -1702,7 +1770,7 @@ export interface Operations {
 
   openSessionPullRequest: { args: OpenSessionPullRequestArgs; answer: OpenSessionPullRequestAnswer };
 
-  listTerminals: { args: SessionArgs; answer: ListTerminalsAnswer };
+  listTerminals: { args: ListTerminalsArgs; answer: ListTerminalsAnswer };
 
   openTerminal: { args: OpenTerminalArgs; answer: TerminalAnswer };
 
@@ -1715,6 +1783,8 @@ export interface Operations {
   closeTerminal: { args: CloseTerminalArgs; answer: Empty };
 
   changeTerminal: { args: ChangeTerminalArgs; answer: TerminalAnswer };
+
+  listAgentInputs: { args: ListAgentInputsArgs; answer: ListAgentInputsAnswer };
 
 }
 
@@ -1789,6 +1859,17 @@ export const OPERATIONS = [
     ],
     "feature": null,
     "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "addProject",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": true,
     "pushes": []
   },
   {
@@ -2105,6 +2186,17 @@ export const OPERATIONS = [
     "pushes": []
   },
   {
+    "name": "signInEngine",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": null,
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
     "name": "listSessionFiles",
     "level": "beta",
     "scope": "workspace.read",
@@ -2339,6 +2431,18 @@ export const OPERATIONS = [
     ],
     "feature": "terminals",
     "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "listAgentInputs",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "commandHistory",
+    "idempotencyKey": false,
     "pushes": []
   }
 ] as const;

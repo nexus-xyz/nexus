@@ -219,7 +219,51 @@ async fn the_older_call_answers_where_the_protocol_cannot() {
     let shells = &app.shells;
     assert_eq!(shells.call(None, SESSION, "read", &read).await, None, "no engine");
     assert_eq!(shells.call(client.clone(), SESSION, "read", &none).await, None);
-    assert_eq!(shells.call(client, SESSION, "submissions", &read).await, None);
+    assert_eq!(shells.call(client, SESSION, "submissions", &none).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_list_and_the_typed_text_are_as_the_older_calls_have_them() {
+    let _serial = LOCAL_DRAFT_TEST.lock().await;
+    let app = App::new().await;
+    // More than a page of commands that ended, below one that still runs.
+    app.plays("runs", false, "");
+    for at in 0..205 {
+        let id = format!("c{at}");
+        app.plays(&id, false, "");
+        app.workbench.command_exits(&id, at % 2);
+    }
+    app.plays("asks", true, "");
+    app.does("take", json!({"id": "runs"})).await;
+    app.workbench.agent_types("runs", "ls\n");
+    app.workbench.agent_types("runs", "cd src\n");
+    let same = async |ended: &str| {
+        let list = app.does("list", json!({})).await;
+        let older = app.workbench.terminal(SESSION, "list", json!({}), true).await;
+        let (list, older) = (list.as_array().expect("a list"), older.expect("the older list"));
+        assert_eq!(list.len(), 207, "{ended}");
+        for command in older.as_array().expect("a list") {
+            let mine = list.iter().find(|one| one["id"] == command["id"]).expect("the command");
+            for (field, value) in mine.as_object().expect("a command") {
+                let left_out = if field == "waits" { json!(true) } else { Value::Null };
+                assert_eq!(command.get(field).unwrap_or(&left_out), value, "{field} of {command}");
+            }
+        }
+    };
+    same("the first list").await;
+    // Its end moves it from the first page to the last one.
+    app.workbench.command_exits("runs", 0);
+    tokio::time::sleep(FRESH).await;
+    same("the list after an end").await;
+    // This app's own change shows at once, also on an older page.
+    app.does("rename", json!({"id": "c0", "name": "First"})).await;
+    same("the list after a new name").await;
+
+    let runs = json!({"id": "runs"});
+    let typed = app.does("submissions", runs.clone()).await;
+    let older = app.workbench.terminal(SESSION, "submissions", runs, true).await;
+    assert_eq!(typed, json!({"inputs": ["ls\n", "cd src\n"], "truncated": false}));
+    assert_eq!(Ok(typed), older);
 }
 
 /// The played engine's next connection, once it took the hello.

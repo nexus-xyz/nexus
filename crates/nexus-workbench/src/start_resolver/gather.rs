@@ -117,9 +117,11 @@ impl Api {
         let wb = self.workbench().clone();
         let scope = wb.config().scope;
         let id = intent.project.clone();
-        let project = nexus_task::spawn_blocking(move || project_facts(&wb, &id, &scope))
-            .await
-            .map_err(|error| error.to_string())?;
+        // Its git commands take as long as the look at the agent, so the two run side by side.
+        let project = async {
+            let read = nexus_task::spawn_blocking(move || project_facts(&wb, &id, &scope));
+            read.await.map_err(|error| error.to_string())?
+        };
         let host = &self.workbench().inner.host;
         let client = host.bots_gateway();
         let fetch = |wanted: bool, path: &'static str| {
@@ -140,7 +142,7 @@ impl Api {
             }
         };
         let (project, agents, plans, access, catalog) = tokio::join!(
-            async { project },
+            project,
             agents,
             plans,
             fetch(ask.access, "/v1/agents/access"),

@@ -17,14 +17,16 @@ mod payer;
 pub mod rules;
 mod workspace;
 
-pub use create::{NotStarted, Started};
+pub use create::{NotStarted, Started, request_id};
 pub use facts::{AgentFacts, ProjectFacts, SavedProvider, StartFacts};
+pub use model::DEFAULT;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::rows::{Place, PlaceKind};
 use nexus_protocol::start::{
     Choice, PlaceChoice, ResolveSessionStartAnswer, SessionStart, StartChoices, StartIntent, StartPlace, StartSource,
     StartText,
 };
+pub use payer::route_id;
 use rules::{first_agent, saved_agent, saved_mode};
 
 use crate::event::{PermissionMode, SessionAgent};

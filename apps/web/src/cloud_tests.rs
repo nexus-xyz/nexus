@@ -25,6 +25,9 @@ mod image;
 #[path = "code_tests.rs"]
 mod code;
 
+#[path = "start_tests.rs"]
+mod start;
+
 #[path = "steer_tests.rs"]
 mod steer;
 

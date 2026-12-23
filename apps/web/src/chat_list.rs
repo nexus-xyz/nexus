@@ -73,8 +73,9 @@ impl NexusWeb {
         let sidebar = self.arranged(&arrangement(sb), cx);
         let mut sections = vec![self.render_general(sb, &sidebar, palette, cx)];
         let projects = sidebar.groups.iter().filter(|group| group.kind == GroupKind::Project);
-        // An empty project has nothing to do here: the browser starts no Code session yet.
-        let mut projects = projects.filter(|group| !group.rows.is_empty()).peekable();
+        // An empty project is here to start its first session.
+        let starts = self.starts_code(cx);
+        let mut projects = projects.filter(|group| starts || !group.rows.is_empty()).peekable();
         sections.extend(projects.peek().is_some().then(|| projects_head(palette)));
         sections.extend(projects.map(|group| self.render_project(sb, group, palette, cx)));
         sections.extend(self.render_archived(sb, &sidebar.archived, palette, cx));
