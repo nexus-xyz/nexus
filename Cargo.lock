@@ -6237,6 +6237,7 @@ dependencies = [
  "dirs 7.0.0",
  "keyring",
  "nexus-client",
+ "nexus-client-core",
  "nexus-credentials",
  "nexus-desktop-values",
  "nexus-local-agents",
