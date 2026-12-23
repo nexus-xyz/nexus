@@ -53,6 +53,7 @@ The variable keeps the browsers of other Playwright versions, which `playwright 
 | `browser.mjs` | Starts a browser with a software graphics card, and drives the app with real mouse, keys and touch. |
 | `gateway.mjs` | Serves the bundle and the fake Gateway from one address: the page, the sign-in and a new chat. |
 | `board.mjs` | A Board in memory, for Channels. The fake Gateway serves it once a case calls `serveBoard`. It also runs alone, for Nexus Desktop. |
+| `assistant.mjs` | The Assistant in memory. The fake Gateway serves it once a case calls `serveAssistant`. |
 | `core.mjs` | The fake Gateway's core protocol, on `packages/kit/src/protocol/fake-server.ts`. It answers messages, and it can refuse, stall and break the connection. |
 | `code-session.mjs` | The Code session that the cases of `7-code.mjs` open. |
 | `run.mjs`, `measure.mjs` | The two commands. |

@@ -144,16 +144,14 @@ fn filled(text: &str, places: &[(&'static str, String)]) -> String {
         .fold(text.to_string(), |text, (place, value)| text.replace(place, value))
 }
 
-/// The text without its `## Grok` sections when this build does not list Grok (nexus-agents' `grok` feature).
-fn unlisted_out(text: String) -> String {
-    if Agent::ALL.contains(&Agent::Grok) {
-        return text;
-    }
+/// Omit sections about agents unavailable in this build. Keep headings that do not name an agent.
+fn listed_plan_sections(text: String) -> String {
     let mut skipping = false;
     text.split_inclusive('\n')
         .filter(|line| {
-            if line.starts_with("## ") {
-                skipping = line.trim_end() == "## Grok";
+            if let Some(heading) = line.strip_prefix("## ") {
+                skipping =
+                    Agent::from_display_name(heading.trim_end()).is_some_and(|agent| !Agent::ALL.contains(&agent));
             }
             !skipping
         })
@@ -165,7 +163,7 @@ macro_rules! topic {
         Topic {
             name: $name,
             covers: String::from($covers),
-            text: unlisted_out(filled(include_str!(concat!("knowledge/", $name, ".md")), $places)),
+            text: filled(include_str!(concat!("knowledge/", $name, ".md")), $places),
         }
     };
 }
@@ -236,7 +234,12 @@ fn topics_for(staff: bool) -> Vec<Topic> {
             "shared-memory",
             "local memory for coding agents, including import and export"
         ),
-        topic!(&places, "plan-agents", plan_agents_covers()),
+        Topic {
+            name: "plan-agents",
+            covers: plan_agents_covers(),
+            text: listed_plan_sections(filled(include_str!("knowledge/plan-agents.md"), &places)),
+        },
+        topic!(&places, "opencode", "OpenCode sessions, billing and tools"),
         topic!(
             &places,
             "commits",
@@ -332,12 +335,13 @@ const ALIASES: &[(&str, &str)] = &[
     ("codex", "coding-agents"),
     ("antigravity", "plan-agents"),
     ("agy", "plan-agents"),
-    ("opencode", "plan-agents"),
     ("grok", "plan-agents"),
     #[cfg(feature = "copilot")]
     ("copilot", "plan-agents"),
     #[cfg(feature = "muse")]
     ("muse", "plan-agents"),
+    #[cfg(feature = "vibe")]
+    ("vibe", "plan-agents"),
     ("agents", "coding-agents"),
     ("mcp", "coding-agents"),
     ("memory", "shared-memory"),

@@ -28,8 +28,8 @@ path = "../../crates/nexus-workbench/src/bin/fake-claude.rs"
 test = false
 
 [features]
-# Use `--no-default-features --features grok` to include Grok without Muse Code.
-default = ["grok", "muse"]
+# Use `--no-default-features` to build without the default optional agents.
+default = ["grok", "muse", "vibe"]
 # Staff-only commands, for Nexus's own people: `nexus triage` (`src/triage.rs`). The Gateway refuses anyone else.
 staff = []
 # Plans (`src/plans.rs`): `billing plans`, `billing plan` and the "Plan" row. Off: pricing v2.0 sells no plans.

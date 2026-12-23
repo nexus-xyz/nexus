@@ -4,8 +4,9 @@
 //! person's message, then reads the turn after it. Only the agent's prose is said: never its tools, their output, its
 //! thinking or a sub-agent's work.
 //!
-//! Voice never approves anything here either. A tool approval or a question the agent asks stays a card in the
-//! session; the call only says that it waits there.
+//! A tool approval or a question the agent asks stays a card in the session; the call says that it waits there. With
+//! "Answer cards by voice" on, each read also gives the card itself ([`Answer::card`]), which the call reads back and
+//! may answer (`cards.rs`). Off, voice never answers a card.
 //!
 //! The chats relay the same way (`chat_relay.rs`): each spoken turn is a message in the chat, and its answer is said as
 //! it streams.
@@ -14,6 +15,7 @@ use nexus_desktop_models::code_blocks::Block;
 use nexus_workbench::event::TurnStatus;
 
 use super::call::VoiceReply;
+use super::cards::Card;
 use super::spoken::{clip, sentence};
 use super::stream::{Answer, Ending};
 
@@ -100,32 +102,45 @@ impl Relay {
             }
             prose.push_str(stream);
         }
-        let waiting = if end.is_none() { self.waiting(after) } else { None };
+        let card = if end.is_none() { pending(after) } else { None };
+        let waiting = card.as_ref().and_then(|card| self.waiting(card));
         Some(Answer {
             prose,
             writing: streaming.is_some(),
             waiting,
+            card,
             end,
         })
     }
 
-    /// The line for an approval or a question still unanswered (a sub-agent's included), the first time it shows.
-    fn waiting(&mut self, after: &[Block]) -> Option<String> {
-        let (request_id, summary) = after.iter().rev().find_map(|block| match block.inner() {
-            Block::Approval {
-                request_id,
-                summary,
-                answer: None,
-                ..
-            } => Some((request_id, summary)),
-            _ => None,
-        })?;
-        if self.said_waiting.as_deref() == Some(request_id.as_str()) {
+    /// The line for the card still unanswered, the first time it shows.
+    fn waiting(&mut self, card: &Card) -> Option<String> {
+        if self.said_waiting.as_deref() == Some(card.request_id.as_str()) {
             return None;
         }
-        self.said_waiting = Some(request_id.clone());
-        Some(waiting(summary, self.place))
+        self.said_waiting = Some(card.request_id.clone());
+        Some(waiting(&card.summary, self.place))
     }
+}
+
+/// The latest approval or question still unanswered after the person's message, a sub-agent's included.
+fn pending(after: &[Block]) -> Option<Card> {
+    after.iter().rev().find_map(|block| match block.inner() {
+        Block::Approval {
+            request_id,
+            tool,
+            summary,
+            input,
+            answer: None,
+            ..
+        } => Some(Card {
+            request_id: request_id.clone(),
+            tool: tool.clone(),
+            summary: summary.clone(),
+            input: input.clone(),
+        }),
+        _ => None,
+    })
 }
 
 /// How a turn that ended is said: done when no prose was said, or how it stopped.

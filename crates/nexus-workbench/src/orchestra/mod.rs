@@ -309,7 +309,6 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
         }
         // ACP registers the server directly, independently of OpenCode's merged configuration.
         AppTools::AcpHttp(_) => Some(acp_http_server(grant, port)),
-        #[cfg(feature = "muse")]
         AppTools::SessionHttp => {
             let mut server = acp_http_server(grant, port);
             server["toolTimeoutSec"] = json!(timeout.min(86_400));

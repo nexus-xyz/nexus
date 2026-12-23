@@ -509,7 +509,8 @@ pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &m
             let button = match decision {
                 Decision::Approve => ui::primary_button(button_id, words, palette),
                 Decision::Decline => ui::button(button_id, words, palette),
-            };
+            }
+            .debug_selector(|| button_id.0.into());
             button.on_click(cx.listener(move |this: &mut V, _, window, cx| this.decide(&card, decision, window, cx)))
         };
         let review = approval.review.clone().map(|url| {
