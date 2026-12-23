@@ -22,7 +22,7 @@ use super::super::pdf::PageGlyph;
 use super::super::pdf_anchor::{self, DocText, Found, TextAnchor};
 use super::super::pdf_engine::PageText;
 use super::super::pdf_find::PageIndex;
-use super::super::pdf_notes::{CARD_INK, Card, Hue, Kind, Note, NoteId, Notes, PagePoint, Passage};
+use super::super::pdf_notes::{CARD_INK, CARD_SIZE, Card, Hue, Kind, Note, NoteId, Notes, PagePoint, Passage};
 use super::super::reader::{self, Mark};
 use super::pdf_marks::{PageMarks, PagePlace};
 use super::*;
@@ -55,7 +55,8 @@ const FLAG: (f32, f32) = (6., 14.);
 const FLAG_GAP: f32 = 6.;
 /// A passage note's marker in the margin, square, in logical pixels.
 const MARKER: f32 = 16.;
-/// Where a new passage note's card sits: at its passage's left, this many points below its last line. PROVISIONAL.
+/// Where a new passage note's card sits when `pdf_card_place` has no page to place it on: at its passage's left, this
+/// many points below its last line.
 const CARD_BELOW: f32 = 6.;
 /// How far under the selection's last line its strip sits, in logical pixels.
 const STRIP_GAP: f32 = 6.;
@@ -312,6 +313,41 @@ fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
     let (sheets, _) = pdf.drawn.as_ref()?;
     let sheet = sheets.iter().find(|sheet| sheet.page == page + 1)?;
     Some(sheet.scale)
+}
+
+/// The size in points of page `page` (from 0), as the view has it.
+fn page_size(pdf: &PdfPages, page: usize) -> Option<[f32; 2]> {
+    if pdf.mode == ReadMode::OnePage {
+        let (sheets, _) = pdf.drawn.as_ref()?;
+        let sheet = sheets.iter().find(|sheet| sheet.page == page + 1)?;
+        (sheet.scale > 0.).then(|| [sheet.size.0 / sheet.scale, sheet.size.1 / sheet.scale])
+    } else {
+        pdf.canvas.as_ref()?.page_size(page)
+    }
+}
+
+/// The offset from its first line's top left for the card of a passage on page `page` (from 0) whose first line is the
+/// box `top` and whose lines end at `bottom` (in `glyphs_of`'s units): where `pdf_card_place` finds it covers the least
+/// text. Under its lines (`CARD_BELOW`) while the page's size or text is not known. Only for a card being given; a card
+/// that has an offset keeps it.
+fn new_card_offset(pdf: &PdfPages, page: usize, top: [f32; 4], bottom: f32) -> [f32; 2] {
+    let below = |unit: f32| [0., (bottom - top[1]) / unit + CARD_BELOW];
+    let (Some(glyphs), Some(unit), Some(size)) =
+        (glyphs_of(pdf, page), units_per_point(pdf, page), page_size(pdf, page))
+    else {
+        return below(units_per_point(pdf, page).unwrap_or(1.));
+    };
+    let points = |rect: [f32; 4]| rect.map(|side| side / unit);
+    let glyphs: Vec<[f32; 4]> = glyphs.iter().map(|glyph| points(glyph.rect)).collect();
+    // The outer margin is the right one of a book's left-hand pages, as the flags have it (`paint`).
+    let around = pdf_card_place::Around {
+        first: points(top),
+        bottom: bottom / unit,
+        glyphs: &glyphs,
+        page: size,
+        outer_right: pdf.mode == ReadMode::Book && page.is_multiple_of(2),
+    };
+    pdf_card_place::offset(&around, CARD_SIZE)
 }
 
 /// The selection on the page shown and the button up, in reading order: on the canvas from page to page, one page at a
@@ -887,7 +923,7 @@ impl FileView {
         };
         let at = PagePoint::new(first.page + 1, top[0] / unit, top[1] / unit);
         let card = note.then(|| Card {
-            offset: [0., (bottom - top[1]) / unit + CARD_BELOW],
+            offset: new_card_offset(pdf, first.page, top, bottom),
             ..Card::default()
         });
         // Its pages and the ones either side, whose words give it its context: one page at a time, its page alone.
@@ -1082,8 +1118,8 @@ impl FileView {
         let Some(pdf) = self.pdf_mut() else {
             return;
         };
-        // A card of a passage first marked on this page, under its lines.
-        let below = pdf
+        // The offset of a card the passage is given now: where it covers the least text near its lines.
+        let offset = pdf
             .notes
             .passages
             .spans(&id)
@@ -1091,10 +1127,9 @@ impl FileView {
                 let first = spans.first()?;
                 let glyphs = glyphs_of(pdf, first.page)?;
                 let lines = reader::line_boxes(glyphs, first.first, first.last);
-                let unit = units_per_point(pdf, first.page)?;
-                Some((lines.last()?[3] - lines.first()?[1]) / unit + CARD_BELOW)
+                Some(new_card_offset(pdf, first.page, *lines.first()?, lines.last()?[3]))
             })
-            .unwrap_or(CARD_BELOW);
+            .unwrap_or([0., CARD_BELOW]);
         pdf.notes.passages.popover = None;
         let Some(notes) = pdf.notes.notes.as_mut() else {
             return;
@@ -1102,7 +1137,7 @@ impl FileView {
         if notes.get(&id).is_some_and(|kept| kept.card.is_none()) {
             let _ = notes.update(&id, |kept| {
                 kept.card = Some(Card {
-                    offset: [0., below],
+                    offset,
                     ..Card::default()
                 })
             });

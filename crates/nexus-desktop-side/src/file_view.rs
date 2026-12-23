@@ -41,6 +41,7 @@ mod git;
 mod language;
 mod merge;
 mod pdf_canvas;
+mod pdf_card_place;
 mod pdf_cards;
 mod pdf_contents;
 mod pdf_desk;
