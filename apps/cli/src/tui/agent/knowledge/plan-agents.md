@@ -56,8 +56,10 @@ See the `opencode` topic for OpenCode billing, sessions, and tools.
 
 Install the [Mistral Vibe CLI](https://docs.mistral.ai/vibe/code/cli) on macOS, Linux or Windows.
 Run `vibe --setup` in a terminal and sign in to Mistral in your browser.
-Nexus runs Vibe on a Mistral plan only.
-If Vibe reports API access, which Mistral bills per use, Nexus stops the session before the first prompt.
+Before the first prompt, Nexus asks Vibe how it will pay.
+If Vibe reports API access, which Mistral bills per use, Nexus stops the session.
+If Vibe gives no clear answer in time, the session starts, and Nexus cannot confirm that a plan pays.
+To check the account, run `vibe`, then `/whoami`.
 Select Mistral Vibe in Nexus Desktop to run a session on this computer.
 To start a local session from a terminal, run `nexus sessions start "Review this project" --agent vibe`.
 

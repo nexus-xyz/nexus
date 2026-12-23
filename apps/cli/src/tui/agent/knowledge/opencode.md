@@ -1,6 +1,7 @@
 # OpenCode
 
 Use this topic for OpenCode billing, sessions, and tools.
+For the command's own usage and flags, ask for `nexus opencode`.
 
 On a cloud machine, OpenCode runs on Team API.
 Gateway pays its calls with one of the organization's own provider keys, never with Nexus credits.
