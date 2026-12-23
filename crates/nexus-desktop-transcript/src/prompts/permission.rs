@@ -11,11 +11,13 @@ use nexus_desktop_ui::buttons::{focusable, ghost_button, permission_button};
 use nexus_desktop_ui::card_buttons::{reason_field, text_button};
 use nexus_desktop_ui::palette::Palette;
 use nexus_desktop_ui::permission_cards::{
-    allow_button, card_actions, card_footer, exact_request, needs_header, request_error, request_folder, request_head,
-    request_reason,
+    RequestHeading, allow_button, card_actions, card_footer, exact_request, needs_header, request_error,
+    request_folder, request_head, request_reason,
 };
+use nexus_session_types::tool_rows::shows_whole_line;
 use serde_json::Value;
 
+use super::preview::complete_action;
 use super::queue::PermissionQueue;
 use super::words::{ALLOW, ALLOW_ALWAYS, ALLOW_SESSION, DENY, DENY_WITH_REASON, payload};
 
@@ -90,8 +92,8 @@ fn click(on: &OnRequest, id: &str, act: RequestAct) -> impl Fn(&ClickEvent, &mut
     move |_, window, cx| on(&id, act, window, cx)
 }
 
-/// Allow and Deny on a closed request's row, so it is answered without opening it. The row shows what it runs.
-fn quick_actions(id: &str, busy: bool, choices: Choices, on: &OnRequest, palette: Palette) -> Div {
+/// A closed request offers Review when its row cannot show everything needed to allow it.
+fn quick_actions(id: &str, busy: bool, choices: Choices, complete: bool, on: &OnRequest, palette: Palette) -> Div {
     let quick = |name: &str, label: &'static str, primary: bool, act: RequestAct| {
         let id_ = SharedString::from(format!("permission-quick-{name}-{id}"));
         let selector = id_.to_string();
@@ -110,7 +112,11 @@ fn quick_actions(id: &str, busy: bool, choices: Choices, on: &OnRequest, palette
         .flex_none()
         .gap(px(6.))
         .when(choices.allow, |row| {
-            row.child(quick("allow", ALLOW, true, RequestAct::QuickAllow))
+            if complete {
+                row.child(quick("allow", ALLOW, true, RequestAct::QuickAllow))
+            } else {
+                row.child(quick("review", "Review", true, RequestAct::Toggle))
+            }
         })
         .when(choices.deny, |row| {
             row.child(quick("deny", DENY, false, RequestAct::QuickDeny))
@@ -131,11 +137,24 @@ pub fn request_row(request: Request<'_>, on: &OnRequest, palette: Palette) -> (A
         choices,
         open,
     } = request;
+    let complete = choices.allow
+        && open.is_none()
+        && complete_action(agent, tool, input, cwd.as_deref())
+            .is_some_and(|command| shows_whole_line(command, summary));
     let head = |title: Option<(AnyElement, String)>| {
         let open = title.is_some();
-        request_head(id, tool, summary, title, open, busy, palette)
+        let heading = if open {
+            RequestHeading::Open
+        } else if complete {
+            RequestHeading::Complete
+        } else {
+            RequestHeading::Preview
+        };
+        request_head(id, tool, summary, title, heading, busy, palette)
             .on_click(click(on, id, RequestAct::Toggle))
-            .when(!open, |head| head.child(quick_actions(id, busy, choices, on, palette)))
+            .when(!open, |head| {
+                head.child(quick_actions(id, busy, choices, complete, on, palette))
+            })
     };
     let row = v_flex().w_full().gap(px(6.));
     let Some(open) = open else {
