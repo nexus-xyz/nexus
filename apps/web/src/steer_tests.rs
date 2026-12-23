@@ -4,7 +4,8 @@ use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
 
-/// One Code session, `cs_c`, with two turns that ended. `change` is put over its row.
+/// One Code session, `cs_c`, with two turns that ended. `change` is put over its row. A turn brings a settled session
+/// back, so one of those has no turns.
 fn open<'a>(change: &Value, cx: &'a mut TestAppContext) -> (Entity<NexusWeb>, Server, &'a mut VisualTestContext) {
     let mut code = row("cs_c", "Fix the login", "code", "cloud", 6);
     code["agent"] = "claude".into();
@@ -21,7 +22,11 @@ fn open<'a>(change: &Value, cx: &'a mut TestAppContext) -> (Entity<NexusWeb>, Se
                 "error": null}),
         ]
     };
-    let events = [turn("tu_1", "Why does the login fail?"), turn("tu_2", "Fix it")].concat();
+    let events = if code["listing"]["settled"] == true {
+        Vec::new()
+    } else {
+        [turn("tu_1", "Why does the login fail?"), turn("tu_2", "Fix it")].concat()
+    };
     let mut setup = setup();
     let session = json!({"row": code, "events": events});
     setup.sessions.push(serde_json::from_value(session).expect("a session"));

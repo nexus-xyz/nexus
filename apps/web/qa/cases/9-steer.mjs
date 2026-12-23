@@ -51,7 +51,10 @@ export default {
   },
 
   async "a settled Code session comes back"(t) {
-    await open(t, { row: { listing: { pinned: false, settled: true } } });
-    await t.shot("settled");
+    const app = await open(t);
+    // Settled on Desktop, meanwhile: a turn would bring it back.
+    const { core } = t.gateway;
+    core.ask({ id: 1, call: "updateSession", args: { session: "cs_code", settled: true, idempotencyKey: "settle" } });
+    core.flush(); await app.wait(500); await app.quiet(); await t.shot("settled");
   },
 };
