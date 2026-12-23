@@ -1,4 +1,5 @@
-//! What the person does in an open cloud session, over the core protocol: a message, Stop and the answer to a prompt.
+//! What the person does in an open cloud session, over the core protocol: a message, Stop, the answer to a prompt and how
+//! the agent works.
 //!
 //! Gateway takes them while the machine sleeps, and it goes on when this app closes. Only a session whose log comes
 //! over the protocol (`core_log.rs`) goes this way: the server has it, and shows what the act did. Whatever the server
@@ -7,11 +8,15 @@
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-use nexus_protocol::args::{AnswerSessionPromptArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs};
-use nexus_protocol::ops::{AnswerSessionPrompt, InterruptSession, Operation, SendSessionMessage};
+use nexus_protocol::args::{
+    AnswerSessionPromptArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs,
+};
+use nexus_protocol::ops::{AnswerSessionPrompt, ConfigureSession, InterruptSession, Operation, SendSessionMessage};
 use nexus_protocol::turns::Decision;
 use nexus_protocol_client::{CallError, Client, Status};
 use nexus_remote::machine::Status as MachineStatus;
+use nexus_workbench::api::UpdateArgs;
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use super::Machines;
@@ -96,6 +101,7 @@ impl Machines {
         let text = |name: &str| args.get(name).and_then(Value::as_str);
         let is_none = |name: &str| args.get(name).is_none_or(Value::is_null);
         let decision = match call {
+            "wb_thread_update" => return self.configure(machine, args),
             "wb_interrupt" => None,
             // The protocol has no word for a rule to add, or for the answers to a question.
             "wb_approve" if is_none("suggestion") && is_none("answers") => Some(match text("decision")? {
@@ -127,8 +133,78 @@ impl Machines {
                 change::<AnswerSessionPrompt>(client, args).boxed()
             }
         };
-        // Both can be done twice, so an answer that was lost goes to the machine too.
+        // All of these can be done twice, so an answer that was lost goes to the machine too.
         Some(done.map(|done| matches!(done, Ok(Ok(())))).boxed())
+    }
+
+    /// Another model, effort or mode, or fast mode. The server keeps it for a machine that sleeps, which takes it before
+    /// the next message. None: `args` change something else.
+    fn configure(&self, machine: &str, args: &Value) -> Option<BoxFuture<'static, bool>> {
+        let UpdateArgs {
+            thread_id,
+            model,
+            permission_mode,
+            effort,
+            fast,
+            title: None,
+            archived: None,
+            orchestration: None,
+            pinned: None,
+            continue_at_reset: None,
+            snoozed_until: None,
+            keep_listed: None,
+            settled: None,
+            name: None,
+            account: None,
+        } = UpdateArgs::deserialize(args).ok()?
+        else {
+            return None;
+        };
+        let (client, session) = self.over_core(machine, &thread_id)?;
+        let args = ConfigureSessionArgs {
+            session,
+            agent: None,
+            model,
+            effort,
+            mode: permission_mode,
+            fast,
+            idempotency_key: Client::new_key(),
+        };
+        let (machines, machine) = (self.me.clone(), machine.to_owned());
+        let done = async move {
+            let done = matches!(change::<ConfigureSession>(client, args.clone()).await, Ok(Ok(())));
+            if done && let Some(machines) = machines.upgrade() {
+                machines.configured(&machine, &thread_id, args);
+            }
+            done
+        };
+        Some(done.boxed())
+    }
+
+    /// Shows the settings `set` of a session whose machine is away. One that is connected tells them itself.
+    fn configured(&self, machine: &str, thread: &str, set: ConfigureSessionArgs) {
+        if self.connected_as(machine).is_some() {
+            return;
+        }
+        let known = |value: String| Some(value).filter(|value| !value.is_empty());
+        self.with_server(machine, |server| {
+            let Some(held) = server.threads.get_mut(thread) else {
+                return;
+            };
+            if let Some(model) = set.model {
+                held.model = known(model);
+            }
+            if let Some(effort) = set.effort {
+                held.effort = known(effort).and_then(|effort| serde_json::from_value(effort.into()).ok());
+            }
+            if let Some(mode) = set.mode.and_then(|mode| serde_json::from_value(mode.into()).ok()) {
+                held.permission_mode = mode;
+            }
+            if let Some(fast) = set.fast {
+                held.fast = fast;
+            }
+        });
+        self.changed(machine);
     }
 }
 

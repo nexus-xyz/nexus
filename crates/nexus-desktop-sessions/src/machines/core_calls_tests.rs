@@ -110,3 +110,62 @@ async fn what_only_the_machine_can_do_goes_to_it() {
             .expect("an answer")
     );
 }
+
+/// The machine sleeps, so the server keeps the change, and the window shows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn how_the_agent_works_changes_while_the_machine_sleeps() {
+    let machines = opened("calls3");
+    let (_client, mut connections) = connect(&machines);
+    let idle = json!({
+        "id": "t1", "projectId": "p1", "title": "T", "name": "t", "agent": "claude", "model": "opus",
+        "permissionMode": "default", "via": "nexus", "status": ThreadStatus::Idle, "costUsd": 0.0,
+        "nexusSessions": [], "contextTokens": null, "contextWindow": null, "createdAt": 1, "updatedAt": 1,
+        "archived": false,
+    });
+    let idle = serde_json::from_value(idle).expect("a session");
+    machines.with_server("calls3", |server| server.threads.insert("t1".into(), idle));
+    machines.transcript("calls3", "t1", false);
+    let mut side = watched(&mut connections, 2).await;
+    live(&side, 2, &json!([]));
+    let read = |server: &mut super::super::Server| server.followed["t1"].streams_over_core();
+    until("the session", || machines.with_server("calls3", read) == Some(true)).await;
+
+    // One call for one thing: a title goes to the machine.
+    for args in [
+        json!({"threadId": "t1", "title": "New"}),
+        json!({"threadId": "t1", "model": "x", "pinned": true}),
+    ] {
+        assert!(
+            machines.call_over_core("calls3", "wb_thread_update", &args).is_none(),
+            "{args}"
+        );
+    }
+    let set = UpdateArgs {
+        thread_id: "t1".into(),
+        model: Some(String::new()),
+        effort: Some("high".into()),
+        permission_mode: Some("plan".into()),
+        ..UpdateArgs::default()
+    };
+    let changed = machines.call("calls3", "wb_thread_update", json!(set));
+    let call = next(&mut side).await;
+    assert_eq!(call["call"], "configureSession");
+    let mut args = call["args"].clone();
+    args.as_object_mut().expect("arguments").remove("idempotencyKey");
+    assert_eq!(
+        args,
+        json!({"session": "cs_1", "model": "", "effort": "high", "mode": "plan"})
+    );
+    let row = json!({
+        "id": "cs_1", "kind": "code", "title": "T", "state": "running", "busy": false, "openPrompts": 0, "queued": 0,
+        "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null,
+        "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z",
+    });
+    answer(&side, &call, json!({"ok": {"row": row}}));
+    assert_eq!(changed.await.expect("an answer"), Ok(Value::Null));
+    let held = machines.thread("calls3", "t1").expect("a session");
+    assert_eq!(
+        (held.model.as_deref(), json!(held.effort), json!(held.permission_mode)),
+        (None, json!("high"), json!("plan"))
+    );
+}
