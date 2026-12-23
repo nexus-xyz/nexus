@@ -191,6 +191,8 @@ pub(super) struct Host {
     texts: BTreeMap<(String, String), String>,
     limits: Limits,
     app: Option<App>,
+    /// Who the next client is.
+    pub(super) peer: Peer,
     paused: bool,
     stop: watch::Sender<bool>,
     _root: tempfile::TempDir,
@@ -256,11 +258,18 @@ impl Host {
             sessions: BTreeMap::new(),
             texts: BTreeMap::new(),
             app: None,
+            peer: Peer::Local,
             paused: false,
             stop: watch::channel(false).0,
             folder,
             _root: root,
         }
+    }
+
+    /// Makes it the service on a person's computer that nobody signed in.
+    pub(super) fn signs_out(&mut self) {
+        let server = Arc::get_mut(&mut self.server).expect("no client yet");
+        server.local = server.tools_host.clone();
     }
 
     /// Lets everything that can go on now go on. The clock stands still: the runtime has one thread for blocking work,
@@ -353,10 +362,10 @@ impl AsyncTarget for Host {
         let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
         let (server, stop) = (self.server.clone(), self.stop.subscribe());
         if self.limits == super::limits(&self.server) {
-            nexus_task::spawn(serve_socket(theirs, server, stop, Peer::Local));
+            nexus_task::spawn(serve_socket(theirs, server, stop, self.peer));
         } else {
             let (sink, source) = theirs.split();
-            nexus_task::spawn(super::serve(sink, source, server, stop, Peer::Local, self.limits));
+            nexus_task::spawn(super::serve(sink, source, server, stop, self.peer, self.limits));
         }
         let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
         let (sink, source) = ours.split();
