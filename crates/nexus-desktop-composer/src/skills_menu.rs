@@ -79,6 +79,11 @@ impl SkillsMenu {
         }
     }
 
+    /// The first list is on its way. A list read again shows the last one meanwhile.
+    fn waits(&self) -> bool {
+        self.loading && self.rows.is_none()
+    }
+
     fn all(&self) -> &[Skill] {
         self.rows.as_deref().unwrap_or_default()
     }
@@ -131,7 +136,7 @@ impl SkillsMenu {
         };
         match found.get(self.active_for(&token, found.len())) {
             Some(skill) => Complete::Pick(token, skill.name.clone()),
-            None if self.loading || self.error.is_some() => Complete::Waits,
+            None if self.waits() || self.error.is_some() => Complete::Waits,
             None => Complete::Closed,
         }
     }
@@ -147,7 +152,7 @@ impl SkillsMenu {
             .map(|skill| skill.name.clone())
             .collect();
         let nothing = found.is_empty() && blocked.is_empty();
-        if nothing && !self.loading && self.error.is_none() && !self.all().is_empty() {
+        if nothing && !self.waits() && self.error.is_none() && !self.all().is_empty() {
             return None;
         }
         let whose = |skill: &Skill| match skill.scope.as_deref() {
@@ -167,8 +172,7 @@ impl SkillsMenu {
             active: self.active_for(&token, found.len()),
             rows,
             token,
-            // A list read again shows the last one meanwhile.
-            loading: self.loading && self.rows.is_none(),
+            loading: self.waits(),
             error: self.error.clone(),
             none: self.all().is_empty(),
             blocked: blocked.into_iter().collect(),
