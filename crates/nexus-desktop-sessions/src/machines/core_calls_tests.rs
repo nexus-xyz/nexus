@@ -73,6 +73,15 @@ async fn what_the_person_does_goes_to_the_server_that_has_the_session() {
         approved.await.expect("an answer"),
         Err(super::super::NOT_HERE.to_owned())
     );
+
+    let back = machines.call("calls1", "wb_rewind_message", json!({"threadId": "t1", "seq": 2}));
+    let call = next(&mut side).await;
+    assert_eq!(
+        (&call["call"], &call["args"]["session"], &call["args"]["to"]),
+        (&json!("rewindSession"), &json!("cs_1"), &json!(2))
+    );
+    answer(&side, &call, json!({"ok": {}}));
+    assert_eq!(back.await.expect("an answer"), Ok(Value::Null));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

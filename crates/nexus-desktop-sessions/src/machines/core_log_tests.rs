@@ -50,7 +50,8 @@ pub(in super::super) fn connect(machines: &Machines) -> (Client, MemoryServer) {
 }
 
 /// The server's side, once it took the watch from event `after`.
-pub(in super::super) async fn watched(connections: &mut MemoryServer, after: u64) -> ServerSide {
+/// The client's next connection, up.
+pub(in super::super) async fn greeted(connections: &mut MemoryServer) -> ServerSide {
     let mut side = connections.next().await.expect("a connection");
     side.receive().await.expect("the client's hello");
     let hello = json!({"hello": {
@@ -62,6 +63,11 @@ pub(in super::super) async fn watched(connections: &mut MemoryServer, after: u64
         },
     }});
     side.send(Incoming::Text(hello.to_string()));
+    side
+}
+
+pub(in super::super) async fn watched(connections: &mut MemoryServer, after: u64) -> ServerSide {
+    let mut side = greeted(connections).await;
     let call: Value = serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON");
     assert_eq!(call["call"], "watchSession");
     assert_eq!(call["args"], json!({"session": "cs_1", "after": after}));
