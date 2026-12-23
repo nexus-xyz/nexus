@@ -209,9 +209,12 @@ pub(super) struct Host {
     pub(super) peer: Peer,
     paused: bool,
     stop: watch::Sender<bool>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     folder: std::path::PathBuf,
 }
+
+/// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
+const NEW_PROJECT: &str = "website";
 
 impl Host {
     /// Where every session's agent works.
@@ -245,6 +248,7 @@ impl Host {
         let home = root.path().to_path_buf();
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
+        std::fs::create_dir(home.join(NEW_PROJECT)).expect("a folder");
         let server = Server {
             api: Api::new(
                 workbench,
@@ -278,7 +282,7 @@ impl Host {
             paused: false,
             stop: watch::channel(false).0,
             folder,
-            _root: root,
+            root,
         }
     }
 
@@ -323,9 +327,10 @@ impl Host {
 
 impl AsyncTarget for Host {
     fn vars(&self) -> Vars {
+        let new_project = self.root.path().join(NEW_PROJECT);
         Vars::from([
             ("token".to_owned(), self.server.token.clone().into()),
-            ("folder".to_owned(), self.folder.to_string_lossy().into()),
+            ("folder".to_owned(), new_project.to_string_lossy().into()),
         ])
     }
 
