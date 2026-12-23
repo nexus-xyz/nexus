@@ -201,6 +201,8 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `stopSession` | Ends a session. It stays readable. | both | `sessions.steer` | stable |
 | `updateSession` | Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset. | both | `sessions.steer` | stable |
 | `deleteSession` | Deletes a session and its events. | both | none | internal |
+| `startFromSession` | Starts a fork, a side chat or a subsession of a session. | both | none | internal |
+| `finishSession` | Sends back, merges, keeps, discards or closes a session that comes from another one. | both | none | internal |
 | `listAppActions` | The action catalog this server offers. | both | `actions.use` | beta |
 | `runAppAction` | Runs one action. | both | `actions.use` | beta |
 | `undoAppAction` | Undoes a reversible action. | both | `actions.use` | beta |

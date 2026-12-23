@@ -12,7 +12,7 @@ use nexus_protocol::related::{
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::Client;
 use nexus_workbench::ForkSubscription;
-use nexus_workbench::store::ThreadSummary;
+use nexus_workbench::event::ThreadSummary;
 use serde_json::{Value, json};
 
 use super::local_commands::{Not, UNHEARD, change};
