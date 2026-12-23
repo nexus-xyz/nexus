@@ -117,7 +117,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 - **[Share secrets with coding agents](docs/guides/secrets.md).** Provide a credential outside chat and revoke access to its file.
 - **Follow from your phone.** The phone app lists the same sessions as the desktop, so you can answer an agent or allow a command from anywhere.
 - **Sign in once.** A browser-approved device flow, with the token kept in the operating system's credential store.
-- **Chat with models.** Answers stream as Markdown with code highlighting. Pick a model, or leave it on Auto.
+- **Ask without a project.** Open a session with no project to ask a question or think something through. Pick a model, or leave it on Auto.
 - **Always one shortcut away.** The app lives in the tray or menu bar, and opens a small ask window from a global shortcut.
 - **Open source.** The desktop app, the command line and the mobile app are MIT licensed.
 
@@ -188,7 +188,7 @@ The third-party packages in the bundle, and their licenses, are listed in `rende
 
 ## The `nexus` CLI
 
-`apps/cli` is the `nexus` command-line tool. It signs in to Nexus, chats with models, starts coding agents
+`apps/cli` is the `nexus` command-line tool. It signs in to Nexus, asks models questions, starts coding agents
 (`nexus claude`, `nexus codex`), manages a team's settings, and runs the Nexus MCP server (`nexus mcp`).
 It needs the same Rust toolchain as the app, but not the app's system packages.
 
