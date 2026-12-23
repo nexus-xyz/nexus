@@ -8,13 +8,16 @@ use rusqlite::{OptionalExtension, params};
 use super::{Result, Store, sql};
 use crate::schedules::approval::Approved;
 
-pub(super) const SCHEMA: &str = "
-create table if not exists approved_bot_triggers (
-  trigger_ref text primary key,
-  scope text not null,
-  body text not null
-);
-";
+/// The store layout step that adds the table (`store/layout.rs`, layout 2).
+pub(super) fn create(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "create table if not exists approved_bot_triggers (
+           trigger_ref text primary key,
+           scope text not null,
+           body text not null
+         );",
+    )
+}
 
 impl Store {
     /// Keeps that the person approved trigger `trigger_ref` (`<bot id>/<trigger id>`) of `scope` as `approved`.

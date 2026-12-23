@@ -420,7 +420,8 @@ async fn a_bot_that_fails_to_read_leaves_the_others_listed() {
     assert!(rows.iter().any(|row| row["id"] == weekly["id"]), "{listed}");
     assert!(
         rows.iter()
-            .any(|row| row["localBots"] == "unread" && row["error"].as_str().unwrap_or_default().contains("Gateway broke")),
+            .any(|row| row["localBots"] == "unread"
+                && row["error"].as_str().unwrap_or_default().contains("Gateway broke")),
         "{listed}"
     );
     done(lead).await;
