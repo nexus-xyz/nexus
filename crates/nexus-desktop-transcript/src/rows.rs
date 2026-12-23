@@ -1,33 +1,69 @@
-//! Transcript rows that hold no state: a sub-agent's row, a failed tool call and a session that could not start.
-//! They take their clicks as closures. The app's `workspace/code_view.rs` draws them.
+//! Transcript rows that hold no state: a sub-agent's row and its end, a failed tool call and a session that could not
+//! start. They take their clicks as closures. Desktop's session page and the browser app draw them.
 
 use std::ops::Range;
 
+use crate::read::AgentEnd;
+use crate::subagent_rows::{AgentRow, Mark};
+use crate::tool_rows::{ASK_TO_FIX, tool_row};
+use crate::transcript_lines::output_box;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_composer::tool_rows::{ASK_TO_FIX, tool_row};
-use nexus_desktop_composer::transcript_lines::output_box;
-use nexus_desktop_models::subagent_rows::AgentRow;
 use nexus_desktop_ui::buttons::{disclosure, glyph};
 use nexus_desktop_ui::dock_pieces::action_button;
 use nexus_desktop_ui::palette::Palette;
-use nexus_workbench::crew_fold::AgentStatus;
+use nexus_desktop_ui::status_marks::SPINNER_TURN;
+use nexus_session_types::crew_fold::AgentStatus;
 
 /// A click a row hands back to the window.
 pub trait Click: Fn(&ClickEvent, &mut Window, &mut App) + 'static {}
 impl<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static> Click for F {}
 
+/// A mark of the canon's: a turning arc for running, a filled dot for needs you, an open circle for queued, a check
+/// for done, a square for stopped, a red cross for failed. Only the cross wears a colour of its own.
+pub fn mark_view(mark: Mark, palette: Palette) -> AnyElement {
+    let ring = |color: Hsla| div().size(px(10.)).rounded_full().border(px(1.5)).border_color(color);
+    let frame = div().size(px(16.)).flex_none().flex().items_center().justify_center();
+    match mark {
+        // It turns as the sidebar's running mark does, on the app-wide clock, so every running row turns together.
+        Mark::Running => glyph(Lucide::LoaderCircle, palette.text_2())
+            .with_animation(
+                "agent-running-mark",
+                Animation::new(SPINNER_TURN)
+                    .repeat_synced()
+                    .with_max_fps(nexus_desktop_ui::motion::LOOP_FPS),
+                |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+            )
+            .into_any_element(),
+        Mark::Needs => frame
+            .child(div().size(px(8.)).rounded_full().bg(palette.status_waiting))
+            .into_any_element(),
+        Mark::Idle => frame.child(ring(palette.text_2())).into_any_element(),
+        Mark::Done => glyph(Lucide::Check, palette.text_2()).into_any_element(),
+        Mark::Stopped => frame
+            .child(
+                div()
+                    .size(px(9.))
+                    .rounded(px(2.))
+                    .border(px(1.5))
+                    .border_color(palette.text_2()),
+            )
+            .into_any_element(),
+        Mark::Failed => glyph(Lucide::X, palette.status_failed).into_any_element(),
+    }
+}
+
 /// A sub-agent's row (`tool-view.tsx`'s `AgentRow`): how it stands, what it does, its type or what it does now,
-/// and its steps. `mark` is its state's shape. `inspect` is Open's click. `toggle` opens it to what it did, or folds
+/// and its steps. `mark` is its state's shape. `inspect` is Open's click; without it Open does not show. `toggle` opens it to what it did, or folds
 /// it to this one line. It has no tooltip: a prompt covers the screen, and Open shows it.
 pub fn agent_row(
     row: &AgentRow,
     open: bool,
     mark: AnyElement,
     palette: Palette,
-    inspect: impl Click,
+    inspect: Option<impl Click>,
     toggle: impl Click,
 ) -> Stateful<Div> {
     let title = row
@@ -41,8 +77,10 @@ pub fn agent_row(
     let inspect_id: SharedString = format!("inspect-agent-{}", row.call_id).into();
     let title_id: SharedString = format!("agent-title-{}", row.call_id).into();
     let word = |color: Hsla, text: SharedString| div().flex_none().whitespace_nowrap().text_color(color).child(text);
+    let selector = row_id.to_string();
     h_flex()
         .id(row_id)
+        .debug_selector(move || selector)
         .w_full()
         .min_h(px(28.))
         .px(px(8.))
@@ -85,23 +123,28 @@ pub fn agent_row(
         .when(row.status == AgentStatus::Failed && row.policy.is_none(), |line| {
             line.child(word(palette.status_failed, row.state_word().into()))
         })
-        .child(
-            div()
-                .id(inspect_id)
-                .flex_none()
-                .whitespace_nowrap()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(8.))
-                .text_color(palette.muted)
-                .cursor_pointer()
-                .hover(|s| s.bg(palette.selected))
-                .child("Open")
-                .on_click(inspect),
-        )
+        .when_some(inspect, |line, inspect| {
+            line.child(
+                div()
+                    .id(inspect_id)
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .text_color(palette.muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.selected))
+                    .child("Open")
+                    .on_click(inspect),
+            )
+        })
         .child(disclosure("disclosure", open, palette.faint))
         .on_click(toggle)
 }
+
+/// The word on the row of a cloud start that was refused; opening the row shows why.
+pub const COULDNT_START: &str = "Couldn't start";
 
 /// What a failed tool call shows. `marks` are Find's matches in `error`.
 pub struct FailedTool<'a> {
@@ -132,7 +175,7 @@ pub fn failed_tool(tool: FailedTool<'_>, palette: Palette, toggle: impl Click, f
         couldnt_start,
     } = tool;
     let (word, tone) = if couldnt_start {
-        (crate::subsession_card::rules::COULDNT_START, palette.destructive)
+        (COULDNT_START, palette.destructive)
     } else {
         ("Failed", palette.muted)
     };
@@ -186,6 +229,40 @@ pub fn failed_tool(tool: FailedTool<'_>, palette: Palette, toggle: impl Click, f
         .w_full()
         .child(row)
         .child(nexus_desktop_ui::motion::reveal(area, shown, body))
+        .into_any_element()
+}
+
+/// The end of a sub-agent's open body (`AgentBody`): "Starting…" or "No steps recorded." when nothing went under it,
+/// the text it is still writing, and its result once it stopped running.
+pub fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> AnyElement {
+    let draft = draft.filter(|_| end.running);
+    let quiet = (end.empty && draft.is_none()).then_some(if end.running {
+        "Starting…"
+    } else {
+        "No steps recorded."
+    });
+    let outcome = end.outcome.as_deref().filter(|_| !end.running);
+    v_flex()
+        .w_full()
+        .gap(px(6.))
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .when_some(quiet, |body, quiet| {
+            body.child(div().text_color(palette.faint).child(quiet))
+        })
+        .when_some(draft, |body, draft| {
+            body.child(div().text_color(palette.muted).child(draft.to_string()))
+        })
+        .when_some(outcome, |body, outcome| {
+            body.child(
+                v_flex()
+                    .w_full()
+                    .gap(px(4.))
+                    .pt(px(4.))
+                    .child(div().text_size(px(11.)).text_color(palette.faint).child("Result"))
+                    .child(div().text_color(palette.muted).child(outcome.to_string())),
+            )
+        })
         .into_any_element()
 }
 

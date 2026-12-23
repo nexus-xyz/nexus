@@ -12,7 +12,8 @@ use crate::server::Peer;
 
 /// The features of a host's hello to a client at `peer`.
 async fn joins(host: &mut Host, peer: Peer) -> Value {
-    host.connect_as(peer).await;
+    host.peer = peer;
+    host.connect().await;
     let client = json!({"name": "A script", "version": "1"});
     host.send(json!({"hello": {"protocol": 2, "token": "t", "client": client}}))
         .await;

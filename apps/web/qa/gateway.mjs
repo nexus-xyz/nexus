@@ -36,15 +36,21 @@ export class Gateway {
     this.dist = path.resolve(dist);
     this.log = []; this.files = [];
     this.faults = [];
-    /** How the next answers stream: `end` is finish, drop, stall, unknown, error or early. */
+    /** How the next answers stream: `end` is finish, drop, stall, unknown, machine, error or early. */
     this.stream = { words: WORDS, gapMs: 25, end: "finish", at: 10 };
     this.session = { status: 200, body: null, delayMs: 0 };
     this.token = 1;
     this.made = 0;
+    /** What nexus.inc's page tells the app: where its session and sign-out are. */
+    this.boot = { v: 1, session: "/app/api/session", signOut: "/app/sign-out" };
     /** Tokens Gateway no longer takes. */
     this.expired = new Set();
+    /** Sign-ins ended early, on another device. Gateway tells the two apart by the close code. */
+    this.withdrawn = new Set();
     this.titles = ["Release plan", "Wasm size", "Trip to Lisbon", "Hiring loop"];
     this.chats = this.titles.map((title, i) => ({ id: `cs_${i + 1}`, title, updatedAt: new Date(Date.now() - (i + 1) * 3_600_000).toISOString(), messages: turns(`cs_${i + 1}`, 12) }));
+    /** The person's projects, `{ id, name, org }`, for Code sessions to be in. */
+    this.projects = [];
     this.sockets = new Set();
     this.core = new Core(this);
   }
@@ -109,7 +115,7 @@ export class Gateway {
       return json(200, { token: `token-${this.token++}`, tenant: { name: "Acme", slug: body?.org ?? "acme" } });
     }
     const bearer = req.headers.authorization?.replace("Bearer ", "");
-    if (!bearer || this.expired.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
+    if (!bearer || this.expired.has(bearer) || this.withdrawn.has(bearer)) return json(401, { error: { message: "This sign-in has expired", code: "unauthorized" } });
     if (route === "/v1/tenants/me") return json(200, { user: { name: "Sam Rivera", email: "sam@example.com" }, tenant: { name: "Acme", kind: "company" } });
     if (route === "/v1/chat/sessions" && req.method === "POST") {
       const chat = { id: `cs_new${this.made += 1}`, title: "", updatedAt: new Date().toISOString() };
@@ -129,7 +135,7 @@ export class Gateway {
     const type = TYPES[path.extname(file)] ?? "application/octet-stream";
     if (page) {
       // The two tags nexus.inc's page adds: its base path, and where its session and sign-out are.
-      const boot = JSON.stringify({ v: 1, session: "/app/api/session", signOut: "/app/sign-out" });
+      const boot = JSON.stringify(this.boot);
       const html = fs.readFileSync(file, "utf8").replace("<title>", `<meta name="nexus-base" content=""><script type="application/json" id="nexus-boot">${boot}</script><title>`);
       res.writeHead(200, { "content-type": type, "cache-control": "no-cache" });
       return res.end(html);

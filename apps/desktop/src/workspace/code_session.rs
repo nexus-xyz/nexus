@@ -34,6 +34,8 @@ pub(super) struct CodeSessionState {
     pub(super) pull_hover: super::pull_hover::PullHover,
     /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
     pub(super) controlled_from: controlled_from::ControlledFromState,
+    /// The session this window started last, until the list has it: the open list was read before it was made.
+    pub(super) just_started: Option<String>,
     /// The open session's voice call (`session_voice.rs`).
     pub(super) voice: super::session_voice::SessionVoice,
     /// Gateway's sessions, which file children under their parents on any machine (`code/cloud_children.rs`).
@@ -67,6 +69,7 @@ impl CodeSessionState {
             title_fit: Default::default(),
             pull_hover: Default::default(),
             controlled_from: Default::default(),
+            just_started: None,
             voice: Default::default(),
             gateway_tree: Default::default(),
             stops: Default::default(),
