@@ -11,9 +11,12 @@ use serde_json::Value;
 use super::*;
 use crate::assistant_place::AssistantOpen;
 
-/// What takes the calls: the calls so far, each with the way to answer it.
+/// A call, and the way to answer it.
+type Asked = (Call, UnboundedSender<Chunk>);
+
+/// What takes the calls: the calls so far.
 #[derive(Clone, Default)]
-struct Service(Rc<RefCell<Vec<(Call, UnboundedSender<Chunk>)>>>);
+struct Service(Rc<RefCell<Vec<Asked>>>);
 
 impl Asks for Service {
     fn ask(&self, call: Call) -> Stream {
