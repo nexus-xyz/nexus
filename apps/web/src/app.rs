@@ -114,7 +114,7 @@ pub struct NexusWeb {
     phase: Phase,
     session: Option<Session>,
     /// The preview: sample chats, answers written here.
-    preview: bool,
+    pub(crate) preview: bool,
     /// The connection to Nexus, the chat list and the chats.
     pub(crate) cloud: Entity<Cloud>,
     chat: Entity<Conversation>,
@@ -552,6 +552,7 @@ impl NexusWeb {
         }
         Snapshot {
             title: self.open.title.clone(),
+            usage: None,
             new_chat: self.path(None),
             pages: self.pages(),
             chats,
