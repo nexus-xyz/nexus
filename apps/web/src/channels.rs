@@ -231,7 +231,7 @@ impl NexusWeb {
     pub(crate) fn want_channels(&mut self, cx: &mut Context<Self>) {
         self.leave_assistant();
         self.leave_settings();
-        self.elsewhere = None;
+        self.leave_elsewhere();
         self.list_open = false;
         if self.channels.place != Place::Shown {
             self.channels.set(Place::Wanted);

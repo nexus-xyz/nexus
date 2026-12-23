@@ -196,6 +196,8 @@ pub struct NexusWeb {
     pub(crate) settings: SettingsOpen,
     /// The address names a page this app does not have (`elsewhere.rs`).
     pub(crate) elsewhere: Option<String>,
+    /// The organization's Usage, when that is the page (`usage.rs`).
+    pub(crate) usage: crate::usage::UsageOpen,
     /// What the next new session starts with (`start.rs`).
     pub(crate) start: crate::start::Start,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
@@ -300,6 +302,7 @@ impl NexusWeb {
             assistant: AssistantOpen::default(),
             settings: SettingsOpen::new(cx),
             elsewhere: None,
+            usage: crate::usage::UsageOpen::default(),
             start: crate::start::Start::default(),
             transcript_focus,
             #[cfg(target_family = "wasm")]
@@ -526,6 +529,17 @@ impl NexusWeb {
                 ..Snapshot::default()
             };
         }
+        if let Some(usage) = &self.usage.shown {
+            return Snapshot {
+                title: "Usage".into(),
+                new_chat: self.path(None),
+                pages: self.pages(),
+                chats,
+                usage: Some(usage.clone()),
+                error: usage.trouble().map(Into::into),
+                ..Snapshot::default()
+            };
+        }
         if self.elsewhere.is_some() {
             return Snapshot {
                 title: NOT_AVAILABLE.into(),
@@ -655,6 +669,7 @@ impl NexusWeb {
         self.cloud
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
         self.read_orgs = Some(sign_in.read_orgs());
+        self.usage.read = Some(sign_in.read_usage());
         self.look_for_protocol(client, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {
@@ -790,6 +805,7 @@ impl NexusWeb {
         self.channels.sign_out();
         self.assistant.sign_out();
         self.leave_settings();
+        self.leave_elsewhere();
         self.cloud.update(cx, |cloud, cx| cloud.close(cx));
         self.error = (ended && self.phase == Phase::SignedOut)
             .then(|| crate::notice::explain(&Failure::SignedOut, online()).into());
@@ -1293,6 +1309,7 @@ impl Render for NexusWeb {
             Phase::Ready if self.settings.open => route::title(Some("Settings")),
             Phase::Ready if self.channels.active() => route::title(Some("Board")),
             Phase::Ready if self.assistant.active() => route::title(None),
+            Phase::Ready if self.usage.shown.is_some() => route::title(Some("Usage")),
             Phase::Ready if self.elsewhere.is_some() => route::title(Some(NOT_AVAILABLE)),
             Phase::Ready => route::title(Some(self.open.title.as_str())),
             _ => route::title(self.no_access_title().as_deref()),
@@ -1348,7 +1365,7 @@ impl Render for NexusWeb {
                     } else if self.assistant.active() {
                         self.assistant.element()
                     } else if self.elsewhere.is_some() {
-                        self.render_elsewhere(palette, cx)
+                        self.render_elsewhere(narrow(window), palette, cx)
                     } else {
                         self.render_chat(palette, window, cx)
                     }

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use nexus_desktop_ui::format::usd_decimal;
 
 /// A row's figures (`UsageFigures`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -791,26 +792,6 @@ impl CallPage {
             next_cursor: text_of(value, "nextCursor"),
         })
     }
-}
-
-/// A decimal dollar string as money, from its digits: whole cents keep two places, smaller amounts keep theirs.
-pub(super) fn usd_decimal(value: &str) -> String {
-    let trimmed = value.trim();
-    let (sign, rest) = trimmed.strip_prefix('-').map(|r| ("-", r)).unwrap_or(("", trimmed));
-    let Some((whole, fraction)) = rest.split_once('.') else {
-        return match rest.parse::<u64>() {
-            Ok(n) => format!("{sign}${}.00", ui::count(n)),
-            Err(_) => value.to_string(),
-        };
-    };
-    let fraction = fraction.trim_end_matches('0');
-    let fraction = format!("{fraction:0<2}");
-    let whole = whole
-        .parse::<u64>()
-        .map(ui::count)
-        .unwrap_or_else(|_| whole.to_string());
-    let zero = whole == "0" && fraction.chars().all(|c| c == '0');
-    format!("{}${whole}.{fraction}", if zero { "" } else { sign })
 }
 
 pub(super) fn capitalize(text: &str) -> String {

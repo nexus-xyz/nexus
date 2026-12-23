@@ -41,6 +41,9 @@ mod preferences;
 #[path = "elsewhere_tests.rs"]
 mod elsewhere;
 
+#[path = "usage_tests.rs"]
+mod usage;
+
 #[path = "code_tests.rs"]
 mod code;
 
