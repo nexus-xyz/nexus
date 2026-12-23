@@ -98,7 +98,7 @@ impl Miss {
 
 /// Whether a refusal says nothing of the session's folder: the server cannot reach it, or does not serve the call to
 /// this app. Nothing was done.
-fn not_served(code: &str) -> bool {
+pub(crate) fn not_served(code: &str) -> bool {
     matches!(
         code,
         "host_offline"

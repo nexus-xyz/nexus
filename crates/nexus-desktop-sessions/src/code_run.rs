@@ -403,9 +403,11 @@ where
 
 mod active_secrets;
 mod agent_work;
+pub(crate) use agent_work::work;
 pub mod app_hooks;
 pub(crate) mod engine_start;
 mod local_commands;
+pub(crate) use local_commands::{Not, UNHEARD};
 mod local_log;
 mod local_projects;
 mod local_rows;

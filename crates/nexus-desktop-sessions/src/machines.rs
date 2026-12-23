@@ -46,6 +46,7 @@ mod core_rows;
 mod core_servers;
 mod core_shells;
 mod core_tabs;
+mod core_work;
 mod hooks;
 mod machine_browser;
 mod server_tools;
@@ -1262,7 +1263,9 @@ impl Machines {
             return answered;
         }
         let over_core = self.call_over_core(machine, call, &args);
-        let tabs_over_core = self.tabs_over_core(machine, call, &args);
+        let tabs_over_core = self
+            .tabs_over_core(machine, call, &args)
+            .or_else(|| self.work_over_core(machine, call, &args));
         let args = core_queue::for_machine(call, args);
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
