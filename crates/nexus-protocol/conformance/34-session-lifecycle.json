@@ -1,0 +1,23 @@
+{
+  "name": "session-lifecycle",
+  "about": "Who pays changes only with the agent. A new agent is refused when the session has another one than the person saw. The agent may start sessions of its own, or not. A delete says that the person agreed to lose the work.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": "opus", "parent": null, "archived": false, "createdAt": "2026-12-22T06:30:00Z", "updatedAt": "2026-12-22T06:59:00Z"}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "configureSession", "args": {"session": "cs_a", "via": "nexus", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"code": "invalid_request", "param": "via"}}},
+    {"send": {"id": 2, "call": "configureSession", "args": {"session": "cs_a", "agent": "codex", "expectedAgent": "antigravity", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "error": {"code": "invalid_request", "param": "expectedAgent"}}},
+    {"send": {"id": 3, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 3, "ok": {"row": {"agent": "claude", "model": "opus"}}}},
+    {"send": {"id": 4, "call": "configureSession", "args": {"session": "cs_a", "orchestration": false, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 4, "ok": {"row": {"agent": "claude", "model": "opus"}}}},
+    {"send": {"id": 5, "call": "deleteSession", "args": {"session": "cs_a", "discardUncommitted": true, "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 5, "ok": {"left": "$absent"}}},
+    {"send": {"id": 6, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 6, "error": {"code": "session_not_found"}}}
+  ]
+}

@@ -15,7 +15,7 @@ use futures::future::LocalBoxFuture;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use nexus_desktop_protocol::{AccountFeed, SessionsFeed};
-use nexus_protocol::args::{SessionCommandArgs, UpdateSessionArgs, WatchSessionsArgs};
+use nexus_protocol::args::{DeleteSessionArgs, StopSessionArgs, UpdateSessionArgs, WatchSessionsArgs};
 use nexus_protocol::hello::ServerHello;
 use nexus_protocol::ops::{CreateSession, DeleteSession, Operation, StopSession, UpdateSession};
 use nexus_protocol::rows::{Place, PlaceKind, Project, SessionKind, SessionRow};
@@ -406,8 +406,9 @@ impl Cloud {
 
     /// Ends a session: its agent stops, and it stays here to read.
     pub fn end(&mut self, id: &str, cx: &mut Context<Self>) {
-        let args = nexus_protocol::args::SessionCommandArgs {
+        let args = StopSessionArgs {
             session: id.to_owned(),
+            restart: None,
             idempotency_key: Client::new_key(),
         };
         self.change::<StopSession>(args, cx);
@@ -433,8 +434,9 @@ impl Cloud {
     pub fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
         self.kept.retain(|kept| kept.chat.read(cx).id(cx) != Some(id));
         self.started.retain(|row| row.id != id);
-        let args = SessionCommandArgs {
+        let args = DeleteSessionArgs {
             session: id.to_owned(),
+            discard_uncommitted: None,
             idempotency_key: Client::new_key(),
         };
         self.change::<DeleteSession>(args, cx);

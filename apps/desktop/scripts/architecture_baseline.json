@@ -6,8 +6,8 @@
   "sync_calls": 75,
   "direct_view_assignments": 1,
   "top_level_modules": 10,
-  "engine_live_state_fields": 76,
-  "engine_inner_fields": 58,
-  "engine_impl_files": 154,
-  "engine_lib_lines": 11364
+  "engine_live_state_fields": 75,
+  "engine_inner_fields": 57,
+  "engine_impl_files": 150,
+  "engine_lib_lines": 11338
 }
