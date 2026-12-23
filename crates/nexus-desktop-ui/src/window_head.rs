@@ -4,6 +4,7 @@
 //! Workbench's toggles). Moved from the app's `workspace/mod.rs`.
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::Button;
 use gpui_kit::component::{TitleBar, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -98,8 +99,11 @@ pub const TRAIL: f32 = 8. + frost::INSET;
 
 /// A 28px icon button in the title bar.
 pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    bar_icon(div().id(id), icon, palette)
+}
+
+fn bar_icon<E: Styled + StatefulInteractiveElement + ParentElement>(button: E, icon: Lucide, palette: Palette) -> E {
+    button
         .size(px(28.))
         .flex()
         .flex_none()
@@ -118,19 +122,27 @@ pub fn bar_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<
 }
 
 /// Back or forward: faint, and inert, when there is nowhere to go.
-pub fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Stateful<Div> {
-    if enabled {
-        bar_button(id, icon, palette)
+pub fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -> Button {
+    // The Base button keeps its position in the Tab order if navigation disables it while it has focus.
+    let button = Button::new(id).disabled(!enabled).debug_selector(move || id.into());
+    let button = if enabled {
+        bar_icon(button, icon, palette).focus_visible(move |style| {
+            style.shadow(vec![BoxShadow {
+                color: palette.muted,
+                ..palette.focus_ring_inside()
+            }])
+        })
     } else {
-        div()
-            .id(id)
+        button
             .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
             .child(glyph(icon, palette.icon).size(px(16.)).opacity(0.4))
-    }
-    .debug_selector(move || id.into())
+    };
+    // GPUI normally transfers focus on any press. Leave it on the composer for auxiliary buttons too.
+    button.on_any_mouse_down(|event, window, _| {
+        if event.button != MouseButton::Left {
+            window.prevent_default();
+        }
+    })
 }
 
 /// A press on `element` starts no window text selection, and still bubbles to what is under it. For space that moves
@@ -154,23 +166,5 @@ pub fn under_head() -> Div {
 }
 
 #[cfg(test)]
-mod tests {
-    use core::prelude::v1::test;
-
-    use super::*;
-
-    #[test]
-    fn the_traffic_lights_center_on_the_heads_icons_at_every_text_size() {
-        assert_eq!(traffic_lights(0., 1.), point(px(24.), px(15.)));
-        for zoom in [0.5, 0.8, 1., 1.3, 2.] {
-            let at = traffic_lights(frost::INSET, zoom);
-            let lights = f32::from(at.y) + tokens::TRAFFIC_LIGHT_SIZE / 2.;
-            let icons = (frost::INSET + tokens::HEAD / 2.) * zoom;
-            assert!((lights - icons).abs() < 0.01, "{zoom}: lights {lights}, icons {icons}");
-            // The first button starts after the last light.
-            let end = f32::from(at.x) + tokens::TRAFFIC_LIGHTS_SPAN;
-            let first = (10. + frost::INSET + lights_slot(zoom)) * zoom;
-            assert!(first > end + 8., "{zoom}: lights end {end}, the first button {first}");
-        }
-    }
-}
+#[path = "window_head_tests.rs"]
+mod tests;

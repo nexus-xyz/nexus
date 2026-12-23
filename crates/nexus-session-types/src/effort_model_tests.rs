@@ -1,5 +1,5 @@
 use super::{ModelEffort, effort_after_model_change, tests::model};
-use nexus_workbench::event::{Effort, SessionAgent};
+use crate::event::{Effort, SessionAgent};
 
 #[test]
 fn persistent_requires_a_codex_model_that_lists_it() {
@@ -89,6 +89,7 @@ fn an_unknown_claude_model_offers_low_through_max() {
     );
 }
 
+#[cfg(feature = "opencode")]
 #[test]
 fn model_ids_with_the_same_leaf_keep_their_own_levels() {
     let models = [
@@ -103,7 +104,7 @@ fn model_ids_with_the_same_leaf_keep_their_own_levels() {
 
 #[test]
 fn auto_does_not_inherit_usual_levels() {
-    for auto in ["auto", nexus_desktop_services::model::AUTO] {
+    for auto in [crate::code_picker::AUTO, "nexus/auto"] {
         assert_eq!(
             effort_after_model_change(
                 SessionAgent::Codex,

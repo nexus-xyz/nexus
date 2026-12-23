@@ -6,25 +6,27 @@
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
 use nexus_desktop_settings::map::Part;
-use nexus_desktop_settings::{frame, kit, motion, show_replies};
+use nexus_desktop_settings::{frame, kit, motion, show_replies, theme_cards};
 use nexus_desktop_sidebar::panel;
 use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::i18n::tr;
-use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::palette::{Palette, ThemeChoice};
 use nexus_desktop_ui::zoom;
 use nexus_session_types::reply_reveal::ReplyStreaming;
 use web_time::Instant;
 
 use crate::app::NexusWeb;
 #[cfg(target_family = "wasm")]
-use crate::platform::{replies as kept_replies, save_replies};
+use crate::platform::{replies as kept_replies, save_replies, save_theme};
 use crate::settings_pages::{self, Place};
+use crate::shell;
 
+const THEME: &str = "theme";
 const REPLIES: &str = "show-replies";
 const MOTION: &str = "reduce-motion";
 
@@ -48,6 +50,28 @@ fn save_replies(_: ReplyStreaming) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn save_theme(_: ThemeChoice) -> Result<(), String> {
+    Ok(())
+}
+
+/// Wears the kept theme, now and when nexus.inc's page in another tab picks one.
+fn follow_theme(cx: &mut Context<NexusWeb>) {
+    shell::wear_theme(ThemeChoice::saved(), cx);
+    #[cfg(target_family = "wasm")]
+    {
+        let cx = cx.to_async();
+        crate::browser::on_storage(move || {
+            cx.update(|cx| {
+                let kept = ThemeChoice::saved();
+                if kept != shell::theme(cx) {
+                    shell::wear_theme(kept, cx);
+                }
+            });
+        });
+    }
+}
+
 /// What the window holds for Settings.
 pub struct SettingsOpen {
     pub(crate) open: bool,
@@ -58,6 +82,8 @@ pub struct SettingsOpen {
     /// Settings just opened: they take the keys in the next frame.
     wants_keys: bool,
     keys: FocusHandle,
+    /// The theme's cards.
+    themes: [FocusHandle; 3],
     /// What happened to each setting's last change.
     status: HashMap<&'static str, RowStatus>,
 }
@@ -65,12 +91,14 @@ pub struct SettingsOpen {
 impl SettingsOpen {
     pub(crate) fn new(cx: &mut Context<NexusWeb>) -> SettingsOpen {
         cx.set_global(Replies(kept_replies()));
+        follow_theme(cx);
         SettingsOpen {
             open: false,
             over_channels: false,
             over_assistant: false,
             wants_keys: false,
             keys: cx.focus_handle(),
+            themes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             status: HashMap::new(),
         }
     }
@@ -157,6 +185,33 @@ impl NexusWeb {
     /// The open page.
     pub(crate) fn render_settings(&self, narrow: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let status = |anchor| self.settings.status.get(anchor);
+        let wear = cx.listener(|this, choice: &ThemeChoice, _, cx| {
+            let kept = save_theme(*choice);
+            if kept.is_ok() {
+                shell::wear_theme(*choice, cx);
+            }
+            this.changed(THEME, kept, cx);
+        });
+        let theme = v_flex()
+            .child(
+                h_flex()
+                    .pt(px(20.))
+                    .pb(px(10.))
+                    .gap(px(16.))
+                    .child(div().flex_1().text_size(px(13.)).child(tr("Theme")))
+                    .children(status(THEME).and_then(|status| status.tag(palette))),
+            )
+            .child(theme_cards::render(
+                shell::theme(cx),
+                &self.settings.themes,
+                palette,
+                move |choice, window, cx| wear(&choice, window, cx),
+            ))
+            .children(
+                status(THEME)
+                    .and_then(RowStatus::failure)
+                    .map(|why| kit::error_line(why, palette).mt(px(6.))),
+            );
         let pick = cx.listener(|this, mode: &ReplyStreaming, _, cx| {
             let kept = save_replies(*mode);
             if kept.is_ok() {
@@ -197,6 +252,7 @@ impl NexusWeb {
                     .mx_auto()
                     .child(frame::page_title(tr("Preferences"), palette))
                     .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
+                    .child(theme)
                     .child(motion)
                     .child(replies),
             )

@@ -6031,6 +6031,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "crossterm",
+ "crossterm_winapi",
  "futures",
  "hex",
  "nexus-agent-memory",
@@ -6160,8 +6161,10 @@ dependencies = [
  "gpui-kit",
  "nexus-assistant",
  "nexus-desktop-settings",
+ "nexus-desktop-transcript",
  "nexus-desktop-ui",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -7238,12 +7241,15 @@ dependencies = [
 name = "nexus-session-types"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "futures",
  "nexus-agents",
  "nexus-providers",
  "serde",
  "serde_json",
  "sha2",
+ "uuid",
 ]
 
 [[package]]

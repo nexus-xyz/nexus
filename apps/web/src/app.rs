@@ -570,15 +570,6 @@ impl NexusWeb {
         &self.links
     }
 
-    /// The address of the account with this `segment`: a new chat there.
-    pub(crate) fn account_path(&self, segment: &str) -> String {
-        let route = Route {
-            org: Some(segment.to_string()),
-            ..Route::default()
-        };
-        route.path(&self.base)
-    }
-
     /// The address of chat `id`.
     fn chat_path(&self, id: &str) -> Option<String> {
         self.path(Some(id.to_string()))
@@ -1294,9 +1285,9 @@ impl Render for NexusWeb {
                 mirror.sync(snapshot);
             }
         }
-        let palette = crate::shell::palette(window);
+        let palette = crate::shell::palette(window, cx);
         // The kit draws Markdown, inputs and scrollbars from its own theme.
-        kit_theme::apply(crate::shell::is_dark(window), window, cx);
+        kit_theme::apply(crate::shell::is_dark(window, cx), window, cx);
         self.sync_placeholder(window, cx);
         let root = div()
             .relative()

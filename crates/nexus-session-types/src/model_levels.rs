@@ -1,8 +1,9 @@
 //! The reasoning levels a new session may pick on a model, for the desktop's menus and the start resolver.
 
-use super::Model;
+use nexus_agents::Model;
+
+use crate::agent_facts::facts;
 use crate::event::{Effort, SessionAgent};
-use crate::harness::harness;
 
 /// A model id without its maker's prefix (`anthropic/claude-opus-5-5` as `claude-opus-5-5`).
 pub fn raw_id(id: &str) -> &str {
@@ -32,18 +33,18 @@ pub fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Mode
 /// The levels `agent` takes on `selected` (None: its default model), lowest first. A model that no catalog lists has
 /// the agent's usual ones, and Auto has none.
 pub fn levels(agent: SessionAgent, models: &[Model], selected: Option<&str>) -> Vec<Effort> {
-    let features = harness(agent).session_features();
-    if selected.is_some_and(is_auto) || !features.effort_selection {
+    let facts = facts(agent);
+    if selected.is_some_and(is_auto) || !facts.effort_selection {
         return Vec::new();
     }
     let mut levels = match entry(models, selected) {
         Some(model) => {
             let advertised = model.efforts.iter().copied();
             advertised
-                .filter(|level| features.accepts_advertised_effort(*level))
+                .filter(|level| facts.accepts_advertised_effort(*level))
                 .collect()
         }
-        None => harness(agent).usual_efforts().to_vec(),
+        None => facts.usual_efforts.to_vec(),
     };
     levels.sort();
     levels.dedup();

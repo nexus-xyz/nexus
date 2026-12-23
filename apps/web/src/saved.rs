@@ -1,8 +1,9 @@
 //! The interface's choices in the browser (`ui/saved.rs`): one JSON object in the page's storage, with the keys
 //! Desktop's `settings.json` uses (`zoom`, `reduceMotion`, `chatWidth`, ...). [`crate::platform`] hands it to the ui.
 //!
-//! The theme is not kept: the page's own dark mode decides it.
+//! The theme has an entry of its own, the one nexus.inc's React pages read and write, so both follow one choice.
 
+use nexus_desktop_ui::palette::ThemeChoice;
 use nexus_desktop_ui::saved::Saved;
 use nexus_desktop_values::chat_width::ChatWidth;
 use nexus_session_types::reply_reveal::{ReplyStreaming, SETTING_KEY};
@@ -13,6 +14,9 @@ pub trait Shelf: Send + Sync {
     fn read(&self) -> Option<String>;
     /// Keep `text`; a full or blocked storage answers why, for the person.
     fn write(&self, text: &str) -> Result<(), String>;
+    /// The theme's entry: `light`, `dark`, or none for the system's.
+    fn read_theme(&self) -> Option<String>;
+    fn write_theme(&self, theme: Option<&str>) -> Result<(), String>;
 }
 
 /// The choices, kept on a [`Shelf`].
@@ -48,6 +52,14 @@ impl<S: Shelf> Stored<S> {
         let mode = serde_json::to_value(mode).map_err(|error| error.to_string())?;
         self.edit(|object| {
             object.insert(SETTING_KEY.into(), mode);
+        })
+    }
+
+    pub fn save_theme(&self, choice: ThemeChoice) -> Result<(), String> {
+        self.0.write_theme(match choice {
+            ThemeChoice::System => None,
+            ThemeChoice::Light => Some("light"),
+            ThemeChoice::Dark => Some("dark"),
         })
     }
 
@@ -92,7 +104,7 @@ impl<S: Shelf> Saved for Stored<S> {
         })
     }
     fn theme(&self) -> Option<String> {
-        None
+        self.0.read_theme()
     }
     fn chat_width(&self) -> Option<ChatWidth> {
         serde_json::from_value(self.get("chatWidth")?).ok()

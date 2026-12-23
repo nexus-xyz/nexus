@@ -66,6 +66,8 @@ fn schedule(server: &Server, project: &std::path::Path, when: When) -> (Schedule
         enabled: true,
         max_runs_per_day: None,
         catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
     };
     let saved = workbench.save_schedule(None, input.clone(), None).expect("schedule");
     (saved, input)

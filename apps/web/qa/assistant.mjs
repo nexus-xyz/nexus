@@ -8,6 +8,9 @@ const WRITE = {
   kind: "pending_action", card: CARD, inChat: "approve-or-decline", detail: "It waits for you.", approveUrl: "https://example.com/approve",
   write: { summary: "Send the note to Grace", connector: "slack", operation: "post_message", effect: "reversible", arguments: { channel: "#design", text: "The icons are ready." } },
 };
+/** The watch that a question with "merges" in it is answered with. */
+const WATCH = { target: { kind: "pull", repo: "acme/web", number: 12 }, every: false, said: "Tell me when it merges", cadence: "hourly", days: 7, tells: ["push"] };
+const PROPOSAL = { kind: "notice", topic: "watches", state: "proposed", text: "I can watch it for you.", watch: WATCH };
 const ANSWER = "Two things changed since yesterday.\n\n- **Release 0.16** went out to everyone\n- Grace asked for the new icons by Friday\n\nSee [the notes](https://example.com/notes).";
 
 export class Assistant {
@@ -24,6 +27,16 @@ export class Assistant {
       { role: "user", text: "Where is the team meeting?", at: at(95) },
       { role: "agent", text: "In the **large room**, at 10:00.", model: "auto", at: at(94) },
     ]]]);
+    /** The saved model, those the organization allows, and what `@` may pick. */
+    this.model = "auto";
+    this.models = [{ id: "openai/gpt-5.5", name: "GPT-5.5", maker: "openai" }, { id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5", maker: "anthropic" }];
+    this.items = [
+      { kind: "connector", id: "linear", label: "Linear", detail: "Connected" },
+      { kind: "note", id: "n6", label: "Vendor contracts" },
+    ];
+    /** Today's morning brief, `{ day, at, head, lines }`, and the watches the person kept. */
+    this.brief = null;
+    this.kept = [];
     /** What a person who never opened the Assistant is greeted with. */
     this.intro = { firstOpen: false };
   }
@@ -36,6 +49,17 @@ export class Assistant {
       if (req.method === "POST") this.intro = { firstOpen: false };
       return json(200, this.intro);
     }
+    if (path === "/model") {
+      if (req.method === "PUT") this.model = body.model;
+      return json(200, { model: this.model, models: this.models });
+    }
+    if (path === "/brief") return json(200, { brief: this.brief });
+    if (path === "/watches" && req.method === "POST") {
+      this.kept.push(body);
+      const now = new Date().toISOString();
+      return json(201, { watch: { id: "w1", ...WATCH, title: null, paused: false, since: now, until: now, link: "https://example.com/pull/12", lastFired: null } });
+    }
+    if (path === "/context") return json(200, { items: this.items });
     if (path === "/writes" && req.method === "POST") {
       const decision = query.get("decision");
       this.decided.push({ card: query.get("card"), decision, body });
@@ -59,8 +83,8 @@ export class Assistant {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     say("started", { conversation: id });
     say("model", { model: "auto" });
-    const writes = body.message.includes("note");
-    const pieces = writes ? [] : this.reply.split(/(?<= )/);
+    const card = body.message.includes("note") ? WRITE : body.message.includes("merges") ? PROPOSAL : undefined;
+    const pieces = card ? [] : this.reply.split(/(?<= )/);
     for (const [i, delta] of pieces.entries()) {
       while (this.held && i > pieces.length / 2 && !gone) await sleep(20);
       if (gone) return;
@@ -68,8 +92,8 @@ export class Assistant {
       await sleep(this.gapMs);
     }
     const turns = this.conversations.get(id) ?? [];
-    this.conversations.set(id, [...turns, { role: "user", text: body.message, at: new Date().toISOString() }, { role: "agent", text: writes ? WRITE.write.summary : this.reply, at: new Date().toISOString() }]);
-    say("done", { conversation: id, messages: [writes ? WRITE : { kind: "answer", text: this.reply, model: "auto" }] });
+    this.conversations.set(id, [...turns, { role: "user", text: body.message, at: new Date().toISOString() }, { role: "agent", text: card ? (card.text ?? card.write.summary) : this.reply, at: new Date().toISOString() }]);
+    say("done", { conversation: id, messages: [card ?? { kind: "answer", text: this.reply, model: "auto" }] });
     res.end();
   }
 }

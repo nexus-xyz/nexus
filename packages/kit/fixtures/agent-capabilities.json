@@ -188,6 +188,43 @@
     },
     {
       "access": {
+        "agent": "vibe",
+        "name": "Mistral Vibe",
+        "install": "curl -LsSf https://mistral.ai/vibe/install.sh | bash",
+        "route": "subscription",
+        "from": "default",
+        "routes": [
+          {
+            "route": "gateway",
+            "access": null,
+            "available": false,
+            "reason": "Mistral Vibe runs only on your Mistral Vibe plan through Nexus for now"
+          },
+          {
+            "route": "subscription",
+            "access": "subscription",
+            "available": true,
+            "plan": "Mistral Vibe",
+            "vendor": "Mistral AI",
+            "login": "vibe --setup",
+            "loginStatus": "vibe, then /whoami"
+          }
+        ]
+      },
+      "executable": "vibe",
+      "cliLauncher": false,
+      "configuredProvider": null,
+      "logout": "vibe logout",
+      "resume": "--resume",
+      "capabilities": {
+        "gateway": null,
+        "usageReporting": null,
+        "sessionLog": false,
+        "promptArgument": false
+      }
+    },
+    {
+      "access": {
         "agent": "muse",
         "name": "Muse Code",
         "install": "curl -fsSL https://dev.meta.ai/install.sh | bash",

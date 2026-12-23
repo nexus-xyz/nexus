@@ -160,6 +160,7 @@ fn asks(live: &Live, event: &WbEvent) {
     } = event
     {
         let asked = Asked {
+            deny_only: false,
             tool: tool.clone(),
             input: input.clone(),
             owner: None,

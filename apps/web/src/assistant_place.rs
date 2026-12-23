@@ -9,6 +9,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_assistant::pane::Asks;
+use nexus_desktop_assistant::thread_brief::Briefed as _;
 use nexus_desktop_sidebar::rows::place_row_with;
 use nexus_desktop_sidebar::view::{Sidebar, SidebarEvent};
 use nexus_desktop_ui::buttons::focusable;
@@ -180,6 +181,7 @@ impl NexusWeb {
         let types = !narrow(window);
         page.update(cx, |page, cx| {
             page.set_person(scope, person);
+            page.brief_on_return(window, cx);
             if let Want::Conversation(id) = &want {
                 page.open(id.as_deref(), window, cx);
             }
