@@ -11,7 +11,7 @@ fn security(id: &str, action: &str, at: &str, count: u64, read: bool) -> Entry {
         "sources":[{"type":"security_change","action":action}],"count":count,"updatedAt":at,
         "readAt":if read { json!(at) } else { json!(null) }}),
         )
-        .unwrap(),
+        .expect("an item"),
     )
 }
 

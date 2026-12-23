@@ -1,13 +1,14 @@
 //! The Assistant thread's cards and first open (brand v5 A1, A6·e, A9, A19), drawn from what
-//! `nexus_desktop_core::agent_cards` reads off the agent API's answers. `pages/agent.rs` places them in the thread.
+//! `nexus_assistant::agent_cards` reads off the agent API's answers. The page places them in the thread.
 //!
 //! - The first open (A19, ASSISTANT.md §2): under the header's mark, Nexus and scope, one warm line, what the agent
 //!   can read, and up to three starters. No links under it: accounts and settings live in Settings.
 //! - The Connect card (A6·e): under an answer that needed an account. Connect opens the connector's card in Nexus UI.
 //! - The approval card (A9): a write that waits. Approve and Decline reach the agent API with the person's own token
-//!   (`decisions.rs`); a write that always asks is approved on its page in Nexus alone, so it has "Review in Nexus".
+//!   (`nexus_assistant::decisions`); a write that always asks is approved on its page in Nexus alone, so it has "Review in Nexus".
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
@@ -15,88 +16,82 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::decisions::{Decisions, Phase};
-use super::{AgentPage, body, card, card_title, meta, open_link};
-use crate::palette::Palette;
-use crate::ui;
-use nexus_desktop_core::agent as rules;
-use nexus_desktop_core::agent_cards::{
-    self as cards, Choices, Connect, Decision, EditField, EditKind, Intro, TextParts, WriteAsk,
+use crate::thread::{body, card, card_title, link, meta, open_link};
+use nexus_assistant::agent as rules;
+use nexus_assistant::agent_cards::{
+    self as cards, Choices, Connect, Decision, EditField, EditKind, TextParts, WriteAsk,
 };
+use nexus_assistant::decisions::{Decisions, Phase};
+use nexus_desktop_settings::kit as ui;
+use nexus_desktop_ui::assets::connector_named;
+use nexus_desktop_ui::palette::{Palette, current};
 
-impl AgentPage {
-    /// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, and up
-    /// to three starters that each send their line (ASSISTANT.md §2). No links under it. Never a wizard.
-    pub(super) fn first_open_view(&self, intro: &Intro, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let headline = cards::intro_headline(intro, self.person.first_name.as_deref(), &self.name);
-        let reads = cards::intro_reads(intro, Some(&self.scope), self.person.personal, &self.name);
-        let starters = self.starter_row(cards::starters_for(Some(intro)), palette, cx);
-        v_flex()
-            .w_full()
-            .items_center()
-            .gap(px(14.))
-            .pb(px(8.))
-            .child(
-                div()
-                    .max_w(px(460.))
-                    .text_center()
-                    .text_size(px(16.))
-                    .line_height(relative(1.4))
-                    .text_color(palette.strong)
-                    .child(headline),
-            )
-            .children(reads.map(|reads| ui::note(reads, palette)))
-            .child(starters)
-    }
+/// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, and up to
+/// three starters that each send their line (ASSISTANT.md §2). No links under it. Never a wizard.
+pub fn first_open(
+    headline: String,
+    reads: Option<String>,
+    starters: impl IntoElement,
+    palette: Palette,
+) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .items_center()
+        .gap(px(14.))
+        .pb(px(8.))
+        .child(
+            div()
+                .max_w(px(460.))
+                .text_center()
+                .text_size(px(16.))
+                .line_height(relative(1.4))
+                .text_color(palette.strong)
+                .child(headline),
+        )
+        .children(reads.map(|reads| ui::note(reads, palette)))
+        .child(starters)
+}
 
-    /// The starters of an empty conversation, the first included (ASSISTANT.md, "Starters"): one click sends the
-    /// line as the person's ask.
-    pub(super) fn starter_row(
-        &self,
-        starters: Vec<String>,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let busy = self.pane.busy();
-        let chips: Vec<_> = starters
-            .into_iter()
-            .enumerate()
-            .map(|(ix, line)| {
-                let text = line.clone();
-                div()
-                    .id(("agent-starter", ix))
-                    .px(px(14.))
-                    .py(px(7.))
-                    .rounded(px(18.))
-                    .border_1()
-                    .border_color(palette.border)
-                    .bg(palette.raised)
-                    .text_size(px(13.5))
-                    .text_color(palette.foreground)
-                    .when(!busy, |chip| {
-                        chip.cursor_pointer()
-                            .hover(|style| style.bg(palette.hover))
-                            .on_click(cx.listener(move |this, _, window, cx| this.start_with(&text, window, cx)))
-                    })
-                    .child(line)
-            })
-            .collect();
-        h_flex()
-            .max_w(px(520.))
-            .flex_wrap()
-            .justify_center()
-            .gap(px(8.))
-            .children(chips)
-    }
+/// The starters of an empty conversation, the first included (ASSISTANT.md, "Starters"). `pick` gets the one clicked.
+/// While an answer is under way (`busy`) none takes a click.
+pub fn starters(
+    lines: Vec<String>,
+    busy: bool,
+    palette: Palette,
+    pick: impl Fn(&String, &mut Window, &mut App) + 'static,
+) -> Div {
+    let pick = Rc::new(pick);
+    h_flex()
+        .max_w(px(520.))
+        .flex_wrap()
+        .justify_center()
+        .gap(px(8.))
+        .children(lines.into_iter().enumerate().map(|(ix, line)| {
+            let (text, pick) = (line.clone(), pick.clone());
+            div()
+                .id(("agent-starter", ix))
+                .px(px(14.))
+                .py(px(7.))
+                .rounded(px(18.))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.raised)
+                .text_size(px(13.5))
+                .text_color(palette.foreground)
+                .when(!busy, |chip| {
+                    chip.cursor_pointer()
+                        .hover(|style| style.bg(palette.hover))
+                        .on_click(move |_, window, cx| pick(&text, window, cx))
+                })
+                .child(line)
+        }))
 }
 
 /// The Connect card (A6·e): the maker's mark, the service's name, one line of what Nexus would do with it, and
 /// Connect, which opens the connector's card in Nexus UI in the browser. A card, since it carries an action (A1·D).
 /// `assistant`: the Assistant's name, for the line when the answer gives none.
-pub(super) fn connect_card(id: usize, connect: Connect, assistant: &str, palette: Palette) -> impl IntoElement {
-    let mark = match crate::assets::connector_named(&connect.connector)
-        .or_else(|| crate::assets::connector_named(&connect.label))
-    {
+pub fn connect_card(id: usize, connect: Connect, assistant: &str, palette: Palette) -> impl IntoElement {
+    let mark = match connector_named(&connect.connector).or_else(|| connector_named(&connect.label)) {
         Some((path, color)) => ui::mark_tile(path, color, palette),
         None => ui::letter_tile(&connect.label, palette),
     };
@@ -163,7 +158,6 @@ pub struct Approval {
 
 impl Approval {
     /// The card's lines under the title, as label and value: To, Via, Amount and Why. While Edit is open, To is a field.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn rows(&self) -> Vec<(&'static str, String)> {
         self.rows_for(false)
     }
@@ -395,7 +389,7 @@ fn edit_form(card: &str, fields: &[EditField], boxes: &EditBoxes, saving: bool, 
 /// colour fill) with "Always asks", and offers no Approve. Once decided, how it ended.
 pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &mut Context<V>) -> impl IntoElement {
     {
-        let palette = crate::palette(cx);
+        let palette = current(cx);
         let always_asks = approval.ask.as_ref().is_some_and(|ask| ask.always_asks);
         let editing = view.decisions().editing(&approval.card).cloned();
         let rows = approval.rows_for(editing.is_some());
@@ -485,7 +479,7 @@ pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &m
             // A written result with a title is its own row with Open (A7·f), as the event it made.
             let card_body = match (decided.title.clone(), url) {
                 (Some(title), url) => card_body.child(result_row(id, title, url, palette)),
-                (None, Some(url)) => card_body.child(super::link(("agent-written", id), "Open it", url, palette)),
+                (None, Some(url)) => card_body.child(link(("agent-written", id), "Open it", url, palette)),
                 (None, None) => card_body,
             };
             return card_body.when(decided.always, |card| {
@@ -585,7 +579,7 @@ pub const ALWAYS_ALLOW: &str = "Always allow this kind";
 
 /// The exact text as it goes (A7·a): in a 10 px inset box at 13 px, an email's subject first, the body, then the
 /// signature or "Sent using Nexus" quieter, each a blank line apart. Together they are the whole text the card approves.
-pub(super) fn exact_text(parts: TextParts, palette: Palette) -> Div {
+pub fn exact_text(parts: TextParts, palette: Palette) -> Div {
     let gap = || div().h(px(19.5));
     v_flex()
         .w_full()
