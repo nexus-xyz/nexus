@@ -425,9 +425,10 @@ fn a_session_changes_who_pays_only_with_its_agent() {
             let refused = command(&mut host, "configureSession", args).await;
             assert_eq!(refused["error"]["param"], param, "{refused}");
         }
-        let args = json!({"session": "a", "agent": "claude", "expectedAgent": "claude", "orchestration": false});
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await["ok"]["row"]["agent"].clone();
+        let args = json!({"session": "a", "agent": now, "expectedAgent": now, "orchestration": false});
         let allowed = command(&mut host, "configureSession", args).await;
-        assert_eq!(allowed["ok"]["row"]["agent"], "claude", "{allowed}");
+        assert_eq!(allowed["ok"]["row"]["agent"], now, "{allowed}");
         let summary = host.server.api.workbench().threads().expect("sessions").remove(0);
         assert!(!summary.orchestration, "{summary:?}");
     });

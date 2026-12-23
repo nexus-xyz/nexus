@@ -1,6 +1,7 @@
 //! What the person does, on this app's own workbench with an agent the test plays, and on an engine that the test
 //! plays, for what goes wrong.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use super::super::draft_admission::LOCAL_DRAFT_TEST;
 use super::super::session_logs::tests::{App, event, live, watched};
 use super::*;
+use crate::attachments::Attachment;
 use crate::machines::tests::until;
 
 /// The app with one running session that the engine tells of.
@@ -50,22 +52,23 @@ async fn messages_wait_and_change_over_the_protocol() {
     until("the first place", || logs.waiting(id) == turns(&[5, 3, 4])).await;
     assert_eq!(logs.move_queued(id, 5, None).await, Some(Ok(())));
     until("the last place", || logs.waiting(id) == turns(&[3, 4, 5])).await;
-    let image = Image {
+    let image = [Image {
         media_type: "image/png".into(),
         data: STANDARD.encode(b"\x89PNG\r\n\x1a\n"),
         name: Some("shot.png".into()),
-    };
+    }];
     let notes = |data: Option<String>| FileInput {
         name: "notes.txt".into(),
         data,
         upload: Some("up".into()),
     };
-    let whole = notes(Some(STANDARD.encode(b"notes")));
-    let edit = logs.edit_queued(id, 4, "Two more".into(), &[image], &[whole], Some("me".into()));
+    let whole = [notes(Some(STANDARD.encode(b"notes")))];
+    let words = "Two more".to_owned();
+    let edit = logs.edit_queued(id, 4, words.clone(), &image, &whole, Some("me".into()));
     assert_eq!(edit.await, Some(Ok(())));
     // It went up the older way already.
-    let sent = logs.edit_queued(id, 4, "Two more".into(), &[], &[notes(None)], None);
-    assert_eq!(sent.await, None);
+    let sent = [notes(None)];
+    assert_eq!(logs.edit_queued(id, 4, words, &[], &sent, None).await, None);
     assert_eq!(logs.change_queue(id, 5, QueueChange::Cancel, None).await, Some(Ok(())));
     until("the queue", || logs.waiting(id) == turns(&[3, 4])).await;
     assert_eq!(logs.change_queue(id, 3, QueueChange::SendNow, None).await, Some(Ok(())));
