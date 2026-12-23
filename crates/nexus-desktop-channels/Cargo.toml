@@ -12,6 +12,8 @@ license = "MIT"
 [dependencies]
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 nexus-board-client = { path = "../nexus-board-client" }
+# A session's id, checked before it opens (`view/header.rs`).
+nexus-client = { path = "../nexus-client" }
 nexus-task = { path = "../nexus-task" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }

@@ -41,6 +41,142 @@ pub use view::Region;
 /// The window or page Channels shows in.
 pub trait Host {
     /// Whether Channels is on screen.
+    fn visible(&self, cx: &App) -> bool;
+    /// How much of the window's width the sidebar takes: 0 while it is folded away.
+    fn sidebar_width(&self, cx: &App) -> f32;
+}
+
+/// Where the person goes from Channels.
+#[derive(Clone)]
+pub enum Leave {
+    Show,
+    Home,
+    FromMessage(String),
+    OpenSession(String),
+    /// The unread marks moved: the rail draws its own.
+    Marks,
+}
+impl EventEmitter<Leave> for Channels {}
+
+/// The account Channels is open for.
+pub struct Session {
+    pub gateway: AccountGateway,
+    pub board: Board,
+    pub name: String,
+    pub own_name: String,
+    pub agent: bool,
+    pub actor: String,
+    pub intro_key: String,
+    pub people: std::collections::BTreeMap<String, String>,
+    pub handles: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Default, Clone, PartialEq, Eq, Hash)]
+struct Destination {
+    path: Option<String>,
+    root: Option<String>,
+}
+
+pub struct Channels {
+    session: Option<Session>,
+    link: link::Settings,
+    conversations: conversations::Panel,
+    directory: feed::Directory,
+    destination: Destination,
+    host: Option<Rc<dyn Host>>,
+    nexus: nexus::Assistant,
+    split: view::Split,
+    sessions: sessions::Sessions,
+    groups: groups::Groups,
+    unread: unread::Unread,
+    folded: std::collections::HashSet<&'static str>,
+    roots: Vec<ThreadSummary>,
+    thread: Vec<Message>,
+    timeline: ListState,
+    replies: ListState,
+    channel_box: Composer,
+    reply_box: Composer,
+    deleting: Option<String>,
+    drafts: HashMap<Destination, composer::Draft>,
+    bookmarks: HashMap<Destination, position::Bookmark>,
+    loading: bool,
+    problem: Option<String>,
+    _metadata: Option<Task<()>>,
+    feed: Option<Task<()>>,
+    writing: Option<Task<()>>,
+    download: Option<download::Download>,
+    reacting: Option<String>,
+    first_new: Option<String>,
+}
+
+impl Channels {
+    /// Channels in `host`, for `session`. No session: it says so, and reads no server.
+    pub fn hosted(host: Rc<dyn Host>, session: Option<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(session, window, cx);
+        this.host = Some(host);
+        this
+    }
+
+    fn new(session: Option<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            link: link::Settings::default(),
+            conversations: conversations::Panel::new(window, cx),
+            groups: groups::Groups::load(session.as_ref()),
+            unread: unread::Unread::load(session.as_ref().map(|s| s.intro_key.clone())),
+            session,
+            directory: Default::default(),
+            destination: Default::default(),
+            host: None,
+            nexus: nexus::Assistant::new(window, cx),
+            split: view::Split::new(cx),
+            sessions: sessions::Sessions::default(),
+            folded: Default::default(),
+            roots: vec![],
+            thread: vec![],
+            timeline: ListState::new(0, ListAlignment::Top, px(500.)),
+            replies: ListState::new(0, ListAlignment::Top, px(500.)),
+            channel_box: Composer::new(Pane::Channel, window, cx),
+            reply_box: Composer::new(Pane::Thread, window, cx),
+            deleting: None,
+            drafts: Default::default(),
+            bookmarks: Default::default(),
+            loading: false,
+            problem: None,
+            _metadata: None,
+            feed: None,
+            writing: None,
+            download: None,
+            reacting: None,
+            first_new: None,
+        };
+        this.timeline.set_follow_mode(FollowMode::Tail);
+        this.replies.set_follow_mode(FollowMode::Tail);
+        if let Some(board) = this.board() {
+            this.metadata(board, cx);
+            this.link_action(link::Action::Inspect, window, cx);
+            this.reload_directory(window, cx);
+            this.follow_unread(window, cx);
+        }
+        this
+    }
+
+    fn metadata(&mut self, board: Board, cx: &mut Context<Self>) {
+        let metadata = runtime().spawn_boxed(async move { tokio::join!(board.slack_channels(), board.slack_emoji()) });
+        self._metadata = Some(cx.spawn(async move |this, cx| {
+            let Ok((channels, emoji)) = metadata.await else { return };
+            if this
+                .update(cx, |this, cx| {
+                    this.directory.slack = channels.ok();
+                    this.directory.emoji = emoji.unwrap_or_default();
+                    cx.notify();
+                })
+                .is_err()
+            {
+                log::debug!("Board closed during metadata load");
+            }
+        }));
+    }
+
     fn visible(&self, cx: &App) -> bool {
         self.host.as_ref().is_none_or(|host| host.visible(cx))
     }
