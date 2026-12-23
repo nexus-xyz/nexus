@@ -6,6 +6,7 @@ use nexus_board_client::Shared;
 
 use super::*;
 use crate::channels::ChannelsOpen;
+use crate::images::{Files, Offered};
 
 const BOARD: &str = "http://127.0.0.1:9/app/api/board/ten_acme";
 
@@ -133,4 +134,33 @@ fn signing_out_ends_the_boards_sign_in(cx: &mut TestAppContext) {
     });
     draw(cx);
     assert!(!drawn("channels", cx));
+}
+
+#[gpui_kit::test]
+fn a_file_dropped_on_a_channel_does_not_go_to_the_chat_behind(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    serve(&app, BOARD, cx);
+    known(&app, "ten_acme", "company", cx);
+    let drop_one = |cx: &mut VisualTestContext| {
+        let file = Offered {
+            name: "notes.txt".into(),
+            media_type: "text/plain".into(),
+            size: 5,
+            bytes: futures::future::ready(Ok(b"Notes".to_vec())).boxed_local(),
+        };
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.on_files(Files::Dragged(true), window, cx);
+                assert_eq!(app.files_over, !app.channels.active(), "the chat says what a drop does");
+                app.on_files(Files::Given(vec![file]), window, cx);
+            })
+        });
+        draw(cx);
+        app.read_with(cx, |app, _| app.drafts.images(&app.open().id).len())
+    };
+    click("channels", cx);
+    assert_eq!(drop_one(cx), 0);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(drop_one(cx), 1, "with the chat on screen it takes the file");
 }
