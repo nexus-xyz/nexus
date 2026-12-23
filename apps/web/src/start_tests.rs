@@ -103,7 +103,10 @@ fn a_new_session_is_a_chat_until_the_person_picks_a_project(cx: &mut TestAppCont
     assert_eq!(project(&app, cx), None);
     assert!(drawn("composer-attach", cx), "a chat takes files");
     pick(&mut server, cx);
-    assert!(!drawn("composer-attach", cx), "a Code session takes none in the browser");
+    assert!(
+        !drawn("composer-attach", cx),
+        "a Code session takes none in the browser"
+    );
     press("launch-project", &mut server, cx);
     press("launch-no-project", &mut server, cx);
     assert!(drawn("composer-attach", cx));
