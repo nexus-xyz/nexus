@@ -93,9 +93,9 @@ impl LanguagePicker {
             match event {
                 InputEvent::Change => {
                     let value = state.read(cx).value().to_string();
-                    if picker_navigation::query_changed(&mut picker.query, &value) {
-                        picker.cursor = 0;
-                        picker.scroll.set_offset(point(px(0.), px(0.)));
+                    if picker_navigation::query_changed(&mut this.query, &value) {
+                        this.cursor = 0;
+                        this.scroll.set_offset(point(px(0.), px(0.)));
                     }
                     cx.notify();
                 }
@@ -108,12 +108,11 @@ impl LanguagePicker {
             .iter()
             .position(|&choice| choice == saved())
             .unwrap_or(0);
-        let picker = &mut *self;
-        picker.open = true;
-        picker.query.clear();
-        picker.cursor = cursor;
-        picker.search = Some((search, subscription));
-        picker.scroll = ScrollHandle::new();
+        self.open = true;
+        self.query.clear();
+        self.cursor = cursor;
+        self.search = Some((search, subscription));
+        self.scroll = ScrollHandle::new();
         self.reveal_language_cursor();
         cx.notify();
     }
@@ -134,10 +133,9 @@ impl LanguagePicker {
     /// Keep the cursor's row in sight. The computer's row sits above the list, outside its scroll.
     fn reveal_language_cursor(&mut self) {
         let computer = self.language_rows().first() == Some(&None);
-        let picker = self;
-        match picker.cursor.checked_sub(usize::from(computer)) {
-            Some(ix) => picker.scroll.scroll_to_item(ix),
-            None => picker.scroll.set_offset(point(px(0.), px(0.))),
+        match self.cursor.checked_sub(usize::from(computer)) {
+            Some(ix) => self.scroll.scroll_to_item(ix),
+            None => self.scroll.set_offset(point(px(0.), px(0.))),
         }
     }
 
@@ -151,8 +149,7 @@ impl LanguagePicker {
             "escape" => self.close_language_menu(cx),
             "up" | "down" => {
                 let count = self.language_rows().len();
-                let picker = &mut *self;
-                picker.cursor = picker_navigation::step(picker.cursor, count, key.key == "down");
+                self.cursor = picker_navigation::step(self.cursor, count, key.key == "down");
                 self.reveal_language_cursor();
                 cx.notify();
             }
