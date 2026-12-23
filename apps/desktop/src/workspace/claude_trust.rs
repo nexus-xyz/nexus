@@ -327,12 +327,12 @@ mod tests {
     fn asks_opencode_about_its_own_config() {
         let waiting = ClaudeTrust {
             trusted: None,
-            found: Found::default(),
             opencode: Found {
                 mcp_servers: 1,
                 plugins: 2,
                 ..Found::default()
             },
+            ..ClaudeTrust::default()
         };
         assert_eq!(question(&waiting, SessionAgent::Claude), None);
         let (title, text) = question(&waiting, SessionAgent::Opencode).expect("a question");

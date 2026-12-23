@@ -96,8 +96,9 @@ fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
     Ok(vec![cwd])
 }
 
-pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
+fn inspect(folder: &Path) -> Option<(BTreeSet<String>, Found)> {
     let mut items = BTreeSet::new();
+    let mut found = Found::default();
     let folder = folder.canonicalize().ok()?;
     for (level, folder) in folders(&folder).ok()?.into_iter().rev().enumerate() {
         for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
@@ -109,12 +110,24 @@ pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
             for (section, entries) in value.as_object()? {
                 if section != key {
                     items.insert(format!("{level} {file} {section:?} {entries}"));
+                    if file != HOOKS || section != "schema_version" || entries.as_u64() != Some(1) {
+                        found.other = true;
+                    }
                     continue;
                 }
                 for (name, entry) in entries.as_object()? {
                     let values = if file == HOOKS {
-                        entry.as_array()?.as_slice()
+                        let groups = entry.as_array()?;
+                        for group in groups {
+                            if let Some(hooks) = group["hooks"].as_array() {
+                                found.hooks += hooks.len() as u32;
+                            } else {
+                                found.other = true;
+                            }
+                        }
+                        groups.as_slice()
                     } else {
+                        found.mcp_servers += 1;
                         std::slice::from_ref(entry)
                     };
                     items.extend(
@@ -126,14 +139,21 @@ pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
             }
         }
     }
-    Some(items)
+    Some((items, found))
+}
+
+pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
+    inspect(folder).map(|(items, _)| items)
 }
 
 pub(crate) fn scan(folder: &Path) -> Found {
-    Found {
-        other: turned_on(folder).is_none_or(|items| !items.is_empty()),
-        ..Found::default()
-    }
+    inspect(folder).map_or_else(
+        || Found {
+            other: true,
+            ..Found::default()
+        },
+        |(_, found)| found,
+    )
 }
 
 fn exists(path: &Path) -> io::Result<bool> {

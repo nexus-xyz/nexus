@@ -88,7 +88,7 @@ const CHANGED_NOTICE: &str = "This worktree's Claude settings differ from the pr
 /// is its `SKILL.md`; a subagent or a command is any Markdown file, also in a subfolder.
 const EXTRAS: [(&str, Option<&str>); 3] = [("skills", Some("SKILL.md")), ("agents", None), ("commands", None)];
 
-/// What a project's Claude settings would turn on.
+/// What a project's settings would turn on for an agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Found {
@@ -150,6 +150,10 @@ pub struct ClaudeTrust {
     /// What the project's OpenCode config would turn on ([`scan_opencode`]). An older runner's answer has none.
     #[serde(default)]
     pub opencode: Found,
+    /// What the project's Muse Code config would turn on. An older runner's answer has none.
+    #[cfg(feature = "muse")]
+    #[serde(default)]
+    pub muse: Found,
 }
 
 impl ClaudeTrust {
@@ -164,6 +168,8 @@ impl ClaudeTrust {
             SessionAgent::Claude => Some(&self.found),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => Some(&self.opencode),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => Some(&self.muse),
             _ => None,
         }
     }
@@ -830,6 +836,8 @@ impl Workbench {
             trusted: store.claude_trust(project_id)?,
             found: scan(Path::new(&project.path)),
             opencode: scan_opencode(Path::new(&project.path)),
+            #[cfg(feature = "muse")]
+            muse: crate::muse::scan(Path::new(&project.path)),
         })
     }
 
