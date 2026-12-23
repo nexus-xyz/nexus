@@ -382,3 +382,54 @@ fn only_a_call_that_ends_a_terminal_stops_waiting_for_the_keys_before_it() {
         drop(keys);
     });
 }
+
+#[test]
+fn a_restart_is_told_apart_from_a_stop() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let restarts = |notices: Vec<Value>| {
+            let restarts = notices
+                .iter()
+                .filter(|notice| notice["noticeKind"]["type"] == "agentRestarted");
+            restarts.count()
+        };
+        let stopped = command(&mut host, "stopSession", json!({"session": "a", "restart": false})).await;
+        assert_eq!(stopped["ok"], json!({}), "{stopped}");
+        assert_eq!(restarts(events(&mut host, "notice").await), 0);
+        host.sessions.clear();
+        let restarted = command(&mut host, "stopSession", json!({"session": "a", "restart": true})).await;
+        assert_eq!(restarted["ok"], json!({}), "{restarted}");
+        let notices = events(&mut host, "notice").await;
+        assert_eq!(restarts(notices.clone()), 1, "{notices:?}");
+    });
+}
+
+#[test]
+fn a_session_changes_who_pays_only_with_its_agent() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        for (args, param) in [
+            (json!({"via": "nexus"}), json!("via")),
+            (json!({"agent": "codex", "via": "a friend"}), json!("via")),
+            (
+                json!({"agent": "codex", "expectedAgent": "nobody"}),
+                json!("expectedAgent"),
+            ),
+            (
+                json!({"agent": "codex", "expectedAgent": "antigravity"}),
+                json!("expectedAgent"),
+            ),
+        ] {
+            let mut args = args;
+            args["session"] = "a".into();
+            let refused = command(&mut host, "configureSession", args).await;
+            assert_eq!(refused["error"]["param"], param, "{refused}");
+        }
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await["ok"]["row"]["agent"].clone();
+        let args = json!({"session": "a", "agent": now, "expectedAgent": now, "orchestration": false});
+        let allowed = command(&mut host, "configureSession", args).await;
+        assert_eq!(allowed["ok"]["row"]["agent"], now, "{allowed}");
+        let summary = host.server.api.workbench().threads().expect("sessions").remove(0);
+        assert!(!summary.orchestration, "{summary:?}");
+    });
+}

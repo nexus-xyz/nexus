@@ -149,8 +149,8 @@ async fn run(board: Board, action: Action) -> Result<Written, String> {
         Action::React(id, emoji, false) => board.react(&id, &emoji).await,
         Action::Upload(picked) => {
             let (name, data) = picked.read().await?;
-            let mime = nexus_desktop_values::file_types::image_type(&name)
-                .or_else(|| nexus_desktop_values::file_types::data_file_type(&name))
+            let mime = nexus_desktop_ui::message_file::image_type(&name)
+                .or_else(|| nexus_desktop_ui::message_file::data_file_type(&name))
                 .unwrap_or("application/octet-stream");
             return board
                 .upload(&name, mime, data)

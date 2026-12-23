@@ -124,6 +124,32 @@ export default {
     t.check((await app.text()).attached === "", "the composer is empty again");
   },
 
+  async "pick and drop files"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.quiet();
+    // The "+" at the left end of the composer.
+    const picker = app.page.waitForEvent("filechooser", { timeout: 5000 });
+    await app.attachButton();
+    await (await picker).setFiles([{ name: "sales.csv", mimeType: "text/csv", buffer: Buffer.from("month,total\nMay,12\n") }]);
+    const one = await app.until((text) => text.attached !== "", 5000); await app.quiet(); await t.shot("picked");
+    t.check(one.attached === "Attached: sales.csv", `the picked file shows, got "${one.attached}"`);
+    await app.dragFiles("dragover", []); await app.quiet(); await t.shot("over");
+    await app.dragFiles("dragleave", []); await app.quiet(); await t.shot("left");
+    await app.dragFiles("drop", [["notes.md", "", "# Notes"], ["film.mov", "video/quicktime", "x"]]);
+    const two = await app.until((text) => /, /.test(text.attached), 5000); await app.quiet(); await t.shot("dropped");
+    t.check(two.attached === "Attached: sales.csv, notes.md", `and the dropped one, got "${two.attached}"`);
+    t.check(two.alert.startsWith("A chat takes images and data files"), `it says why the film stays out, got "${two.alert}"`);
+    // No click: the drop puts the caret in the composer.
+    await app.page.keyboard.type("Sum it");
+    await app.page.keyboard.press("Enter");
+    await app.until(() => t.gateway.sent.length > 0); await app.quiet(); await t.shot("sent");
+    const { core } = t.gateway;
+    const uploads = core.calls.filter(({ call }) => call === "uploadAttachment").map(({ args }) => `${args.name} ${args.mediaType} ${Buffer.from(args.data, "base64").length}`);
+    t.check(uploads.join() === "sales.csv text/csv 19,notes.md text/markdown 7", `both go up, got ${uploads}`);
+    const message = core.calls.find(({ call }) => call === "sendSessionMessage")?.args;
+    t.check(message?.attachments.length === 2 && message.text === "Sum it", `with the words, got ${JSON.stringify(message)}`);
+  },
+
   async "an image alone, and a large one"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     await app.focusComposer(); await app.quiet();
@@ -149,7 +175,8 @@ export default {
     const app = await t.open("/acme/sessions/cs_1");
     await app.type("just words"); await app.pasteImage(64, 64);
     await app.until((text) => text.attached !== "", 5000); await app.quiet();
-    await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Enter");
+    // Back over the "+" to the card.
+    await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Enter");
     const text = await app.until((text) => text.attached === "", 3000); await app.quiet(); await t.shot("out");
     t.check(text.attached === "", "its ✕ takes it out, with the keyboard too");
     t.check((await app.draft()) === "just words", "the words stay");

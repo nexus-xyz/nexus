@@ -58,7 +58,7 @@ nexus-session-types = { workspace = true, features = ["opencode", "grok"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
-web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage", "ClipboardEvent", "DataTransfer", "DataTransferItem", "DataTransferItemList", "File", "Blob", "BlobPropertyBag", "AddEventListenerOptions", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "ImageEncodeOptions", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d"] }
+web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage", "ClipboardEvent", "DataTransfer", "DragEvent", "HtmlInputElement", "FileList", "DataTransferItem", "DataTransferItemList", "File", "Blob", "BlobPropertyBag", "AddEventListenerOptions", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "ImageEncodeOptions", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d"] }
 # Randomness in the browser comes from `crypto.getRandomValues`. Each getrandom line the graph holds needs its flag.
 getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
 uuid = { version = "=1.28.0", features = ["js"] }
