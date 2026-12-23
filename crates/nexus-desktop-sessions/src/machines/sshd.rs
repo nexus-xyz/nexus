@@ -191,7 +191,7 @@ async fn installs_reaches_and_updates_a_host_over_a_local_sshd() {
         until("the core protocol", 30, || client.hello().is_some()).await;
         let hello = client.hello().expect("a hello");
         assert!(
-            hello.features.contains(&nexus_protocol::Feature::CommandHistory),
+            hello.features.contains(&nexus_protocol::hello::Feature::CommandHistory),
             "{hello:?}"
         );
         hello.server.version.clone()

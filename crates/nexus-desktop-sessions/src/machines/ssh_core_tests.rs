@@ -2,6 +2,7 @@
 //! serves no command. An answer with a command in it came over the protocol.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_remote::Duplex;
