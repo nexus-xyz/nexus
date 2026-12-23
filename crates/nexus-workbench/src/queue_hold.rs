@@ -31,8 +31,8 @@ pub(crate) fn mark_notice_hold(state: &mut LiveState) -> Vec<i64> {
         .filter_map(|turn| {
             let seq = turn
                 .seq
-                .filter(|_| turn.person && turn.held.is_some() && !turn.parked_for_notice)?;
-            turn.parked_for_notice = true;
+                .filter(|_| turn.person && turn.held.is_some() && !turn.parked)?;
+            turn.parked = true;
             Some(seq)
         })
         .collect()
@@ -80,7 +80,7 @@ impl Workbench {
             turn.started = Instant::now();
             let (turn_id, seq, held, person) = (turn.id.clone(), turn.seq, turn.held.take(), turn.person);
             // The person's message begins its turn, as at a turn's end: an Interrupt since it was sent holds no longer.
-            let released = seq.filter(|_| turn.parked_for_notice);
+            let released = seq.filter(|_| turn.parked);
             if released.is_some() {
                 state.owed = 0;
             }
