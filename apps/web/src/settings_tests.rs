@@ -93,9 +93,7 @@ fn press(selector: &'static str, server: &mut Server, cx: &mut VisualTestContext
 
 /// Picks the one model that `words` finds.
 fn pick_model(words: &str, server: &mut Server, cx: &mut VisualTestContext) {
-    if cx.debug_bounds("model-menu").is_none() {
-        press("model-chip", server, cx);
-    }
+    press("model-chip", server, cx);
     cx.simulate_input(words);
     draw(cx);
     assert!(cx.debug_bounds("model-1").is_none(), "{words} finds one");
@@ -179,6 +177,8 @@ fn a_pick_that_the_model_does_not_take_is_not_sent_and_comes_back_with_one_that_
     press("model-chip", &mut server, cx);
     press("effort-high", &mut server, cx);
     press("mode-acceptEdits", &mut server, cx);
+    cx.simulate_keystrokes("escape");
+    settle(&mut server, cx);
     pick_model("haiku", &mut server, cx);
     assert_eq!(shown(&app, cx), says([HAIKU, "", "acceptEdits"]));
     assert!(
