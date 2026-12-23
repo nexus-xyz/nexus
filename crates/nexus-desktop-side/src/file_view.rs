@@ -43,6 +43,7 @@ mod merge;
 mod pdf_canvas;
 mod pdf_contents;
 mod pdf_find;
+mod pdf_marks;
 mod pdf_toolbar;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_contents::CONTENTS_KEYS;
@@ -244,6 +245,8 @@ struct PdfPages {
     find: pdf_find::PdfFind,
     /// Whether the toolbar's View menu is open (`pdf_toolbar.rs`).
     view_menu: bool,
+    /// The notes, and the markup tool in hand (`pdf_marks.rs`).
+    notes: pdf_marks::PdfNotes,
 }
 
 impl PdfPages {
@@ -273,6 +276,7 @@ impl PdfPages {
             contents: Default::default(),
             find: Default::default(),
             view_menu: false,
+            notes: Default::default(),
             mode: ReadMode::Continuous,
             zoom: Default::default(),
             theme: Theme::Light,
@@ -870,6 +874,7 @@ impl FileView {
     }
 
     fn release_document(&mut self, cx: &mut Context<Self>) {
+        self.save_pdf_notes_now(cx);
         self.free_pdf_drawings(cx);
         // A rendered child or an old test/tool handle may still retain the WebView entity.
         // Explicitly dispose a CEF document owner before dropping its presentation state.
@@ -1206,6 +1211,7 @@ impl FileView {
                         State::Ready { preview, body }
                     }
                 };
+                this.load_pdf_notes(cx);
                 this.place_at_line(cx);
                 if std::mem::take(&mut this.focus_on_load) {
                     this.focus_source(window, cx);

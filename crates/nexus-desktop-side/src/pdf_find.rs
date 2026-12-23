@@ -101,6 +101,37 @@ impl PageIndex {
         !self.folded.trim().is_empty()
     }
 
+    /// The page's text as find compares it: what a note's passage anchors to (`pdf_anchor.rs`).
+    pub fn folded(&self) -> &str {
+        &self.folded
+    }
+
+    /// Where glyph `glyph` starts in the folded text; past the last glyph, the text's end. A selection's ends turn
+    /// into an anchor's bytes this way.
+    pub fn folded_start(&self, glyph: usize) -> usize {
+        self.starts
+            .get(glyph)
+            .map_or(self.folded.len(), |start| start.0 as usize)
+    }
+
+    /// The first and last glyph covering the bytes `range` of the folded text, as a match's: a passage found again
+    /// turns into glyphs to tint this way. None for an empty range or a page without glyphs.
+    pub fn glyphs_in(&self, range: Range<usize>) -> Option<(usize, usize)> {
+        if range.is_empty() || self.starts.is_empty() {
+            return None;
+        }
+        let first = self
+            .starts
+            .partition_point(|start| start.0 as usize <= range.start)
+            .saturating_sub(1);
+        let last = self
+            .starts
+            .partition_point(|start| (start.0 as usize) < range.end)
+            .saturating_sub(1)
+            .max(first);
+        Some((first, last))
+    }
+
     /// About how many bytes it keeps.
     pub fn bytes(&self) -> usize {
         self.text.capacity() + self.folded.capacity() + self.starts.capacity() * std::mem::size_of::<(u32, u32)>()

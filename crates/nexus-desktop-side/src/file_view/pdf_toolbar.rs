@@ -272,6 +272,7 @@ pub(super) fn toolbar(
         .gap(px(GAP))
         .children(pdf_canvas::zoom_tools(pdf, fit == Fit::Compact, palette, cx))
         // The markup tools come here, before Find.
+        .children(pdf_marks::markup_tools(pdf, palette, cx))
         .child(pdf_find::find_button(pdf, palette, cx))
         .child(view)
         .children(exit);
