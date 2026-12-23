@@ -105,9 +105,9 @@ impl SettingsOpen {
 }
 
 impl NexusWeb {
-    /// Settings, Channels or the Assistant have the main column, not the chat.
+    /// Settings, Channels, the Assistant or a page that is not here have the main column, not the chat.
     pub(crate) fn covered(&self) -> bool {
-        self.settings.open || self.channels.active() || self.assistant.active()
+        self.settings.open || self.channels.active() || self.assistant.active() || self.elsewhere.is_some()
     }
 
     /// The address of Settings. None while nexus.inc has not named the organization.
