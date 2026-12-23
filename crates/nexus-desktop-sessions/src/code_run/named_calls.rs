@@ -1,8 +1,8 @@
 //! Calls that a view names itself ([`CodeRunner::call`]) and that another part of the runner already does over the
-//! core protocol: the session menu's switches, the turns on Fork's page, and the session that a page's comments start.
+//! core protocol: the turns on Fork's page, and the session that a page's comments start.
 
 use nexus_workbench::Host as _;
-use nexus_workbench::api::{CreateArgs, StartAuthority, UpdateArgs};
+use nexus_workbench::api::{CreateArgs, StartAuthority};
 use nexus_workbench::event::{Effort, SessionAgent, Via};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,7 +16,6 @@ impl CodeRunner {
     /// The older call `name`, by the part that has it. None: no such part, so the caller sends it as it is.
     pub(super) fn named_call(&self, name: &'static str, args: &Value) -> Option<Answer<Value>> {
         match name {
-            "wb_thread_update" => Some(self.change_session(UpdateArgs::deserialize(args).ok()?)),
             "wb_thread_create" => Some(self.start_named(new_session(args)?, args.clone())),
             "wb_changed_turns" => {
                 let (workspace, args) = (self.workspace(args["threadId"].as_str()?), args.clone());
