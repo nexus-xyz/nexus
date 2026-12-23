@@ -2653,6 +2653,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "heading": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The line above that git names for it, such as its function's. A server may leave it out."
+        },
         "lines": {
           "type": "array",
           "items": {
@@ -4543,6 +4550,20 @@
             }
           ],
           "description": "The branch the session started from."
+        },
+        "baseBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch that `against` `base` compares with, such as `origin/main`. Absent when the branch has no other to\ncompare with: then `base` is the last commit."
+        },
+        "recordedTurns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Seq"
+          },
+          "description": "The turns whose changes `against` can give, oldest first: the number of each one's `turnEnd` event."
         },
         "uncommitted": {
           "anyOf": [
