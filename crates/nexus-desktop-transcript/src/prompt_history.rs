@@ -117,6 +117,9 @@ fn show(entries: &[String], index: usize, caret: Caret) -> Option<Step> {
 mod tests {
     use super::*;
 
+    /// Stands for the Continue bar's message (`nexus_workbench::CONTINUE`).
+    const CONTINUE: &str = "Continue where you stopped.";
+
     fn walk(entries: &[String], steps: &[(bool, &str, usize)]) -> Vec<Option<Step>> {
         let mut walk = None;
         steps
@@ -251,11 +254,11 @@ mod tests {
             user("one", None),
             Block::Text("answer".into()),
             user("  two  ", None),
-            user(nexus_workbench::CONTINUE, None),
+            user(CONTINUE, None),
             user("from a linked session", Some(linked)),
             user("   ", None),
             user("one", None),
         ];
-        assert_eq!(sent_prompts(&blocks, nexus_workbench::CONTINUE), ["two", "one"]);
+        assert_eq!(sent_prompts(&blocks, CONTINUE), ["two", "one"]);
     }
 }
