@@ -2541,6 +2541,13 @@ struct SignIn {
     client: crate::backend::SessionClient,
 }
 
+#[derive(Clone, Default)]
+struct NotificationSession {
+    title: String,
+    context: String,
+    agent: Option<SessionAgent>,
+}
+
 /// Starts agents through Gateway with the app's active sign-in, and tells the UI what changed.
 pub struct GpuiHost {
     local_providers_opt_in: LocalProvidersOptIn,
@@ -2562,7 +2569,7 @@ pub struct GpuiHost {
     events: Mutex<UnboundedSender<CodeEvent>>,
     /// Each session's title, agent and notification context (`notify::context`), as its summary last said, for its
     /// notifications.
-    titles: Mutex<HashMap<String, (String, String, Option<SessionAgent>)>>,
+    titles: Mutex<HashMap<String, NotificationSession>>,
     /// Sub-agents' names, so an approval says which one asks.
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
@@ -2618,7 +2625,7 @@ impl GpuiHost {
                 ) else {
                     return;
                 };
-                let (title, context, agent) = self
+                let NotificationSession { title, context, agent } = self
                     .titles
                     .lock()
                     .ok()
@@ -2636,7 +2643,14 @@ impl GpuiHost {
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
                     let context = crate::notify::context(thread);
-                    titles.insert(thread.id.clone(), (thread.title.clone(), context, Some(thread.agent)));
+                    titles.insert(
+                        thread.id.clone(),
+                        NotificationSession {
+                            title: thread.title.clone(),
+                            context,
+                            agent: Some(thread.agent),
+                        },
+                    );
                 }
                 // The windows read the store, which never holds these: keep them for the reads.
                 crate::live_fields::noted(thread);
