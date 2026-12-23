@@ -3221,17 +3221,18 @@ impl Workspace {
             // One hairline on its left edge, except where it fills the whole area. A drawer starts under the window's head,
             // so where it lies over part of the session its top edge has one too: the left one would end in nothing.
             .when(!settled_full && !covers, |pane| {
-                pane.child(super::hairline(palette).left_0()).when(drawer_layout, |pane| {
-                    pane.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(crate::tokens::HAIRLINE))
-                            .bg(palette.border),
-                    )
-                })
+                pane.child(super::hairline(palette).left_0())
+                    .when(drawer_layout, |pane| {
+                        pane.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(crate::tokens::HAIRLINE))
+                                .bg(palette.border),
+                        )
+                    })
             })
             .when(frame.kind == Kind::Docked && !growing, |pane| pane.child(edge))
             .into_any_element();
