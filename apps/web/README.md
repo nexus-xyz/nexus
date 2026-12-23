@@ -102,8 +102,7 @@ chat's address finds nothing: `web/vercel.json` does this for the bundle's own h
   each one the first time a page shows one of its characters (`src/fonts.rs`).
 - Arabic and Hebrew join and read right to left within a line. A message whose first letter is right to left aligns
   right, as `dir="auto"` does in a browser (`src/direction.rs`). The whole message follows its first letter: GPUI Kit's
-  Markdown view has no direction per paragraph yet. A right-to-left paragraph longer than one line still wraps at
-  the wrong place: GPUI wraps the glyphs in display order, not reading order.
+  Markdown view has no direction per paragraph yet.
 - GPUI Kit's icons (the code block's Copy, for one) are built into the bundle.
 - An answer goes on in Nexus, whoever watches: after another chat, a reload, sleep or a lost network, the app shows
   the rest. A lost connection comes back by itself, and the app says so only when it takes a while (`src/health.rs`).
@@ -125,7 +124,7 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
   first frame is the same frame (`Phase::Starting` in `app.rs`), so nothing jumps or flashes. Under 640 px wide,
   `boot.js` shows the chat list's empty column on a home address (`data-list`), as the app's first frame does.
 - **Failures.** `boot.js` shows a panel with a Reload button when the bundle can't load (offline, say), when the browser
-  has neither WebGPU nor WebGL2, or after a panic (`lib.rs` reports it).
+  has neither WebGPU nor WebGL2, when the browser takes the graphics card away, or after a panic (`lib.rs` reports it).
 - **Size.** `profile.web` (root `Cargo.toml`) builds with fat LTO, one codegen unit and `opt-level = "s"`. Measured
   on this bundle: fat LTO saves 3% of the brotli download over thin LTO; `"z"` saves 11% more but costs about 45% more
   CPU per frame. `wasm-opt` shrinks the raw file but grows the brotli one by 4%, so the build skips it. GPUI's image
@@ -158,6 +157,7 @@ lints the WebAssembly build, runs them and builds the bundle.
 | `src/a11y.rs` | The hidden text copy for screen readers and find. |
 | `src/fonts.rs` | Fetches a fallback font the first time GPUI reports a character no loaded font has. |
 | `src/direction.rs` | Which way a message reads: right-to-left messages align right. |
+| `src/mac_keys.rs` | The editing keys of a Mac, which a browser build of GPUI Kit lacks. |
 | `src/notice.rs` | The sentences for failures. |
 | `src/route.rs` | The app's addresses: parse and build them under the page's base path. |
 | `src/browser.rs` | The page's address and history (WebAssembly only). |

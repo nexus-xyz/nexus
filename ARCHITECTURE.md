@@ -75,7 +75,7 @@ flowchart LR
 | `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and session store, and shared types in TypeScript. |
 | `plugins` | A plugin template and an example plugin. A plugin is one MCP server with a manifest. |
 | `docs` | The OpenAPI contract, the plugin docs and the guides. |
-| `vendor` | Patched copies of GPUI crates and `global-hotkey`. [vendor/README.md](vendor/README.md) lists every change. |
+| `vendor` | Patched copies of GPUI crates, `global-hotkey` and `alacritty_terminal`. [vendor/README.md](vendor/README.md) lists every change. |
 | `build` | `build/version.rs`, the version string that build scripts share. |
 | `.github` | CI workflows, the leak gate and the issue and pull request templates. |
 

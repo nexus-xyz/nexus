@@ -125,6 +125,12 @@ pub struct AppRelay {
     server: std::sync::OnceLock<(Weak<Server>, tokio::runtime::Handle)>,
 }
 
+/// `request_secret` in the app's own service while no app is connected.
+const NO_APP_FOR_SECRET: &str = "The Nexus app is closed, so nobody can be asked for the secret. Tell the person to \
+                                 open Nexus, then request it again.";
+/// `request_secret` while the connected app is one that cannot answer it.
+const OLDER_APP: &str = "Open or update Nexus Desktop to match the running service, then request the secret again.";
+
 /// `request_secret`'s arguments, when they are ones a person can read.
 fn secret_asked(message: &Value) -> Result<(String, String), &'static str> {
     let params = &message["params"];
@@ -344,6 +350,12 @@ impl AppRelay {
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
     }
 
+    /// Whether no connected client can answer a call for the app. The app's own service also has clients that are no
+    /// app, as the `nexus` CLI: a call sent to them alone would only time out.
+    fn nobody_answers(&self) -> bool {
+        self.hub.clients() == 0 || (self.alone.get().is_some() && !self.hub.app_here())
+    }
+
     /// Passes a granted call to the app and waits for its answer, as long as the built-in server waits.
     fn ask(&self, grant: Grant, input: &Value) -> Value {
         let message = &input["message"];
@@ -392,7 +404,7 @@ impl AppRelay {
         }
         let local_secret =
             input["tools"] == SECRET_TOOLS && matches!(self.secret_files.get(), Some((FileLocation::Desktop(_), _)));
-        if !local_secret && self.hub.clients() == 0 {
+        if !local_secret && self.nobody_answers() {
             if memory {
                 return nexus_workbench::memory::no_app(message);
             }
@@ -421,7 +433,11 @@ impl AppRelay {
                 lock(&self.waiting).remove(&call.id);
                 return secret_error(
                     message,
-                    "Open or update Nexus Desktop to match the running service, then request the secret again.",
+                    if self.nobody_answers() {
+                        NO_APP_FOR_SECRET
+                    } else {
+                        OLDER_APP
+                    },
                 );
             }
         } else {
