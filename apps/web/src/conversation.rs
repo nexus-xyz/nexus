@@ -15,6 +15,7 @@ use nexus_desktop_protocol::SessionFeed;
 use nexus_protocol::args::{
     ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageArgs, SessionCommandArgs,
 };
+use nexus_protocol::hello::Feature;
 use nexus_protocol::ops::{ChangeQueuedMessage, ConfigureSession, InterruptSession, Operation, SendSessionMessage};
 use nexus_protocol::wire::Seq;
 use nexus_protocol_client::{CallError, Client};
@@ -73,6 +74,8 @@ pub struct Conversation {
     uploading: bool,
     /// The last message with images, to ask it again: the server gives no image back.
     asked: Option<Message>,
+    /// Whether a chat that this page made may search the web: its messages say it.
+    web_search: Option<bool>,
     /// Why the last message did not go out.
     trouble: Option<SharedString>,
     /// The session's machine did not answer the last change.
@@ -95,6 +98,7 @@ impl Conversation {
             line: VecDeque::new(),
             uploading: false,
             asked: None,
+            web_search: None,
             trouble: None,
             unreachable: false,
             last: Seq(0),
@@ -131,7 +135,8 @@ impl Conversation {
     }
 
     /// Nexus made the new chat: what the person sent goes to it.
-    pub fn born(&mut self, client: Client, id: &str, cx: &mut Context<Self>) {
+    pub fn born(&mut self, client: Client, id: &str, web_search: Option<bool>, cx: &mut Context<Self>) {
+        self.web_search = web_search;
         self.source = Self::watch(client, id, cx);
         for key in self.outbox.keys() {
             self.post(key, cx);
@@ -371,13 +376,17 @@ impl Conversation {
             return;
         };
         let Some(sent) = self.outbox.get(&key) else { return };
+        // An older server refuses a field that it does not know.
+        let settings = client
+            .hello()
+            .is_some_and(|hello| hello.features.contains(&Feature::ChatSettings));
         let args = SendSessionMessageArgs {
             session: feed.read(cx).store().session().to_owned(),
             text: sent.text.to_string(),
             attachments,
             turn: None,
             team: None,
-            web_search: None,
+            web_search: self.web_search.filter(|_| settings),
             idempotency_key: key.clone(),
         };
         let answer = change::<SendSessionMessage>(client, args);

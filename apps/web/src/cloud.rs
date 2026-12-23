@@ -73,6 +73,8 @@ pub struct Cloud {
     /// The person's projects, whose names the sidebar groups Code sessions by. A server that does not tell them leaves
     /// the sessions in the default section.
     account: Option<(Entity<AccountFeed>, Subscription)>,
+    /// Whether the organization lets its chats search the web. None: not read yet.
+    web_search: Option<bool>,
     /// Why the server refused the list. It is asked for again.
     refused: Option<SharedString>,
     refusals: u32,
@@ -101,6 +103,7 @@ impl Cloud {
             loaded: false,
             list: None,
             account: None,
+            web_search: None,
             refused: None,
             refusals: 0,
             trouble: None,
@@ -413,6 +416,12 @@ impl Cloud {
         .detach();
     }
 
+    /// A new chat may search the web when its organization allows it, as on Desktop. A chat that exists keeps its own.
+    #[cfg_attr(not(any(test, target_family = "wasm")), allow(dead_code))]
+    pub fn set_web_search(&mut self, on: bool) {
+        self.web_search = Some(on);
+    }
+
     /// Sends `message` in `chat`, and makes the chat first when it is a new one.
     pub fn send(&mut self, chat: &Entity<Conversation>, message: Message, cx: &mut Context<Self>) {
         let make = chat.update(cx, |chat, cx| {
@@ -425,11 +434,12 @@ impl Cloud {
             return;
         };
         let made = make_chat();
+        let web_search = self.web_search;
         let chat = chat.clone();
         cx.spawn(async move |this, cx| {
             let made = made.await;
             this.update(cx, |_, cx| match made {
-                Ok(id) => chat.update(cx, |chat, cx| chat.born(client, &id, cx)),
+                Ok(id) => chat.update(cx, |chat, cx| chat.born(client, &id, web_search, cx)),
                 Err(failure) => {
                     let why = notice::explain(&failure, crate::app::online());
                     chat.update(cx, |chat, cx| chat.not_born(why, cx));

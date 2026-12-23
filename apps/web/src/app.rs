@@ -775,6 +775,14 @@ impl NexusWeb {
             Err(error) => log::warn!("account: {error}"),
         })
         .detach();
+        let token = session.token.clone();
+        let cloud = self.cloud.downgrade();
+        cx.spawn(async move |_, cx| match gateway::web_search(&token).await {
+            Ok(on) => _ = cloud.update(cx, |cloud, _| cloud.set_web_search(on)),
+            // New chats then answer without it.
+            Err(error) => log::warn!("organization settings: {error}"),
+        })
+        .detach();
     }
 
     /// Shows who `token` is signed in as, unless that sign-in has ended.
