@@ -50,6 +50,8 @@ impl Members {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Account;
+    use std::rc::Rc;
 
     struct SignedIn;
     impl Account for SignedIn {

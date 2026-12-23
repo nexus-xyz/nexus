@@ -3,6 +3,7 @@ use super::{Board, Channels, Session, runtime};
 use crate::gateway::account::AccountGateway;
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use nexus_board_client::NewMessage;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
