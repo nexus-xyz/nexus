@@ -207,6 +207,15 @@ pub fn agent_of(id: &str) -> Option<SessionAgent> {
     SessionAgent::ALL.into_iter().find(|agent| agent_id(*agent) == Some(id))
 }
 
+/// What a claim sends Gateway: the agents this app runs, every id [`agent_of`] takes, so Gateway hands this app only
+/// runs it can start. An older Gateway reads no body and hands any run; [`Workbench::start_local_run`] lets go of one
+/// whose agent does not run here.
+pub fn claim_body() -> Value {
+    let mut agents: Vec<&str> = SessionAgent::ALL.into_iter().filter_map(agent_id).collect();
+    agents.push(CLAUDE_SESSIONS_ID);
+    json!({ "agents": agents })
+}
+
 fn claim_mode(agent: SessionAgent, mode: &Value) -> Result<PermissionMode, String> {
     if mode.is_null() {
         return crate::start_resolver::rules::unchosen_mode(agent);
@@ -382,7 +391,7 @@ impl Workbench {
         };
         self.tend_held_runs(&gateway).await;
         for _ in 0..CLAIMS_PER_TICK {
-            match gateway.post(CLAIM, json!({})).await {
+            match gateway.post(CLAIM, claim_body()).await {
                 Ok(claim) if claim.is_object() && claim.get("token").is_some() => {
                     let run = HeldRun {
                         run_id: claim["run"]["id"].as_str().unwrap_or_default().to_string(),
@@ -558,6 +567,17 @@ impl Workbench {
 
     /// Starts a held run's session (module docs), saving how far it got at each step, so a restart picks it up.
     async fn start_local_run(&self, gateway: &nexus_client::Client, mut run: HeldRun) {
+        // Another of the owner's apps may run this agent: let go without failing the run, so its lease lapses and
+        // Gateway hands it on.
+        let agent = run.claim["bot"]["agent"].as_str().unwrap_or_default();
+        if agent_of(agent).is_none() {
+            eprintln!(
+                "nexus-workbench: local bot run {}: this app does not run the agent {agent:?}; letting it go",
+                run.run_id
+            );
+            self.release_bot_run(&run.run_id);
+            return;
+        }
         let links = self.bot_project_links(gateway, &run.claim);
         let new = match new_thread(&run.claim, self.config().subsessions, &links) {
             Ok(new) => new,
