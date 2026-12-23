@@ -29,6 +29,13 @@ export type AddProjectArgs = {
   idempotencyKey: string;
 };
 
+export type AddSessionCardArgs = {
+  session: string;
+  /** The event to add: a `voiceCall`, or the `receipt` of a purchase. */
+  card: EventBody;
+  idempotencyKey: string;
+};
+
 /** What the files are compared against. */
 export type Against = {
   kind: "turn";
@@ -330,7 +337,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionCards" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1724,6 +1731,8 @@ export interface Operations {
 
   rewindSession: { args: RewindSessionArgs; answer: Empty };
 
+  addSessionCard: { args: AddSessionCardArgs; answer: Empty };
+
   uploadAttachment: { args: UploadAttachmentArgs; answer: UploadAttachmentAnswer };
 
   resolveSessionStart: { args: StartIntent; answer: ResolveSessionStartAnswer };
@@ -2062,6 +2071,18 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "sessions",
+    "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "addSessionCard",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "gateway",
+      "engine"
+    ],
+    "feature": "sessionCards",
     "idempotencyKey": true,
     "pushes": []
   },

@@ -440,6 +440,25 @@
       }
     },
     {
+      "name": "addSessionCard",
+      "summary": "Adds what the app itself did in the session to the log: a voice call or a purchase.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "sessionCards",
+      "idempotencyKey": true,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/AddSessionCardArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "uploadAttachment",
       "summary": "Uploads a file in chunks, for a later message.",
       "level": "beta",
@@ -1381,6 +1400,26 @@
         "idempotencyKey"
       ]
     },
+    "AddSessionCardArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "card": {
+          "$ref": "#/$defs/EventBody",
+          "description": "The event to add: a `voiceCall`, or the `receipt` of a purchase."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "card",
+        "idempotencyKey"
+      ]
+    },
     "Against": {
       "oneOf": [
         {
@@ -2308,7 +2347,8 @@
         "chatSettings",
         "fullWorkspace",
         "sharedCommands",
-        "commandHistory"
+        "commandHistory",
+        "sessionCards"
       ],
       "x-nexus-open": true
     },

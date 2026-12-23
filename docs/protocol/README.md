@@ -198,6 +198,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `interruptSession` | Stops the running turn. The session stays open. | both | `sessions.steer` | stable |
 | `configureSession` | Changes the agent, the model, the effort, the mode or fast mode. | both | `sessions.steer` | beta |
 | `rewindSession` | Goes back to an earlier message. | both | `sessions.steer` | beta |
+| `addSessionCard` | Adds what the app itself did in the session to the log: a voice call or a purchase. | both | none | internal |
 | `uploadAttachment` | Uploads a file in chunks, for a later message. | both | `sessions.steer` | beta |
 | `resolveSessionStart` | The start for an intent, and the values this caller may pick. Changes nothing. | both | `sessions.start` | stable |
 | `createSession` | Starts a session from an intent. | both | `sessions.start` | stable |
