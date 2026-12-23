@@ -133,8 +133,8 @@ mod dom {
     }
 
     impl Mirror {
-        /// Calls `open` with the address of a chat link the person follows.
-        pub fn new(open: impl Fn(String) + 'static) -> Option<Mirror> {
+        /// Calls `open` with the address of a link the person follows. False: the page goes there itself.
+        pub fn new(open: impl Fn(String) -> bool + 'static) -> Option<Mirror> {
             let document = web_sys::window()?.document()?;
             let root = element(&document, "div", &[("id", "nexus-a11y")])?;
             // Out of sight, still read and found: the usual visually-hidden pattern.
@@ -174,7 +174,7 @@ mod dom {
             root.append_child(&main).ok()?;
             root.append_child(&account).ok()?;
             document.body()?.append_child(&root).ok()?;
-            follow_links(&nav, open);
+            follow_links(&root, open);
             Some(Mirror {
                 document,
                 new_chat,
@@ -292,8 +292,8 @@ mod dom {
         Some(element)
     }
 
-    /// A chat link opens the chat in place, as a click on its row does: `open` gets its address.
-    fn follow_links(nav: &Element, open: impl Fn(String) + 'static) {
+    /// A link to a place of the app opens it in place, as a click on its row does: `open` gets its address.
+    fn follow_links(nav: &Element, open: impl Fn(String) -> bool + 'static) {
         let listener = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
             let link = event
                 .target()
@@ -305,8 +305,9 @@ mod dom {
             if event.ctrl_key() || event.meta_key() || event.shift_key() || event.button() != 0 {
                 return;
             }
-            event.prevent_default();
-            open(href);
+            if open(href) {
+                event.prevent_default();
+            }
         });
         if nav
             .add_event_listener_with_callback("click", listener.as_ref().unchecked_ref())

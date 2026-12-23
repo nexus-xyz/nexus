@@ -1,0 +1,85 @@
+// Settings in the browser: the way in and out, and choices that hold over a reload.
+import { PHONE } from "../browser.mjs";
+
+const SETTINGS = "/acme/settings/preferences";
+const kept = (app) => app.page.evaluate(() => JSON.parse(localStorage.getItem("nexus.settings") ?? "{}"));
+/** The gear at the sidebar's foot, and the page's controls, in a window 1280 by 800. */
+const GEAR = [234, 774];
+
+async function gear(app) { await app.click(...GEAR); await app.wait(300); await app.quiet(); }
+
+const looks = Object.fromEntries(["light", "dark"].map((scheme) => [`the page, ${scheme}`, async (t) => {
+  const app = await t.open("/acme/sessions/cs_1", { context: { colorScheme: scheme } });
+  await app.quiet(); await t.shot("chat");
+  await gear(app);
+  t.check(app.url === SETTINGS, `the gear opens Settings, got ${app.url}`);
+  t.check((await app.text()).title === "Settings", "a screen reader hears where it is");
+  await t.shot("preferences");
+}]));
+
+export default {
+  ...looks,
+
+  async "back to the chat"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.quiet(); await gear(app);
+    await app.page.keyboard.press("Escape");
+    let text = await app.until((now) => now.title === "Release plan");
+    t.check(app.url === "/acme/sessions/cs_1" && text.title === "Release plan", `Escape goes back, got ${text.title} at ${app.url}`);
+    await app.page.goBack(); await app.until((now) => now.title === "Settings");
+    t.check(app.url === SETTINGS, `Back opens Settings again, got ${app.url}`);
+    await app.page.reload(); await app.ready();
+    text = await app.until((now) => now.title === "Settings");
+    t.check(text.title === "Settings", "a reload stays in Settings");
+    await app.page.evaluate(() => document.querySelector("#nexus-a11y nav[aria-label=Chats] li a").click());
+    await app.until((now) => now.title === "Release plan");
+    t.check(app.url === "/acme/sessions/cs_1", `a chat's link leaves Settings, got ${app.url}`);
+    await app.page.evaluate(() => document.querySelector("#nexus-a11y nav[aria-label=Account] a").click());
+    await app.until((now) => now.title === "Settings");
+    t.check(app.url === SETTINGS, `a screen reader's link opens Settings in place, got ${app.url}`);
+  },
+
+  async "a choice is kept, with the keyboard alone"(t) {
+    const app = await t.open(SETTINGS);
+    await app.quiet();
+    // Reduce motion, then the three ways to show replies.
+    await app.page.keyboard.press("Tab"); await app.page.keyboard.press("Enter"); await app.wait(200);
+    t.check((await kept(app)).reduceMotion === true, `Reduce motion is kept, got ${JSON.stringify(await kept(app))}`);
+    await t.shot("saved");
+    for (let i = 0; i < 3; i += 1) await app.page.keyboard.press("Tab");
+    await app.page.keyboard.press("Enter"); await app.wait(200);
+    t.check((await kept(app)).replyStreaming === "word", `Show replies is kept with Desktop's key, got ${JSON.stringify(await kept(app))}`);
+    await app.page.reload(); await app.ready(); await app.quiet();
+    await t.shot("after a reload");
+    t.check((await kept(app)).replyStreaming === "word", "a reload keeps both");
+  },
+
+  async "where nexus.inc still has them"(t) {
+    t.gateway.boot.owns = t.gateway.boot.owns.slice(0, 2);
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.quiet();
+    const loads = app.page.waitForNavigation({ timeout: 8_000 });
+    await app.click(...GEAR);
+    await loads;
+    t.check(app.url === SETTINGS, `the gear loads nexus.inc's own page, got ${app.url}`);
+  },
+
+  async "on a phone"(t) {
+    const app = await t.open(SETTINGS, { context: PHONE });
+    await app.quiet(); await t.shot("page");
+    await app.page.touchscreen.tap(24, 22); await app.wait(300); await app.quiet();
+    await t.shot("list");
+    t.check(app.url === SETTINGS, "the list is Settings' own");
+  },
+
+  async "search over Settings"(t) {
+    const app = await t.open(SETTINGS);
+    await app.until((text) => text.title === "Settings"); await app.quiet();
+    await app.page.keyboard.press("Control+k"); await app.wait(500); await app.quiet(); await t.shot("search");
+    await app.page.keyboard.press("Escape"); await app.wait(400);
+    t.check(app.url === SETTINGS, `the first Escape closes the search, got ${app.url}`);
+    await app.page.keyboard.press("Escape");
+    const back = await app.until((text) => text.title !== "Settings");
+    t.check(app.url === "/acme" && back.title === "New chat", `the second one leaves Settings, got ${app.url}, "${back.title}"`);
+  },
+};

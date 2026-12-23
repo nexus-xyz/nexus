@@ -33,6 +33,9 @@ mod channels;
 #[path = "model_tests.rs"]
 mod model;
 
+#[path = "preferences_tests.rs"]
+mod preferences;
+
 #[path = "code_tests.rs"]
 mod code;
 
@@ -214,7 +217,7 @@ fn signed_in_with<'a>(
     let route = Route {
         org: Some("acme".into()),
         chat: chat.map(str::to_owned),
-        board: false,
+        ..Route::default()
     };
     app.update(cx, |app, cx| {
         let cloud = app.cloud.clone();

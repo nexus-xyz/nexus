@@ -432,10 +432,15 @@ impl NexusWeb {
         });
     }
 
-    /// A press on the head's button. One with the pointer takes the focus from the message, so it goes back there first.
+    /// A press on the head's button. One with the pointer takes the focus from the message or from Settings, so it goes
+    /// back there first.
     pub(crate) fn press_search(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !event.is_keyboard() && self.takes_caret(window) {
-            self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        if !event.is_keyboard() {
+            if let Some(keys) = self.settings_keys() {
+                keys.focus(window, cx);
+            } else if self.takes_caret(window) {
+                self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
         }
         self.toggle_search(window, cx);
     }
@@ -468,17 +473,19 @@ impl NexusWeb {
         cx.notify();
     }
 
-    /// Whether the caret may go to the message. On a phone it would raise the keyboard over the chat, and Channels has no
-    /// message field of a chat.
+    /// Whether the caret may go to the message. On a phone it would raise the keyboard over the chat, and Channels and
+    /// Settings have no message field of a chat.
     fn takes_caret(&self, window: &Window) -> bool {
-        !narrow(window) && !self.channels.active()
+        !narrow(window) && !self.covered()
     }
 
-    /// `back`: the focus returns to where it was. Else it goes to the message.
+    /// `back`: the focus returns to where it was. Else it goes to Settings or the message.
     fn close_search(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.search.take().and_then(|open| open.before).filter(|_| back);
         if let Some(before) = before {
             before.focus(window, cx);
+        } else if let Some(keys) = self.settings_keys() {
+            keys.focus(window, cx);
         } else if self.takes_caret(window) {
             self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         } else {
