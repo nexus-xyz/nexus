@@ -91,6 +91,12 @@ impl SessionList {
 }
 
 impl SessionLogs {
+    /// Whether the engine tells the list now, so [`CodeEvent::SessionList`] says each change of a session.
+    pub fn tells_sessions(&self) -> bool {
+        let state = self.list.state();
+        state.live && !state.known.is_empty()
+    }
+
     /// What `read` makes of every session of this computer, as the engine tells them now. None: it does not say, so the
     /// store has to. The first call asks the engine, and [`CodeEvent::SessionList`] says each change.
     pub(crate) fn sessions<T>(

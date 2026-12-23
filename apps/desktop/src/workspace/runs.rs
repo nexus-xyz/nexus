@@ -347,11 +347,16 @@ impl Workspace {
 
     /// Read the projects again, this computer's then each server's, and the open Code session when it moved.
     pub(super) fn refresh_code(&mut self, cx: &mut Context<Self>) {
+        self.refresh_code_with(Self::refresh_code_overview, cx);
+    }
+
+    /// [`Self::refresh_code`], with the list read by `read_list`.
+    fn refresh_code_with(&mut self, read_list: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::refresh_code");
         self.update_code_blocker();
         // The service connected, the files went or the session opened: a held send goes (`held_send.rs`).
         self.held_send_check(cx);
-        self.refresh_code_overview(cx);
+        read_list(self, cx);
         self.read_code_transcript(cx);
         // The open side chat reads its own store too, rather than waiting for its two-second read.
         if let Some(chat) = self.open_side_chat() {
@@ -465,6 +470,13 @@ impl Workspace {
             );
             return;
         }
+        // The store changed and nothing more is known: the engine may say the list itself in a moment.
+        let only_changed = events.iter().all(|event| {
+            matches!(
+                event,
+                CodeEvent::Changed | CodeEvent::Streamed | CodeEvent::SessionLog(_)
+            )
+        });
         for event in events {
             match event {
                 // A command answered: a queued row's Send now or take back is over (`queue_actions_answered`).
@@ -670,7 +682,11 @@ impl Workspace {
             }
         }
         super::cloud_saved::SavedStarts::sync(self);
-        self.refresh_code(cx);
+        if only_changed {
+            self.refresh_code_with(Self::refresh_after_engine, cx);
+        } else {
+            self.refresh_code(cx);
+        }
         // A request for a secret opened or closed (`secret_card.rs`); a consent prompt shows at the next draw.
         self.follow_secret_request(window, cx);
         self.dock_request_changed(cx);
