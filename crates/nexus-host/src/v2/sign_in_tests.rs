@@ -81,7 +81,7 @@ async fn only_an_app_on_the_computer_says_that_the_person_picked_a_folder() {
         std::fs::create_dir(&folder).expect("a project folder");
         let args = json!({"folder": folder, "picked": true, "idempotencyKey": format!("k-{trusted:?}")});
         let call = serde_json::from_value(json!({"id": 1, "call": "addProject", "args": args})).expect("a call");
-        let added = client(&server, peer).answer(call).await.expect("a project");
+        let added = client(&server, peer).command(call).await.expect("a project");
         let added = serde_json::to_value(added).expect("an answer");
         let id = added["project"]["id"].as_str().expect("its id");
         let trust = server.api.workbench().claude_trust(id).expect("its trust");
