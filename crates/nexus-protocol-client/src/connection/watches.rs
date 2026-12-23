@@ -358,7 +358,7 @@ fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push, bytes: 
             items.send(WatchItem::Ended(Box::new(error)));
             (false, Then::Remove { unwatch: false })
         }
-        SessionPush::Live(_) | SessionPush::Delta(_) | SessionPush::Queue(_) => {
+        SessionPush::Live(_) | SessionPush::Delta(_) | SessionPush::Queue(_) | SessionPush::Requests(_) => {
             items.push(push, bytes);
             (false, Then::GoOn)
         }

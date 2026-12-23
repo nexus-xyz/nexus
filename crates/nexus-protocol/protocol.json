@@ -331,6 +331,7 @@
         "sessionLive",
         "sessionDelta",
         "sessionQueue",
+        "sessionRequests",
         "lagged",
         "subscriptionEnded"
       ],
@@ -1459,6 +1460,12 @@
       }
     },
     {
+      "name": "sessionRequests",
+      "payload": {
+        "$ref": "#/$defs/SessionRequests"
+      }
+    },
+    {
       "name": "lagged",
       "payload": {
         "$ref": "#/$defs/Lagged"
@@ -2020,6 +2027,279 @@
         "tier"
       ],
       "description": "One action of the shared catalog."
+    },
+    "AskedAction": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "The action's id, such as `session.delete`."
+        },
+        "question": {
+          "type": "string",
+          "description": "What the app asks, such as \"Delete “Fix the build”?\"."
+        },
+        "detail": {
+          "type": "string",
+          "description": "What the action does, in one line."
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskedSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `schedule.enable`: the schedule that `approve` turns on. Show all of it: it is what the person agrees to."
+        }
+      },
+      "required": [
+        "action",
+        "question",
+        "detail"
+      ],
+      "description": "The app action that an agent wants to run."
+    },
+    "AskedOverlap": {
+      "type": "string",
+      "enum": [
+        "skip",
+        "queue",
+        "allow"
+      ],
+      "x-nexus-open": true
+    },
+    "AskedSchedule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The message that each run starts with."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`null`: the agent's default model."
+        },
+        "mode": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string",
+          "description": "Who pays, by the id that a start takes as `provider`."
+        },
+        "worktree": {
+          "type": "boolean",
+          "description": "Each run works in a new git worktree."
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The repository of that worktree, in a project that holds many."
+        },
+        "when": {
+          "$ref": "#/$defs/AskedTimes"
+        },
+        "nextRunAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The first run once it is on. Absent: no time starts it."
+        },
+        "nextRun": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "That run in the time zone of the schedule, in words."
+        },
+        "maxRunsPerDay": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "catchUp": {
+          "type": "boolean",
+          "description": "A run that was missed starts later."
+        },
+        "webhook": {
+          "type": "boolean",
+          "description": "A call to its web address starts it too."
+        },
+        "overlap": {
+          "$ref": "#/$defs/AskedOverlap"
+        },
+        "timeoutMinutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "A run stops after so many minutes. Absent: no limit."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "prompt",
+        "agent",
+        "mode",
+        "provider",
+        "worktree",
+        "when",
+        "maxRunsPerDay",
+        "catchUp",
+        "webhook",
+        "overlap"
+      ],
+      "description": "A schedule that an agent wants to turn on, as it would run."
+    },
+    "AskedStart": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The new session's first message."
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`null`: the agent's default model."
+        },
+        "mode": {
+          "type": "string",
+          "description": "What the new agent may do on its own, such as `plan`."
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who pays, by the id that a start takes as `provider`: `nexus` or `subscription:claude:own`."
+        },
+        "project": {
+          "type": "string",
+          "description": "The name of the project that it starts in."
+        },
+        "crossProject": {
+          "type": "boolean",
+          "description": "It starts in another project than the session that asks."
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it starts when `new` names no `place`. Absent: on this computer, and the answer may name no place."
+        },
+        "cloud": {
+          "type": "boolean",
+          "description": "`new` may name `cloud`."
+        },
+        "canRemember": {
+          "type": "boolean",
+          "description": "The answer may have `remember`."
+        },
+        "review": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The number of the pull request that the new session reviews.",
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "title",
+        "prompt",
+        "agent",
+        "mode",
+        "project"
+      ],
+      "description": "The session that an agent wants to start."
+    },
+    "AskedTimes": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AskedTimesKind"
+        },
+        "minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "With `interval`: the minutes from one run to the next."
+        },
+        "days": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "description": "With `weekly`: the days, from 0 for Sunday to 6 for Saturday."
+        },
+        "minute": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "With `weekly`: the minute of the day."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "description": "When a schedule runs."
+    },
+    "AskedTimesKind": {
+      "type": "string",
+      "enum": [
+        "interval",
+        "weekly",
+        "manual"
+      ],
+      "x-nexus-open": true
     },
     "Auth": {
       "type": "object",
@@ -3152,6 +3432,26 @@
               "type": "null"
             }
           ]
+        },
+        "requests": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/SessionRequest"
+          },
+          "description": "What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say."
+        },
+        "actions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/SessionAction"
+          },
+          "description": "What the agent changed in the app that can still be undone, as in `sessionLive`."
         }
       },
       "required": [
@@ -5765,6 +6065,38 @@
       ],
       "x-nexus-open": true
     },
+    "SessionAction": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "type": "string",
+          "description": "`undoSessionAction` takes it."
+        },
+        "action": {
+          "type": "string",
+          "description": "The action's id, such as `session.archive`."
+        },
+        "text": {
+          "type": "string",
+          "description": "What the agent did, such as \"archived 2 sessions\"."
+        },
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "until": {
+          "$ref": "#/$defs/Time",
+          "description": "The undo is gone after this time."
+        }
+      },
+      "required": [
+        "run",
+        "action",
+        "text",
+        "at",
+        "until"
+      ],
+      "description": "A change that a session's agent made in the app and that can still be undone."
+    },
     "SessionArgs": {
       "type": "object",
       "properties": {
@@ -6201,6 +6533,26 @@
             "$ref": "#/$defs/QueuedMessage"
           },
           "description": "The messages that wait for their turn, the next one first. A server that sends it also sends `sessionQueue` when\nit changes. Absent: the server does not say, and the row's `queued` only counts them."
+        },
+        "requests": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/SessionRequest"
+          },
+          "description": "What the agent asks the person for beside its prompts, the oldest first. A server that sends it also sends\n`sessionRequests` when it changes. Absent: the server does not say."
+        },
+        "actions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/SessionAction"
+          },
+          "description": "What the agent changed in the app that can still be undone. It comes with `requests`."
         }
       },
       "required": [
@@ -6296,6 +6648,44 @@
       ],
       "description": "`sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`."
     },
+    "SessionRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SessionRequestKind"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskedStart"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `startSession`: the session that the agent wants to start."
+        },
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskedAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `runAction`: the action that the agent wants to run."
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "description": "One request to the person. `answerSessionRequest` answers it by its `id`."
+    },
     "SessionRequestAnswer": {
       "oneOf": [
         {
@@ -6308,7 +6698,7 @@
             "place": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/StartPlace2"
+                  "$ref": "#/$defs/StartPlace"
                 },
                 {
                   "type": "null"
@@ -6323,7 +6713,7 @@
             "later": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/StartPlace2"
+                  "$ref": "#/$defs/StartPlace"
                 },
                 {
                   "type": "null"
@@ -6395,6 +6785,42 @@
         }
       ],
       "description": "The person's answer. The first three answer a request to start a session, the last two a request to run an action."
+    },
+    "SessionRequestKind": {
+      "type": "string",
+      "enum": [
+        "startSession",
+        "runAction"
+      ],
+      "x-nexus-open": true
+    },
+    "SessionRequests": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionRequest"
+          },
+          "description": "The requests that wait, the oldest first."
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionAction"
+          },
+          "description": "The changes that `undoSessionAction` can take back, the oldest first."
+        }
+      },
+      "required": [
+        "session",
+        "requests",
+        "actions"
+      ],
+      "description": "What a session's agent waits for the person to answer, and what it changed in the app that can still be undone.\nWhoever may read the session may read it. Only the person's app may answer or undo."
     },
     "SessionRow": {
       "type": "object",
@@ -6608,7 +7034,7 @@
       "type": "object",
       "properties": {
         "where": {
-          "$ref": "#/$defs/StartPlace"
+          "$ref": "#/$defs/StartPlace2"
         },
         "agent": {
           "$ref": "#/$defs/StartText"
@@ -7104,6 +7530,15 @@
       "description": "What the caller asks for. Leave a field out to get the default. A value that `choices` does not allow gets\n`start_refused`, with `param` naming the field."
     },
     "StartPlace": {
+      "type": "string",
+      "enum": [
+        "computer",
+        "cloud",
+        "agent"
+      ],
+      "x-nexus-open": true
+    },
+    "StartPlace2": {
       "type": "object",
       "properties": {
         "value": {
@@ -7118,15 +7553,6 @@
         "from"
       ],
       "description": "Where the session runs, and where that value came from."
-    },
-    "StartPlace2": {
-      "type": "string",
-      "enum": [
-        "computer",
-        "cloud",
-        "agent"
-      ],
-      "x-nexus-open": true
     },
     "StartSource": {
       "type": "string",

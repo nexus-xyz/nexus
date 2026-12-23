@@ -9,7 +9,7 @@ import type { SessionPush, WatchItem } from "./client";
 import { Partials, type Partial } from "./store/partials";
 import { promptOf } from "./store/prompts";
 import { Turns, type TurnSpan } from "./store/turns";
-import type { Delta, ErrorObject, OpenPrompt, QueuedMessage, Seq, SessionLive, StoredEvent, Turn } from "./types";
+import type { Delta, ErrorObject, OpenPrompt, QueuedMessage, Seq, SessionAction, SessionLive, SessionRequest, SessionRequests, StoredEvent, Turn } from "./types";
 
 export { AccountList, SessionList } from "./store/lists";
 export type { Partial } from "./store/partials";
@@ -33,6 +33,8 @@ export class SessionStore {
   #prompts: readonly OpenPrompt[] = [];
   #turns = new Turns();
   #queue?: readonly QueuedMessage[];
+  #requests?: readonly SessionRequest[];
+  #actions: readonly SessionAction[] = [];
   #phase: Phase = { kind: "catchingUp" };
 
   /** The last `seq` before the store's first event. */
@@ -81,6 +83,16 @@ export class SessionStore {
     return this.#queue;
   }
 
+  /** What the agent asks the person for beside its prompts, the oldest first. Undefined: the server does not say. */
+  get requests(): readonly SessionRequest[] | undefined {
+    return this.#requests;
+  }
+
+  /** What the agent changed in the app that can still be undone, the oldest first. An undo is gone after its `until`. */
+  get actions(): readonly SessionAction[] {
+    return this.#actions;
+  }
+
   get phase(): Phase {
     return this.#phase;
   }
@@ -115,6 +127,8 @@ export class SessionStore {
     this.#prompts = [];
     this.#turns = new Turns();
     this.#queue = undefined;
+    this.#requests = undefined;
+    this.#actions = [];
     this.#phase = { kind: "catchingUp" };
   }
 
@@ -136,6 +150,8 @@ export class SessionStore {
         return this.#delta(payload.delta);
       case "sessionQueue":
         return this.#waits(payload.queue);
+      case "sessionRequests":
+        return this.#asks(payload);
       case "lagged":
         this.watchAgain();
         return "watchAgain";
@@ -158,11 +174,13 @@ export class SessionStore {
     return applied;
   }
 
-  #live({ partials, prompts, turn, queue }: SessionLive): Applied {
+  #live({ partials, prompts, turn, queue, requests, actions }: SessionLive): Applied {
     this.#partials.replace(partials);
     this.#prompts = prompts;
     this.#turns.current = turn ?? undefined;
     this.#queue = queue ?? undefined;
+    this.#requests = requests ?? undefined;
+    this.#actions = actions ?? [];
     this.#phase = { kind: "live" };
     return "changed";
   }
@@ -175,6 +193,14 @@ export class SessionStore {
   #waits(queue: readonly QueuedMessage[]): Applied {
     if (this.#phase.kind !== "live" || JSON.stringify(queue) === JSON.stringify(this.#queue)) return "unchanged";
     this.#queue = queue;
+    return "changed";
+  }
+
+  #asks({ requests, actions }: SessionRequests): Applied {
+    const same = JSON.stringify([requests, actions]) === JSON.stringify([this.#requests, this.#actions]);
+    if (this.#phase.kind !== "live" || same) return "unchanged";
+    this.#requests = requests;
+    this.#actions = actions;
     return "changed";
   }
 

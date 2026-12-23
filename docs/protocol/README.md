@@ -656,12 +656,24 @@ The server refuses every other kind with `invalid_request`. The agent does not g
 ### What an agent asks of the app
 
 An agent can ask to start another session, or to run an app action that needs the person's yes.
-Both are requests beside the prompts of a turn. This protocol does not list them yet, so the two operations are internal:
-the app must know the request from the engine that runs beside it.
+Both are requests beside the prompts of a turn. Only a person's own app can answer one: an agent has no way to.
+
+A server that keeps them lists them in `sessionLive` and in the answer to `getSession`:
+
+- `requests` holds what waits for the person, the oldest first: `{id, kind}` and the part that `kind` names.
+  `startSession` has `start`: the session that the agent wants, where it runs and who pays.
+  `runAction` has `action`: its id, the `question` to show and one line of `detail`.
+  The action `schedule.enable` also has the whole `schedule`. Show all of it: the person agrees to exactly that.
+- `actions` holds what the agent changed in the app that can still be undone: `{run, action, text, at, until}`.
+- After each change the server sends both lists again, in a `sessionRequests` push: `{session, requests, actions}`.
+  An undo that ran out of time makes no push. The app drops it at `until`.
+- Without `requests`, the server does not say. A row's `openRequests` still counts them, in a list with `details`.
+- An app shows a `kind` that it does not know as a request that it cannot answer.
 
 `answerSessionRequest`, under the `sessionRequests` feature, takes the `session`, the `request` and an `answer`:
 
 - `new` starts the session. `place` is `computer` or `cloud`. Without it, the session starts where the request says.
+  A `start` without a `place` takes none. `cloud` needs its `cloud`, and `remember` its `canRemember`.
 - `here` starts none. The agent does the task in its own session.
 - `dismiss` closes a request to start a session, with neither.
 - `approve` runs the action. `decline` does not.
@@ -670,7 +682,7 @@ the app must know the request from the engine that runs beside it.
 - The first answer wins. A later one gets `prompt_not_open`.
 
 `undoSessionAction`, under the same feature, takes back an action that the session's agent ran. `run` names it.
-An undo works once, for 30 minutes. The person's own undo shows no notice.
+An undo works once, until the `until` of its action: 30 minutes. The person's own undo shows no notice.
 The pushes that these two cause can come before their answer.
 
 ## Remote control

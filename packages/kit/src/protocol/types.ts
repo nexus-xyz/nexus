@@ -107,6 +107,90 @@ export type AppAction = {
   };
 };
 
+/** The app action that an agent wants to run. */
+export type AskedAction = {
+  /** The action's id, such as `session.delete`. */
+  action: string;
+  /** What the app asks, such as "Delete “Fix the build”?". */
+  question: string;
+  /** What the action does, in one line. */
+  detail: string;
+  /** With `schedule.enable`: the schedule that `approve` turns on. Show all of it: it is what the person agrees to. */
+  schedule?: AskedSchedule | null;
+};
+
+export type AskedOverlap = "skip" | "queue" | "allow" | (string & {});
+
+/** A schedule that an agent wants to turn on, as it would run. */
+export type AskedSchedule = {
+  id: string;
+  title: string;
+  /** The message that each run starts with. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`. */
+  provider: string;
+  /** Each run works in a new git worktree. */
+  worktree: boolean;
+  /** The repository of that worktree, in a project that holds many. */
+  repo?: string | null;
+  when: AskedTimes;
+  /** The first run once it is on. Absent: no time starts it. */
+  nextRunAt?: Time | null;
+  /** That run in the time zone of the schedule, in words. */
+  nextRun?: string | null;
+  maxRunsPerDay: number;
+  /** A run that was missed starts later. */
+  catchUp: boolean;
+  /** A call to its web address starts it too. */
+  webhook: boolean;
+  overlap: AskedOverlap;
+  /** A run stops after so many minutes. Absent: no limit. */
+  timeoutMinutes?: number | null;
+};
+
+/** The session that an agent wants to start. */
+export type AskedStart = {
+  title: string;
+  /** The new session's first message. */
+  prompt: string;
+  agent: string;
+  /** `null`: the agent's default model. */
+  model?: string | null;
+  /** What the new agent may do on its own, such as `plan`. */
+  mode: string;
+  /** Who pays, by the id that a start takes as `provider`: `nexus` or `subscription:claude:own`. */
+  provider?: string | null;
+  /** The name of the project that it starts in. */
+  project: string;
+  /** It starts in another project than the session that asks. */
+  crossProject?: boolean;
+  /** Where it starts when `new` names no `place`. Absent: on this computer, and the answer may name no place. */
+  place?: StartPlace | null;
+  /** `new` may name `cloud`. */
+  cloud?: boolean;
+  /** The answer may have `remember`. */
+  canRemember?: boolean;
+  /** The number of the pull request that the new session reviews. */
+  review?: number | null;
+};
+
+/** When a schedule runs. */
+export type AskedTimes = {
+  kind: AskedTimesKind;
+  /** With `interval`: the minutes from one run to the next. */
+  minutes?: number | null;
+  /** With `weekly`: the days, from 0 for Sunday to 6 for Saturday. */
+  days?: number[];
+  /** With `weekly`: the minute of the day. */
+  minute?: number | null;
+};
+
+export type AskedTimesKind = "interval" | "weekly" | "manual" | (string & {});
+
 /** Who the connection acts for, and when its token ends. */
 export type Auth = {
   person: string;
@@ -483,6 +567,10 @@ export type GetSessionAnswer = {
   row: SessionRow;
   prompts: OpenPrompt[];
   turn?: Turn | null;
+  /** What the agent asks the person for beside its prompts, as in `sessionLive`. Absent: the server does not say. */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone, as in `sessionLive`. */
+  actions?: SessionAction[] | null;
 };
 
 export type GetSessionChangesAnswer = {
@@ -1322,6 +1410,19 @@ export type ServerInfo = {
 
 export type ServerKind = "gateway" | "engine" | (string & {});
 
+/** A change that a session's agent made in the app and that can still be undone. */
+export type SessionAction = {
+  /** `undoSessionAction` takes it. */
+  run: string;
+  /** The action's id, such as `session.archive`. */
+  action: string;
+  /** What the agent did, such as "archived 2 sessions". */
+  text: string;
+  at: Time;
+  /** The undo is gone after this time. */
+  until: Time;
+};
+
 export type SessionArgs = {
   session: string;
 };
@@ -1457,6 +1558,13 @@ export type SessionLive = {
    * it changes. Absent: the server does not say, and the row's `queued` only counts them.
    */
   queue?: QueuedMessage[] | null;
+  /**
+   * What the agent asks the person for beside its prompts, the oldest first. A server that sends it also sends
+   * `sessionRequests` when it changes. Absent: the server does not say.
+   */
+  requests?: SessionRequest[] | null;
+  /** What the agent changed in the app that can still be undone. It comes with `requests`. */
+  actions?: SessionAction[] | null;
 };
 
 export type SessionMerge = {
@@ -1487,15 +1595,25 @@ export type SessionQueue = {
   queue: QueuedMessage[];
 };
 
+/** One request to the person. `answerSessionRequest` answers it by its `id`. */
+export type SessionRequest = {
+  id: string;
+  kind: SessionRequestKind;
+  /** With `startSession`: the session that the agent wants to start. */
+  start?: AskedStart | null;
+  /** With `runAction`: the action that the agent wants to run. */
+  action?: AskedAction | null;
+};
+
 /** The person's answer. The first three answer a request to start a session, the last two a request to run an action. */
 export type SessionRequestAnswer = {
   kind: "new";
   /** Where: `computer` or `cloud`. Absent: the place that the request names. */
-  place?: StartPlace2 | null;
+  place?: StartPlace | null;
   /** Do the same for each later request in this project. */
   remember?: boolean;
   /** With `remember`: where those start. */
-  later?: StartPlace2 | null;
+  later?: StartPlace | null;
 } | {
   kind: "here";
   /** Do the same for each later request in this project. */
@@ -1506,6 +1624,20 @@ export type SessionRequestAnswer = {
   kind: "approve";
 } | {
   kind: "decline";
+};
+
+export type SessionRequestKind = "startSession" | "runAction" | (string & {});
+
+/**
+ * What a session's agent waits for the person to answer, and what it changed in the app that can still be undone.
+ * Whoever may read the session may read it. Only the person's app may answer or undo.
+ */
+export type SessionRequests = {
+  session: string;
+  /** The requests that wait, the oldest first. */
+  requests: SessionRequest[];
+  /** The changes that `undoSessionAction` can take back, the oldest first. */
+  actions: SessionAction[];
 };
 
 /** One session, as lists and `getSession` give it. */
@@ -1575,7 +1707,7 @@ export type SessionRow = {
  * caller's own. To start exactly what a preview showed, send its values as the intent.
  */
 export type SessionStart = {
-  where: StartPlace;
+  where: StartPlace2;
   agent: StartText;
   /** `null`: the agent's default model. */
   model: StartText;
@@ -1734,13 +1866,13 @@ export type StartIntent = {
   attachments?: string[];
 };
 
+export type StartPlace = "computer" | "cloud" | "agent" | (string & {});
+
 /** Where the session runs, and where that value came from. */
-export type StartPlace = {
+export type StartPlace2 = {
   value: Place;
   from: StartSource;
 };
-
-export type StartPlace2 = "computer" | "cloud" | "agent" | (string & {});
 
 export type StartSource = "asked" | "project" | "person" | "policy" | "default" | (string & {});
 
@@ -2506,6 +2638,7 @@ export const OPERATIONS = [
       "sessionLive",
       "sessionDelta",
       "sessionQueue",
+      "sessionRequests",
       "lagged",
       "subscriptionEnded"
     ]
@@ -3213,6 +3346,8 @@ export interface Pushes {
   sessionDelta: SessionDelta;
 
   sessionQueue: SessionQueue;
+
+  sessionRequests: SessionRequests;
 
   lagged: Lagged;
 

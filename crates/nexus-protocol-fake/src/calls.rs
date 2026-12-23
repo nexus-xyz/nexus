@@ -9,7 +9,6 @@ use nexus_protocol::args::{
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
 use nexus_protocol::prompt_events::unfit_answers;
-use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::turns::Decision;
 use nexus_protocol::workspace::WatchSessionChangesArgs;
 use nexus_session_types::limit_stop::CONTINUE;
@@ -215,7 +214,10 @@ impl FakeServer {
             "getSession" => {
                 let args: SessionArgs = parse(args)?;
                 let session = self.session(&args.session)?;
-                Ok(json!({"row": session.row(), "prompts": session.prompts(), "turn": session.current()}))
+                Ok(json!({
+                    "row": session.row(), "prompts": session.prompts(), "turn": session.current(),
+                    "requests": session.asks.requests(), "actions": session.asks.actions(),
+                }))
             }
             "listSessionEvents" => {
                 let args: ListSessionEventsArgs = parse(args)?;
@@ -321,21 +323,8 @@ impl FakeServer {
                 });
                 Ok(json!({}))
             }
-            // No agent here asks for a session or an action.
-            "answerSessionRequest" => {
-                let args: AnswerSessionRequestArgs = parse(args)?;
-                self.session(&args.session)?;
-                let message = format!("Request {} is not open.", args.request);
-                Err(ErrorObject::new("prompt_not_open", message).with_param("request"))
-            }
-            "undoSessionAction" => {
-                let args: UndoSessionActionArgs = parse(args)?;
-                self.session(&args.session)?;
-                Err(ErrorObject::new(
-                    "invalid_request",
-                    "This change can't be undone any more.",
-                ))
-            }
+            "answerSessionRequest" => self.answer_asked(args, after),
+            "undoSessionAction" => self.undo_action(args),
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;
                 let session = self.session(&args.session)?;
@@ -596,11 +585,19 @@ impl FakeServer {
         match effect {
             Effect::CatchUp { sub, session, after } => {
                 let queue = self.session(&session).map_or(Value::Null, Session::queue);
+                let asks = self
+                    .session(&session)
+                    .map(|state| state.asks.clone())
+                    .unwrap_or_default();
+                let asks = (asks.requests(), asks.actions());
                 self.watches.insert(
                     sub,
                     Watch {
                         session: session.clone(),
-                        follows: Follows::Events(queue.clone()),
+                        follows: Follows::Events {
+                            queue: queue.clone(),
+                            asks: asks.clone(),
+                        },
                         read: after,
                     },
                 );
@@ -618,6 +615,8 @@ impl FakeServer {
                     "prompts": state.prompts(),
                     "turn": state.current(),
                     "queue": queue,
+                    "requests": asks.0,
+                    "actions": asks.1,
                 });
                 for page in pages {
                     let seq = page.last().and_then(|event| event.get("seq")).and_then(Value::as_u64);
