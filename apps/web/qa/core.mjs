@@ -19,8 +19,9 @@ const REFUSED = {
   offline: ["server_error", "host_offline"],
 };
 
-/** A chat of the cases, `{ id, title, updatedAt, messages }`, as a stored session. `events` replaces the messages. */
-function session({ id, title = "", updatedAt = new Date().toISOString(), messages = [], events, row }, at) {
+/** A chat of the cases, `{ id, title, updatedAt, messages }`, as a stored session. `events` replaces the messages, and
+ * `workspace` is its folder. */
+function session({ id, title = "", updatedAt = new Date().toISOString(), messages = [], events, row, workspace }, at) {
   const stored = [];
   let turn = 0;
   for (const [i, { role, content }] of messages.entries()) {
@@ -33,7 +34,7 @@ function session({ id, title = "", updatedAt = new Date().toISOString(), message
     }
   }
   const place = { where: { kind: "cloud", machine: "cm_1" }, org: "acme", project: null, agent: "nexus", model: null, parent: null };
-  return { row: { id, kind: "chat", title, state: "running", ...place, archived: false, createdAt: updatedAt, updatedAt, ...row }, events: events ?? stored };
+  return { row: { id, kind: "chat", title, state: "running", ...place, archived: false, createdAt: updatedAt, updatedAt, ...row }, events: events ?? stored, workspace };
 }
 
 const ended = (turnId, status = "completed", error = null) => ({ kind: "turnEnd", turnId, status, costUsd: null, durationMs: 0, error });

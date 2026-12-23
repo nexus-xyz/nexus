@@ -164,6 +164,68 @@ fn github_connected_in_settings_tells_the_cloud_setup(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_access_review_cannot_replace_an_unseen_team_change(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_access("github".into(), "enabled_for_all", cx);
+        assert!(page.access_review.is_some());
+        page.save_access(cx);
+    });
+    let mut other = availability("available");
+    other["teams"] = json!(["restricted"]);
+    answer(
+        gateway.take("/v1/policies/connectors"),
+        json!({"connectors":[other]}),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        assert!(page.access_review.is_none());
+        assert!(matches!(page.notice, Some((_, Err(_)))));
+    });
+    assert!(
+        gateway.pending.lock().unwrap().is_empty(),
+        "no PUT for the stale review"
+    );
+}
+
+#[gpui_kit::test]
+fn a_missing_team_scope_cannot_confirm_an_organization_wide_change(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_access("github".into(), "enabled_for_all", cx);
+        page.save_access(cx);
+    });
+    answer(
+        gateway.take("/v1/policies/connectors"),
+        json!({"connectors":[availability("available")]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/policies/connectors/github"),
+        json!({"name":"github","availability":"enabled_for_all"}),
+        cx,
+    );
+    page.read_with(cx, |page, _| assert!(matches!(page.notice, Some((_, Err(_))))));
+}
+
+#[gpui_kit::test]
+fn a_refresh_cancels_an_access_review(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture(cx);
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| {
+        page.review_access("github".into(), "enabled_for_all", cx);
+        assert!(page.access_review.is_some());
+        page.load(cx);
+        assert!(page.access_review.is_none());
+    });
+    settle_refresh(&gateway, "available", true, cx);
+    page.update(cx, |page, cx| page.save_access(cx));
+    assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
 fn successful_policy_changes_refresh_the_catalog_access_in_both_directions(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture(cx);
     settle_refresh(&gateway, "disabled", false, cx);
@@ -172,7 +234,15 @@ fn successful_policy_changes_refresh_the_catalog_access_in_both_directions(cx: &
         ("available", true, Access::Usable, Group::On),
         ("disabled", false, Access::Unavailable, Group::Off),
     ] {
-        page.update(cx, |page, cx| page.set_availability("github".into(), level, cx));
+        page.update(cx, |page, cx| page.review_access("github".into(), level, cx));
+        assert!(gateway.pending.lock().unwrap().is_empty(), "review sends nothing");
+        page.update(cx, |page, cx| page.save_access(cx));
+        let original = if usable { "disabled" } else { "available" };
+        answer(
+            gateway.take("/v1/policies/connectors"),
+            json!({"connectors":[availability(original)]}),
+            cx,
+        );
         let write = gateway.take("/v1/policies/connectors/github");
         assert!(matches!(write.verb, crate::gateway::Verb::Put));
         assert_eq!(write.body, Some(json!({"availability":level})));
