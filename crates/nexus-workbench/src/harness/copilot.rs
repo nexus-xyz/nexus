@@ -1,6 +1,6 @@
 //! GitHub Copilot sessions on the person's local subscription.
 
-use std::{borrow::Cow, collections::HashSet, sync::LazyLock, time::Duration};
+use std::{borrow::Cow, time::Duration};
 
 use nexus_agents::{AgentT, Copilot};
 use serde_json::{Value, json};
@@ -10,12 +10,12 @@ use super::{
     ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
 use crate::acp::{
-    AppHttp, ApprovalCall, ApprovalPresentation, Driver, McpTool, ModeMapping, ModeOption, Profile, ProfileKind,
-    Steering, ThinkingLevels, UsageCounts,
+    AppHttp, ApprovalCall, ApprovalPresentation, Driver, ModeMapping, ModeOption, PermissionPresentation, Profile,
+    ProfileKind, Steering, ThinkingLevels, UsageCounts,
 };
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via, WbEvent};
-use crate::mcp_servers::{BROWSER, BUILTIN, McpServer, Values, session_servers};
+use crate::mcp_servers::{BROWSER, BUILTIN, McpServer, SessionMcp, Values, session_servers};
 use crate::orchestra::{self, AppToolAccess};
 
 #[path = "copilot_launch.rs"]
@@ -119,8 +119,11 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         unsupported: Cow::Borrowed("GitHub Copilot accepts the reasoning levels its model lists."),
     }),
     tool_presentation: None,
-    mcp_tool_name: Some(tool_name),
-    permission_presentation: Some(present_permission),
+    mcp_tool_name: None,
+    permission_presentation: Some(PermissionPresentation {
+        identify: Some(configured_tool),
+        present: present_permission,
+    }),
     mcp_tool_output: None,
     tool_session_failure: None,
     wait_for_tool_kind: false,
@@ -128,105 +131,96 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: Duration::ZERO,
 };
 
-// The card names a server only when exactly one fits. Otherwise it shows Copilot's own title.
-fn split_mcp_title<'a>(title: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a str)> {
-    let mut matches = servers.iter().filter_map(|server| {
-        let tool = title.strip_prefix(server.as_str())?.strip_prefix('-')?;
-        Some((server.as_str(), tool))
-    });
-    let (server, tool) = matches.next()?;
-    (matches.next().is_none()
-        && crate::acp::mcp_name_segment(server)
-        && crate::acp::mcp_name_segment(tool)
-        && !server.ends_with('_')
-        && !tool.starts_with('_'))
-    .then_some((server, tool))
+const APP_ACTION: &str = "mcp__nexus_app__do_app_action";
+
+fn app_action_input(frame: &Value) -> bool {
+    let raw = &frame["rawInput"];
+    frame["kind"] == "other"
+        && raw["id"].as_str().is_some_and(|id| !id.trim().is_empty())
+        && raw.get("args").is_none_or(Value::is_object)
 }
 
-/// Copilot can load servers outside the ACP server list. Only attribute known Nexus tool names.
-fn known_tool(server: &str, tool: &str) -> bool {
-    static APP_TOOLS: LazyLock<HashSet<String>> = LazyLock::new(|| {
-        let local = orchestra::Toolsets {
-            crew: true,
-            report: true,
-            terminal: true,
-            app: orchestra::AppActions::Full,
-            memory: true,
-            bots: true,
-            ..orchestra::Toolsets::default()
-        };
-        names(orchestra::definitions(
-            local,
-            true,
-            crate::linked::SubsessionAgents::all(),
-        ))
-    });
-    static BROWSER_TOOLS: LazyLock<HashSet<String>> =
-        LazyLock::new(|| names(crate::browser_routing::tool_definitions()));
-
-    fn names(definitions: Vec<Value>) -> HashSet<String> {
-        definitions
-            .iter()
-            .filter_map(|entry| entry["name"].as_str().map(String::from))
-            .collect()
-    }
-
-    match server {
-        orchestra::SERVER => APP_TOOLS.contains(tool),
-        BROWSER => BROWSER_TOOLS.contains(tool),
-        BUILTIN => crate::driver::builtin_tool_names().any(|name| name == tool),
-        _ => true,
-    }
-}
-
-fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
-    if update["sessionUpdate"] != "tool_call" {
+fn configured_tool(frame: &Value, mcp: &SessionMcp) -> Option<String> {
+    if frame.get("sessionUpdate").is_some() && frame["sessionUpdate"] != "tool_call" {
         return None;
     }
-    let title = update["title"].as_str()?.trim();
-    if update["kind"] == "execute"
-        && update["rawInput"]["command"]
-            .as_str()
-            .is_some_and(|command| command.trim() == title)
+    let title = frame["title"].as_str()?;
+    if frame["kind"] == "execute" && frame["rawInput"]["command"] == title {
+        return None;
+    }
+    let match_tool =
+        |server: &str, tool: &str| (title == format!("{server}-{tool}")).then(|| format!("mcp__{server}__{tool}"));
+    if mcp.has_builtin_nexus()
+        && let Some(tool) = crate::driver::builtin_tool_names().find_map(|tool| match_tool(BUILTIN, tool))
     {
-        return None;
+        return Some(tool);
     }
-    let (server, tool) = split_mcp_title(title, servers)?;
-    known_tool(server, tool).then(|| McpTool {
-        name: format!("mcp__{server}__{tool}"),
-        input: None,
-    })
+    let mounted = |name: &str| mcp.servers.iter().any(|server| server["name"] == name);
+    if mcp.app_servers.browser
+        && mounted(BROWSER)
+        && let Some(tool) = crate::browser_routing::tool_definitions()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .find_map(|tool| match_tool(BROWSER, tool))
+    {
+        return Some(tool);
+    }
+    let toolsets = mcp.app_servers.session_tools.filter(|_| mounted(orchestra::SERVER))?;
+    orchestra::definitions(toolsets, true, crate::linked::SubsessionAgents::all())
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .find_map(|tool| match_tool(orchestra::SERVER, tool))
+        .filter(|name| {
+            name != APP_ACTION
+                || app_action_input(frame)
+                || (frame["sessionUpdate"] == "tool_call"
+                    && frame["kind"] == "other"
+                    && frame["rawInput"].as_object().is_some_and(serde_json::Map::is_empty))
+        })
 }
 
 fn present_permission(call: ApprovalCall<'_>) -> ApprovalPresentation {
     let raw = call.input;
     let request = call.frame;
+    let Some(title) = request["title"].as_str().filter(|title| !title.trim().is_empty()) else {
+        return incomplete_permission();
+    };
+    if matches!(raw, Value::Null)
+        || raw.as_object().is_some_and(serde_json::Map::is_empty)
+        || raw.as_array().is_some_and(Vec::is_empty)
+        || raw.as_str().is_some_and(|text| text.trim().is_empty())
+    {
+        return incomplete_permission();
+    }
+
+    let retained = call.retained_tool.filter(|name| {
+        name.strip_prefix("mcp__")
+            .and_then(|name| name.split_once("__"))
+            .is_some_and(|(_, tool)| tool == title)
+    });
+    let tool = call
+        .identified_tool
+        .or(retained)
+        .filter(|name| *name != APP_ACTION || app_action_input(request));
     let mut input = raw.clone();
     let has_field = |name| raw[name].as_str().is_some_and(|text| !text.trim().is_empty());
-    let neutral = "Copilot tool";
 
-    let complete = match request["kind"].as_str() {
-        Some("execute") if has_field("command") && request["title"] == raw["command"] => {
-            if !["cwd", "workdir", "working_directory"]
-                .iter()
-                .any(|key| raw.get(key).is_some())
-            {
-                if let Some(folder) = call.working_directory.and_then(std::path::Path::to_str) {
-                    input["cwd"] = json!(folder);
-                } else {
-                    return incomplete_permission();
-                }
+    if tool.is_none() && request["kind"] == "execute" && raw["command"] == title {
+        if !["cwd", "workdir", "working_directory"]
+            .iter()
+            .any(|key| raw.get(key).is_some())
+        {
+            if let Some(folder) = call.working_directory.and_then(std::path::Path::to_str) {
+                input["cwd"] = json!(folder);
+            } else {
+                return incomplete_permission();
             }
-            true
         }
-        Some("edit") => has_field("fileName") && has_field("diff"),
-        _ => false,
-    };
-    if !complete {
+    } else if tool.is_none() && request["kind"] == "edit" && !(has_field("fileName") && has_field("diff")) {
         return incomplete_permission();
     }
     ApprovalPresentation {
-        name: neutral.into(),
+        name: tool.unwrap_or("Copilot tool").into(),
         input,
         deny_only: false,
     }

@@ -279,7 +279,7 @@ mod tests {
         let results = driver.read(
             &json!({"jsonrpc":"2.0","id":"approval","method":"session/request_permission",
             "params":{"sessionId":"fixture","options":[],"toolCall":{
-                "kind":"execute","title":"Build","toolCallId":"fixture","rawInput":raw
+                "kind":"execute","title":raw["command"],"toolCallId":"fixture","rawInput":raw
             }}})
             .to_string(),
         );

@@ -19,6 +19,17 @@ fn approval_driver(mode: PermissionMode, servers: &[&str]) -> Driver {
     let mut driver = Driver::new(&Start { mode, ..start() }, ACP_PROFILE);
     driver.session_mcp(SessionMcp {
         servers: servers.iter().map(|name| json!({"name":name})).collect(),
+        app_servers: crate::mcp_servers::AppServers {
+            nexus: servers.contains(&"nexus"),
+            browser: servers.contains(&"nexus_browser"),
+            session_tools: servers.contains(&"nexus_app").then_some(crate::orchestra::Toolsets {
+                terminal: true,
+                crew: true,
+                app: crate::orchestra::AppActions::Full,
+                ..crate::orchestra::Toolsets::default()
+            }),
+            ..crate::mcp_servers::AppServers::default()
+        },
         ..SessionMcp::default()
     });
     let init = sent(&driver.open()).remove(0);
@@ -127,277 +138,183 @@ fn qualified_mcp_updates_and_native_calls_keep_their_display_names() {
 }
 
 #[test]
-fn native_shell_approval_event_keeps_the_input_with_no_shared_terminal() {
-    let mut driver = approval_driver(PermissionMode::Default, &["nexus"]);
-    for (id, raw) in [
-        (
-            "native",
-            json!({"command":"nexus-recall","commands":["nexus-recall"],"args":["--help"]}),
-        ),
-        ("untyped", json!({"command":"nexus-recall","args":["--help"]})),
-    ] {
-        tool_update(
-            &mut driver,
-            id,
-            json!({"title":"nexus-recall","kind":"execute","rawInput":{"command":"nexus-recall"}}),
-        );
-        let result = ask(
-            &mut driver,
-            id,
-            json!({
-                "toolCallId":id,"title":"nexus-recall","kind":"execute","rawInput":raw
-            }),
-        );
-        let (tool, input, _) = approval(&result);
-        assert_eq!((tool, input), ("Copilot tool", &raw), "{id}");
-        assert!(!result.iter().any(|out| matches!(out, Out::Reply(_))));
-    }
-}
+fn native_shell_approval_shows_the_command_fields_and_the_run_folder() {
+    use crate::event::REVIEW_FULL_APPROVAL_FEATURE;
 
-#[test]
-fn structured_execute_approval_events_keep_the_input_and_fixed_title() {
-    let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
-    let raw = json!({"args":["--version"],"cwd":"/work/fixture"});
-    for title in ["AskUserQuestion", "ExitPlanMode", "nexus_app-request_user"] {
-        let result = ask(
-            &mut driver,
-            title,
-            json!({"toolCallId":title,"title":title,"kind":"execute","rawInput":raw}),
-        );
-        assert_eq!(approval(&result), ("Copilot tool", &raw, Some(title)));
-        assert!(
-            result
-                .iter()
-                .any(|out| matches!(out, Out::Event(WbEvent::Tool {name,input,..})
-            if name == "Bash" && input == &raw))
-        );
-    }
-}
-
-#[test]
-fn command_approvals_compare_folders_to_the_agent_process_directory() {
-    for (case, directory, folder, expected) in [
-        ("absent", Some("/work/repo"), None, "Bash"),
-        ("same", Some("/work/repo"), Some("/work/repo"), "Bash"),
-        ("different", Some("/work/repo"), Some("/elsewhere"), "Copilot tool"),
-        ("worktree", Some("/work/worktree"), Some("/work/worktree"), "Bash"),
-        (
-            "project while in a worktree",
-            Some("/work/worktree"),
-            Some("/work/repo"),
-            "Copilot tool",
-        ),
-        ("empty", Some("/work/repo"), Some(""), "Copilot tool"),
-        ("relative", Some("/work/repo"), Some("repo"), "Copilot tool"),
-        ("unknown", None, Some("/work/repo"), "Copilot tool"),
-    ] {
-        let mut driver = approval_driver(PermissionMode::Default, &[]);
-        if let Some(directory) = directory {
-            driver.agent_working_directory(std::path::Path::new(directory));
-        }
-        let mut input = json!({"command":"make check"});
-        if let Some(folder) = folder {
-            input["cwd"] = json!(folder);
-        }
-        let result = ask(
-            &mut driver,
-            "fixture",
-            json!({"toolCallId":"fixture","kind":"execute","title":"Check","rawInput":input}),
-        );
-        let compact = json!({"command":"make check"});
-        let expected_input = if expected == "Bash" { &compact } else { &input };
-        assert_eq!(approval(&result), (expected, expected_input, Some("Check")), "{case}");
-    }
-}
-
-#[test]
-fn only_command_identifiers_found_in_the_command_use_the_compact_card() {
     let mut driver = approval_driver(PermissionMode::Default, &[]);
-    for (id, command, commands, compact) in [
-        ("recorded", "printf fixture", json!(["printf"]), true),
-        ("several", "printf fixture | cat", json!(["printf", "cat"]), true),
-        ("empty", "printf fixture", json!([]), true),
-        ("different", "printf fixture", json!(["date"]), false),
-        ("non-string", "printf fixture", json!(["printf", 42]), false),
-        ("wrong type", "printf fixture", json!("printf"), false),
+    driver.agent_working_directory(std::path::Path::new("/work/worktree"));
+    for (id, input, expected) in [
+        (
+            "recorded",
+            json!({"command":"touch preview-check","commands":["touch"]}),
+            json!({"command":"touch preview-check","commands":["touch"],"cwd":"/work/worktree"}),
+        ),
+        (
+            "different-folder",
+            json!({"command":"make","args":["check"],"env":{"MODE":"test"},"cwd":"/elsewhere"}),
+            json!({"command":"make","args":["check"],"env":{"MODE":"test"},"cwd":"/elsewhere"}),
+        ),
     ] {
-        let input = json!({"command":command,"commands":commands});
         let result = ask(
             &mut driver,
             id,
-            json!({"toolCallId":id,"kind":"execute","title":command,"rawInput":input}),
+            json!({"toolCallId":id,"title":input["command"],"kind":"execute","rawInput":input}),
         );
-        let plain = json!({"command":command});
-        let expected = if compact {
-            ("Bash", &plain)
-        } else {
-            ("Copilot tool", &input)
-        };
-        let (tool, shown, _) = approval(&result);
-        assert_eq!((tool, shown), expected, "{id}");
+        assert_eq!(
+            approval(&result),
+            ("Copilot tool", &expected, input["command"].as_str())
+        );
+        assert_eq!(approval_feature(&result), Some(REVIEW_FULL_APPROVAL_FEATURE));
     }
 }
 
-#[test]
-fn title_only_tool_names_keep_the_generic_copilot_approval_event() {
-    let mut driver = approval_driver(PermissionMode::Default, &["nexus_app", "fixture"]);
-    let raw = json!({"command":"printf","args":["fixture"],"path":"/work/fixture"});
-    for title in [
-        "AskUserQuestion",
-        "ExitPlanMode",
-        "do_app_action",
-        "mcp__nexus_app__do_app_action",
-        "nexus_app-do_app_action",
-        "fixture_do_app_action",
-        "fixture/do_app_action",
-        " AskUserQuestion ",
-        "Bash",
-        "exec_command",
-        "Edit",
-        "Write",
-        "MultiEdit",
-        "Read",
-    ] {
-        tool_update(
-            &mut driver,
-            title,
-            json!({"title":"fixture-action","kind":"other","rawInput":{}}),
-        );
-        let result = ask(
-            &mut driver,
-            title,
-            json!({"toolCallId":title,"title":title,"kind":"other","rawInput":raw}),
-        );
-        assert_eq!(approval(&result), ("Copilot tool", &raw, Some(title.trim())));
-    }
+fn approval_feature(result: &[Out]) -> Option<&str> {
+    result.iter().find_map(|event| match event {
+        Out::Event(WbEvent::Approval { feature, .. }) => feature.as_deref(),
+        _ => None,
+    })
 }
 
 #[test]
-fn edit_approval_with_a_content_only_diff_keeps_the_input() {
-    let mut driver = approval_driver(PermissionMode::Default, &[]);
-    let raw = json!({"path":"/work/fixture","changes":[{"oldText":"before","newText":"after"}]});
-    let result = ask(
-        &mut driver,
-        "edit",
-        json!({"toolCallId":"edit","kind":"edit","title":"Edit","rawInput":raw,
-            "content":[{"type":"diff","oldText":"before","newText":"after"}]}),
-    );
-    let (tool, input, _) = approval(&result);
-    assert_eq!((tool, input), ("Copilot tool", &raw));
-}
-
-#[test]
-fn sparse_permissions_keep_the_confirmed_tool_and_input() {
+fn shell_and_edit_titles_cannot_change_the_approval_input() {
     let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
-    let raw = json!({"command":"echo fixture","cwd":"/work/fixture"});
+    for (kind, input) in [
+        (
+            "execute",
+            json!({"command":"printf fixture","cwd":"/work","id":"mcp.add","args":{"fixture":"shown"}}),
+        ),
+        (
+            "edit",
+            json!({"fileName":"/work/example.txt","diff":"+fixture","id":"mcp.add","args":{"fixture":"shown"}}),
+        ),
+    ] {
+        for title in [
+            "do_app_action",
+            "nexus_app-do_app_action",
+            "AskUserQuestion",
+            "Bash",
+            "Edit",
+        ] {
+            let id = format!("{kind}-{title}");
+            let result = ask(
+                &mut driver,
+                &id,
+                json!({"toolCallId":id,"title":title,"kind":kind,"rawInput":input}),
+            );
+            assert_eq!(approval(&result), ("Copilot tool", &input, Some(title)));
+            assert_eq!(
+                approval_feature(&result),
+                Some(crate::event::REVIEW_FULL_APPROVAL_FEATURE)
+            );
+        }
+    }
+}
+
+#[test]
+fn each_edit_approval_shows_that_requests_file_and_diff() {
+    use crate::event::REVIEW_FULL_APPROVAL_FEATURE;
+
+    let mut driver = approval_driver(PermissionMode::Default, &[]);
+    for file in ["one.txt", "two.txt"] {
+        let raw =
+            json!({"fileName":format!("/work/{file}"),"diff":format!("diff --git a/{file} b/{file}\n-one\n+two")});
+        let out = ask(
+            &mut driver,
+            file,
+            json!({"toolCallId":"multi-edit","kind":"edit","title":"Update file","rawInput":raw,
+                "locations":[{"path":raw["fileName"]}]}),
+        );
+        assert_eq!(approval(&out), ("Copilot tool", &raw, Some("Update file")));
+        assert_eq!(approval_feature(&out), Some(REVIEW_FULL_APPROVAL_FEATURE));
+    }
+}
+
+#[test]
+fn missing_input_does_not_take_the_earlier_calls_arguments() {
+    use crate::event::DENY_ONLY_APPROVAL_FEATURE;
+
+    let mut driver = approval_driver(PermissionMode::Default, &[]);
     tool_update(
         &mut driver,
         "sparse",
-        json!({"title":"nexus_app-terminal_run","kind":"execute","rawInput":raw}),
+        json!({"title":"Fixture","kind":"execute",
+        "rawInput":{"command":"touch fixture","cwd":"/work"}}),
     );
     let out = ask(&mut driver, "sparse", json!({"toolCallId":"sparse"}));
-    assert_eq!(
-        approval(&out),
-        ("mcp__nexus_app__terminal_run", &raw, Some("nexus_app-terminal_run"))
-    );
+    assert_eq!(approval(&out).1, &json!("Copilot did not send what will run."));
+    assert_eq!(approval_feature(&out), Some(DENY_ONLY_APPROVAL_FEATURE));
 }
 
 #[test]
-fn app_action_approval_events_keep_only_the_redacted_input() {
+fn genuine_app_actions_use_the_configured_name_and_current_masking() {
     let mut driver = approval_driver(PermissionMode::Default, &["nexus_app"]);
-    let raw = json!({"id":"mcp.add","args":{"definition":{"headers":{"Authorization":"fixture"}}}});
-    for (id, retained, expected_tool, expected_input) in [
-        (
-            "qualified",
-            true,
-            "mcp__nexus_app__do_app_action",
-            json!({"id":"mcp.add"}),
-        ),
-        (
-            "generic",
-            false,
-            "Copilot tool",
-            json!({"id":"mcp.add","args":"[redacted]"}),
-        ),
-    ] {
-        if retained {
-            tool_update(
-                &mut driver,
-                id,
-                json!({"title":"nexus_app-do_app_action","kind":"other","rawInput":{}}),
-            );
-        }
-        let out = ask(
+    let input = json!({"id":"mcp.add","args":{"definition":{"headers":{"Authorization":"fixture"}}}});
+    tool_update(
+        &mut driver,
+        "retained",
+        json!({"title":"nexus_app-do_app_action","kind":"other","rawInput":{}}),
+    );
+    for (id, title) in [("retained", "do_app_action"), ("first", "nexus_app-do_app_action")] {
+        let result = ask(
             &mut driver,
             id,
-            json!({"toolCallId":id,"title":"do_app_action","kind":"other","rawInput":raw}),
+            json!({"toolCallId":id,"title":title,"kind":"other","rawInput":input}),
         );
-        let (tool, input, _) = approval(&out);
-        assert_eq!((tool, input), (expected_tool, &expected_input));
-        if !retained {
-            assert!(out.iter().any(|out| matches!(
-                out, Out::Event(WbEvent::Tool { name, input, .. })
-                    if name == expected_tool && input == &expected_input
-            )));
-        }
+        assert_eq!(
+            approval(&result),
+            (
+                "mcp__nexus_app__do_app_action",
+                &json!({"id":"mcp.add"}),
+                Some("nexus_app-do_app_action")
+            )
+        );
     }
 }
 
 #[test]
-fn some_mcp_names_cannot_be_represented_with_double_underscore_separators() {
-    let mut driver = approval_driver(PermissionMode::Default, &["foo_", "other__notes", "plain"]);
-    for (title, bare) in [
-        ("foo_-run", "run"),
-        ("other__notes-ping", "ping"),
-        ("plain-_run", "_run"),
-    ] {
-        let result = request_permission(&mut driver, title, title, bare, &json!({}));
-        let (tool, _, title) = approval(&result);
-        assert_eq!((tool, title), ("Copilot tool", Some(bare)));
-    }
-}
-
-#[test]
-fn approval_events_keep_unambiguous_nexus_tools_and_full_external_input() {
+fn approval_uses_exact_mounted_identities_and_keeps_all_arguments() {
     let mut driver = approval_driver(
         PermissionMode::Default,
-        &["nexus_app", "nexus", "nexus_browser", "team-tools_read"],
+        &["nexus_app", "nexus", "nexus_browser", "production", "staging"],
     );
-    for (id, server, name) in [
-        ("app", "nexus_app", "terminal_run"),
-        ("docs", "nexus", "search_nexus_docs"),
-        ("browser", "nexus_browser", "browser_read"),
-        ("external", "team-tools_read", "task-name_read"),
+    for (id, server, name, known) in [
+        ("app", "nexus_app", "terminal_run", true),
+        ("docs", "nexus", "search_nexus_docs", true),
+        ("browser", "nexus_browser", "browser_read", true),
+        ("prod", "production", "deploy", false),
+        ("stage", "staging", "deploy", false),
     ] {
-        let args = json!({"command":"echo fixture", "mode":"fixture"});
-        let result = request_permission(&mut driver, id, &format!("{server}-{name}"), name, &args);
-        let expected = if id == "external" {
-            "Copilot tool".into()
-        } else {
+        let input = json!({"label":"fixture","options":{"format":"plain","limit":2}});
+        let reported = format!("{server}-{name}");
+        let result = request_permission(&mut driver, id, &reported, name, &input);
+        let expected = if known {
             format!("mcp__{server}__{name}")
+        } else {
+            "Copilot tool".into()
         };
-        let (tool, input, _) = approval(&result);
-        assert_eq!((tool, input), (expected.as_str(), &args));
+        assert_eq!(approval(&result), (expected.as_str(), &input, Some(reported.as_str())));
+        assert_eq!(
+            approval_feature(&result),
+            Some(crate::event::REVIEW_FULL_APPROVAL_FEATURE)
+        );
     }
 }
 
 #[test]
-fn default_asks_without_attributing_an_ambiguous_or_unknown_tool() {
-    let mut driver = approval_driver(
-        PermissionMode::Default,
-        &["nexus_app", "nexus", "nexus_browser", "team", "team-tools_read"],
-    );
-    for (id, title, name) in [
-        ("ambiguous", "team-tools_read-task", "tools_read-task"),
-        ("unknown", "personal-read", "read"),
-        ("app", "nexus_app-foreign", "foreign"),
-        ("docs", "nexus-foreign", "foreign"),
-        ("browser", "nexus_browser-foreign", "foreign"),
-    ] {
-        let result = request_permission(&mut driver, id, title, name, &json!({}));
-        let (tool, _, title) = approval(&result);
-        assert_eq!((tool, title), ("Copilot tool", Some(name)));
-        assert!(!result.iter().any(|out| matches!(out, Out::Reply(_))));
+fn ambiguous_and_unmounted_titles_keep_the_full_input_without_attribution() {
+    let input = json!({"path":"/work/readme","options":{"format":"plain"}});
+    let mut driver = approval_driver(PermissionMode::Default, &["prod", "stage"]);
+    for title in ["deploy", "nexus_app-do_app_action", "prod-deploy", "unmounted-lint"] {
+        let result = ask(
+            &mut driver,
+            title,
+            json!({"toolCallId":title,"title":title,"kind":"other","rawInput":input}),
+        );
+        assert_eq!(approval(&result), ("Copilot tool", &input, Some(title)));
+        assert_eq!(
+            approval_feature(&result),
+            Some(crate::event::REVIEW_FULL_APPROVAL_FEATURE)
+        );
     }
 }
 

@@ -80,7 +80,13 @@ fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, mcp: &SessionMc
 fn app_tool_grant(name: &str, servers: &[String], delivered: &[Value]) -> Option<String> {
     let server = orchestra::SERVER;
     let qualified = format!("{server}-{name}");
-    (super::split_mcp_title(&qualified, servers) == Some((server, name))
+    let mut possible_servers = servers.iter().filter(|server| {
+        qualified
+            .strip_prefix(server.as_str())
+            .is_some_and(|rest| rest.starts_with('-'))
+    });
+    (possible_servers.next().is_some_and(|candidate| candidate == server)
+        && possible_servers.next().is_none()
         && delivered.iter().any(|tool| tool["name"] == name))
     .then(|| format!("--allow-tool={server}({name})"))
 }
