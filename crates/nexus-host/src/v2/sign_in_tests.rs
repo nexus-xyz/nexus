@@ -18,6 +18,7 @@ fn client(server: &Arc<Server>, peer: Peer) -> Client {
         place: super::place(server),
         server: server.clone(),
         peer,
+        name: "Test app".into(),
         limits: Limits::default(),
         running: Running::new(),
         offers: Vec::new(),
