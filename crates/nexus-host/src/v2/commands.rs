@@ -333,12 +333,18 @@ impl Client {
             name if name == ops::SendSessionMessage::INFO.name => {
                 let args: SendSessionMessageArgs = args::<ops::SendSessionMessage>(call.args)?;
                 self.held(&args.session).await?;
-                ok::<ops::SendSessionMessage>(&api.send_session_message(&args).await.map_err(refused)?)
+                let typed = &self.server.hub.typed;
+                let sent = typed.run(&args.idempotency_key, api.send_session_message(&args)).await;
+                ok::<ops::SendSessionMessage>(&sent.map_err(refused)?)
             }
             name if name == ops::ChangeQueuedMessage::INFO.name => {
                 let args: ChangeQueuedMessageArgs = args::<ops::ChangeQueuedMessage>(call.args)?;
                 self.held(&args.session).await?;
-                api.change_queued_message(args).await.map_err(refused)?;
+                let (typed, key) = (&self.server.hub.typed, args.idempotency_key.clone());
+                typed
+                    .run(&key, api.change_queued_message(args))
+                    .await
+                    .map_err(refused)?;
                 ok::<ops::ChangeQueuedMessage>(&done)
             }
             name if name == ops::AnswerSessionPrompt::INFO.name => {
