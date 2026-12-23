@@ -4,6 +4,7 @@ name: desktop
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   merge_group:
     types: [checks_requested]
   push:
@@ -16,7 +17,9 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: desktop-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # A label that changes nothing here gets its own group, so it cancels no run. Its jobs skip under another name, so
+  # they replace no check.
+  group: desktop-${{ github.event_name == 'push' && github.sha || (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -54,6 +57,8 @@ jobs:
   # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
   # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
   changes:
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'changes (label ignored)' || 'changes' }}
+    if: ${{ !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
@@ -61,6 +66,8 @@ jobs:
       actions: read # the merge queue's run on this commit, read by the decision on a push
     outputs:
       run: ${{ steps.paths.outputs.run }}
+      draft: ${{ steps.paths.outputs.draft }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -73,13 +80,15 @@ jobs:
           BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
           # Only a push asks the API whether the merge queue ran these checks (queue_proof.py).
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          # A draft asks the API whether the pull request is still one (ci_changed.py).
+          CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
 
   desktop:
     # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
     name: desktop (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -125,6 +134,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        if: ${{ needs.changes.outputs.draft != 'true' }}
         with:
           tool: cargo-nextest@0.9.146
       # Reports warnings without failing: the app still has dead-code warnings, and only the shared crates are held to
@@ -133,41 +143,58 @@ jobs:
         shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
         run: cargo clippy --locked $DESKTOP_CRATES --all-targets
       - name: cargo nextest
+        if: ${{ needs.changes.outputs.draft != 'true' }}
         shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
         run: cargo nextest run --locked $DESKTOP_CRATES
       - name: Linux GPUI notification tests
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
         run: cargo nextest run --locked -p gpui_platform_linux -E 'test(system_notifications::)'
       # The version check of a beta build (packaging/above_stable.py), which release.yml's `plan` job runs.
       - name: Version script tests
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
         run: python3 -m unittest apps/desktop/packaging/test_above_stable.py
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
+        if: ${{ needs.changes.outputs.draft != 'true' }}
         run: node --test apps/desktop/packaging/install/install.test.mjs
       # The release's feed script (packaging/feed.py), the notice script (packaging/notice.py) and the Homebrew cask
       # (packaging/homebrew/render.py). The updater crate's tests read the same sample manifest and the same notice cases.
       # The Linux package recipes (packaging/linux/test_packages.py): each one depends on bubblewrap.
       - name: Feed and notice script tests
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
         run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
   # unexpanded name, so the three desktop (<os>) checks would never report on a change outside CI_PATHS. This job
-  # always reports: it passes when every system passed or the change skipped them, and fails otherwise.
+  # always reports, except on a label that changes nothing: it passes when every system passed or the change skipped
+  # them, and fails otherwise.
   desktop-all:
-    name: desktop (all systems)
+    name: ${{ (github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) && 'desktop (label ignored)' || 'desktop (all systems)' }}
     needs: [changes, desktop]
-    if: ${{ always() }}
+    if: ${{ always() && !(github.event.action == 'labeled' && (github.event.label.name != 'full-ci' || !github.event.pull_request.draft)) }}
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      - name: "Tests deferred: draft PR"
+        if: ${{ needs.changes.outputs.run != 'false' && needs.changes.outputs.draft == 'true' }}
+        run: |
+          message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          echo "::notice title=desktop::$message"
+          echo "desktop: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Every system passed or was skipped
         env:
           CHANGES: ${{ needs.changes.result }}
           DESKTOP: ${{ needs.desktop.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          DRAFT: ${{ needs.changes.outputs.draft }}
+          ATTEMPT: ${{ needs.changes.outputs.attempt }}
         run: |
           echo "changes: $CHANGES, desktop: $DESKTOP"
+          # A partial re-run keeps the old draft decision, and the pull request may be ready by now.
+          if [[ "$DRAFT" == true && "$ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::This run started on a draft. Use 'Re-run all jobs', which reads the pull request again."
+            exit 1
+          fi
           if [[ "$DESKTOP" == success ]]; then exit 0; fi
-          if [[ "$DESKTOP" == skipped && "$CHANGES" == success ]]; then exit 0; fi
+          if [[ "$DESKTOP" == skipped && "$CHANGES" == success && "$RUN" == false ]]; then exit 0; fi
           exit 1
