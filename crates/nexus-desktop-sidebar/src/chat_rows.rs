@@ -68,7 +68,9 @@ pub fn chat_row(
     })
     .relative()
     .when(indented, |row| row.pl(px(SESSION_INDENT)))
-    .child(tail);
+    .child(tail)
+    .role(gpui_kit::accesskit::Role::Button)
+    .aria_label(session.title.clone());
     focusable(row, palette)
 }
 
