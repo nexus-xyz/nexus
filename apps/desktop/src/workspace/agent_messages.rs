@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::event::{InboxStatus, Sender, SessionAgent};
+use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent};
 
 use super::super::code_view::CodeView;
 use super::super::disc_stack::{STACK_DISC, disc_stack};
@@ -124,6 +124,7 @@ impl Workspace {
             })
             .unwrap_or_default();
         let count = messages.len();
+        let notices = inbox_rows::only_notices(&messages);
         let newest = messages.iter().map(|message| message.at).max().unwrap_or(0);
         let joined = arrived_now(newest, shared.now);
         let id = format!("inbox-group-{key}");
@@ -131,7 +132,7 @@ impl Workspace {
             .min_w_0()
             .gap(px(4.))
             .child(label(
-                inbox_rows::group_label(count, shared.parts.short_head).into(),
+                inbox_rows::group_label(count, notices, shared.parts.short_head).into(),
                 id.clone(),
                 palette,
             ))
@@ -154,12 +155,10 @@ impl Workspace {
             .copied();
         let head = fold_head(id, Some(open), palette)
             .role(Role::Button)
-            .aria_label(inbox_rows::group_aria(count, &summary, open))
-            .children(
-                shared
-                    .logos
-                    .then(|| self.agent_message_stack(view, &messages, key, joined, shared.parts.stack, palette, cx)),
-            )
+            .aria_label(inbox_rows::group_aria(count, notices, &summary, open))
+            .children(shared.logos.then(|| {
+                self.agent_message_stack(view, &messages, notices, key, joined, shared.parts.stack, palette, cx)
+            }))
             .child(words)
             .child(div().flex_1())
             .children((newest > 0).then(|| facts(crate::code::age(newest, shared.now), palette)))
@@ -200,8 +199,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One message's row, folded to one line or open on the rail. `single`: it is a group of one, and says "Message
-    /// from".
+    /// One inbox row, folded to one line or open on the rail. `single`: the row stands alone.
     #[allow(clippy::too_many_arguments)]
     fn agent_message_row(
         &self,
@@ -229,6 +227,8 @@ impl Workspace {
             open,
         );
         let group = format!("inbox-row-{id}");
+        let notice = message.relation == InboxRelation::Notice;
+        let relation = (!notice).then(|| inbox_rows::relation_word(message.relation));
         let actions = h_flex()
             .flex_none()
             .gap(px(2.))
@@ -240,21 +240,26 @@ impl Workspace {
         let head = fold_head(group.clone(), Some(open), palette)
             .role(Role::Button)
             .aria_label(aria)
-            .when(single, |head| {
-                head.child(label("Message from".into(), group.clone(), palette))
-            })
+            .when(notice && shared.parts.short_notice, |head| head.gap_1())
+            .children(
+                inbox_rows::row_label(message.relation, single, shared.parts.short_notice).map(|words| {
+                    label(words.into(), group.clone(), palette).debug_selector(|| format!("{group}-label-{words}"))
+                }),
+            )
             // A box under 600 px moves the relation tag into the logo's tooltip.
             .child(sender_mark(
                 id,
                 agent,
-                (!shared.parts.relation).then(|| inbox_rows::relation_word(message.relation)),
+                relation.filter(|_| !shared.parts.relation),
                 shared.logos,
                 palette,
             ))
             .child(session_title(title, palette).max_w(px(220.)))
-            .when(shared.parts.relation, |head| {
-                head.child(tag(inbox_rows::relation_word(message.relation), palette))
-            })
+            .children(
+                relation
+                    .filter(|_| shared.parts.relation)
+                    .map(|word| tag(word, palette)),
+            )
             .child(match (shared.parts.first_line && !open, first.is_empty()) {
                 (true, false) => div()
                     .flex_1()
@@ -303,6 +308,7 @@ impl Workspace {
         &self,
         view: &CodeView,
         messages: &[&InboxMessage],
+        notices: bool,
         key: i64,
         joined: bool,
         stack: usize,
@@ -370,7 +376,8 @@ impl Workspace {
                 names.push(name);
             }
         }
-        let tip = format!("From {}", names.join(", "));
+        let prefix = if notices { "About" } else { "From" };
+        let tip = format!("{prefix} {}", names.join(", "));
         h_flex()
             .id(("inbox-stack", key as u64))
             .flex_none()
@@ -389,8 +396,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The agent that wrote `message`: the one it recorded, else the one its sender's session runs now. None for an
-    /// older message whose sender is no longer listed.
+    /// The recorded agent for the session in `message.from`, or the agent that session runs now.
     fn sender_agent(&self, message: &InboxMessage) -> Option<SessionAgent> {
         let Sender::Session { thread_id, .. } = &message.from;
         message
@@ -482,6 +488,7 @@ fn inbox_state(message: &InboxMessage, words: &str, hovered: bool, shared: &Shar
     let shown = !inbox_rows::words_on_hover(message.state) || hovered;
     let state = h_flex()
         .id(("inbox-state", id))
+        .debug_selector(|| format!("inbox-state-{id}"))
         .flex_none()
         .gap(px(6.))
         .text_size(px(13.))
