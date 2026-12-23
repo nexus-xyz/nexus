@@ -102,6 +102,8 @@ nexus-host = { path = "../nexus-host" }
 
 # The cloud machines' tests (`src/cloud/tests.rs`): the cloud provider's API and Gateway's `/v1/cloud/machines` in memory.
 [dev-dependencies]
+# A session with no agent process, for the tests of its files, changes and git (`src/core_workspace_tests.rs`).
+nexus-workbench = { path = "../nexus-workbench", features = ["core-test-support"] }
 rusqlite = { version = ">=0.40.2, <0.42", features = ["bundled"] }
 # The ui crate without reads of this machine's settings, as in its own tests (`frost.rs`).
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }

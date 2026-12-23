@@ -1371,6 +1371,13 @@ impl Workbench {
         }
     }
 
+    /// The linked sessions that the open wait of `thread_id`'s agent covers.
+    pub(crate) fn waits_on(&self, thread_id: &str) -> Vec<String> {
+        let links = self.links();
+        let slot = links.slots.get(thread_id).filter(|slot| slot.open);
+        slot.map(|slot| slot.covered.clone()).unwrap_or_default()
+    }
+
     /// Fills the session fields that only the running workbench knows.
     pub(crate) fn fill_live_fields(&self, summary: &mut ThreadSummary) {
         summary.started_mode = self.live(&summary.id).and_then(|live| {
@@ -1391,13 +1398,7 @@ impl Workbench {
         summary.background_total = u32::try_from(running.total).unwrap_or(u32::MAX);
         summary.background = running.listed;
         summary.wake = self.wake_of(&summary.id);
-        summary.waits_on = self
-            .links()
-            .slots
-            .get(&summary.id)
-            .filter(|slot| slot.open)
-            .map(|slot| slot.covered.clone())
-            .unwrap_or_default();
+        summary.waits_on = self.waits_on(&summary.id);
         summary.pending_results = match self.unread_children(&summary.id) {
             Ok(unread) => unread.len() as u32,
             Err(error) => {

@@ -2168,6 +2168,49 @@ async fn a_start_resolves_from_the_project_and_names_what_it_refuses() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The protocol's `createSession` starts what `resolveSessionStart` shows, with a file sent before the session existed.
+#[tokio::test]
+async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {
+    use nexus_protocol::args::UploadAttachmentArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+
+    let s = setup("start-create");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let upload: UploadAttachmentArgs = serde_json::from_value(json!({
+        "upload": "u-1", "name": "notes.txt", "mediaType": "text/plain", "data": "bm90ZXM=", "done": true,
+        "idempotencyKey": "u-1-1",
+    }))
+    .expect("an upload");
+    let notes = s.api.upload_attachment(upload).await.expect("sent").expect("its id");
+    let intent = json!({ "project": project["id"], "text": "Read it", "mode": "plan", "attachments": [notes] });
+    let shown: StartIntent = serde_json::from_value(intent.clone()).expect("an intent");
+    let shown = s.api.resolve_session_start(&shown).await.expect("resolved").start;
+
+    let create = async || {
+        let mut args = intent.clone();
+        args["idempotencyKey"] = "k-1".into();
+        let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+        s.api.create_session(args).await.expect("started")
+    };
+    let started = create().await;
+    assert_eq!(started.start, shown);
+    let events = wait_for(&s.api, &started.session, |events| {
+        events.iter().any(|event| event["event"]["kind"] == "user")
+    })
+    .await;
+    let user = events
+        .iter()
+        .find(|event| event["event"]["kind"] == "user")
+        .expect("the message");
+    let text = user["event"]["text"].as_str().expect("a text");
+    assert!(text.starts_with("Read it") && text.contains("notes.txt"), "{text}");
+    let again = create().await;
+    assert_eq!((again.session, again.turn), (started.session, started.turn));
+    assert_eq!(s.api.workbench().threads().expect("sessions").len(), 1);
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_local_first_message_cannot_be_created_in_a_new_account_scope() {
     const LOCAL_SCOPE: &str = "|";

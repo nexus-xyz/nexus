@@ -33,8 +33,27 @@ fn link(target: &str, at: &Path) {
     std::os::windows::fs::symlink_file(target, at).expect("a link");
 }
 
+fn in_repository(path: &str, repository: &str) -> bool {
+    path.strip_prefix(repository).is_some_and(|rest| rest.starts_with('/'))
+}
+
 pub(super) fn make(folder: &Path, setup: &SetupWorkspace) {
     std::fs::create_dir_all(folder).expect("a folder");
+    for name in &setup.repositories {
+        // As a folder of its own.
+        let inside = |path: &String| in_repository(path, name).then(|| path[name.len() + 1..].to_owned());
+        let files = setup.files.iter();
+        let own = SetupWorkspace {
+            files: files
+                .filter_map(|(path, file)| Some((inside(path)?, file.clone())))
+                .collect(),
+            ..SetupWorkspace::default()
+        };
+        make(&folder.join(name), &own);
+    }
+    for (path, text) in &setup.outside {
+        write(folder, path, text);
+    }
     // What a scenario puts in a `.git` goes there after git's own work.
     let in_git = |path: &str| path.split('/').any(|name| name == ".git");
     if setup.repository {
@@ -63,7 +82,8 @@ pub(super) fn make(folder: &Path, setup: &SetupWorkspace) {
         git(folder, &["add", "--all"]);
         git(folder, &["commit", "--quiet", "--allow-empty", "-m", "Start"]);
     }
-    for (path, file) in &setup.files {
+    let own = |path: &str| !setup.repositories.iter().any(|name| in_repository(path, name));
+    for (path, file) in setup.files.iter().filter(|(path, _)| own(path)) {
         match (&file.text, &file.base64) {
             (Some(text), _) => write(folder, path, text),
             (None, Some(bytes)) => write(folder, path, STANDARD.decode(bytes).expect("base64")),
