@@ -144,16 +144,33 @@ fn swap(link: &Path, root: &Path, versions: &Path) -> io::Result<Option<PathBuf>
             }
         }
         #[cfg(target_os = "linux")]
-        {
-            use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
-            renameat2(AT_FDCWD, link, AT_FDCWD, root, RenameFlags::RENAME_EXCHANGE).map_err(io::Error::from)?;
-            return Ok(Some(link.to_path_buf()));
+        match exchange(link, root) {
+            Ok(()) => return Ok(Some(link.to_path_buf())),
+            // A kernel or a file system that cannot exchange: the folder moves aside, as on other systems.
+            Err(error) if matches!(error.raw_os_error(), Some(code) if code == ENOSYS || code == EINVAL) => {
+                move_aside(root, versions)?;
+            }
+            Err(error) => return Err(error),
         }
         #[cfg(not(target_os = "linux"))]
         move_aside(root, versions)?;
     }
     let _ = versions;
     fs::rename(link, root).map(|()| None)
+}
+
+/// `renameat2`'s error codes that say the exchange is not there: no such call, or a file system without it.
+#[cfg(target_os = "linux")]
+const ENOSYS: i32 = rustix::io::Errno::NOSYS.raw_os_error();
+#[cfg(target_os = "linux")]
+const EINVAL: i32 = rustix::io::Errno::INVAL.raw_os_error();
+
+/// Swaps `link` and `root` in one step (`renameat2` with `RENAME_EXCHANGE`). rustix makes the system call itself, so
+/// a build on musl has it too: musl's C library has no wrapper for it.
+#[cfg(target_os = "linux")]
+fn exchange(link: &Path, root: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, link, CWD, root, RenameFlags::EXCHANGE).map_err(io::Error::from)
 }
 
 /// Removes the copy at `root`. On disk once this returns Ok. Until then, every reader finds the store off.
