@@ -4,7 +4,7 @@
 //!
 //! It also holds the rules that read a session's log, so every app reads it the same way: its agents
 //! ([`crew_fold`]), where a sub-agent's events go ([`subagent`]), the messages that wait ([`queued_delivery`]), a cut
-//! turn ([`interrupt`]), the setup script ([`setup_timeline`]), how work folds into cards ([`work_folds`]) and what an
+//! turn ([`interrupt`]), linked sessions' results ([`session_results`]), the setup script ([`setup_timeline`]), how work folds into cards ([`work_folds`]) and what an
 //! opened call shows ([`tool_rows`]). [`voice_summary`] is the card a voice call leaves.
 //!
 //! No I/O: nothing here reads files, runs processes or opens connections, so the crate builds for every target,
@@ -57,8 +57,10 @@ pub mod interrupt;
 pub mod notice_text;
 pub mod prompt_cache;
 pub mod queued_delivery;
+pub mod result_text;
 pub mod send_step;
 pub mod session_lines;
+pub mod session_results;
 pub mod setup_timeline;
 pub mod subagent;
 pub mod tool_rows;
