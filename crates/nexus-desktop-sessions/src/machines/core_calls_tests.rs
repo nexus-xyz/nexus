@@ -6,11 +6,11 @@ use super::super::core_log::tests::{connect, live, opened, watched};
 use super::super::tests::until;
 use super::*;
 
-async fn next(side: &mut ServerSide) -> Value {
+pub(in super::super) async fn next(side: &mut ServerSide) -> Value {
     serde_json::from_str(&side.receive().await.expect("a call")).expect("JSON")
 }
 
-fn answer(side: &ServerSide, call: &Value, answer: Value) {
+pub(in super::super) fn answer(side: &ServerSide, call: &Value, answer: Value) {
     let mut answer = answer;
     answer["id"] = call["id"].clone();
     side.send(Incoming::Text(answer.to_string()));
@@ -94,7 +94,7 @@ async fn what_only_the_machine_can_do_goes_to_it() {
     }
     let other = json!({"threadId": "t2"});
     assert!(machines.call_over_core("calls2", "wb_interrupt", &other).is_none());
-    // A message for the turn that runs.
+    // A message for the turn that runs, to a server that does not say what waits.
     let running = json!({
         "id": "t1", "projectId": "p1", "title": "T", "name": "t", "agent": "claude", "model": null,
         "permissionMode": "default", "via": "nexus", "status": ThreadStatus::Running, "costUsd": 0.0,
