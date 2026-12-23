@@ -6,10 +6,6 @@ use super::{AgentUi, Mode, PlanUsageDetails, ServerSetup};
 pub(super) struct Vibe;
 
 impl AgentUi for Vibe {
-    fn brand_slug(&self) -> &'static str {
-        "mistral"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-vibe"
     }

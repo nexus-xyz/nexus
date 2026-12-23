@@ -1,12 +1,13 @@
 //! The tool requests waiting above a Code session's composer, and which one is open. Every decision targets its
-//! original request. The app draws the queue and sends the answers (`workspace/permission_queue.rs`).
+//! original request. The app draws the queue and sends the answers.
 
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::ScrollHandle;
-use nexus_desktop_models::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
-use nexus_desktop_models::permission_rules::tool_request;
-use nexus_desktop_sessions::code::Block;
+
+use super::words::tool_request;
+use crate::agent_questions::{PLAN_TOOL, QUESTION_TOOL};
+use crate::read::Block;
 
 /// The tool requests waiting on the person, and which one is open.
 #[derive(Default)]
@@ -56,7 +57,7 @@ impl PermissionQueue {
     }
 
     /// The request the agent waits on, if any: the latest unanswered one, past those settled here
-    /// ([`code::pending_approval`](nexus_desktop_sessions::code::pending_approval) without them).
+    /// ([`pending_approval`](crate::read::pending_approval) without them).
     pub fn waiting<'a>(&self, blocks: &'a [Block]) -> Option<&'a Block> {
         blocks
             .iter()
@@ -123,7 +124,7 @@ impl PermissionQueue {
         self.keep_focus = true;
         self.busy.remove(&id);
         match result {
-            Err(error) if !nexus_workbench::request_gone(&error) => {
+            Err(error) if !nexus_session_types::event::request_gone(&error) => {
                 self.errors.insert(id, error);
             }
             _ => {
@@ -159,7 +160,7 @@ fn open_request(block: &Block) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexus_workbench::event::Decision;
+    use nexus_session_types::event::Decision;
     use serde_json::json;
     fn request(id: &str, command: &str) -> Block {
         Block::Approval {
@@ -249,7 +250,10 @@ mod tests {
         assert!(queue.begin(&blocks, "question"));
         queue.finish(
             "question".into(),
-            Err(format!("The server refused: {}", nexus_workbench::REQUEST_GONE)),
+            Err(format!(
+                "The server refused: {}",
+                nexus_session_types::event::REQUEST_GONE
+            )),
         );
         queue.follow(&blocks);
         assert!(!queue.begin(&blocks, "question"));

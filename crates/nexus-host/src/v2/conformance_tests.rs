@@ -39,6 +39,10 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-shared-repository", GUEST),
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
+    (
+        "account",
+        "this host has no list of the person's organizations and projects",
+    ),
     ("ui-who-answers", GUEST),
     (
         "terminal-lagged",
