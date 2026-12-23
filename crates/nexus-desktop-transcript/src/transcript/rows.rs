@@ -16,7 +16,8 @@ use nexus_desktop_ui::fold_rows::{self, INDENT};
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::palette::Palette;
 
-use super::{TranscriptHost, message, tools, turn};
+use super::list::shown;
+use super::{TranscriptHost, message, session, tools, turn};
 use crate::status_marks::agent_mark;
 use crate::transcript_block::render_block;
 
@@ -36,6 +37,9 @@ pub fn item<H: TranscriptHost>(
         return div().into_any_element();
     }
     if matches!(block.inner(), Block::Queued { .. }) {
+        return div().into_any_element();
+    }
+    if !shown(host, ix) {
         return div().into_any_element();
     }
     let ids = H::IDS;
@@ -151,6 +155,11 @@ fn open_link() -> LinkHandler {
 }
 
 fn draw<H: TranscriptHost>(host: &H, ix: usize, block: &Block, palette: Palette, cx: &mut Context<H>) -> AnyElement {
+    if H::SESSION
+        && let Some(row) = session::draw(host, ix, block, palette, cx)
+    {
+        return row;
+    }
     match block {
         Block::Text(_) => render_block(
             ix,
@@ -220,6 +229,7 @@ fn draw<H: TranscriptHost>(host: &H, ix: usize, block: &Block, palette: Palette,
             .children(end.outcome.clone())
             .into_any_element(),
         Block::Plan(todos) => v_flex()
+            .debug_selector(|| "plan-steps".into())
             .gap(px(4.))
             .text_size(px(13.))
             .children(todos.iter().map(|todo| {
@@ -255,7 +265,7 @@ fn thought<H: TranscriptHost>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     let ids = H::IDS;
-    let key = format!("thought-{ix}");
+    let key = thought_key(host.key(ix));
     let open = host.state().open.contains(&key);
     v_flex()
         .w_full()
@@ -269,6 +279,11 @@ fn thought<H: TranscriptHost>(
             Some(fold_rows::thought_body(text, palette).into_any_element()),
         ))
         .into_any_element()
+}
+
+/// The key a thought opens by, in `RowState::open`.
+pub(super) fn thought_key(key: i64) -> String {
+    format!("thought-{key}")
 }
 
 /// Open the row `key` names, or close it.
