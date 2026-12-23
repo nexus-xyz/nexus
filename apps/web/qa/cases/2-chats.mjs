@@ -16,7 +16,7 @@ export default {
   },
 
   async "a slow chat never replaces the one opened after it"(t) {
-    t.gateway.fail("GET", /sessions\/cs_1$/, 0, { times: 1, delayMs: 1500 });
+    t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 1500 });
     const app = await t.open("/acme");
     await app.openChat("cs_1"); await app.openChat("cs_2");
     await app.wait(2200);
@@ -83,23 +83,27 @@ export default {
     t.note({ queued });
   },
 
-  "stop an answer": { missing: true, async run(t) {
+  async "stop an answer"(t) {
     t.gateway.stream.words = Array(400).fill("word");
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("long one"); await app.wait(800);
-    await app.page.keyboard.press("Escape"); await app.wait(600);
-    const before = (await app.text()).messages.length;
-    await app.wait(300); await t.shot("no-stop");
-    t.check(before === 14, "Escape stops the answer and keeps what came; the app has no Stop at all");
-  } },
+    await app.page.keyboard.press("Escape");
+    const text = await app.until(answered(14), 5000); await t.shot("stopped");
+    t.check(text.messages.length === 14 && text.messages[13].text.startsWith("word") && text.messages[13].text.length < 1900, "Escape stops the answer and keeps what came");
+    t.check(text.alert === "", `a stopped answer is no failure, got "${text.alert}"`);
+    t.check(t.gateway.core.calls.filter(({ call }) => call === "interruptSession").length === 1, "Gateway is told once");
+  },
 
-  "queue a message while an answer streams": { missing: true, async run(t) {
+  async "queue a message while an answer streams"(t) {
     const app = await t.open("/acme/sessions/cs_1");
+    t.gateway.stream.gapMs = 150;
     await app.send("first"); await app.wait(300);
+    t.gateway.stream.gapMs = 25;
     await app.page.keyboard.type("second"); await app.page.keyboard.press("Enter");
-    await app.until(answered(16), 6000);
-    t.check(t.gateway.sent.includes("second"), "the second message is sent when the first answer ends");
-  } },
+    await app.wait(600); await t.shot("queued");
+    const text = await app.until((x) => x.messages.length === 16 && x.messages[15].text.length > 200, 25_000);
+    t.check(text.messages[14]?.text === "second" && text.messages[15]?.text.startsWith("Here is"), "the second message goes when the first answer ends");
+  },
 
   async "an answer goes on after switching away and back"(t) {
     const app = await t.open("/acme/sessions/cs_1");
@@ -114,7 +118,7 @@ export default {
   },
 
   async "a message sent while the chat still loads stays on screen"(t) {
-    t.gateway.fail("GET", /sessions\/cs_1$/, 0, { times: 1, delayMs: 1500 });
+    t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 1500 });
     t.gateway.stream.gapMs = 60;
     const app = await t.open("/acme");
     await app.openChat("cs_1");
@@ -151,6 +155,21 @@ export default {
     t.check(before === after, "the text a person reads does not move while the answer grows");
   },
 
+  async "a session on a computer never shows"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.send("hello"); await app.until(answered(14), 15_000);
+    const { chats } = await app.text();
+    t.check(chats.length === 4 && !chats.includes("On my laptop"), `4 chats and no local session, got ${JSON.stringify(chats)}`);
+  },
+
+  async "a chat changed elsewhere follows"(t) {
+    const app = await t.open("/acme/sessions/cs_1");
+    t.gateway.core.ask({ id: 1, call: "updateSession", args: { session: "cs_2", title: "Renamed elsewhere", idempotencyKey: "other-1" } });
+    t.gateway.core.ask({ id: 1, call: "deleteSession", args: { session: "cs_3", idempotencyKey: "other-2" } });
+    const { chats } = await app.until((x) => x.chats.length === 3, 5000);
+    t.check(chats.includes("Renamed elsewhere") && !chats.includes("Trip to Lisbon"), `the list follows, got ${JSON.stringify(chats)}`);
+  },
+
   async "a long list of chats"(t) {
     for (let i = 5; i < 40; i += 1) t.gateway.chats.push({ id: `cs_${i}`, title: `Older chat ${i}`, updatedAt: new Date(Date.now() - i * 7_200_000).toISOString(), messages: [] });
     const app = await t.open("/acme");
@@ -174,25 +193,30 @@ export default {
     t.check(text.chats[0] === "Older chat 9", `the chat just used is first, got ${text.chats[0]}`);
   },
 
-  "rename, archive or delete a chat": { missing: true, async run(t) {
+  async "rename, archive or delete a chat"(t) {
     const app = await t.open("/acme/sessions/cs_1");
     const rows = await app.lines({ x: 20, y: 130, width: 190, height: 500 });
+    // The last row, "Hiring loop". Its menu opens under it: Rename, Archive, Delete.
     const y = (rows.at(-1)[0] + rows.at(-1)[1]) / 2;
-    await app.quiet();
-    // The sidebar alone: the caret blinks in the composer.
-    const clip = { x: 0, y: 0, width: 256, height: 800 };
-    const before = (await app.page.screenshot({ clip })).toString("base64");
-    await app.click(90, y, { button: "right" }); await app.wait(400);
-    await t.shot("right-click");
-    await app.page.mouse.move(700, 300); await app.wait(300);
-    t.check(before !== (await app.page.screenshot({ clip })).toString("base64"), "a right-click on a chat opens its menu");
-  } },
+    const choose = async (down) => { await app.click(90, y, { button: "right" }); await app.wait(400); await app.click(150, y + down); await app.wait(300); };
+    await app.click(90, y, { button: "right" }); await app.wait(400); await t.shot("menu");
+    await app.page.keyboard.press("Escape"); await app.wait(200);
+    await choose(36);
+    await app.page.keyboard.press("Control+a"); await app.page.keyboard.type("Hiring in May"); await t.shot("rename"); await app.page.keyboard.press("Enter");
+    let { chats } = await app.until((x) => x.chats.includes("Hiring in May"), 4000);
+    t.check(chats.includes("Hiring in May"), `renamed, got ${JSON.stringify(chats)}`);
+    await choose(67);
+    ({ chats } = await app.until((x) => x.chats.length === 3, 4000));
+    t.check(!chats.includes("Hiring in May"), `archived, got ${JSON.stringify(chats)}`);
+    await app.quiet(); await t.shot("archived");
+    t.check(t.gateway.core.calls.some(({ call, args }) => call === "updateSession" && args.archived === true), "Gateway has it in its archive");
+  },
 
-  "try again after a failed answer": { missing: true, async run(t) {
-    t.gateway.fail("POST", /messages$/, 500, { times: 1 });
+  async "a message that fails comes back"(t) {
+    t.gateway.core.fail("sendSessionMessage", 500, { times: 1 });
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("please answer"); await app.wait(900);
     await t.shot("failed");
     t.check((await app.draft()) === "please answer", "one action sends it again: the text is back in the composer, or a Retry button");
-  } },
+  },
 };

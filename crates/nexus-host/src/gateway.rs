@@ -1193,10 +1193,8 @@ impl Host for HeadlessHost {
                     nexus_agent_memory::tools::SHARING_ENV.into(),
                     request.memory_sharing.as_str().into(),
                 );
-                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref())
-                    && let Some(variable) = accounts::account_variable(request.agent)
-                {
-                    env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref()) {
+                    accounts::set_account_dir_env(&mut env, request.agent, dir);
                 }
                 // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
                 if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {

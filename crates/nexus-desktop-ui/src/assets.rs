@@ -384,10 +384,10 @@ pub mod web_icons {
         SquareTerminal, Square, StarFill, StarOff, Star, Sun, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, Undo, User,
         WholeWord, WindowClose, WindowMaximize, WindowMinimize, WindowRestore,
         // What this crate's widgets and the sidebar draw besides.
-        Bookmark, CircleQuestionMark, CloudOff, FilePenLine, FilePlus, FolderSearch, Gauge, GripVertical, House,
-        Kanban, KeyRound, Laptop, ListFilter, ListOrdered, ListPlus, ListTodo, Lock, LogOut, MessageCircle, Monitor,
-        Pencil, Pin, PinOff, Plug, RotateCcw, Rows3, Server, ShieldCheck, ShieldOff, SquarePen, Trash, Wallet, Wrench,
-        X,
+        Archive, ArchiveRestore, Bookmark, CircleQuestionMark, CloudOff, FilePenLine, FilePlus, FolderSearch, Gauge,
+        GripVertical, House, Kanban, KeyRound, Laptop, ListFilter, ListOrdered, ListPlus, ListTodo, Lock, LogOut,
+        MessageCircle, Monitor, Pencil, Pin, PinOff, Plug, RotateCcw, Rows3, Server, ShieldCheck, ShieldOff, SquarePen,
+        Trash, Wallet, Wrench, X,
     ]);
 
     /// What the browser app draws with: [`WebIcons`] and the app's own [`super::drawing`]s.

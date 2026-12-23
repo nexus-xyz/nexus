@@ -10,7 +10,6 @@ pub mod assets;
 pub mod badge;
 pub mod bounds;
 pub mod buttons;
-#[cfg(not(target_family = "wasm"))]
 pub mod card_buttons;
 pub mod card_edge;
 pub mod chat_message;

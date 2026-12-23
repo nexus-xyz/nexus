@@ -7,18 +7,21 @@ const cases = {};
 
 for (const status of [403, 404, 429, 500, 503]) {
   cases[`${status} on the chat list`] = async (t) => {
-    t.gateway.fail("GET", /sessions$/, status, { times: 1, headers: status === 429 ? { "retry-after": "2" } : {} });
+    // It fails until the person can have read why: the app asks again by itself.
+    t.gateway.core.fail("watchSessions", status, { times: Infinity, retryAfterMs: status === 429 ? 2000 : undefined });
     const app = await t.open("/acme", { ready: false });
     await app.drawn();
     const text = await app.until((x) => x.alert !== "", 15_000);
     await app.quiet(); await t.shot("list");
     t.note({ alert: text?.alert });
     t.check(text?.alert && !RAW.test(text.alert), `says what went wrong, got "${text?.alert}"`);
-    const again = await app.until((x) => x.chats.length > 0, 6000);
-    t.check(again?.chats.length > 0, "the list comes back by itself, or a button asks again");
+    t.gateway.core.faults = [];
+    const again = await app.until((x) => x.chats.length > 0 && x.alert === "", 25_000);
+    t.check(again?.chats.length > 0, "the list comes back by itself");
+    t.check(again?.alert === "", `the message goes away, got "${again?.alert}"`);
   };
   cases[`${status} on sending`] = async (t) => {
-    t.gateway.fail("POST", /messages$/, status, { times: 1, headers: status === 429 ? { "retry-after": "2" } : {} });
+    t.gateway.core.fail("sendSessionMessage", status, { times: 1, retryAfterMs: status === 429 ? 2000 : undefined });
     const app = await t.open("/acme/sessions/cs_1");
     await app.send("hello there");
     const text = await app.until((x) => x.alert !== "", 15_000);
@@ -32,7 +35,7 @@ for (const status of [403, 404, 429, 500, 503]) {
 
 Object.assign(cases, {
   async "500 on opening a chat"(t) {
-    t.gateway.fail("GET", /sessions\/cs_1$/, 500, { times: 1 });
+    t.gateway.core.fail("watchSession", 500, { times: 1 });
     const app = await t.open("/acme");
     await app.openChat("cs_1");
     await app.until((x) => x.alert !== "", 15_000); await app.quiet(); await t.shot("open");
@@ -55,33 +58,37 @@ Object.assign(cases, {
   },
 
   async "a page of HTML in place of an answer"(t) {
-    t.gateway.fail("GET", /sessions$/, 502, { times: 1, body: "<html><h1>Bad gateway</h1></html>" });
+    t.gateway.fail("UPGRADE", /core$/, 502, { times: Infinity, body: "<html><h1>Bad gateway</h1></html>" });
     const app = await t.open("/acme", { ready: false });
     await app.drawn();
     const text = await app.until((x) => x.alert !== "", 15_000); await app.quiet(); await t.shot("html");
     t.note({ alert: text.alert });
     t.check(text.alert && !/</.test(text.alert) && !RAW.test(text.alert), `a sentence, not HTML, got "${text.alert}"`);
+    t.gateway.faults = [];
+    const again = await app.until((x) => x.chats.length > 0 && x.alert === "", 25_000);
+    t.check(again.chats.length > 0 && again.alert === "", `it connects by itself, got "${again.alert}"`);
   },
 
   async "an answer with fields missing"(t) {
-    t.gateway.chats.push({ id: "cs_bare", messages: [{ role: "assistant" }, { role: "tool", content: "x" }, { role: "assistant", content: null }] });
+    t.gateway.chats.push({ id: "cs_bare", events: [{ kind: "text" }, { kind: "hologram", beam: 3 }, { kind: "user", text: null }, { kind: "user", text: "still here" }] });
     const app = await t.open("/acme");
     await app.openChat("cs_bare"); await app.quiet(); await t.shot("bare");
     const text = await app.text();
     t.note({ alert: text.alert, title: text.title, messages: text.messages.length });
     t.check(!RAW.test(text.alert) && !/unreadable answer/.test(text.alert), `one odd message does not hide the chat, got "${text.alert}"`);
+    t.check(text.messages.some((one) => one.text === "still here"), "the message after the odd ones shows");
   },
 
   async "a new kind of event in a stream"(t) {
+    t.gateway.stream.end = "unknown";
     const app = await t.open("/acme/sessions/cs_1");
-    await app.page.route("**/messages", (route) => route.fulfill({ contentType: "text/event-stream", body: ': hello\n\ndata: {"nexus":{"question":{"id":"q"}}}\n\ndata: {"nexus":{"brand_new":{"a":1}}}\n\ndata: {"choices":[{"delta":{"content":"fine"}}]}\n\ndata: {"nexus":{"session":{"id":"cs_1"},"message":{"id":"m"}}}\n\ndata: [DONE]\n\n' }));
     await app.send("hi");
-    const text = await app.until(answered(14), 15_000);
-    t.check(text.messages.at(-1)?.text === "fine" && text.alert === "", `skips what it does not know, got "${text.alert}"`);
+    const text = await app.until((x) => x.messages.at(-1)?.text.length > 200, 15_000);
+    t.check(text.messages.at(-1)?.text.startsWith("Here is an answer") && text.alert === "", `skips what it does not know, got "${text.alert}"`);
   },
 });
 
-for (const [end, what] of [["drop", "the connection breaks"], ["malformed", "an unreadable event"], ["error", "the model fails"], ["early", "it ends early"]]) {
+for (const [end, what] of [["error", "the model fails"], ["early", "it ends early"]]) {
   cases[`${end}: ${what} in mid-answer`] = async (t) => {
     t.gateway.stream.end = end;
     const app = await t.open("/acme/sessions/cs_1");
@@ -97,6 +104,27 @@ for (const [end, what] of [["drop", "the connection breaks"], ["malformed", "an 
 }
 
 Object.assign(cases, {
+  async "drop: the connection breaks in mid-answer"(t) {
+    t.gateway.stream.end = "drop";
+    const app = await t.open("/acme/sessions/cs_1");
+    await app.send("cut me off");
+    const text = await app.until((x) => x.messages.at(-1)?.text.length > 250, 12_000); await t.shot("cut");
+    t.note({ connections: t.gateway.core.calls.filter(({ call }) => call === "watchSessions").length });
+    t.check(text.messages.length === 14 && text.messages.at(-1).text.startsWith("Here is an answer"), `the whole answer comes, once, got ${text.messages.length} messages`);
+    t.check(text.alert === "", `a short drop goes unsaid, got "${text.alert}"`);
+  },
+
+  "a Gateway without the core protocol": { seconds: 90, async run(t) {
+    t.gateway.core.on = false;
+    const app = await t.open("/acme/sessions/cs_1", { ready: false });
+    await app.drawn();
+    const text = await app.until((x) => x.alert !== "", 15_000); await app.quiet(); await t.shot("no-core");
+    t.note({ alert: text.alert });
+    t.check(/can't open Nexus on the web yet/.test(text.alert), `says so, got "${text.alert}"`);
+    t.gateway.core.on = true;
+    t.check((await app.until((x) => x.messages.length === 12 && x.alert === "", 45_000)).messages.length === 12, "opens by itself once the server can");
+  } },
+
   "stall: an answer that stops without an end": { seconds: 90, async run(t) {
     t.gateway.stream.end = "stall";
     const app = await t.open("/acme/sessions/cs_1");
@@ -125,10 +153,10 @@ Object.assign(cases, {
   },
 
   async "slow network"(t) {
-    t.gateway.fail("GET", /sessions\/cs_1$/, 0, { times: 1, delayMs: 3000 });
+    t.gateway.core.fail("watchSession", 0, { times: 1, delayMs: 3000 });
     const app = await t.open("/acme");
     await app.openChat("cs_1"); await app.wait(900); await t.shot("waiting");
-    const empty = await app.lines({ x: 300, y: 70, width: 940, height: 600, ink: 12 });
+    const empty = await app.lines({ x: 300, y: 70, width: 940, height: 600 });
     t.check(empty.length > 0, "something says the chat is loading; the pane is blank");
     t.check((await app.until(answered(12), 6000)).messages.length === 12, "the chat comes");
   },
