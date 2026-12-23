@@ -249,6 +249,30 @@ fn an_admins_own_page_reads_no_organization_rules(cx: &mut TestAppContext) {
     assert!(gateway.pending.lock().unwrap().is_empty());
 }
 
+#[gpui_kit::test]
+fn legacy_accounts_still_display_but_cannot_prove_a_return(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    answer(
+        gateway.take("/v1/tenants/me"),
+        json!({"permissions":["connections.manage_own"]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/connectors"),
+        json!({"connectors":[{"name":"github","connects":["user"],"usable":true}]}),
+        cx,
+    );
+    let accounts = json!({"connections":[
+        {"connector":"github", "account":"legacy"},
+        {"connector":"github", "account":"current", "scope":"user", "status":"active"}
+    ]});
+    answer(gateway.take("/v1/connections"), accounts.clone(), cx);
+    page.read_with(cx, |page, _| {
+        assert!(matches!(&page.connections, Load::Ready(items) if items.len() == 2));
+        assert!(super::return_check::snapshot(&accounts).is_err());
+    });
+}
+
 /// GitHub connected from Settings › Connectors: the page opens GitHub's consent page, then reads its connections every
 /// 3 s until the new account lands. Answers whether the app heard of it: `CloudSetupChanged` is what the cloud setup
 /// card and the repository list's ask listen for (`workspace/mod.rs`).
@@ -271,6 +295,7 @@ fn connect_github_in_settings(cx: &mut TestAppContext) -> bool {
         json!({"authorizeUrl":"https://github.example.test/oauth"}),
         cx,
     );
+    answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
     cx.executor().advance_clock(std::time::Duration::from_secs(3));
     cx.run_until_parked();
     answer(
@@ -287,6 +312,154 @@ fn connect_github_in_settings(cx: &mut TestAppContext) -> bool {
     });
     assert!(gateway.pending.lock().unwrap().is_empty(), "the watch stopped");
     cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>())
+}
+
+#[gpui_kit::test]
+fn only_the_selected_account_can_confirm_a_personal_reconnect(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    answer(
+        gateway.take("/v1/tenants/me"),
+        json!({"permissions":["connections.manage_own"]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/connectors"),
+        json!({"connectors":[{"name":"github","connects":["user"],"offered":true,"usable":true,"oauth":true}]}),
+        cx,
+    );
+    let mut rows =
+        json!({"connections":[{"connector":"github","scope":"user","account":"a","status":"needs_reconnect"}]});
+    answer(gateway.take("/v1/connections"), rows.clone(), cx);
+    page.update(cx, |page, cx| {
+        page.begin_oauth("github".into(), "user", Some("a".into()), cx)
+    });
+    let consent = gateway.take(&nexus_client::connectors::oauth("github"));
+    assert_eq!(consent.body, Some(json!({"scope":"user"})));
+    answer(consent, json!({"authorizeUrl":"https://github.example.test/oauth"}), cx);
+    // A previous connection completed after this page first loaded. It belongs in the fresh baseline.
+    rows["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"connector":"github","scope":"user","account":"c","status":"active"}));
+    answer(gateway.take("/v1/connections"), rows.clone(), cx);
+    let tick = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(30));
+        cx.run_until_parked();
+    };
+    tick(cx);
+    rows["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"connector":"github","scope":"org","account":"b","status":"active"}));
+    answer(gateway.take("/v1/connections"), rows.clone(), cx);
+    tick(cx);
+    assert!(
+        !cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()),
+        "another scope cannot confirm the return"
+    );
+    rows["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"connector":"github","scope":"user","account":"different","status":"active"}));
+    answer(gateway.take("/v1/connections"), rows.clone(), cx);
+    assert!(
+        !cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()),
+        "a different personal account cannot confirm a reconnect"
+    );
+    page.read_with(cx, |page, _| {
+        assert!(matches!(&page.notice, Some((_, Ok(line))) if line.contains("Waiting")));
+    });
+    tick(cx);
+    let pending = gateway.take("/v1/connections");
+    tick(cx);
+    assert!(gateway.pending.lock().unwrap().is_empty(), "one request at a time");
+    rows["connections"][0]["status"] = json!("active");
+    answer(pending, rows, cx);
+    tick(cx);
+    assert!(cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()));
+    assert!(gateway.pending.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_manual_refresh_keeps_the_return_check_but_revoked_access_stops_it(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    let reload = |cx: &mut TestAppContext, own: bool| {
+        let rights = if own {
+            json!(["connections.manage_own"])
+        } else {
+            json!([])
+        };
+        answer(gateway.take("/v1/tenants/me"), json!({"permissions":rights}), cx);
+        answer(
+            gateway.take("/v1/connectors"),
+            json!({"connectors":[{"name":"github","connects":["user"],"usable":true,"oauth":true}]}),
+            cx,
+        );
+        if own {
+            answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+        }
+    };
+    reload(cx, true);
+    page.update(cx, |page, cx| page.start_oauth("github".into(), "user", cx));
+    answer(
+        gateway.take(&nexus_client::connectors::oauth("github")),
+        json!({"authorizeUrl":"https://example.test/consent"}),
+        cx,
+    );
+    answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+    page.update(cx, |page, cx| page.load(cx));
+    reload(cx, true);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    let pending = gateway.take("/v1/connections");
+    page.update(cx, |page, cx| page.load(cx));
+    reload(cx, false);
+    answer(
+        pending,
+        json!({"connections":[{"connector":"github","scope":"user","account":"late","status":"active"}]}),
+        cx,
+    );
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()));
+    assert!(gateway.pending.lock().unwrap().is_empty());
+    page.read_with(cx, |page, _| {
+        assert!(matches!(&page.connections, Load::Ready(items) if items.is_empty()))
+    });
+}
+
+#[gpui_kit::test]
+fn an_unanswered_account_check_expires_without_claiming_success(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    answer(
+        gateway.take("/v1/tenants/me"),
+        json!({"permissions":["connections.manage_own"]}),
+        cx,
+    );
+    answer(
+        gateway.take("/v1/connectors"),
+        json!({"connectors":[{"name":"github","connects":["user"],"offered":true,"usable":true}]}),
+        cx,
+    );
+    answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+    page.update(cx, |page, cx| page.start_oauth("github".into(), "user", cx));
+    answer(
+        gateway.take(&nexus_client::connectors::oauth("github")),
+        json!({"authorizeUrl":"https://github.example.test/oauth"}),
+        cx,
+    );
+    answer(gateway.take("/v1/connections"), json!({"connections":[]}), cx);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    let pending = gateway.take("/v1/connections");
+    cx.executor().advance_clock(Duration::from_secs(298));
+    cx.run_until_parked();
+    assert!(pending.answer.is_canceled());
+    assert!(!cx.read(|cx| cx.has_global::<crate::CloudSetupChanged>()));
+    page.read_with(cx, |page, _| assert!(matches!(page.notice, Some((_, Err(_))))));
+    assert!(gateway.pending.lock().unwrap().is_empty());
 }
 
 /// Connect spec CN-seen-everywhere, journey `github-connected-in-settings`: GitHub connected in Settings clears the
