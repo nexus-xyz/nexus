@@ -506,6 +506,8 @@ impl Workspace {
                     if let Some(started) = self.cloud_ui.starts.take(&draft) {
                         self.place_project_start(&started.start);
                         self.started_in_cloud(&id, cx);
+                        // The session runs before all its first messages went: they go to it now.
+                        self.send_start_unsent(&id, &started.start, cx);
                         if let Some(home) = started.home.clone() {
                             self.groups.groups.file(&id, Some(home));
                             self.save_groups();

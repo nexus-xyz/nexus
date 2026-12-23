@@ -1,6 +1,7 @@
 //! The messages a person sends to a new cloud session while it starts. They wait here in order, and
 //! [`super::project_start::start`] sends them once the session is made, each once, each answered before the next.
-//! Ending the session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory.
+//! Ending the session drops them. At most [`MAX_WAITING`] wait: each holds its attachments in memory. When the session
+//! opens before they all went, the app takes the rest ([`Waiting::take_unsent`]) and sends them as any message.
 //!
 //! The app also keeps one per cloud session whose machine is waking, for the messages sent behind the one on its way
 //! (`cloud_outgoing.rs`): they stay on this computer until it is answered.
@@ -46,6 +47,9 @@ struct Queue {
     unsure: Option<u64>,
     /// The message being rewritten in the composer ([`Hold`]): it and those after it wait.
     held: Option<u64>,
+    /// The messages whose send failed after they may have reached a host that does not keep message ids, each with
+    /// why ([`Waiting::doubt`]): they do not go again by themselves.
+    doubted: Vec<(Message, String)>,
 }
 
 impl Queue {
@@ -62,6 +66,24 @@ pub struct Saved {
     pub messages: Vec<Message>,
     /// The first one was out: the machine may have it.
     pub out: bool,
+}
+
+/// What a start had not sent when its session opened ([`Waiting::take_unsent`]).
+#[derive(Debug, Default)]
+pub struct Unsent {
+    /// They go to the session as any message, in order, with the ids they had.
+    pub messages: Vec<Message>,
+    /// They may have reached the session, each with why: the person checks before they go again.
+    pub doubted: Vec<(Message, String)>,
+}
+
+impl Unsent {
+    /// The unsent of `self`, then those of `after`.
+    pub fn and(mut self, after: Unsent) -> Unsent {
+        self.messages.extend(after.messages);
+        self.doubted.extend(after.doubted);
+        self
+    }
 }
 
 /// What [`Waiting::push`] did with a message.
@@ -93,13 +115,18 @@ impl Waiting {
 
     /// Queue `message` behind the others. Once they all went, it comes back to be sent as any message is. After the
     /// end it is dropped. A full queue gives it back.
-    pub fn push(&self, mut message: Message) -> Push {
+    pub fn push(&self, message: Message) -> Push {
+        self.push_as(message, None)
+    }
+
+    /// [`Waiting::push`], with the id its sends carry: a new one when `send_id` is None.
+    pub fn push_as(&self, mut message: Message, send_id: Option<String>) -> Push {
         self.with(|queue| match queue.state {
             State::Open if queue.messages.len() >= MAX_WAITING => Push::Full(message),
             State::Open => {
                 queue.last_id += 1;
                 message.id = queue.last_id;
-                message.send_id = crate::send_once::new_id();
+                message.send_id = send_id.unwrap_or_else(crate::send_once::new_id);
                 queue.messages.push_back(message);
                 Push::Queued
             }
@@ -181,6 +208,34 @@ impl Waiting {
         self.with(|queue| {
             let id = queue.unsure.take()?;
             queue.messages.iter().find(|message| message.id == id).cloned()
+        })
+    }
+
+    /// The send of `message` failed after it may have reached a host that does not keep message ids: a send again
+    /// could tell the agent twice. It waits here no more, and [`Waiting::take_unsent`] gives it back with `error`.
+    pub(super) fn doubt(&self, message: Message, error: String) {
+        self.with(|queue| {
+            queue.out = None;
+            if queue.state != State::Ended {
+                queue.doubted.push((message, error));
+            }
+        });
+    }
+
+    /// The session opened with these still unsent: the messages that wait, in order, and those of
+    /// [`Waiting::doubt`]. All are taken off, and the queue is done: a later [`Waiting::push`] comes back to be sent as
+    /// any message is.
+    pub fn take_unsent(&self) -> Unsent {
+        self.with(|queue| {
+            queue.held = None;
+            queue.out = None;
+            if queue.state == State::Open {
+                queue.state = State::Sent;
+            }
+            Unsent {
+                messages: queue.messages.drain(..).collect(),
+                doubted: std::mem::take(&mut queue.doubted),
+            }
         })
     }
 
@@ -278,6 +333,7 @@ impl Waiting {
     pub fn end(&self) {
         self.with(|queue| {
             queue.messages.clear();
+            queue.doubted.clear();
             queue.held = None;
             queue.out = None;
             queue.state = State::Ended;

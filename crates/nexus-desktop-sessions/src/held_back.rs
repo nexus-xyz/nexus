@@ -46,6 +46,16 @@ impl HeldBack {
         self.by_session.entry(session.to_string()).or_default().push(message)
     }
 
+    /// [`HeldBack::hold_back`] for a message that went out before, or was about to: it keeps the id its sends carried,
+    /// so a host that keeps message ids tells the agent once.
+    pub fn hold_back_sent(&mut self, session: &str, message: waiting::Message) -> Push {
+        let id = (!message.send_id.is_empty()).then(|| message.send_id.clone());
+        self.by_session
+            .entry(session.to_string())
+            .or_default()
+            .push_as(message, id)
+    }
+
     /// The next held message to send to `session`, taken off its queue. None while one is `on_its_way`, while the next
     /// is being rewritten, or when none waits.
     pub fn next(&mut self, session: &str, on_its_way: bool) -> Option<waiting::Message> {

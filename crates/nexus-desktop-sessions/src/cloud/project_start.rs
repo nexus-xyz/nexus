@@ -16,6 +16,10 @@
 //!
 //! When the app can't reach a machine that runs, the start is not failed yet: Gateway starts the session there once
 //! its wait for the app ends, and the start answers that session (`gateway_runs_it`).
+//!
+//! Once the session runs, a send that fails does not fail the start: the session opens, and the start's files and
+//! messages that did not go are its to send, as any message (`CloudStart::take_unsent`). Each keeps the id its sends
+//! carry, the files' too across a restart, so a host that keeps message ids tells the agent once.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,7 +32,7 @@ use nexus_workbench::event::Via;
 use serde::{Deserialize, Serialize};
 
 use super::start_steps::{self, Steps, beside};
-use super::waiting::{Message, Waiting};
+use super::waiting::{Message, Unsent, Waiting};
 use super::{
     Cloud, CloudStart, CloudState, ENDED, Machines, STUCK, StartClock, running, send, send_each, send_memory,
     send_waiting, words,
@@ -101,6 +105,11 @@ struct RunState {
     /// The start's files as its first message, made once per session: Try again does not send them again, and a
     /// session Gateway started after the last one ended gets them.
     files: Option<Waiting>,
+    /// The id every send of the start's files carries, kept across a restart: a host that keeps message ids tells
+    /// the agent once, even when Nexus closed before it recorded the send (`crate::send_once`).
+    files_id: Option<String>,
+    /// The files were on their way when Nexus closed: the machine may have them. Read once.
+    files_unsure: bool,
     /// It was saved before Nexus closed, and its machine is not reached again yet.
     reconnecting: bool,
     /// The app could not reach its machine, and it waits for Gateway to start the session there (`gateway_runs_it`).
@@ -121,6 +130,12 @@ pub struct SavedRun {
     attempt: u32,
     /// The start's files went: they do not go again.
     files_sent: bool,
+    /// The start's files were on their way, not answered yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    files_out: bool,
+    /// The id their sends carry ([`RunState::files_id`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_host_error: Option<LocalHostError>,
 }
@@ -156,18 +171,20 @@ impl ProjectRun {
             Target::Repo(repo) => (None, Some(repo.clone())),
             Target::Plain => (None, None),
         };
-        self.with(|state| SavedRun {
-            project,
-            repo,
-            session: state.session.clone(),
-            machine: state.machine.clone(),
-            thread: state.thread.clone(),
-            attempt: self.attempt.load(Ordering::SeqCst),
-            local_host_error: state.local_host_error,
-            files_sent: state
-                .files
-                .as_ref()
-                .is_some_and(|files| files.saved().messages.is_empty()),
+        self.with(|state| {
+            let files = state.files.as_ref().map(Waiting::saved);
+            SavedRun {
+                project,
+                repo,
+                session: state.session.clone(),
+                machine: state.machine.clone(),
+                thread: state.thread.clone(),
+                attempt: self.attempt.load(Ordering::SeqCst),
+                local_host_error: state.local_host_error,
+                files_sent: files.as_ref().is_some_and(|files| files.messages.is_empty()),
+                files_out: files.as_ref().is_some_and(|files| files.out),
+                files_id: state.files_id.clone(),
+            }
         })
     }
 
@@ -188,6 +205,8 @@ impl ProjectRun {
                 sent.close_empty();
                 sent
             });
+            state.files_id = saved.files_id;
+            state.files_unsure = saved.files_out && !saved.files_sent;
             state.local_host_error = saved.local_host_error;
             // A local check can stop a start before there is a session to reconnect to.
             state.reconnecting = state.session.is_some() || state.local_host_error.is_none();
@@ -269,6 +288,8 @@ impl ProjectRun {
         self.with(|state| {
             state.thread = None;
             state.files = None;
+            state.files_id = None;
+            state.files_unsure = false;
         });
         waiting.reopen();
     }
@@ -277,17 +298,23 @@ impl ProjectRun {
     /// not go.
     fn files(&self, attachments: &Draft) -> Waiting {
         self.with(|state| {
+            let id = state.files_id.get_or_insert_with(crate::send_once::new_id).clone();
             state
                 .files
                 .get_or_insert_with(|| {
                     let files = Waiting::default();
                     if let Some(message) = first_message(attachments) {
-                        let _ = files.push(message);
+                        let _ = files.push_as(message, Some(id));
                     }
                     files
                 })
                 .clone()
         })
+    }
+
+    /// The start's files that did not go when its session opened ([`CloudStart::take_unsent`]).
+    pub(super) fn take_unsent_files(&self) -> Unsent {
+        self.with(|state| state.files.as_ref().map(Waiting::take_unsent).unwrap_or_default())
     }
 
     /// The start's idempotency key: the same on a retry, a new one after Gateway's session ended.
@@ -499,6 +526,14 @@ async fn start_run(
         // They went with the first message: nothing is left to send of them.
         let _ = files.next();
     }
+    // The files were on their way when Nexus closed. A host that keeps message ids drops a repeat of their id; an older
+    // host may have them already, so they do not go again by themselves.
+    if run.with(|state| std::mem::take(&mut state.files_unsure))
+        && !machines.offers(&machine, nexus_workbench::send_once::FEATURE)
+        && let Some(message) = files.next()
+    {
+        files.doubt(message, FILES_UNSURE.into());
+    }
     if let Some(message) = start.waiting.take_unsure()
         && super::first_message::arrived(machines, &machine, &thread, &message).await
     {
@@ -508,17 +543,27 @@ async fn start_run(
         send_first(machines, &machine, &thread, &files).await?;
         send_waiting(machines, &machine, &thread, &start.waiting).await
     };
-    clock.step("message", sent.await)?;
-    clock.report();
-    // One that went on from a failed step says nothing about a whole start.
-    if !resumed {
-        crate::paths::save_cloud_start_times(&start_steps::with_time(
-            crate::paths::cloud_start_times(),
-            clock.total(),
-        ));
+    match clock.step("message", sent.await) {
+        Ok(()) => {
+            clock.report();
+            // One that went on from a failed step says nothing about a whole start.
+            if !resumed {
+                crate::paths::save_cloud_start_times(&start_steps::with_time(
+                    crate::paths::cloud_start_times(),
+                    clock.total(),
+                ));
+            }
+        }
+        // The session runs, so the start opens it. What did not go is the session's to send now, as any message, and
+        // a failure shows on that message (`CloudStart::take_unsent`).
+        Err(error) => log::warn!("cloud start: the session runs, and its first messages wait for it: {error}"),
     }
     Ok(thread)
 }
+
+/// Why the start's files do not go again by themselves after a restart, to a host that does not keep message ids.
+const FILES_UNSURE: &str =
+    "Nexus closed while these files were on their way. They may have reached the session: check it before you send them again.";
 
 /// The start's files as its session's first message: its text is empty, because Gateway's start carries the text.
 /// None when the person attached nothing.

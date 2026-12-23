@@ -147,6 +147,7 @@ mod auto_preview;
 mod auto_route_preview;
 pub(crate) mod browser_detach;
 mod cloud_outgoing;
+mod cloud_unsent;
 mod code_session;
 #[cfg(test)]
 mod code_start_tests;
