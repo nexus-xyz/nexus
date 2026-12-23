@@ -79,8 +79,6 @@ Calls about different resources do not wait for each other.
 
 - So `sendSessionMessage` followed by `interruptSession` does what it says.
   An interrupt never waits behind a slow `pull`.
-- A program that reads no keys can keep `writeTerminal` waiting. So `closeTerminal`, and `changeTerminal` with `stop`,
-  can run before the calls sent before them. On the engine they wait 1 second first.
 - Reads have no order. A read sees every change that answered before the read was sent.
 
 ## Hello and versions

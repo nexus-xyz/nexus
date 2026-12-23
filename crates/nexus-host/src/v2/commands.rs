@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
 
 use nexus_protocol::args::{
     AddProjectArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, ProjectAnswer,
@@ -104,17 +103,6 @@ fn lane(call: &Call) -> String {
     }
 }
 
-/// How long a call that ends what a terminal runs waits for the calls before it. A program that reads no keys can keep a
-/// `writeTerminal` waiting for as long as it runs, and only such a call frees it.
-const ENDS_WITHIN: Duration = Duration::from_secs(1);
-
-/// Whether `call` ends what its terminal runs.
-fn ends_terminal(call: &Call) -> bool {
-    call.call == ops::CloseTerminal::INFO.name
-        || call.call == ops::ChangeTerminal::INFO.name
-            && call.args.get("change").and_then(|change| change.get("kind")) == Some(&json!("stop"))
-}
-
 /// The order of one connection's commands.
 #[derive(Default)]
 pub(super) struct Lanes {
@@ -125,8 +113,6 @@ pub(super) struct Lanes {
 /// A command's place in its lane. The next command starts when this is dropped.
 pub(super) struct Turn {
     before: Option<oneshot::Receiver<()>>,
-    /// The longest it waits. `None`: until the command before it has ended.
-    within: Option<Duration>,
     _ends: oneshot::Sender<()>,
 }
 
@@ -137,7 +123,6 @@ impl Lanes {
         let (ends, last) = oneshot::channel();
         Turn {
             before: self.last.insert(lane(call), last),
-            within: ends_terminal(call).then_some(ENDS_WITHIN),
             _ends: ends,
         }
     }
@@ -145,14 +130,8 @@ impl Lanes {
 
 impl Turn {
     pub(super) async fn comes(&mut self) {
-        let Some(before) = self.before.take() else { return };
-        match self.within {
-            Some(within) => {
-                let _ = tokio::time::timeout(within, before).await;
-            }
-            None => {
-                let _ = before.await;
-            }
+        if let Some(before) = self.before.take() {
+            let _ = before.await;
         }
     }
 }

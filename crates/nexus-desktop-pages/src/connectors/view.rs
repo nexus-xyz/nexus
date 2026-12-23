@@ -658,11 +658,24 @@ pub(super) fn field_box(input: &Entity<InputState>, width: Option<f32>, disabled
 }
 
 impl Render for ConnectorsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         match self.side {
             Side::Mine => self.render_mine_page(palette, cx),
-            Side::Org => self.render_org_page(palette, cx),
+            Side::Org => {
+                if let (Some(name), Some(Load::Ready(rules))) = (&self.open, &self.availability)
+                    && let Some(rule) = rules.iter().find(|rule| &rule.name == name)
+                {
+                    self.inputs.entry(format!("{name}|teams")).or_insert_with(|| {
+                        cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .placeholder("Team slugs, separated by commas")
+                                .default_value(rule.teams.join(", "))
+                        })
+                    });
+                }
+                self.render_org_page(palette, cx)
+            }
         }
     }
 }
