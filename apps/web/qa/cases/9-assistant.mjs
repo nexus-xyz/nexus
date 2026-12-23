@@ -96,6 +96,30 @@ export default {
     await app.wait(500); await app.quiet(); await t.shot("approved");
   },
 
+  async "a skill and something to read"(t) {
+    const app = await open(t);
+    await field(app); await app.page.keyboard.type("/we"); await app.wait(400); await app.quiet(); await t.shot("skills");
+    await app.page.keyboard.press("Enter"); await app.wait(200);
+    t.check(t.gateway.assistant.asked.length === 0, "Enter picks the row and does not send");
+    await app.page.keyboard.type("@"); await app.wait(600); await app.quiet(); await t.shot("context");
+    await app.page.keyboard.press("ArrowDown"); await app.page.keyboard.press("Enter"); await app.wait(200);
+    await app.page.keyboard.type("what do they cost?"); await app.quiet(); await t.shot("chips");
+    await app.page.keyboard.press("Enter");
+    await until(app, () => t.gateway.assistant.asked.length);
+    const [one] = t.gateway.assistant.asked;
+    t.check(one?.message === "what do they cost?" && one.skill === "web" && JSON.stringify(one.context) === '[{"kind":"note","id":"n6"}]', `the words, the skill and the note, got ${JSON.stringify(one)}`);
+    t.check(has(await holds(app, "what do they cost?"), "@Vendor contracts"), "the thread shows what was picked");
+  },
+
+  async "another model"(t) {
+    const app = await open(t);
+    await app.click(...MODEL); await app.wait(500); await app.quiet(); await t.shot("menu");
+    await app.click(...FAST);
+    t.check(await until(app, () => t.gateway.assistant.model === "fast"), `the pick is saved, got ${t.gateway.assistant.model}`);
+    await app.wait(300); await app.quiet(); await t.shot("picked");
+    await app.click(...MODEL); await app.wait(300); await app.page.keyboard.press("Escape"); await app.wait(300); await app.quiet(); await t.shot("closed");
+  },
+
   async "the first open"(t) {
     t.gateway.serveAssistant().intro = { firstOpen: true, line: "I can read your code and your calendar.", starters: ["What changed this week?"], reads: ["GitHub"] };
     const app = await t.open("/acme/agent"); await app.wait(500); await app.quiet(); await t.shot("first");
@@ -118,5 +142,9 @@ export default {
 
 /** The round button at the right end of the composer. */
 function stopButton(app) { const { width, height } = app.page.viewportSize(); return [Math.round((256 + width) / 2) + 335, height - 40]; }
+
+/** The model's chip, and Fast in its menu. */
+const MODEL = [460, 755];
+const FAST = [500, 520];
 
 const APPROVE = [840, 385];
