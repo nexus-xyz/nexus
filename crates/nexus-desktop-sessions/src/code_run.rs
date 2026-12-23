@@ -405,6 +405,7 @@ mod active_secrets;
 pub mod app_hooks;
 mod engine_start;
 mod local_commands;
+mod local_log;
 mod local_rows;
 mod local_shells;
 mod mcp_setup;
@@ -1695,6 +1696,9 @@ impl CodeRunner {
     pub(crate) fn call(&self, name: &'static str, args: Value) -> Answer<Value> {
         let logs = self.session_logs();
         self.ask(move |api| async move {
+            if let Some(read) = logs.read_call(name, &args).await {
+                return Ok(read);
+            }
             match logs.call(name, &args).await {
                 Some(done) => done.map(|()| Value::Null),
                 None => api.call(name, args).await,
@@ -1867,7 +1871,13 @@ impl CodeRunner {
 
     /// Rewind the conversation to before the person's message `seq` (`wb_rewind_message`); files stay as they are.
     pub fn rewind(&self, thread_id: String, seq: i64) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        self.ask(move |api| async move { api.rewind_message(&thread_id, seq).await })
+        let logs = self.session_logs();
+        self.ask(move |api| async move {
+            match logs.rewind(&thread_id, seq).await {
+                Some(done) => done,
+                None => api.rewind_message(&thread_id, seq).await,
+            }
+        })
     }
 
     /// How many files [`CodeRunner::revert_to_turn`] would change (`wb_revert_preview`), for the person to confirm.

@@ -25,6 +25,9 @@ mod image;
 #[path = "code_tests.rs"]
 mod code;
 
+#[path = "start_tests.rs"]
+mod start;
+
 /// The fake server at the other end of the app's connection.
 struct Server {
     fake: FakeServer,

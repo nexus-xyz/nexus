@@ -892,7 +892,7 @@
       "idempotencyKey": false,
       "pushes": [],
       "args": {
-        "$ref": "#/$defs/SessionArgs"
+        "$ref": "#/$defs/ListTerminalsArgs"
       },
       "answer": {
         "$ref": "#/$defs/ListTerminalsAnswer"
@@ -1015,6 +1015,25 @@
       },
       "answer": {
         "$ref": "#/$defs/TerminalAnswer"
+      }
+    },
+    {
+      "name": "listAgentInputs",
+      "summary": "What the agent typed in a shared shell, as the engine recorded it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "gateway",
+        "engine"
+      ],
+      "feature": "commandHistory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/ListAgentInputsArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/ListAgentInputsAnswer"
       }
     }
   ],
@@ -1439,6 +1458,18 @@
         }
       ],
       "description": "What the files are compared against."
+    },
+    "AgentInput": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "One time that the agent typed. It says what the agent sent, not that a command ran."
     },
     "AgentModels": {
       "type": "object",
@@ -2276,7 +2307,8 @@
         "terminals",
         "chatSettings",
         "fullWorkspace",
-        "sharedCommands"
+        "sharedCommands",
+        "commandHistory"
       ],
       "x-nexus-open": true
     },
@@ -2977,6 +3009,41 @@
       ],
       "description": "The limits and timings the server applies to this connection. Each server picks its own values."
     },
+    "ListAgentInputsAnswer": {
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentInput"
+          }
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "The agent typed more before these.",
+          "default": false
+        }
+      },
+      "required": [
+        "inputs"
+      ],
+      "description": "The last inputs, the oldest first. What the person types is never in it."
+    },
+    "ListAgentInputsArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "terminal": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "terminal"
+      ]
+    },
     "ListAppActionsAnswer": {
       "type": "object",
       "properties": {
@@ -3326,10 +3393,45 @@
           "items": {
             "$ref": "#/$defs/Terminal"
           }
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page, and from a server without the `commandHistory` feature."
         }
       },
       "required": [
         "terminals"
+      ],
+      "description": "The first page has every open terminal, and the shared commands that ended last. Each later page has the commands\nthat ended and are older. A page starts with its oldest."
+    },
+    "ListTerminalsArgs": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before. Only for a server with the `commandHistory` feature."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The most shared commands that ended, at most 200. Only for a server with the `commandHistory` feature."
+        }
+      },
+      "required": [
+        "session"
       ]
     },
     "Listing": {
@@ -5504,6 +5606,19 @@
             "null"
           ],
           "description": "Why the agent ran it with its own tools and not here."
+        },
+        "bypassCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The same as a code, such as `agent_own_shell`. Only from a server with the `commandHistory` feature."
+        },
+        "agentInputs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many times the agent typed in it. `listAgentInputs` has the text. Only from a server with the\n`commandHistory` feature."
         },
         "startedAt": {
           "anyOf": [

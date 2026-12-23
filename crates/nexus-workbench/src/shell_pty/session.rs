@@ -80,6 +80,8 @@ fn terminal(id: &str, pty: &Pty) -> Terminal {
         shared: false,
         record: false,
         bypass: None,
+        bypass_code: None,
+        agent_inputs: 0,
         started_at: Some(wire_time(pty.created_at)),
         ended_at: now.ended_at.map(wire_time),
     }

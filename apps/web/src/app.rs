@@ -162,6 +162,8 @@ pub struct NexusWeb {
     pub(crate) _copied_reset: Option<Task<()>>,
     /// Desktop's frame and sidebar (`shell.rs`).
     pub(crate) shell: crate::shell::Shell,
+    /// What the next new session starts with (`start.rs`).
+    pub(crate) start: crate::start::Start,
     /// Takes focus from the composer when a drag starts between messages, so Ctrl or Cmd + C copies what it selects.
     pub(crate) transcript_focus: FocusHandle,
     #[cfg(target_family = "wasm")]
@@ -247,6 +249,7 @@ impl NexusWeb {
             copied: None,
             _copied_reset: None,
             shell,
+            start: crate::start::Start::default(),
             transcript_focus,
             #[cfg(target_family = "wasm")]
             _sign_in: None,
@@ -596,6 +599,7 @@ impl NexusWeb {
         self.chat = chat;
         self.code = None;
         self.paste_note = None;
+        self.shell.launch = None;
         self.send_when_ready = false;
         self.follow_code(cx);
         self.open = self.read_open(cx);
@@ -703,6 +707,7 @@ impl NexusWeb {
         if !matches!(self.phase, Phase::Ready | Phase::Starting) {
             return;
         }
+        self.follow_start(cx);
         self.follow_code(cx);
         let now = self.read_open(cx);
         let was = std::mem::replace(&mut self.open, now);
@@ -846,6 +851,12 @@ impl NexusWeb {
             self.send_when_ready = true;
             return;
         }
+        if self.start_project(cx).is_some() && !self.drafts.images(&self.open.id).is_empty() {
+            // The message stays, for the person to take the images out or pick no project.
+            self.paste_note = Some(crate::images::NOT_IN_CODE.into());
+            cx.notify();
+            return;
+        }
         let images = self.drafts.take_images(&self.open.id);
         if text.is_empty() && images.is_empty() {
             return;
@@ -868,7 +879,9 @@ impl NexusWeb {
 
     fn send(&mut self, message: Message, cx: &mut Context<Self>) {
         let chat = self.chat.clone();
-        self.cloud.update(cx, |cloud, cx| cloud.send(&chat, message, cx));
+        let project = self.start_project(cx).map(|project| project.id.clone());
+        self.cloud
+            .update(cx, |cloud, cx| cloud.send(&chat, message, project, cx));
         self.sync(cx);
         // The end shows, wherever the person was reading.
         self.transcript.to_end();

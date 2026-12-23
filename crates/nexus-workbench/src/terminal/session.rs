@@ -1,7 +1,9 @@
 //! The commands that a session's agent and the person share, as the core protocol's terminals (docs/protocol,
 //! "Terminals"). The caller is always the person: an agent has its own tools.
 
-use nexus_protocol::terminals::{Terminal, TerminalChange, TerminalDriver, TerminalKind, TerminalState};
+use nexus_protocol::terminals::{
+    AgentInput, ListAgentInputsAnswer, Terminal, TerminalChange, TerminalDriver, TerminalKind, TerminalState,
+};
 use nexus_protocol::wire::Bytes;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -17,9 +19,11 @@ mod tests;
 
 type Result<T> = std::result::Result<T, Refusal>;
 
-/// The most ended commands in a list, the newest ones. Some agents run every command with their own tools, and each
-/// leaves a record.
+/// The most ended commands in one page of a list. Some agents run every command with their own tools, and each leaves a
+/// record.
 const LISTED: usize = 200;
+/// About the most bytes that a page's ended commands, or an agent's typed text, take on the wire: half of a frame.
+const PAGE_BYTES: usize = 512 * 1024;
 /// A program that reads no keys has a full queue. A write waits this many times for this long.
 const WRITE_TRIES: u32 = 100;
 const WRITE_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
@@ -80,6 +84,8 @@ fn terminal(info: &Info, size: (u16, u16), head: u64) -> Terminal {
         shared: info.private && info.result_shared,
         record: is_record(info),
         bypass: info.bypass_reason.clone(),
+        bypass_code: info.bypass_code.clone(),
+        agent_inputs: u32::try_from(info.input_count).unwrap_or(u32::MAX),
         started_at: info.started_at.map(wire_time),
         ended_at: info.ended_at.map(wire_time),
     }
@@ -104,6 +110,10 @@ fn refused(error: String) -> Refusal {
         | "terminal_not_running" => Refusal::State(text.to_owned()),
         _ => Refusal::Failed(error),
     }
+}
+
+fn wire_bytes(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).map_or(PAGE_BYTES, |text| text.len())
 }
 
 fn id_of(info: &Value) -> Result<String> {
@@ -198,8 +208,15 @@ impl Workbench {
         Ok(terminal(&state.info, state.size, state.output.cursor))
     }
 
-    /// The session's shared commands, the oldest first. It reads the store: call it off the async threads.
-    pub fn session_commands(&self, session: &str) -> Result<Vec<Terminal>> {
+    /// A page of the session's shared commands, the oldest first, and the cursor of the next page. The first page has
+    /// every command that is open, and each page at most `limit` that ended. `Gone`: `cursor` is no page's end. It
+    /// reads the store: call it off the async threads.
+    pub fn session_commands(
+        &self,
+        session: &str,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<(Vec<Terminal>, Option<String>)> {
         let scope = self.config().scope;
         let terminals = &self.inner.terminals;
         terminals.context(&scope, self.inner.host.session_choice_identity());
@@ -213,22 +230,55 @@ impl Workbench {
             })
             .collect()
         };
-        let mut ended = 0;
-        let mut shown: Vec<Terminal> = known
-            .iter()
+        // The cursor is the last page's oldest command that ended. It can be off the list by now.
+        let older = match cursor {
+            None => known.len(),
+            Some(cursor) => known.iter().position(|info| info.id == cursor).ok_or(Refusal::Gone)?,
+        };
+        let most = limit.map_or(LISTED, |limit| (limit as usize).clamp(1, LISTED));
+        let (mut ended, mut bytes, mut last, mut next) = (0, 0, None, None);
+        let mut shown = Vec::new();
+        for info in known[..older].iter().rev().filter(|info| !info.closed && !info.deleted) {
+            let open = live(&info.status);
+            if open && cursor.is_some() || !open && next.is_some() {
+                continue;
+            }
+            let (size, head) = running.get(&info.id).copied().unwrap_or((SIZE, 0));
+            let command = terminal(info, size, head);
+            if !open {
+                bytes += wire_bytes(&command);
+                if ended == most || ended > 0 && bytes > PAGE_BYTES {
+                    next.clone_from(&last);
+                    continue;
+                }
+                ended += 1;
+                last = Some(info.id.clone());
+            }
+            shown.push(command);
+        }
+        shown.reverse();
+        Ok((shown, next))
+    }
+
+    /// What the agent typed in a shell, the last inputs of it. It reads the store: call it off the async threads.
+    pub fn agent_inputs(&self, session: &str, id: &str) -> Result<ListAgentInputsAnswer> {
+        let info = self.listed_command(session, id)?.info();
+        let typed = self.store().terminal_submissions(&info.id).map_err(refused)?;
+        let mut bytes = 0;
+        let mut inputs: Vec<AgentInput> = typed
+            .into_iter()
             .rev()
-            .filter(|info| !info.closed && !info.deleted)
-            .filter(|info| {
-                ended += usize::from(!live(&info.status));
-                live(&info.status) || ended <= LISTED
-            })
-            .map(|info| {
-                let (size, head) = running.get(&info.id).copied().unwrap_or((SIZE, 0));
-                terminal(info, size, head)
+            .map(|text| AgentInput { text })
+            .take_while(|input| {
+                bytes += wire_bytes(input);
+                bytes <= PAGE_BYTES
             })
             .collect();
-        shown.reverse();
-        Ok(shown)
+        inputs.reverse();
+        Ok(ListAgentInputsAnswer {
+            truncated: info.input_count > inputs.len() as u64,
+            inputs,
+        })
     }
 
     pub fn follow_command(&self, session: &str, id: &str) -> Result<Follow> {

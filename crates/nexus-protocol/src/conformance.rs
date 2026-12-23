@@ -242,6 +242,9 @@ pub struct SetupTerminal {
     /// What it wrote so far.
     #[serde(default)]
     pub output: String,
+    /// What the agent typed in it so far.
+    #[serde(default, rename = "agentInputs", skip_serializing_if = "Vec::is_empty")]
+    pub agent_inputs: Vec<String>,
 }
 
 /// One step. Each runs on the current connection.
@@ -610,6 +613,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "terminals/07-share-a-result",
     "terminals/08-one-command",
     "terminals/09-ask-again",
+    "terminals/10-agent-inputs",
+    "terminals/11-history-pages",
     "tools/01-list",
     "tools/02-ui-prompt",
     "tools/03-ui-ends",
