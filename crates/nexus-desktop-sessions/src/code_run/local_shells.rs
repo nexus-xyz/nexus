@@ -1,12 +1,11 @@
 //! The commands that the agents of this computer's sessions share with the person, over the core protocol.
 //!
 //! The Commands pane makes the calls of the workbench's shared terminal ([`nexus_workbench::Workbench::terminal`]).
-//! Here its changes, its typing and its output become the protocol's. The engine is this app's own workbench or the
-//! background service (`CodeRunner::core`).
+//! Here they become the protocol's. The engine is this app's own workbench or the background service
+//! (`CodeRunner::core`).
 //!
-//! The older call answers for the rest: the list and the record of what an agent typed, which the protocol does not
-//! have in full, an engine that is away or too old, and output that the protocol refused. A change that got no answer
-//! never goes the older way too: it would happen twice.
+//! The older call answers for an engine that is away or too old, and for a list or output that the protocol refused. A
+//! change that got no answer never goes the older way too: it would happen twice.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -15,10 +14,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures::{FutureExt as _, StreamExt as _};
 use nexus_protocol::hello::Feature;
-use nexus_protocol::ops::{ChangeTerminal, CloseTerminal, OpenTerminal, Operation, ResizeTerminal, WriteTerminal};
+use nexus_protocol::ops::{
+    ChangeTerminal, CloseTerminal, ListAgentInputs, ListTerminals, OpenTerminal, Operation, ResizeTerminal,
+    WriteTerminal,
+};
 use nexus_protocol::terminals::{
-    ChangeTerminalArgs, CloseTerminalArgs, OpenTerminalArgs, ResizeTerminalArgs, Terminal, TerminalChange,
-    TerminalDriver, TerminalPush, TerminalState, WriteTerminalArgs,
+    ChangeTerminalArgs, CloseTerminalArgs, ListAgentInputsArgs, ListTerminalsAnswer, ListTerminalsArgs,
+    OpenTerminalArgs, ResizeTerminalArgs, Terminal, TerminalChange, TerminalDriver, TerminalKind, TerminalPush,
+    TerminalState, WriteTerminalArgs,
 };
 use nexus_protocol::wire::Bytes;
 use nexus_protocol_client::{CallError, Client, Watch, WatchItem};
@@ -32,6 +35,11 @@ const TRIES: usize = 3;
 const FIRST: Duration = Duration::from_secs(1);
 /// Output that nobody read for this long is no longer followed.
 const IDLE: Duration = Duration::from_secs(10);
+/// A list this new answers again. The pane asks each 50 ms while a command runs, and the engine counts the calls.
+const FRESH: Duration = Duration::from_millis(100);
+/// How long the commands of the older pages stay as they were read. They ended, so only a change by the person moves
+/// them: one from this app shows at once, one from another app after this.
+const OLDER: Duration = Duration::from_secs(10);
 /// The size of a new shell until the pane says its own.
 const SIZE: (u16, u16) = (100, 30);
 /// The most one read gives, when the pane does not say.
@@ -48,22 +56,48 @@ struct Follower {
     read: Instant,
 }
 
-/// The commands whose output this app follows.
+/// The last list of one session.
+struct Listed {
+    session: String,
+    asked: Instant,
+    commands: Vec<Value>,
+    /// The commands of the first page that were open. One that ended since can be on an older page now.
+    open: Vec<String>,
+    /// Where the older pages start.
+    next: Option<String>,
+    older: Vec<Value>,
+    older_asked: Instant,
+}
+
+impl Listed {
+    /// The older pages, when they are still as they were read, for a new first page.
+    fn older(self, first: &ListTerminalsAnswer) -> Option<(Vec<Value>, Instant)> {
+        let listed = |id: &String| first.terminals.iter().any(|terminal| terminal.id == *id);
+        let same = self.next == first.next && self.older_asked.elapsed() < OLDER && self.open.iter().all(listed);
+        same.then_some((self.older, self.older_asked))
+    }
+}
+
+/// The commands whose output this app follows, and the lists it read.
 #[derive(Default)]
 pub(super) struct LocalShells(Mutex<Followed>);
 
 #[derive(Default)]
 struct Followed {
     followers: Vec<Follower>,
+    lists: Vec<Listed>,
+    /// When this app last changed a command. A list that was asked before it can be old.
+    changed: Option<Instant>,
     /// [`forget_idle`] runs.
     looks: bool,
 }
 
-/// Whether `op` goes over the protocol.
-fn goes(op: &str, args: &Value) -> bool {
+/// The feature an engine needs to do `op` over the protocol. None: the protocol has no word for it.
+fn needs(op: &str, args: &Value) -> Option<Feature> {
     match op {
-        "read" | "input" | "resize" | "delete" | "stage_shell" | "request_user" => true,
-        op => change(op, args).is_some(),
+        "list" | "submissions" => Some(Feature::CommandHistory),
+        "read" | "input" | "resize" | "delete" | "stage_shell" | "request_user" => Some(Feature::SharedCommands),
+        op => change(op, args).map(|_| Feature::SharedCommands),
     }
 }
 
@@ -102,6 +136,8 @@ fn change(op: &str, args: &Value) -> Option<TerminalChange> {
 /// The command as the pane reads it from the older calls.
 fn info(terminal: &Terminal) -> Value {
     let record = terminal.record;
+    // The agent's own tools ran it, and Nexus only knows of it.
+    let bypass = terminal.bypass.as_ref();
     let status = match &terminal.state {
         TerminalState::Lost => "unknown",
         // The agent's own tools run it.
@@ -113,17 +149,24 @@ fn info(terminal: &Terminal) -> Value {
         "name": terminal.title,
         "interactive": terminal.command.is_none(),
         "command": terminal.command.as_deref().unwrap_or("Interactive shell"),
-        "reason": terminal.reason,
+        "reason": terminal.reason.as_ref().or(bypass),
         "cwd": terminal.folder.as_deref().unwrap_or_default(),
         "status": status,
         "createdAt": millis(&terminal.created_at.0),
         "private": terminal.private,
-        "owner": if terminal.driver == TerminalDriver::Person { "user" } else { "agent" },
+        "owner": match terminal.driver {
+            TerminalDriver::Person => "user",
+            _ if bypass.is_some() => "provider",
+            _ => "agent",
+        },
+        "route": if bypass.is_some() { "externalObserved" } else { "workbench" },
         "exitCode": terminal.exit_code.map(i32::cast_unsigned),
-        "restored": record,
+        "restored": record && bypass.is_none(),
+        "inputCount": terminal.agent_inputs,
         "stopRequested": terminal.stopping,
         "waits": !terminal.background,
-        "bypassReason": terminal.bypass,
+        "bypassReason": bypass,
+        "bypassCode": terminal.bypass_code,
     })
 }
 
@@ -337,14 +380,92 @@ impl LocalShells {
         args: &Value,
     ) -> Option<Result<Value, String>> {
         let client = client.filter(|client| {
-            let shares = |hello: nexus_protocol::hello::ServerHello| hello.features.contains(&Feature::SharedCommands);
-            goes(op, args) && client.hello().is_some_and(shares)
+            let has = |feature| client.hello().is_some_and(|hello| hello.features.contains(&feature));
+            needs(op, args).is_some_and(has)
         })?;
-        if op == "read" {
-            return self.read(&client, session, args).await.map(Ok);
+        match op {
+            "read" => return self.read(&client, session, args).await.map(Ok),
+            "list" => return self.list(&client, session).await.ok().map(|list| Ok(list.into())),
+            "submissions" => return agent_inputs(&client, session, args).await.map(Ok),
+            _ => {}
         }
-        let session = session.to_owned();
-        Some(Change { client, session }.make(op, args).await)
+        let change = Change {
+            client,
+            session: session.to_owned(),
+        };
+        let done = change.make(op, args).await;
+        self.with(|followed| {
+            followed.changed = Some(Instant::now());
+            followed.lists.retain(|list| list.session != session);
+        });
+        Some(done)
+    }
+
+    /// The session's shared commands, all pages of them.
+    async fn list(self: &Arc<Self>, client: &Client, session: &str) -> Result<Vec<Value>, CallError> {
+        let asked = Instant::now();
+        let is = |list: &Listed| list.session == session;
+        let fresh = |list: &&Listed| is(list) && list.asked.elapsed() < FRESH;
+        if let Some(commands) = self.with(|followed| Some(followed.lists.iter().find(fresh)?.commands.clone())) {
+            return Ok(commands);
+        }
+        let page = async |cursor| {
+            let args = ListTerminalsArgs {
+                session: session.to_owned(),
+                cursor,
+                limit: None,
+            };
+            client.call::<ListTerminals>(&args).await
+        };
+        let first = page(None).await?;
+        let known = self.with(|followed| {
+            let at = followed.lists.iter().position(is)?;
+            Some(followed.lists.swap_remove(at))
+        });
+        let (older, older_asked) = match known.and_then(|known| known.older(&first)) {
+            Some(older) => older,
+            None => {
+                let (mut older, mut next) = (Vec::new(), first.next.clone());
+                while let Some(cursor) = next {
+                    let page = page(Some(cursor)).await?;
+                    older.splice(0..0, page.terminals.iter().map(info));
+                    next = page.next;
+                }
+                (older, asked)
+            }
+        };
+        let mine = || first.terminals.iter().filter(|one| one.kind == TerminalKind::Command);
+        // A command that ended while the pages came is on two of them.
+        let once = |one: &&Value| mine().all(|new| one["id"] != new.id.as_str());
+        let commands: Vec<Value> = older.iter().filter(once).cloned().chain(mine().map(info)).collect();
+        let open = mine().filter(|one| one.ended_at.is_none()).map(|one| one.id.clone());
+        let list = Listed {
+            session: session.to_owned(),
+            asked,
+            commands: commands.clone(),
+            open: open.collect(),
+            next: first.next.clone(),
+            older,
+            older_asked,
+        };
+        self.keeps(|followed| {
+            if followed.changed.is_none_or(|changed| changed < asked) {
+                followed.lists.retain(|list| !is(list));
+                followed.lists.push(list);
+            }
+        });
+        Ok(commands)
+    }
+
+    /// Keeps something that [`forget_idle`] later drops.
+    fn keeps(self: &Arc<Self>, keep: impl FnOnce(&mut Followed)) {
+        let looks = self.with(|followed| {
+            keep(followed);
+            std::mem::replace(&mut followed.looks, true)
+        });
+        if !looks {
+            tokio::runtime::Handle::current().spawn_boxed(forget_idle(Arc::downgrade(self)));
+        }
     }
 
     async fn read(self: &Arc<Self>, client: &Client, session: &str, args: &Value) -> Option<Value> {
@@ -360,15 +481,20 @@ impl LocalShells {
         let mut follower = known.unwrap_or_else(|| Follower::new(client, session, terminal, after));
         let read = follower.read(new, usize::try_from(most).unwrap_or(usize::MAX)).await?;
         let next = follower.at;
-        let looks = self.with(|followed| {
-            followed.followers.push(follower);
-            std::mem::replace(&mut followed.looks, true)
-        });
-        if !looks {
-            tokio::runtime::Handle::current().spawn_boxed(forget_idle(Arc::downgrade(self)));
-        }
+        self.keeps(|followed| followed.followers.push(follower));
         Some(json!({ "bytes": read.bytes, "next": next, "truncated": read.truncated }))
     }
+}
+
+/// What the agent typed in a shell. None: the older call has to answer.
+async fn agent_inputs(client: &Client, session: &str, args: &Value) -> Option<Value> {
+    let args = ListAgentInputsArgs {
+        session: session.to_owned(),
+        terminal: text(args, "id")?,
+    };
+    let typed = client.call::<ListAgentInputs>(&args).await.ok()?;
+    let inputs: Vec<String> = typed.inputs.into_iter().map(|input| input.text).collect();
+    Some(json!({ "inputs": inputs, "truncated": typed.truncated }))
 }
 
 /// Ends the watches that nobody reads, such as after the pane closed. It goes once there are none.
@@ -378,7 +504,8 @@ async fn forget_idle(shells: Weak<LocalShells>) {
         let Some(shells) = shells.upgrade() else { return };
         let looks = shells.with(|followed| {
             followed.followers.retain(|one| one.read.elapsed() < IDLE);
-            followed.looks = !followed.followers.is_empty();
+            followed.lists.retain(|one| one.asked.elapsed() < IDLE);
+            followed.looks = !(followed.followers.is_empty() && followed.lists.is_empty());
             followed.looks
         });
         if !looks {
