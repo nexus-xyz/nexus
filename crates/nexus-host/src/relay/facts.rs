@@ -60,14 +60,13 @@ pub(crate) async fn tell(
     loop {
         match read(&workbench, &secrets, ids.take()).await {
             Ok(now) => {
-                let changed: Vec<Value> = now
-                    .into_iter()
-                    .filter(|(id, facts)| told.get(id) != Some(facts))
-                    .map(|(id, facts)| {
-                        told.insert(id, facts.clone());
-                        facts
-                    })
-                    .collect();
+                let mut changed = Vec::new();
+                for (id, facts) in now {
+                    if told.get(&id) != Some(&facts) {
+                        changed.push(facts.clone());
+                        told.insert(id, facts);
+                    }
+                }
                 for frame in in_frames(changed) {
                     if frames.send(frame).await.is_err() {
                         return;
