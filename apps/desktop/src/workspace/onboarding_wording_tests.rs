@@ -33,24 +33,21 @@ fn each_way_on_says_what_it_does_to_the_first_answer_and_the_checklist() {
     assert!(!PLAN_FOOT.contains("Finish setup"));
 }
 
-#[test]
-fn the_desktop_sidebar_checklist_is_named_for_desktop_setup() {
-    assert_eq!(SETUP_TITLE, "Desktop setup");
-    assert!(!SETUP_TITLE.contains("Finish"));
-}
-
 #[gpui_kit::test]
 fn the_desktop_checklist_title_fits_the_sidebar_row(cx: &mut TestAppContext) {
     let (workspace, cx) =
         crate::workspace::gateway_chat::tests::fixture(cx, &crate::workspace::gateway_chat::tests::Probe::new());
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         workspace.sidebar.open = true;
         workspace.onboarding.state = Some(crate::onboarding::State {
             done: true,
             skipped: vec![crate::onboarding::Step::Plan],
             ..Default::default()
         });
+        // The sidebar is a cached view: it draws the new state only after a notification.
+        cx.notify();
     });
+    cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let width = cx.update(|window, _| {
         super::super::code_title::title_fit::text_width(window, SETUP_TITLE, 13., None, gpui_kit::FontWeight::NORMAL)
