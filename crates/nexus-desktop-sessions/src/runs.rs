@@ -66,6 +66,11 @@ enum Settled {
     TimedOut,
 }
 
+/// What call `name` changes about a session. None: it is another call, or its arguments are wrong.
+fn session_changes(name: &str, args: &Value) -> Option<UpdateArgs> {
+    (name == "wb_thread_update").then(|| serde_json::from_value(args.clone()).ok())?
+}
+
 /// What `then` makes of `read`'s answer. An answer already in (an unknown machine, a refused call) goes to `then` here,
 /// on the caller's thread. Only an answer still on its way waits on the `nexus-code` runtime, up to `limit`.
 ///
@@ -350,7 +355,10 @@ impl Runs {
             return calls(name, args);
         }
         let read = match self {
-            Runs::Here(runner) => runner.call(name, args),
+            Runs::Here(runner) => match session_changes(name, &args) {
+                Some(changes) => runner.change_session(changes),
+                None => runner.call(name, args),
+            },
             Runs::There(relay) => relay.machines.call(&relay.machine, name, args),
         };
         settle(read, limit, |answer| match answer {
@@ -745,7 +753,7 @@ impl Runs {
         if let Self::Here(runner) = self
             && nexus_workbench::local_acp::is_custom_thread_id(&args.thread_id)
         {
-            return runner.update_custom_session(args);
+            return runner.change_session(args);
         }
         self.call("wb_thread_update", json!(args))
     }

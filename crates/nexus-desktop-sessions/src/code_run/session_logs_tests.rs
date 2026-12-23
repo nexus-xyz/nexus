@@ -5,6 +5,7 @@ use std::path::Path;
 
 use nexus_protocol_client::transport::ServerSide;
 use nexus_workbench::core_test::{Facts, PlayedSession};
+use nexus_workbench::event::ThreadSummary;
 use nexus_workbench::{Config, Workbench};
 use serde_json::{Value, json};
 
@@ -21,6 +22,7 @@ pub(crate) struct App {
     host: Arc<GpuiHost>,
     api: Api,
     pub(crate) session: PlayedSession,
+    store: CodeStore,
     pub(crate) reader: CodeReader,
     id: &'static str,
     _kept: Option<crate::local_store::Kept>,
@@ -66,19 +68,24 @@ impl App {
             event(json!({"kind": "turnStart", "turnId": "tu_1"})),
         ];
         let session = workbench.play_session(&facts, &events).expect("a session");
-        let reader = CodeStore::open_in(root.path(), SCOPE)
+        let store = CodeStore::open_in(root.path(), SCOPE)
             .expect("the store opens")
-            .expect("a store")
-            .reader();
+            .expect("a store");
         App {
             api: Api::new(workbench, machine(&host, root.path())),
             host,
             session,
-            reader,
+            reader: store.reader(),
+            store,
             id,
             _kept: kept,
             _root: root,
         }
+    }
+
+    /// The session as the sidebar reads it.
+    pub(crate) fn summary(&self) -> ThreadSummary {
+        self.store.summary(self.id).expect("a read").expect("the session")
     }
 
     pub(crate) fn logs(&self) -> &Arc<SessionLogs> {
