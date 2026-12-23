@@ -18,6 +18,7 @@ fn input(when: When, enabled: bool) -> ScheduleInput {
         effort: None,
         via: Via::Nexus,
         worktree: true,
+        repo: None,
         when,
         enabled,
         max_runs_per_day: None,

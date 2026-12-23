@@ -4461,6 +4461,7 @@ pub mod tests {
             effort: None,
             via: Via::Nexus,
             worktree: false,
+            repo: None,
             when: When::Interval { minutes: 60 },
             enabled: true,
             max_runs_per_day: None,
