@@ -311,6 +311,36 @@ async fn sidebar_projects_keep_the_builtin_rows_in_order() {
     pair.finish().await;
 }
 
+/// Custom agents keep their own store, so the engine never lists their sessions: they join its list too.
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_sessions_join_the_engines_list() {
+    let pair = Pair::new().await;
+    let host = &pair.fixture.bound.host;
+    let machine = Arc::new(GpuiMachine {
+        host: host.clone(),
+        home: pair.fixture.bound.dir.path().into(),
+    });
+    let api = Api::new(pair.fixture.bound.wb.clone(), machine);
+    let runtime = tokio::runtime::Handle::current();
+    host.follow_sessions(Default::default(), |logs, tell| logs.serve_here(api, &runtime, tell));
+    let logs = &host.session_logs;
+    let told = wait_until(|| async { logs.sessions(|rows| Some(rows.count())) }).await;
+    assert_eq!(told, 1, "the built-in agent's session");
+
+    let reader = pair.sidebar_reader();
+    let shown = |projects: Vec<crate::code::CodeProject>| -> Vec<_> {
+        let rows = projects.into_iter().flat_map(|project| project.sessions);
+        rows.map(|row| (row.id, row.title, row.profile_name)).collect()
+    };
+    let (engine, _) = reader.sidebar_overview(Some(logs), Some(&pair.layer)).await;
+    let (store, _) = reader.sidebar_overview(None, Some(&pair.layer)).await;
+    let engine = shown(engine.unwrap());
+    assert_eq!(engine.len(), 2);
+    assert_eq!(engine, shown(store.unwrap()));
+    logs.close();
+    pair.finish().await;
+}
+
 #[tokio::test]
 async fn sidebar_reads_a_custom_session_created_after_the_first_read() {
     let pair = Pair::new().await;
