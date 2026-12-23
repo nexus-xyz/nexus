@@ -406,7 +406,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -762,6 +762,8 @@ export type ListSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  details?: boolean;
   /** The `next` of the page before. */
   cursor?: string | null;
   /** At most 200. */
@@ -1137,6 +1139,12 @@ export type RestoreSessionFilesArgs = {
   idempotencyKey: string;
 };
 
+/** A pull request that a session reviews. */
+export type ReviewedPull = {
+  number: number;
+  url: string;
+};
+
 export type RewindSessionArgs = {
   session: string;
   /** The `user` event to go back to: its `seq`. */
@@ -1294,6 +1302,58 @@ export type SessionCommandArgs = {
 export type SessionDelta = {
   session: string;
   delta: Delta;
+};
+
+/** More facts about a session. A field that is absent, false or 0 does not apply. */
+export type SessionDetails = {
+  status: SessionStatus;
+  /** Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider. */
+  provider: string;
+  /** The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own. */
+  account?: string | null;
+  /** What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices. */
+  costUsd: number;
+  /** How full the agent's context is, and its size. */
+  contextTokens?: number | null;
+  contextWindow?: number | null;
+  /** Its own git worktree. Absent: it works in its project's folder. */
+  worktree?: SessionWorktree | null;
+  /** The addresses of the pull requests it opened, oldest first. */
+  pullRequests?: string[];
+  /** The one of `pullRequests` to show: the latest that it opened or that the person linked. */
+  pullRequest?: string | null;
+  /** The pull request that it reviews. */
+  review?: ReviewedPull | null;
+  /** Who started it, when it has a `parent`: `agent`, `person` or `crew`. */
+  startedBy?: string | null;
+  /** The session that it is a fork of. It may be deleted since. */
+  source?: string | null;
+  /** The same for the sessions that were started together. */
+  group?: string | null;
+  /** It is in another project than its `parent`. */
+  crossProject?: boolean;
+  /** Its agent may start sessions of its own. */
+  orchestration?: boolean;
+  /** It is too deep below other sessions for `orchestration`. */
+  atDepthLimit?: boolean;
+  /** Its agent's process runs, also between turns. False: the next message starts it. */
+  loaded?: boolean;
+  /** The mode that its running agent started in. `mode` is the one in force. */
+  startedMode?: string | null;
+  /** Its agent's requests that wait on the person: to start a session, or to change the app. */
+  openRequests?: number;
+  /** The sessions that its agent waits on, also while its turn runs. */
+  waitsOn?: string[];
+  /** The results of the sessions it started that its agent has not read. */
+  unreadResults?: number;
+  /** Why it runs no turn by itself: `person`, `parent` or `fault`. Absent: it may. */
+  halted?: string | null;
+  /** The sessions of its tree reached a limit, and run no turn by themselves until a person writes to the first one. */
+  paused?: boolean;
+  /** The limit was what the tree may spend. */
+  spendLimit?: SpendLimit | null;
+  /** The chats beside it. They have no row of their own. */
+  sideChats?: SideChat[];
 };
 
 /** `sessionEvents`: a page of stored events, in `seq` order with no gaps. */
@@ -1459,6 +1519,8 @@ export type SessionRow = {
   wake?: Wake | null;
   /** The session that handed its work to this one, as it was then. */
   handoffFrom?: HandoffFrom | null;
+  /** More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it. */
+  details?: SessionDetails | null;
 };
 
 /**
@@ -1486,6 +1548,8 @@ export type SessionStart = {
 
 export type SessionState = "starting" | "running" | "stopped" | "failed" | (string & {});
 
+export type SessionStatus = "idle" | "starting" | "running" | "waiting" | "interrupted" | "failed" | (string & {});
+
 /** One tool the session's agent can call. */
 export type SessionTool = {
   name: string;
@@ -1497,6 +1561,17 @@ export type SessionTool = {
   requires: Feature[];
   /** Every feature it needs is there now: a connected app offers it. */
   available: boolean;
+};
+
+/** A session's own git worktree. */
+export type SessionWorktree = {
+  branch: string;
+  /** What the branch started from, such as `origin/main`. */
+  base: string;
+  /** It is off the disk. The session can be read, and runs no more. */
+  removed?: boolean;
+  /** What the branch changed against `base`, as the last turn left it. Only of a session with a `parent`. */
+  changes?: DiffTotal | null;
 };
 
 /**
@@ -1519,6 +1594,16 @@ export type SetProjectCommandsArgs = {
   idempotencyKey: string;
 };
 
+/** A chat beside a session. */
+export type SideChat = {
+  id: string;
+  status: SessionStatus;
+  updatedAt: Time;
+  /** As on a row. */
+  attentionAt?: Time | null;
+  limited?: Limited | null;
+};
+
 /** Whose account the engine works for from now on. */
 export type SignInEngineArgs = {
   /** Gateway's address, such as `https://gateway.example.com`. */
@@ -1527,6 +1612,12 @@ export type SignInEngineArgs = {
   token: string;
   /** The organization's slug, or its id when it has no slug. New sessions belong to it. */
   org: string;
+};
+
+/** What a tree of sessions may spend, and what it spent when that stopped it. */
+export type SpendLimit = {
+  capUsd: number;
+  spentUsd: number;
 };
 
 /**
@@ -1932,6 +2023,8 @@ export type WatchSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  details?: boolean;
 };
 
 export type WatchTerminalAnswer = {
