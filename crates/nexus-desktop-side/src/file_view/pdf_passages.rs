@@ -123,6 +123,18 @@ impl Passages {
         self.popover.is_some()
     }
 
+    /// The note `id` is gone (⌫, a card's menu, the Notes list): its popover closes and nothing of it is kept.
+    pub(super) fn forget(&mut self, id: &NoteId) {
+        if self.popover.as_ref().is_some_and(|(shown, ..)| shown == id) {
+            self.popover = None;
+        }
+        if self.hovered.as_ref() == Some(id) {
+            self.hovered = None;
+        }
+        self.located.remove(id);
+        self.moved.remove(id);
+    }
+
     /// Where the passage `id` is now: None while it is looked for or found nowhere.
     pub(super) fn spans(&self, id: &NoteId) -> Option<&[Span]> {
         self.located.get(id)?.as_deref()

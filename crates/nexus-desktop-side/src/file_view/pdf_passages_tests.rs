@@ -494,6 +494,32 @@ fn clicking_a_highlight_opens_its_popover_whose_colours_recolour_it_and_whose_de
 }
 
 #[gpui_kit::test]
+fn deleting_a_passage_with_its_popover_open_closes_the_popover_too(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    init(cx);
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("passage.pdf"), passage_pdf()).unwrap();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open(&host, &dir, "passage.pdf", 0..1, cx);
+    view.update_in(cx, |view, window, cx| {
+        select_word(view, 0, "networks");
+        view.highlight_selection(Some(Hue::Apricot), false, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        let id = passages(view)[0].id.clone();
+        view.open_passage_popover(id.clone(), 0, point(px(200.), px(300.)), cx);
+        assert_eq!(pdf_of(view).notes.selected.as_ref(), Some(&id));
+        // ⌫ deletes the note selected, the passage whose popover shows: the popover goes with it, so the next Esc is
+        // not spent closing a popover of nothing.
+        view.delete_note(&id, window, cx);
+        assert!(passages(view).is_empty());
+        assert!(!pdf_of(view).notes.passages.open());
+        assert!(!view.close_passage_popover(cx));
+    });
+}
+
+#[gpui_kit::test]
 fn a_passage_notes_card_sits_at_its_offset_from_where_the_passage_is_found_now(cx: &mut TestAppContext) {
     let _settings = crate::paths::IsolatedAppSettings::new();
     init(cx);

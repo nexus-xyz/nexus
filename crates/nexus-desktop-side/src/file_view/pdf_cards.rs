@@ -410,7 +410,8 @@ impl FileView {
         }
     }
 
-    /// Delete the note `id`: its typing, selection and menu go with it, and the page takes the keys.
+    /// Delete the note `id`: its typing, selection and menu go with it, a passage's popover too, and the page takes the
+    /// keys.
     pub(super) fn delete_note(&mut self, id: &NoteId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pdf_notes) = self.notes_mut() else {
             return;
@@ -431,6 +432,9 @@ impl FileView {
             pdf_notes.cards.drag = None;
         }
         pdf_notes.cards.menu = None;
+        // A passage deleted with its popover open (⌫ while it shows) takes the popover with it (`pdf_passages.rs`).
+        pdf_notes.passages.forget(id);
+        pdf_notes.peek.forget(id);
         self.focus_pdf(window, cx);
         self.notes_changed(cx);
     }
