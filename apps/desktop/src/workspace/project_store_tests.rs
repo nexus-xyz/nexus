@@ -793,6 +793,66 @@ fn an_agent_links_a_folder_to_a_listed_project_and_unlinks_it(cx: &mut TestAppCo
     });
 }
 
+/// A project made since the window's last read of the list is not listed yet: an agent's link to it reads the list once
+/// more, then links. A project still missing after that read is refused.
+#[gpui_kit::test]
+fn an_agents_link_to_an_unlisted_project_reads_the_list_again_first(cx: &mut TestAppContext) {
+    use nexus_workbench::app_actions::WindowCommand;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("agent-reread", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("agent-reread", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    let link = |gateway: &str, cx: &mut VisualTestContext| {
+        let answer = Rc::new(RefCell::new(None));
+        let slot = answer.clone();
+        let command = WindowCommand::LinkFolder {
+            project_id: "l-mine".into(),
+            gateway_project_id: gateway.into(),
+            restore: false,
+            if_rev: None,
+        };
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.agent_link_folder(
+                command,
+                Box::new(move |result| *slot.borrow_mut() = Some(result)),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        answer
+    };
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.load_groups("agent-reread", None);
+        workspace.projects = vec![folder("l-mine", Some("https://github.com/me/notes"), false)];
+    });
+    // A listed project links at once, with no read.
+    let listed = link("web", cx);
+    assert!(listed.borrow().as_ref().is_some_and(Result::is_ok));
+    assert_eq!(probes(&backend), 0);
+    // An unlisted one waits for the read, and links once the read lists it.
+    let made = link("new", cx);
+    assert!(made.borrow().is_none(), "the link waits for the list");
+    assert_eq!(probes(&backend), 1, "the list is read again");
+    let with_new = list(&[("web", "Web App", &["acme/web"]), ("new", "New", &[])]);
+    answer(&backend, Ok(with_new.clone()), cx);
+    assert_eq!(
+        made.borrow_mut().take().expect("answered").expect("linked")["gateway_project_id"],
+        "new"
+    );
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.groups.groups.gateway_link("l-mine"), Some("new"))
+    });
+    // A project the new read does not list either is refused, after the read.
+    let missing = link("nope", cx);
+    assert!(missing.borrow().is_none());
+    answer(&backend, Ok(with_new), cx);
+    let refused = missing.borrow_mut().take().expect("answered").expect_err("refused");
+    assert!(refused.message.contains("No Gateway project"), "{}", refused.message);
+}
+
 /// D145 blocker: a window that still holds a pick from before an agent's unlink sends it with the pick's revision, so
 /// the unlink's newer drop keeps it out of the store. A pick saved after the unlink has a newer revision, and goes in.
 #[test]

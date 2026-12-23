@@ -68,7 +68,8 @@ pub(crate) fn run(call: WindowCall) -> Answer {
 }
 
 /// The window's answer to `call`, on the GPUI thread. Most commands answer at once; a project create answers once the
-/// project is made (`workspace/agent_project_create.rs`).
+/// project is made (`workspace/agent_project_create.rs`), and a link to a project the window does not list answers
+/// after one more read of the list (`workspace/agent_folder_link.rs`).
 fn answer(call: WindowCall, reply: Reply, cx: &mut App) {
     let Some((handle, workspace)) = super::agent_target(&call.caller, cx) else {
         return reply(Err(window::unavailable()));
@@ -82,6 +83,7 @@ fn answer(call: WindowCall, reply: Reply, cx: &mut App) {
             WindowCommand::CreateProject { name, repos, personal } => {
                 workspace.agent_create_project(name, repos, personal, reply, window, cx)
             }
+            command @ WindowCommand::LinkFolder { .. } => workspace.agent_link_folder(command, reply, window, cx),
             command => reply(workspace.on_window_command(&command, window, cx)),
         })
     });
