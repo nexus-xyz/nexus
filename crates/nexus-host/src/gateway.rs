@@ -308,6 +308,9 @@ struct SignIn {
     /// The organization it is for, as sessions are scoped (`<gateway>|<org>`): a launch for another is refused, so a
     /// session never runs on this token in an organization it doesn't belong to.
     scope: SessionScope,
+    /// Who the sessions' own tools belong to ([`Host::session_choice_identity`]): the identity of the token this
+    /// sign-in began with. A wake's fresh token keeps it, because the agents that ran before the sleep still run.
+    identity: Option<String>,
     local_account_pending: bool,
 }
 
@@ -350,6 +353,7 @@ impl SignIn {
                 .as_ref()
                 .map(|token| Client::new(client_options(gateway, Some(token.clone())))),
             gateway: gateway.to_string(),
+            identity: token.as_deref().map(nexus_workbench::session_choice::sign_in_identity),
             token,
             scope,
             local_account_pending: false,
@@ -612,9 +616,9 @@ impl HeadlessHost {
     /// sign-in) across a wake. Only a server follows the file (never the app's own service). A file that is gone or
     /// unchanged leaves the sign-in as it is.
     ///
-    /// A fresh token replaces the token alone: the Gateway and the organization's scope stay as they were, because a
-    /// wake changes the token and never the organization. A host that started with no token has no scope to keep, so
-    /// it takes the file's Gateway and organization too.
+    /// A fresh token replaces the token alone: the Gateway, the organization's scope and the sessions' identity stay as
+    /// they were, because a wake changes the token and never the person or the organization. A host that started with no
+    /// token has nothing to keep, so it takes the file's Gateway and organization too.
     pub fn reload_credentials(&self) -> bool {
         if !self.on_server {
             return false;
@@ -763,10 +767,7 @@ impl Host for HeadlessHost {
         })
     }
     fn session_choice_identity(&self) -> Option<String> {
-        self.current()
-            .token
-            .as_deref()
-            .map(nexus_workbench::session_choice::sign_in_identity)
+        self.current().identity
     }
     /// The app's own probe ([`crate::local::set_plans`]), off the async threads: it starts each agent to ask. None set
     /// (a server): no readings.
@@ -907,6 +908,7 @@ impl Host for HeadlessHost {
                 gateway,
                 token,
                 scope,
+                identity: _,
                 local_account_pending,
             } = sign_in;
             let agent = label(request.agent);
@@ -1974,6 +1976,9 @@ mod tests {
         host.follow_credentials(path.clone());
         assert!(!host.reload_credentials(), "nothing changed");
         assert_eq!(host.current().token.as_deref(), Some(OLD));
+        let person = host.session_choice_identity();
+        assert!(person.is_some());
+        let credential = host.signed_in().1;
 
         // A wake writes the token, and no organization: the scope must not change with it.
         saved(FRESH, None).save(&path).expect("credentials");
@@ -1984,6 +1989,14 @@ mod tests {
         assert!(
             host.history_secrets().expect("secrets").hides(FRESH),
             "the fresh token is redacted like the first one"
+        );
+        // The agents that ran before the sleep still run: their terminal and app tools answer only the identity their
+        // run started with.
+        assert_eq!(host.session_choice_identity(), person, "a wake is not another sign-in");
+        assert_ne!(
+            host.signed_in().1,
+            credential,
+            "the secrets handed out before the sleep still go"
         );
         assert!(!host.reload_credentials(), "the same token again");
     }
