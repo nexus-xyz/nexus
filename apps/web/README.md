@@ -35,8 +35,11 @@ browser ── nexus.inc/<org>/... ─────────── nexus.inc w
   or path. So a preview or a local run of nexus.inc's web app signs in and out on its own origin.
 - **One connection.** The chat list, the open chat and every message go over the core protocol
   (`docs/protocol`), with the clients Desktop shares: `nexus-protocol-client`, `nexus-session-store` and
-  `nexus-view-models`. Gateway sends each change, so the app never polls. Two calls stay HTTP, because the protocol has
-  none for them: a new chat (`POST /v1/chat/sessions`) and who is signed in (`GET /v1/tenants/me`).
+  `nexus-view-models`. Gateway sends each change, so the app never polls. Some calls stay HTTP, because the protocol has
+  none for them: a new chat (`POST /v1/chat/sessions`), who is signed in (`GET /v1/tenants/me`) and the person's
+  accounts (`GET /v1/orgs`).
+- **One account per address.** The switcher at the top of the sidebar goes to the other account's address, and the page
+  loads for it (`src/accounts.rs`).
 - **A Gateway without the core protocol.** The app says "This server can't open Nexus on the web yet." and keeps trying.
   It opens by itself once the server has the protocol. There is no second path.
 - **Boot data.** nexus.inc's page puts JSON in `<script id="nexus-boot" type="application/json">` (version 1, which
