@@ -7561,8 +7561,11 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
         }
-        live.protocol()
-            .agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
+        {
+            let mut protocol = live.protocol();
+            protocol.agent_temp_dir(process::child_temp_dir(&launch.spawn.env, &launch.spawn.cwd));
+            protocol.agent_working_directory(&launch.spawn.cwd);
+        }
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
         // Every process of this run carries it, also one that leaves the harness's process group ([`run_mark`]).
         let run = run_mark::RunMark::new();

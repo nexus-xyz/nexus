@@ -89,6 +89,8 @@ pub struct Profile {
     pub tool_presentation: Option<ToolPresentation>,
     /// Identifies the agent's MCP calls and unwraps their arguments.
     pub mcp_tool_name: Option<McpToolName>,
+    /// Presents a permission request using the raw input and the identity reported by tool updates.
+    pub permission_presentation: Option<fn(ApprovalCall<'_>) -> (String, Value)>,
     /// Reads tool results the agent wraps in a vendor-specific envelope.
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Reports a tool failure that requires stopping the turn.
@@ -223,6 +225,16 @@ pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
 pub struct McpTool<'a> {
     pub name: String,
     pub input: Option<Cow<'a, Value>>,
+}
+
+/// The raw arguments and identity available when the agent requests permission.
+pub struct ApprovalCall<'a> {
+    pub retained_tool: Option<&'a str>,
+    pub name: &'a str,
+    pub title: &'a str,
+    pub kind: &'a str,
+    pub input: &'a Value,
+    pub working_directory: Option<&'a Path>,
 }
 
 /// Whether a name segment can be used in a qualified MCP tool name.
@@ -428,6 +440,7 @@ pub struct Driver {
     own_turn: bool,
     tool_failure: Option<String>,
     agent_temp_dir: PathBuf,
+    approval_directory: Option<PathBuf>,
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
@@ -512,6 +525,7 @@ impl Driver {
             own_turn: false,
             tool_failure: None,
             agent_temp_dir: crate::process::child_temp_dir(&HashMap::new(), Path::new(start.cwd)),
+            approval_directory: None,
             open_calls: HashSet::new(),
             next_rpc: 0,
             #[cfg(feature = "grok")]
@@ -1687,10 +1701,6 @@ impl Driver {
         let id = id.to_string();
         out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let mcp_tool = self
-            .profile
-            .mcp_tool_name
-            .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
         let complete_preview = self.profile.lists_every_change && !generic;
         if complete_preview
@@ -1711,6 +1721,14 @@ impl Driver {
                 call.content.clear();
             }
         }
+        let retains_identity = self.profile.permission_presentation.is_some();
+        let mcp_tool = if retains_identity && (asked || call.mcp_name.is_some()) {
+            None
+        } else {
+            self.profile
+                .mcp_tool_name
+                .and_then(|normalize| normalize(update, &self.mcp.names()))
+        };
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
@@ -1955,21 +1973,65 @@ impl Driver {
             return out;
         }
         let tool_use_id = tool_use_id.map(String::from);
-        let preview = match tool_use_id.as_deref().and_then(|id| self.calls.get(id)) {
-            Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
-            Some(call) => Self::approval_preview(call, &self.profile),
-            None if self.profile.lists_every_change => None,
-            None => Some((self.profile.name.to_string(), Value::Null)),
-        };
-        let Some((tool, input)) = preview else {
-            if let Some(id) = &tool_use_id {
-                self.open_calls.remove(id);
+        let retained = tool_use_id.as_ref().and_then(|id| self.calls.get(id));
+        let presented = retained.zip(self.profile.permission_presentation);
+        let mut description = call.get("title").and_then(Value::as_str).map(String::from);
+        let (tool, input) = if let Some((call, present)) = presented {
+            let (name, input) = present(ApprovalCall {
+                retained_tool: call.mcp_name.as_deref(),
+                name: &call.name,
+                title: &call.title,
+                kind: &call.kind,
+                input: &call.raw_input,
+                working_directory: self.approval_directory.as_deref(),
+            });
+            let mut event = WbEvent::Tool {
+                id: tool_use_id.clone().unwrap_or_default(),
+                name,
+                input,
+                parent: None,
+            };
+            crate::orchestra::redact_arguments(&mut event);
+            let WbEvent::Tool { id, name, input, .. } = event else {
+                unreachable!("the redactor preserves the event type");
+            };
+            description = (!call.title.trim().is_empty()).then(|| call.title.trim().to_owned());
+            let native_command = call.kind == "execute" && call.mcp_name.is_none();
+            for item in &mut out {
+                if let Out::Event(WbEvent::Tool {
+                    id: tool_id,
+                    name: tool,
+                    input: args,
+                    ..
+                }) = item
+                    && *tool_id == id
+                {
+                    // Terminal history reads the native Tool identity, not the approval's display name.
+                    if !native_command {
+                        tool.clone_from(&name);
+                    }
+                    args.clone_from(&input);
+                }
             }
-            out.push(Self::cancelled_approval(&rpc));
-            out.push(Out::Event(WbEvent::notice(
-                "Nexus cancelled the approval because the agent did not send enough information to show what the tool would do.",
-            )));
-            return out;
+            (name, input)
+        } else {
+            let preview = match retained {
+                Some(call) if generic => Some(("ACP tool".into(), call.permission_snapshot.approval_input())),
+                Some(call) => Self::approval_preview(call, &self.profile),
+                None if self.profile.lists_every_change => None,
+                None => Some((self.profile.name.to_string(), Value::Null)),
+            };
+            let Some((tool, input)) = preview else {
+                if let Some(id) = &tool_use_id {
+                    self.open_calls.remove(id);
+                }
+                out.push(Self::cancelled_approval(&rpc));
+                out.push(Out::Event(WbEvent::notice(
+                    "Nexus cancelled the approval because the agent did not send enough information to show what the tool would do.",
+                )));
+                return out;
+            };
+            (tool, input)
         };
         let suggestions = options
             .iter()
@@ -1998,7 +2060,7 @@ impl Driver {
             tool_use_id,
             tool,
             input,
-            description: call.get("title").and_then(Value::as_str).map(String::from),
+            description,
             suggestions,
             parent: None,
             feature: None,
@@ -2262,6 +2324,12 @@ impl Protocol for Driver {
 
     fn agent_temp_dir(&mut self, path: PathBuf) {
         self.agent_temp_dir = path;
+    }
+
+    fn agent_working_directory(&mut self, path: &Path) {
+        if self.profile.permission_presentation.is_some() {
+            self.approval_directory = Some(path.to_path_buf());
+        }
     }
 
     fn session_mcp(&mut self, mcp: SessionMcp) {

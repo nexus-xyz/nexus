@@ -104,6 +104,7 @@ pub(crate) fn profile() -> Profile {
         }),
         tool_presentation: None,
         mcp_tool_name: Some(mcp::tool_name),
+        permission_presentation: None,
         mcp_tool_output: None,
         tool_session_failure: None,
         wait_for_tool_kind: false,

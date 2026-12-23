@@ -535,6 +535,9 @@ pub trait Protocol: Send {
     }
     /// The temporary directory resolved from the child process's launch environment.
     fn agent_temp_dir(&mut self, _path: PathBuf) {}
+
+    /// The working directory of the agent process that will receive this protocol.
+    fn agent_working_directory(&mut self, _path: &Path) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.

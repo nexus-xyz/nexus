@@ -267,6 +267,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
+    permission_presentation: None,
     mcp_tool_output: None,
     tool_session_failure: None,
     wait_for_tool_kind: false,
