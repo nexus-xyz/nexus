@@ -3139,10 +3139,13 @@ mod tests {
     fn home_lists_linux_launchers_in_order() {
         let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
         let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
-        #[cfg(feature = "grok")]
-        let expected = ["claude", "codex", "agy", "opencode", "grok"];
-        #[cfg(not(feature = "grok"))]
-        let expected = ["claude", "codex", "agy", "opencode"];
+        let mut expected = vec!["claude", "codex", "agy", "opencode"];
+        if cfg!(feature = "grok") {
+            expected.push("grok");
+        }
+        if cfg!(feature = "copilot") && Agent::Copilot.entry().session.has_cli_launcher() {
+            expected.push("copilot");
+        }
         assert_eq!(commands, expected);
         assert_eq!(
             rows[3],

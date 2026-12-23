@@ -4,6 +4,10 @@ use crate::{AgentEntry, AgentT, Billing, Identity, Install, Profile, Session, Si
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Muse;
 
+impl Muse {
+    pub const MIN_VERSION: (u64, u64, u64) = (1, 5, 1);
+}
+
 impl AgentT for Muse {
     fn entry(&self) -> &'static AgentEntry {
         &MUSE
@@ -26,14 +30,14 @@ static MUSE: AgentEntry = AgentEntry {
         dirs: &[],
     },
     // https://dev.meta.ai/docs/muse-code/auth
-    // https://dev.meta.ai/docs/muse-code/cloud-providers/azure
+    // https://dev.meta.ai/docs/muse-code/subscriptions#understand-your-usage-allowance
     sign_in: SignIn {
         login: "muse login",
-        login_status: "muse",
+        login_status: "muse usage --json",
         logout: "muse logout",
-        status_args: None,
-        status_timeout: std::time::Duration::ZERO,
-        status_min_version: None,
+        status_args: Some(&["usage", "--json"]),
+        status_timeout: std::time::Duration::from_secs(5),
+        status_min_version: Some(Muse::MIN_VERSION),
         status_sign_in_prompt: None,
         token_var: None,
     },

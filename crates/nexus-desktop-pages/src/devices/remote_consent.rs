@@ -10,6 +10,7 @@ use nexus_workbench::device_link::consent;
 use nexus_workbench::session_sync::control::Settings;
 use nexus_workbench::session_sync::control_ask::ControllerAnswer;
 
+use super::view::ROW_TEXT_INSET;
 use super::{DevicesPage, Load, palette, ui};
 
 use consent::{ASK, TITLE};
@@ -83,6 +84,11 @@ pub(super) fn switch_asks(settings: &Settings, enabling: bool) -> bool {
     enabling && settings.end_to_end != Some(true) && settings.consent != Some(true)
 }
 
+/// A line of its own in the card, in the column of the rows' text.
+fn note_row(detail: Div) -> Div {
+    div().pl(px(ROW_TEXT_INSET)).pr(px(16.)).child(detail)
+}
+
 impl DevicesPage {
     fn signed_in_at(&self) -> Option<i64> {
         crate::paths::signed_in_at(self.ctx.gateway.url())
@@ -153,7 +159,7 @@ impl DevicesPage {
             let p = palette(cx);
             let full = settings.server.as_deref() == Some("store_full");
             let detail = ui::setting_detail(line, p).when(full, |detail| detail.text_color(p.waiting()));
-            return Some(v_flex().child(detail));
+            return Some(note_row(detail).pt(px(12.)));
         }
         let shown = ask(settings, self.remote_consent.reopened, self.sign_in_fresh());
         if shown == Ask::Hidden {
@@ -190,7 +196,7 @@ impl DevicesPage {
                         .child(actions),
                 )
                 .when_some(self.remote_consent.error.clone(), |column, error| {
-                    column.child(ui::setting_detail(error, p).text_color(p.waiting()))
+                    column.child(note_row(ui::setting_detail(error, p).text_color(p.waiting())).pb(px(12.)))
                 }),
         )
     }

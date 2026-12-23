@@ -1417,6 +1417,7 @@ impl Driver {
                 suggestions(command, params)
             },
             parent,
+            feature: None,
         })]
     }
 
@@ -1438,6 +1439,7 @@ impl Driver {
             description: Some(ask.message).filter(|message| !message.is_empty()),
             suggestions: ask.suggestions,
             parent,
+            feature: None,
         })]
     }
 
@@ -1468,6 +1470,7 @@ impl Driver {
             description: None,
             suggestions: vec![],
             parent,
+            feature: None,
         })]
     }
 }

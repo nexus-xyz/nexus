@@ -759,6 +759,7 @@ impl Translator {
             description,
             suggestions,
             parent,
+            feature: None,
         })]
     }
 }

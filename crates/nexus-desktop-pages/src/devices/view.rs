@@ -1161,7 +1161,7 @@ impl DevicesPage {
 }
 
 /// A row's text starts here in a card: the row's 16px padding, the 28px icon tile and the 16px gap.
-const ROW_TEXT_INSET: f32 = 60.;
+pub(super) const ROW_TEXT_INSET: f32 = 60.;
 
 /// The hairline between two rows that start with an icon tile: it starts at their text, as on This computer.
 fn deep_rule(palette: Palette) -> Div {
