@@ -224,6 +224,10 @@ The crates, from the bottom up. Each one uses only the crates listed before it.
    - `nexus-desktop-channels` (`crates/nexus-desktop-channels`): done. A Board's channels, threads, direct messages and
      the private Nexus pane. Its window is its host (`Host`). The app keeps the window's side in
      `workspace/channels.rs`: whether the account has a Board, opening it, and where a message leads.
+   - `nexus-desktop-inbox` (`crates/nexus-desktop-inbox`): done. The Inbox's rows and their rules (`rules`), what is
+     read so far (`state::InboxState`) and the page (`view`). Its window is its host (`view::InboxHost`). The app adds
+     this computer's Code sessions, talks to Gateway and opens rows in `workspace/inbox_view.rs`. It builds for the
+     browser.
 5. The binary keeps `main`, the windows, the tray and the thin `Workspace` shell.
 
 How each move ships:

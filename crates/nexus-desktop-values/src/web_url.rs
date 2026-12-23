@@ -1,6 +1,6 @@
 //! URLs for the web app and its organization pages.
 
-use nexus_client::url::enc;
+use nexus_client_core::url::enc;
 
 /// Nexus UI's site: its URL without a trailing `/` or `/app`, as `desktopLinkOrigins` makes `ui`.
 pub fn site(ui_url: &str) -> String {

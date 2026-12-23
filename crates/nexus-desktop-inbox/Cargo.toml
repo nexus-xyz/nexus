@@ -1,0 +1,24 @@
+# Nexus Desktop's Inbox (`apps/desktop/ARCHITECTURE.md`, step 8): its rows' rules, its state and its page. The desktop
+# and the browser app draw it, so it builds for WebAssembly. Every dependency at the app's versions.
+[package]
+name = "nexus-desktop-inbox"
+description = "Nexus Desktop's Inbox: what its rows say, their order, and the page."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+# Without the defaults on every target, as nexus-desktop-ui: the browser build stays on stable Rust. Native builds turn
+# them back on below.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# How long ago a row was, and the web app's addresses.
+nexus-desktop-values = { path = "../nexus-desktop-values" }
+# An id in an address (`url::enc`).
+nexus-client-core = { workspace = true }
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }

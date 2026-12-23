@@ -6336,6 +6336,7 @@ dependencies = [
  "nexus-desktop-composer",
  "nexus-desktop-core",
  "nexus-desktop-gateway",
+ "nexus-desktop-inbox",
  "nexus-desktop-keep-awake",
  "nexus-desktop-mcp",
  "nexus-desktop-models",
@@ -6394,6 +6395,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-desktop-inbox"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "nexus-client-core",
+ "nexus-desktop-ui",
+ "nexus-desktop-values",
+ "serde_json",
+]
+
+[[package]]
 name = "nexus-desktop-keep-awake"
 version = "0.1.0"
 dependencies = [
@@ -6438,6 +6450,7 @@ dependencies = [
  "nexus-client",
  "nexus-cloud",
  "nexus-desktop-core",
+ "nexus-desktop-inbox",
  "nexus-desktop-services",
  "nexus-desktop-transcript",
  "nexus-desktop-ui",
@@ -6890,6 +6903,7 @@ dependencies = [
 name = "nexus-desktop-values"
 version = "0.1.0"
 dependencies = [
+ "nexus-client-core",
  "serde",
  "serde_json",
  "url",
