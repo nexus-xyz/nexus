@@ -113,7 +113,9 @@ impl Channels {
 
 #[cfg(test)]
 mod tests {
-    use super::{Channels, Duration, Layout};
+    use super::Layout;
+    #[cfg(feature = "native")]
+    use super::{Channels, Duration};
 
     #[test]
     fn drag_keeps_both_composers_usable_and_preserves_the_choice_after_shrinking() {
