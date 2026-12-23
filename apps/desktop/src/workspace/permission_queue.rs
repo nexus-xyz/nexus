@@ -3,6 +3,7 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_models::permission_rules::input_summary;
 use nexus_workbench::event::Decision;
 use nexus_workbench::harness::harness;
 
@@ -265,7 +266,6 @@ impl Workspace {
                 let Block::Approval {
                     request_id,
                     tool,
-                    summary,
                     input,
                     description,
                     suggestions,
@@ -284,7 +284,8 @@ impl Workspace {
                     };
                     (mark, ask_title(agent_label, tool))
                 });
-                let header = request_head(request_id, tool, summary, title, open, busy, palette)
+                let summary = input_summary(agent, tool, input);
+                let header = request_head(request_id, tool, &summary, title, open, busy, palette)
                     .on_click(cx.listener(move |this, _, window, cx| this.toggle_permission(id.clone(), window, cx)))
                     .when(!open, |head| head.child(quick_actions(request_id, busy, palette, cx)));
                 let cwd = directory(input)

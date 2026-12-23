@@ -70,22 +70,114 @@ fn shell_approvals_preserve_conflicting_command_fields() {
 }
 
 #[test]
-fn shell_approvals_use_the_title_when_the_input_is_empty() {
-    assert_shell_approval(&json!({}), &json!({"command":"printf fixture"}));
+fn shell_approvals_keep_the_title_out_of_the_command_input() {
+    for raw in [Value::Null, json!({}), json!(""), json!("  \n")] {
+        let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+        driver.session = Some(SESSION.into());
+        let out = execute_ask(&mut driver, "Build", &raw);
+        assert!(out.iter().any(
+            |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,description:Some(title),..})
+                if tool == "Bash" && input == &json!({}) && title == "Build")
+        ));
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, Out::Event(WbEvent::Tool {name,input,..})
+                if name == "Bash" && input == &json!({"description":"Build"})))
+        );
+    }
+}
 
+#[test]
+fn shell_approvals_normalize_string_input() {
+    assert_shell_approval(&json!("make check"), &json!({"command":"make check"}));
+}
+
+#[test]
+fn an_empty_update_without_a_kind_keeps_known_input() {
     let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
     driver.session = Some(SESSION.into());
-    driver.read(
-        &json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{
-            "sessionUpdate":"tool_call","toolCallId":"fixture","title":"Build","rawInput":{}
-        }}})
-        .to_string(),
-    );
+    let raw = json!({"command":"make","args":["check"]});
+    for (notice, input) in [("tool_call", raw.clone()), ("tool_call_update", json!({}))] {
+        send_execute_update(
+            &mut driver,
+            json!({"sessionUpdate":notice,"toolCallId":"fixture",
+            "title":"Build","rawInput":input}),
+        );
+    }
     let out = execute_ask(&mut driver, "Build", &Value::Null);
     assert!(
         out.iter()
             .any(|event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..})
-            if tool == "Bash" && input == &json!({"command":"Build"})))
+            if tool == "Bash" && input == &raw))
+    );
+}
+
+fn send_execute_update(driver: &mut Driver, update: Value) {
+    driver.read(
+        &json!({"jsonrpc":"2.0","method":"session/update",
+        "params":{"sessionId":SESSION,"update":update}})
+        .to_string(),
+    );
+}
+
+#[test]
+fn an_execute_permission_frame_without_an_mcp_match_clears_the_old_identity() {
+    let earlier = json!({"ServerName":"fixture","ToolName":"lookup","Arguments":{"query":"first"}});
+    let raw = json!({"command":"make","args":["check"]});
+    let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    send_execute_update(
+        &mut driver,
+        json!({"sessionUpdate":"tool_call","toolCallId":"fixture",
+        "title":"Lookup","kind":"other","name":"call_mcp_tool","rawInput":earlier}),
+    );
+    let out = execute_ask(&mut driver, "Build", &raw);
+    assert!(
+        out.iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..})
+            if tool == "Bash" && input == &raw))
+    );
+}
+
+#[test]
+fn antigravity_execute_keeps_a_confirmed_mcp_identity() {
+    let raw = json!({"ServerName":"fixture","ToolName":"lookup","Arguments":{"query":"first"}});
+    let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    send_execute_update(
+        &mut driver,
+        json!({"sessionUpdate":"tool_call","toolCallId":"fixture",
+        "kind":"execute","name":"call_mcp_tool","rawInput":raw}),
+    );
+    let out = execute_ask(&mut driver, "Lookup", &raw);
+    assert!(
+        out.iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..})
+            if tool == "mcp__fixture__lookup" && input == &raw["Arguments"]))
+    );
+}
+
+#[cfg(feature = "grok")]
+#[test]
+fn grok_lookup_keeps_its_normal_mcp_approval() {
+    let raw = json!({"variant":"UseTool","tool_name":"fixture__lookup","tool_input":{"query":"first"}});
+    let mut driver = Driver::new(&start(), crate::harness::grok::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    send_execute_update(
+        &mut driver,
+        json!({"sessionUpdate":"tool_call","toolCallId":"fixture",
+        "kind":"other","title":"Lookup","rawInput":raw}),
+    );
+    let out = driver.read(
+        &json!({"jsonrpc":"2.0","method":"session/request_permission","id":"fixture",
+        "params":{"sessionId":SESSION,"toolCall":{"toolCallId":"fixture","kind":"other","title":"Lookup",
+        "rawInput":raw},"options":[]}})
+        .to_string(),
+    );
+    assert!(
+        out.iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..})
+            if tool == "mcp__fixture__lookup" && input == &raw["tool_input"]))
     );
 }
 
@@ -142,6 +234,10 @@ fn execute_approvals_reconcile_input_across_frames() {
             alternative.clone(),
             json!({"command":"just","reportedInputs":[original,alternative]}),
         ),
+        (
+            json!("just check"),
+            json!({"command":"just check","reportedInputs":[original,{"command":"just check"}]}),
+        ),
     ] {
         let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
         driver.session = Some(SESSION.into());
@@ -156,4 +252,40 @@ fn execute_approvals_reconcile_input_across_frames() {
             |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..}) if tool == "Bash" && input == &expected)
         ), "{ask}");
     }
+}
+
+#[test]
+fn a_second_command_report_that_drops_execution_fields_shows_both_reports() {
+    for field in ["args", "sandbox_permissions", "env", "fixture_flag"] {
+        let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+        driver.session = Some(SESSION.into());
+        let first = json!({"command":"make", field:"fixture"});
+        let latest = json!({"command":"make"});
+        send_execute_update(
+            &mut driver,
+            json!({"sessionUpdate":"tool_call","toolCallId":"fixture",
+            "kind":"execute","rawInput":first}),
+        );
+        let out = execute_ask(&mut driver, "Build", &latest);
+        let expected = json!({"command":"make","reportedInputs":[first,latest]});
+        assert!(out.iter().any(
+            |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..}) if tool == "Bash" && input == &expected)
+        ), "{field}");
+    }
+}
+
+#[test]
+fn reports_can_add_execution_fields_and_drop_display_context_without_a_conflict() {
+    let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    send_execute_update(
+        &mut driver,
+        json!({"sessionUpdate":"tool_call","toolCallId":"fixture",
+        "kind":"execute","rawInput":{"command":"make","description":"Build fixture","timeout":1000}}),
+    );
+    let out = execute_ask(&mut driver, "Build", &json!({"command":"make","args":["check"]}));
+    let expected = json!({"command":"make","args":["check"],"description":"Build fixture","timeout":1000});
+    assert!(out.iter().any(
+        |event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..}) if tool == "Bash" && input == &expected)
+    ));
 }

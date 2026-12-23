@@ -2,9 +2,9 @@
 //! session" keeps, which blocks are tool requests, a request's exact payload and folder, and the tray's title. The
 //! app's `workspace/permission_queue.rs` draws the card and keeps the queue.
 
-use nexus_workbench::event::{PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL, SessionAgent};
+use nexus_workbench::event::{PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
 pub use nexus_workbench::open_prompts::session_suggestion;
-use nexus_workbench::tool_rows::COMMAND_KEYS;
+pub use nexus_desktop_transcript::permission_input::{directory, input_summary, payload};
 use serde_json::Value;
 
 use crate::code_blocks::Block;
@@ -48,58 +48,12 @@ pub fn tool_request(block: &Block) -> Option<&str> {
     }
 }
 
-/// Exact command text, including compound and multiline commands. Generic tools retain their full input.
-pub fn payload(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String {
-    if let Some(command) = compact_command(agent, tool, input) {
-        return command.to_string();
-    }
-    if tool == "exec_command"
-        && let Some(command) = input.as_str()
-    {
-        return command.to_string();
-    }
-    serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string())
-}
-
-fn compact_command<'a>(agent: Option<SessionAgent>, tool: &str, input: &'a Value) -> Option<&'a str> {
-    if !matches!(tool, "Bash" | "exec_command") {
-        return None;
-    }
-    let claude_shell = agent == Some(SessionAgent::Claude) && tool == "Bash";
-    let codex_shell = agent == Some(SessionAgent::Codex);
-    let antigravity_shell = agent == Some(SessionAgent::Antigravity) && tool == "Bash";
-    let mut fields = input.as_object()?.iter().filter(|(key, value)| {
-        !(matches!(
-            key.as_str(),
-            "cwd" | "workdir" | "working_directory" | "description" | "timeout"
-        ) || (claude_shell && key.as_str() == "run_in_background")
-            || (antigravity_shell && key.as_str() == "toolSummary")
-            || (codex_shell
-                && (matches!(
-                    key.as_str(),
-                    "timeout_ms" | "yield_time_ms" | "max_output_tokens" | "justification"
-                ) || (key.as_str() == "environmentId" && value.as_str() == Some("local")))))
-    });
-    let (key, value) = fields.next()?;
-    if fields.next().is_some() || !COMMAND_KEYS.contains(&key.as_str()) {
-        return None;
-    }
-    value.as_str()
-}
-
-pub fn directory(input: &Value) -> Option<&str> {
-    ["cwd", "workdir", "working_directory"]
-        .into_iter()
-        .find_map(|key| input.get(key).and_then(Value::as_str))
-}
-
 /// The tray's title: "1 command needs permission", "3 requests need permission".
 pub fn needs_label(pending: &[&Block]) -> String {
     let count = pending.len();
-    let commands = pending.iter().all(|block| {
-        matches!(block,
-        Block::Approval { input, .. } if input.get("command").is_some() || input.get("cmd").is_some())
-    });
+    let commands = pending
+        .iter()
+        .all(|block| matches!(block, Block::Approval { tool, .. } if matches!(tool.as_str(), "Bash" | "exec_command")));
     match (commands, count) {
         (true, 1) => "1 command needs permission".into(),
         (true, _) => format!("{count} commands need permission"),
@@ -283,7 +237,7 @@ fn tidy_path(content: &str) -> String {
 mod tests {
     use super::*;
     use nexus_workbench::driver::{Out, Start, protocol};
-    use nexus_workbench::event::{PermissionMode, WbEvent};
+    use nexus_workbench::event::{PermissionMode, SessionAgent, WbEvent};
     use serde_json::json;
 
     fn start() -> Start<'static> {
@@ -389,6 +343,22 @@ mod tests {
                 input
             );
         }
+    }
+
+    #[test]
+    fn a_compact_command_requires_a_consistent_string_folder() {
+        for input in [
+            json!({"command":"make","cwd":["/work"]}),
+            json!({"command":"make","cwd":"/work","workdir":"/other"}),
+            json!({"command":"make","cwd":"/work","workdir":"/work","working_directory":"/work"}),
+        ] {
+            let text = payload(None, "Bash", &input);
+            assert_eq!(serde_json::from_str::<Value>(&text).expect("full input JSON"), input);
+        }
+        assert_eq!(
+            payload(None, "Bash", &json!({"command":"make","cwd":"/work","workdir":"/work"})),
+            "make"
+        );
     }
 
     #[test]

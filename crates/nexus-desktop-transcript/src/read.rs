@@ -569,7 +569,7 @@ pub fn read_blocks(
             } => {
                 let approval = Block::Approval {
                     request_id: request_id.clone(),
-                    summary: summarize(&input),
+                    summary: crate::permission_input::input_summary(None, &tool, &input),
                     tool,
                     description: description.filter(|text| !text.trim().is_empty()),
                     input,
