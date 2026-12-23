@@ -343,6 +343,46 @@ async fn an_open_socket_closed_for_an_end_to_end_org_keeps_todays_path() {
     assert_eq!(dials(&fake), 1, "no second dial before the long wait");
 }
 
+#[tokio::test]
+async fn a_socket_closed_as_the_person_switched_off_is_dialled_again_soon_and_a_refusal_then_waits() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    nexus_task::spawn(async move {
+        // Two sockets close as Gateway does when the person withdraws the answer; then the access has ended.
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = tokio_tungstenite::accept_async(stream).await.expect("upgrade");
+            let _ = socket
+                .send(Frame::Close(Some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "".into(),
+                })))
+                .await;
+        }
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        }
+    });
+    let (fake, _) = fake(address);
+    let (stop, stopped) = watch::channel(false);
+    let running = nexus_task::spawn(run(fake.clone(), stopped, waits()));
+    for _ in 0..500 {
+        if dials(&fake) >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Time for a fourth dial, had the refusal not made it wait.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop.send(true).expect("stop");
+    running.await.expect("run");
+    assert_eq!(dials(&fake), 3);
+}
+
 #[test]
 fn a_busy_gateway_is_dialled_after_its_retry_after() {
     let busy = DialError {

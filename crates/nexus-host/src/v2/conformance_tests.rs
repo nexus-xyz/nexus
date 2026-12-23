@@ -1,9 +1,11 @@
 //! The host plays the protocol's shared scenarios: its real socket code, workbench and store, with an agent the test
 //! plays ([`nexus_workbench::core_test`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use futures::stream::{SplitSink, SplitStream};
 use futures::{FutureExt, SinkExt, StreamExt};
 use nexus_protocol::conformance::{AsyncTarget, Received, Scenario, Setup, Vars, bundled, play};
@@ -13,6 +15,7 @@ use nexus_workbench::core_test::{Facts, PlayedSession};
 use nexus_workbench::event::WbEvent;
 use nexus_workbench::process::Shell;
 use nexus_workbench::provider::LocalProvidersOptIn;
+use nexus_workbench::shell_pty::{self, Shells};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Workbench};
 use serde_json::{Map, Value};
@@ -33,6 +36,9 @@ const SKIPPED: &[(&str, &str)] = &[
         "a slow app's events wait in the store, so no subscription ends",
     ),
     ("token-expiry", "the host's token does not end"),
+    ("workspace-shared-repository", GUEST),
+    ("workspace-shared-no-repository", GUEST),
+    ("workspace-owner-only", GUEST),
     ("acted-at", NOT_SAID),
     ("attention-at", NOT_SAID),
     ("listing", NOT_SAID),
@@ -41,14 +47,38 @@ const SKIPPED: &[(&str, &str)] = &[
     ("continue-after-limit", NOT_SAID),
     ("fast-mode", NOT_SAID),
     ("session-name", NOT_SAID),
+    ("ui-who-answers", GUEST),
+    (
+        "terminal-lagged",
+        "a slow app's output waits with the terminal, so no subscription ends",
+    ),
+    (
+        "terminal-shared-command",
+        "this host does not offer the commands that the agent and the person share yet",
+    ),
+    ("queue", NO_WORDS),
+    ("interrupt", NO_WORDS),
+    ("queue-words", NO_WORDS),
+    ("stop-holds-queue", NO_WORDS),
+    (
+        "session-list",
+        "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
+    ),
+    (
+        "chat-settings",
+        "this host runs coding sessions, so it has no chat to set a team or web search on",
+    ),
 ];
 
+const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
+
 const NOT_SAID: &str = "the rows of this host do not have these optional facts yet";
+const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
 
 /// The folders of scenarios this host does not play. It offers no operation of theirs, except of `start`: those
 /// scenarios name agents, models and places of their own, and this host answers what the computer has
 /// (`start_resolver`'s shared cases cover its rules).
-const NOT_PLAYED: &[&str] = &["computer", "start", "terminals", "tools", "workspace"];
+const NOT_PLAYED: &[&str] = &["computer", "start"];
 
 const SCOPE: &str = "gw|org_1";
 
@@ -60,8 +90,8 @@ fn ms(row: &Value, field: &str) -> i64 {
 }
 
 /// This host's own limits, with a scenario's over them.
-fn limits(changed: &Map<String, Value>) -> Limits {
-    let mut limits = serde_json::to_value(super::limits()).expect("limits");
+fn limits(server: &Server, changed: &Map<String, Value>) -> Limits {
+    let mut limits = serde_json::to_value(super::limits(server)).expect("limits");
     for (name, value) in changed {
         limits[name] = value.clone();
     }
@@ -75,6 +105,30 @@ fn event(value: &Value) -> WbEvent {
 pub(super) struct App {
     sink: SplitSink<WebSocketStream<DuplexStream>, Message>,
     source: SplitStream<WebSocketStream<DuplexStream>>,
+    /// What it read while the clock ran, for the test to see.
+    read: VecDeque<Received>,
+}
+
+impl App {
+    /// What came, if anything did. Reading answers the host's pings.
+    fn next(&mut self) -> Option<Received> {
+        self.read.pop_front().or_else(|| self.comes())
+    }
+
+    fn comes(&mut self) -> Option<Received> {
+        loop {
+            return match self.source.next().now_or_never()? {
+                Some(Ok(Message::Text(text))) => {
+                    Some(Received::Frame(serde_json::from_str(&text).expect("a JSON frame")))
+                }
+                Some(Ok(Message::Close(frame))) => {
+                    Some(Received::Closed(frame.map_or(1005, |frame| frame.code.into())))
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => Some(Received::Closed(1006)),
+            };
+        }
+    }
 }
 
 /// A host on a cloud machine, with sessions a test plays the agents of, and one client.
@@ -87,10 +141,20 @@ pub(super) struct Host {
     app: Option<App>,
     paused: bool,
     stop: watch::Sender<bool>,
-    root: tempfile::TempDir,
+    _root: tempfile::TempDir,
+    folder: std::path::PathBuf,
 }
 
 impl Host {
+    /// Where every session's agent works.
+    pub(super) fn folder(&self) -> &std::path::Path {
+        &self.folder
+    }
+
+    fn shells(&self) -> &Shells {
+        self.server.shells.as_ref().expect("shells")
+    }
+
     pub(super) fn new(token: &str) -> Host {
         let root = tempfile::tempdir().expect("a folder");
         std::fs::write(root.path().join(crate::files::CLOUD), "{}").expect("cloud.json");
@@ -109,6 +173,8 @@ impl Host {
         };
         let workbench = Workbench::new(Store::in_memory().expect("store"), host.clone(), config).expect("workbench");
         let home = root.path().to_path_buf();
+        let folder = home.join("folder");
+        std::fs::create_dir(&folder).expect("a folder");
         let server = Server {
             api: Api::new(
                 workbench,
@@ -128,19 +194,20 @@ impl Host {
             },
             local: None,
             provision: Some(Places::new(home.clone(), home)),
-            shells: None,
+            shells: Some(Shells::played(shell_pty::Limits::default())),
             runners: None,
             tools_host: Some(host),
         };
         Host {
+            limits: super::limits(&server),
             server: Arc::new(server),
             sessions: BTreeMap::new(),
             texts: BTreeMap::new(),
-            limits: super::limits(),
             app: None,
             paused: false,
             stop: watch::channel(false).0,
-            root,
+            folder,
+            _root: root,
         }
     }
 
@@ -161,18 +228,8 @@ impl Host {
 
     async fn next(&mut self) -> Option<Received> {
         for _ in 0..20 {
-            let app = self.app.as_mut().expect("a connection");
-            while let Some(message) = app.source.next().now_or_never() {
-                match message {
-                    Some(Ok(Message::Text(text))) => {
-                        return Some(Received::Frame(serde_json::from_str(&text).expect("a JSON frame")));
-                    }
-                    Some(Ok(Message::Close(frame))) => {
-                        return Some(Received::Closed(frame.map_or(1005, |frame| frame.code.into())));
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) | None => return Some(Received::Closed(1006)),
-                }
+            if let Some(read) = self.app.as_mut().expect("a connection").next() {
+                return Some(read);
             }
             self.round().await;
         }
@@ -186,7 +243,14 @@ impl AsyncTarget for Host {
     }
 
     async fn setup(&mut self, setup: &Setup) {
-        self.limits = limits(&setup.limits);
+        self.limits = limits(&self.server, &setup.limits);
+        if let Some(kept) = setup.limits.get("terminalKeptBytes") {
+            let server = Arc::get_mut(&mut self.server).expect("no client yet");
+            server.shells = Some(Shells::played(shell_pty::Limits {
+                buffer: kept.as_u64().expect("a number") as usize,
+                ..shell_pty::Limits::default()
+            }));
+        }
         for session in &setup.sessions {
             let row = &session.row;
             let text = |field: &str| row[field].as_str().map(str::to_owned);
@@ -197,8 +261,25 @@ impl AsyncTarget for Host {
                 parent: text("parent"),
                 created_at: ms(row, "createdAt"),
                 updated_at: ms(row, "updatedAt"),
-                folder: self.root.path().to_path_buf(),
+                folder: self.folder().to_path_buf(),
             };
+            if let Some(workspace) = &session.workspace {
+                super::played_folder::make(self.folder(), workspace);
+            }
+            if !session.tools.is_empty() {
+                let tools = session.tools.iter().map(|tool| super::tools::Listed {
+                    tool: nexus_workbench::session_tools::Tool {
+                        name: tool.name.clone(),
+                        description: None,
+                    },
+                    server: tool.server.clone(),
+                    requires: tool.requires.iter().map(|feature| feature.as_str().into()).collect(),
+                });
+                self.server.hub.v2.play_tools(&facts.id, tools.collect());
+            }
+            for terminal in &session.terminals {
+                self.shells().play(&facts.id, &terminal.id, &terminal.output);
+            }
             let events: Vec<WbEvent> = session.events.iter().map(event).collect();
             let workbench = self.server.api.workbench();
             let played = workbench.play_session(&facts, &events).expect("a session");
@@ -211,7 +292,7 @@ impl AsyncTarget for Host {
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let theirs = WebSocketStream::from_raw_socket(theirs, Role::Server, None).await;
         let (server, stop) = (self.server.clone(), self.stop.subscribe());
-        if self.limits == super::limits() {
+        if self.limits == super::limits(&self.server) {
             nexus_task::spawn(serve_socket(theirs, server, stop, Peer::Local));
         } else {
             let (sink, source) = theirs.split();
@@ -219,7 +300,11 @@ impl AsyncTarget for Host {
         }
         let ours = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
         let (sink, source) = ours.split();
-        self.app = Some(App { sink, source });
+        self.app = Some(App {
+            sink,
+            source,
+            read: VecDeque::new(),
+        });
         self.paused = false;
         self.settle().await;
     }
@@ -228,6 +313,10 @@ impl AsyncTarget for Host {
         let app = self.app.as_mut().expect("a connection");
         // A refused client can still write: what it reads next is the close.
         let _ = app.sink.send(Message::text(frame.to_string())).await;
+        if frame["call"] == "writeTerminal" {
+            // The output of two writes can come in one push. A scenario expects one for each.
+            self.settle().await;
+        }
         if frame["call"] == "deleteSession" {
             // The host looks again whether the agent ended after a moment.
             self.settle().await;
@@ -242,13 +331,62 @@ impl AsyncTarget for Host {
         self.next().await.unwrap_or(Received::Quiet)
     }
 
-    async fn advance(&mut self, ms: u64) {
+    async fn advance(&mut self, mut ms: u64) {
+        // The app reads all the while, so the host hears its answers to the pings.
+        const STEP: u64 = 10_000;
         self.settle().await;
+        while ms > STEP {
+            ms -= STEP;
+            tokio::time::advance(std::time::Duration::from_millis(STEP)).await;
+            self.settle().await;
+            if let Some(app) = self.app.as_mut().filter(|_| !self.paused) {
+                while let Some(read) = app.comes() {
+                    let ends = matches!(read, Received::Closed(_));
+                    app.read.push_back(read);
+                    if ends {
+                        break;
+                    }
+                }
+            }
+            self.settle().await;
+        }
         tokio::time::advance(std::time::Duration::from_millis(ms)).await;
     }
 
     async fn emit(&mut self, emit: &Value) {
         self.settle().await;
+        if let Some(file) = emit.get("file") {
+            let path = file["path"].as_str().expect("a path");
+            match file["text"].as_str() {
+                Some(text) => super::played_folder::write(&self.folder, path, text),
+                None => std::fs::remove_file(self.folder.join(path)).expect("removed"),
+            }
+            // A watch finds it when it looks.
+            tokio::time::advance(super::workspace::LOOK_EVERY).await;
+            return;
+        }
+        if let Some(print) = emit.get("print") {
+            let bytes = match print["base64"].as_str() {
+                Some(data) => STANDARD.decode(data).expect("base64"),
+                None => print["text"].as_str().expect("a text").as_bytes().to_vec(),
+            };
+            self.shells()
+                .prints(print["terminal"].as_str().expect("a terminal"), &bytes);
+            return;
+        }
+        if let Some(exit) = emit.get("exit") {
+            let code = exit["exitCode"].as_u64().expect("a code") as u32;
+            self.shells()
+                .exits(exit["terminal"].as_str().expect("a terminal"), code);
+            return;
+        }
+        if let Some(ui) = emit.get("ui") {
+            let session = emit["session"].as_str().expect("a session");
+            super::ui_tests::asks(self, session, ui);
+            // The tool's wait starts before the clock moves again.
+            self.settle().await;
+            return;
+        }
         let session = &self.sessions[emit["session"].as_str().expect("a session")];
         session.does(event(&emit["event"])).expect("stored");
     }

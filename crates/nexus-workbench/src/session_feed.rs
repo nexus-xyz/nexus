@@ -99,6 +99,8 @@ impl SessionFeed {
                 partials: self.deltas(now.messages),
                 prompts,
                 turn,
+                // This host does not say which messages wait. The row's `queued` counts them.
+                queue: None,
             }));
         }
         if !text {

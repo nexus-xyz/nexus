@@ -151,6 +151,7 @@ fn on_the_wire(events: Vec<event::StoredEvent>, mut open: Option<String>, size: 
             seq: Seq(stored.seq.unsigned_abs()),
             at: wire_time(stored.at),
             turn,
+            message_id: None,
             event: if length > size.event_bytes {
                 EventBody::Omitted {
                     bytes: u32::try_from(length).unwrap_or(u32::MAX),
@@ -212,6 +213,11 @@ impl Workbench {
     /// Whether session `thread_id` is here and this host's clients may see it.
     pub fn holds_session(&self, thread_id: &str) -> Result<bool> {
         Ok(self.held_session(thread_id)?.is_some())
+    }
+
+    /// Whether the store has the session, also one this computer does not show.
+    pub fn has_session(&self, thread_id: &str) -> Result<bool> {
+        Ok(self.reader().thread(thread_id)?.is_some())
     }
 
     fn held_session(&self, thread_id: &str) -> Result<Option<ThreadRecord>> {

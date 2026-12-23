@@ -222,7 +222,8 @@ fn write(host: Arc<dyn ShellHost>, id: Receiver<String>, queue: Receiver<Op>) {
     }
 }
 
-/// The app's servers as a [`ShellHost`]: server `machine`'s host, through its relay.
+/// The app's servers as a [`ShellHost`]: server `machine`'s host, through its relay, or Gateway for a cloud session
+/// that comes over the core protocol ([`crate::machines::Machines::shell`]).
 pub struct MachineShells {
     pub machines: Arc<crate::machines::Machines>,
     pub machine: String,
@@ -230,7 +231,7 @@ pub struct MachineShells {
 
 impl ShellHost for MachineShells {
     fn call(&self, call: &'static str, args: Value) -> BoxFuture<'static, Result<Value, String>> {
-        let answered = self.machines.call(&self.machine, call, args);
+        let answered = self.machines.shell(&self.machine, call, args);
         Box::pin(async move {
             answered
                 .await

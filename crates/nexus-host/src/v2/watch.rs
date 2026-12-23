@@ -102,20 +102,26 @@ impl Drop for Watches {
 }
 
 pub(super) fn is_watch(name: &str) -> bool {
-    name == ops::WatchSession::INFO.name || name == ops::WatchSessions::INFO.name
+    [
+        ops::WatchSession::INFO.name,
+        ops::WatchSessions::INFO.name,
+        ops::WatchSessionChanges::INFO.name,
+        ops::WatchTerminal::INFO.name,
+    ]
+    .contains(&name)
 }
 
 /// One subscription's way to its client. An error: the client left.
-struct Pushes {
-    sub: SubId,
+pub(super) struct Pushes {
+    pub(super) sub: SubId,
     outbox: mpsc::Sender<Out>,
 }
 
 /// The client left, or the subscription ended.
-struct Over;
+pub(super) struct Over;
 
 impl Pushes {
-    async fn answer(&self, id: u64, answer: Answer) -> Result<(), Over> {
+    pub(super) async fn answer(&self, id: u64, answer: Answer) -> Result<(), Over> {
         let ends = answer.is_err().then_some(self.sub);
         let frame = super::answered(id, answer);
         self.outbox.send(Out { frame, ends }).await.map_err(|_| Over)?;
@@ -130,13 +136,18 @@ impl Pushes {
         })
     }
 
-    async fn send(&self, event: &str, payload: &impl Serialize) -> Result<(), Over> {
+    pub(super) async fn send(&self, event: &str, payload: &impl Serialize) -> Result<(), Over> {
         let frame = self.push(event, payload);
         self.outbox.send(Out { frame, ends: None }).await.map_err(|_| Over)
     }
 
-    async fn end(&self, error: ErrorObject) -> Over {
-        let frame = self.push("subscriptionEnded", &SubscriptionEnded { error });
+    pub(super) async fn end(&self, error: ErrorObject) -> Over {
+        self.last("subscriptionEnded", &SubscriptionEnded { error }).await
+    }
+
+    /// A push that ends the subscription.
+    pub(super) async fn last(&self, event: &str, payload: &impl Serialize) -> Over {
+        let frame = self.push(event, payload);
         let ends = Some(self.sub);
         let _ = self.outbox.send(Out { frame, ends }).await;
         Over
@@ -150,6 +161,10 @@ pub(super) async fn run(client: Arc<Client>, call: Call, sub: SubId, outbox: mps
     let moves = client.server.hub.moves();
     let _over = if call.call == ops::WatchSession::INFO.name {
         session(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchSessionChanges::INFO.name {
+        super::workspace::watch(&client, call, &pushes, moves).await
+    } else if call.call == ops::WatchTerminal::INFO.name {
+        super::terminals::watch(&client, call, &pushes, moves).await
     } else {
         sessions(&client, call, &pushes, moves).await
     };

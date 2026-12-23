@@ -1,7 +1,7 @@
 /**
- * One session as an app holds it: its stored events, the text that streams, the open prompts and the turns. It is the
- * twin of the Rust store (crates/nexus-session-store), for apps that cannot run WebAssembly. Both play the same
- * fixtures.
+ * One session as an app holds it: its stored events, the text that streams, the open prompts, the turns and the
+ * messages that wait. It is the twin of the Rust store (crates/nexus-session-store), for apps that cannot run
+ * WebAssembly. Both play the same fixtures.
  *
  * Give it each item of `Client.watchSession`. It does no I/O and knows no UI toolkit.
  */
@@ -9,7 +9,7 @@ import type { SessionPush, WatchItem } from "./client";
 import { Partials, type Partial } from "./store/partials";
 import { promptOf } from "./store/prompts";
 import { Turns, type TurnSpan } from "./store/turns";
-import type { Delta, ErrorObject, OpenPrompt, Seq, SessionLive, StoredEvent, Turn } from "./types";
+import type { Delta, ErrorObject, OpenPrompt, QueuedMessage, Seq, SessionLive, StoredEvent, Turn } from "./types";
 
 export { AccountList, SessionList } from "./store/lists";
 export type { Partial } from "./store/partials";
@@ -32,6 +32,7 @@ export class SessionStore {
   #partials = new Partials();
   #prompts: readonly OpenPrompt[] = [];
   #turns = new Turns();
+  #queue?: readonly QueuedMessage[];
   #phase: Phase = { kind: "catchingUp" };
 
   /** The last `seq` before the store's first event. */
@@ -75,6 +76,11 @@ export class SessionStore {
     return this.#turns.current;
   }
 
+  /** The messages that wait for their turn, the next one first. Undefined: the server does not say. */
+  get queue(): readonly QueuedMessage[] | undefined {
+    return this.#queue;
+  }
+
   get phase(): Phase {
     return this.#phase;
   }
@@ -108,6 +114,7 @@ export class SessionStore {
     this.#partials = new Partials();
     this.#prompts = [];
     this.#turns = new Turns();
+    this.#queue = undefined;
     this.#phase = { kind: "catchingUp" };
   }
 
@@ -127,6 +134,8 @@ export class SessionStore {
         return this.#live(payload);
       case "sessionDelta":
         return this.#delta(payload.delta);
+      case "sessionQueue":
+        return this.#waits(payload.queue);
       case "lagged":
         this.watchAgain();
         return "watchAgain";
@@ -149,10 +158,11 @@ export class SessionStore {
     return applied;
   }
 
-  #live({ partials, prompts, turn }: SessionLive): Applied {
+  #live({ partials, prompts, turn, queue }: SessionLive): Applied {
     this.#partials.replace(partials);
     this.#prompts = prompts;
     this.#turns.current = turn ?? undefined;
+    this.#queue = queue ?? undefined;
     this.#phase = { kind: "live" };
     return "changed";
   }
@@ -160,6 +170,12 @@ export class SessionStore {
   #delta(delta: Delta): Applied {
     // Before `sessionLive` a delta has nothing to follow: `partials` will carry its text.
     return this.#phase.kind === "live" && this.#partials.apply(delta) ? "changed" : "unchanged";
+  }
+
+  #waits(queue: readonly QueuedMessage[]): Applied {
+    if (this.#phase.kind !== "live" || JSON.stringify(queue) === JSON.stringify(this.#queue)) return "unchanged";
+    this.#queue = queue;
+    return "changed";
   }
 
   /**
@@ -183,7 +199,10 @@ export class SessionStore {
         this.#prompts = this.#prompts.filter((prompt) => prompt.requestId !== requestId);
         return;
       case "turnStart":
-        if (typeof turnId === "string") this.#turns.start(turnId, stored);
+        if (typeof turnId !== "string") return;
+        this.#turns.start(turnId, stored);
+        // Its message is in the events now. `sessionQueue` can say so a moment later.
+        this.#queue = this.#queue?.filter(({ turn }) => turn !== turnId);
         return;
       case "turnEnd":
         if (typeof turnId === "string") this.#turns.end(turnId, event, stored);

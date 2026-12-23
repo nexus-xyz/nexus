@@ -157,12 +157,15 @@ impl Cache {
                     .map_or_else(|| unavailable(agent), |entry| entry.info)
             })
             .collect();
-        let publish_partial = SessionAgent::ALL
-            .into_iter()
-            .any(|agent| agent.coding().is_some() && self.fresh(agent, TTL).is_none());
+        let publish_partial = SessionAgent::ALL.into_iter().any(|agent| {
+            agent.coding().is_some() && harness(agent).reads_model_catalog() && self.fresh(agent, TTL).is_none()
+        });
         let mut pending = futures::stream::FuturesUnordered::new();
         for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
             pending.push(async move {
+                if !harness(agent).reads_model_catalog() {
+                    return (at, Ok(None));
+                }
                 // Agents have their own discovery timeouts. This backstop keeps a hung probe from blocking the form.
                 let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL, None)).await;
                 (at, read.ok().transpose())

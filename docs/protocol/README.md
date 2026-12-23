@@ -109,6 +109,7 @@ The server answers:
 - `features` names optional parts. A server sends a feature's messages only to an app that listed it.
   An app uses a server feature only when the server listed it.
 - A server lists `workspace` and `terminals` when it offers those operations.
+- A server lists `chatSettings` when `sendSessionMessage` takes `team` and `webSearch` in a chat.
 - `server.kind` is `gateway` or `engine`. An engine's hello also names its `machine`.
 - `connection` names this connection in the server's logs.
 - `limits` holds every limit and timing that the server applies. Each name is in `protocol.json`.
@@ -139,6 +140,8 @@ Local engine:
   This guards against mistakes, not attacks.
 - Signing the engine in is the internal operation `signInEngine`.
   An engine with no sign-in answers `engine_signed_out` to calls that need the account.
+- An engine that starts with no app connected reads the sign-in and settings the Nexus app saved on that computer.
+  It only reads them. A sign-in from a connected app replaces it.
 - A change of organization applies to new sessions only.
 
 ## Operations
@@ -330,13 +333,14 @@ They belong to the session, not to a device or a person. `listing` holds them:
 {"id": 9, "call": "watchSession", "args": {"session": "cs_…", "after": 120}}
 {"id": 9, "ok": {"sub": 3, "head": 142}}
 {"event": "sessionEvents", "sub": 3, "payload": {"session": "cs_…", "events": [{"seq": 121, "at": "…", "turn": "tu_…", "event": {"kind": "text", "id": "m_…", "text": "Done."}}]}}
-{"event": "sessionLive", "sub": 3, "payload": {"session": "cs_…", "head": 142, "partials": [], "prompts": [], "turn": null}}
+{"event": "sessionLive", "sub": 3, "payload": {"session": "cs_…", "head": 142, "partials": [], "prompts": [], "turn": null, "queue": []}}
 {"event": "sessionDelta", "sub": 3, "payload": {"session": "cs_…", "delta": {"id": "m_…", "text": " tests", "offset": 11}}}
 ```
 
 1. `after` is the last `seq` the app has, or 0 for none.
 2. The server sends the stored events after it, in pages.
-3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts` and the current turn.
+3. `sessionLive` ends the catch-up. It carries the streaming text as `partials`, the open `prompts`, the current turn
+   and the messages that wait, as `queue`.
 4. Then the server sends each new event and each delta, in the order the engine made them.
 
 Rules:
@@ -349,6 +353,12 @@ Rules:
 - An event that cannot be sent arrives with `kind` `omitted`, with its `seq`, its size and its `reason`.
   Nothing is cut without this mark.
 - An event `kind` your app does not know is still a numbered event.
+- A stored event never changes. A `tool` can come before its input is known, with an empty `input`.
+  It then comes again as a new event, with the same `id` and its whole input, before its `toolResult`.
+  Show one tool for each `id`: the later event counts.
+- A server that keeps a chat as messages sends `messageId` beside `seq`, `at` and `turn`.
+  A question is one message. Its whole answer is another.
+  An event that no stored message has yet leaves it out, such as a tool that only started.
 
 ### Lists
 
@@ -426,6 +436,21 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 ## Turns and prompts
 
 - `sendSessionMessage` answers `{turn, queued, position}`. `turn` is the id the message's turn has, or will have.
+- In a chat, `team` names the team that pays for the answer, by its slug. Without it, the person's default team pays.
+  `webSearch` says whether the model may search the web. It stays for later messages.
+  Both count from the start of the message's turn, not from its call.
+  When the person cannot use the team then, the message waits, `held`, with the reason in its `error`.
+  A code session answers `invalid_request` to either one, with its name in `param`.
+- A server that keeps the words of waiting messages lists them in `sessionLive`: `queue` holds `{turn, text, held}`, the next one first.
+  After each change it sends the whole list again, in a `sessionQueue` push: `{session, queue}`.
+  Without `queue`, the server does not say which messages wait. The row's `queued` still counts them.
+- In a chat, a stopped or failed answer holds what waits: each message is then `held` until a person lets it go.
+  `hold` with `held: false` lets one go. `sendNow` lets them all go, its own message first.
+  A message that a person held keeps its hold. A new message does not wait for the held ones.
+  In a code session the next message starts, however the turn ended.
+- When the server cannot start a message, such as at a limit, the message is `held` and its `error` says why.
+- `changeQueuedMessage` takes a message by its `turn`: `sendNow` sends it, `cancel` takes it back.
+  Whoever may read the session may read the queue. A change needs `sessions.steer`.
 - Every event inside a turn carries `turn`. `turnStart` and `turnEnd` events open and close it.
 - `getTurn` takes `session` and `turn`. It answers `state`: `queued`, `running`, `done`, `failed` or `interrupted`.
   A finished turn also answers `result`: the agent's last answer in that turn, its usage and its cost.

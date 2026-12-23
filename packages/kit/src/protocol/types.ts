@@ -294,7 +294,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | (string & {});
 
 /** One entry of a folder. */
 export type FileEntry = {
@@ -688,6 +688,20 @@ export type QueueChange = {
   kind: "cancel";
 };
 
+/** A message that waits for its turn. Whoever may read the session may read it. */
+export type QueuedMessage = {
+  /** The id its turn will have. `changeQueuedMessage` takes it as `message`. */
+  turn: string;
+  text: string;
+  /**
+   * It waits until a person lets it go: a person held it, or in a chat the answer before it was
+   * stopped or failed.
+   */
+  held: boolean;
+  /** Why the server could not start it, such as a limit that was reached. It is `held` then. */
+  error?: ErrorObject | null;
+};
+
 export type ReadSessionFileAnswer = {
   content: string;
   encoding: Encoding;
@@ -803,6 +817,16 @@ export type SendSessionMessageArgs = {
   attachments?: string[];
   /** The turn's id, when Gateway gave the message one while the person's computer was offline. Only Gateway sends it. */
   turn?: string | null;
+  /**
+   * A chat: the slug of the team that pays for the answer. Absent: the person's default.
+   * Only for a server with the `chatSettings` feature.
+   */
+  team?: string | null;
+  /**
+   * A chat: whether the model may search the web, from this message's turn on. Absent: as it is.
+   * Only for a server with the `chatSettings` feature.
+   */
+  webSearch?: boolean | null;
   idempotencyKey: string;
 };
 
@@ -913,6 +937,17 @@ export type SessionLive = {
   partials: Delta[];
   prompts: OpenPrompt[];
   turn?: Turn | null;
+  /**
+   * The messages that wait for their turn, the next one first. A server that sends it also sends `sessionQueue` when
+   * it changes. Absent: the server does not say, and the row's `queued` only counts them.
+   */
+  queue?: QueuedMessage[] | null;
+};
+
+/** `sessionQueue`: the messages that wait changed. It carries all of them, as in `sessionLive`. */
+export type SessionQueue = {
+  session: string;
+  queue: QueuedMessage[];
 };
 
 /** One session, as lists and `getSession` give it. */
@@ -1091,13 +1126,22 @@ export type StartText = {
   from: StartSource;
 };
 
-/** One stored event and its place in the session. */
+/**
+ * One stored event and its place in the session.
+ *
+ * It never changes. A `tool` can come again as a new event, with the same `id` and its whole input: the later one counts.
+ */
 export type StoredEvent = {
   seq: Seq;
   /** When the engine stored it. */
   at: Time;
   /** The turn it belongs to, when it is inside one. */
   turn?: string | null;
+  /**
+   * The stored message that the event is part of, on a server that keeps a chat as messages. None: the message is not
+   * stored yet, such as for a tool that only started.
+   */
+  messageId?: string | null;
   event: EventBody;
 };
 
@@ -1618,6 +1662,7 @@ export const OPERATIONS = [
       "sessionEvents",
       "sessionLive",
       "sessionDelta",
+      "sessionQueue",
       "lagged",
       "subscriptionEnded"
     ]
@@ -2060,6 +2105,8 @@ export interface Pushes {
   sessionLive: SessionLive;
 
   sessionDelta: SessionDelta;
+
+  sessionQueue: SessionQueue;
 
   lagged: Lagged;
 

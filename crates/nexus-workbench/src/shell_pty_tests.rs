@@ -321,3 +321,45 @@ async fn the_calls_answer_in_their_wire_shape() {
             .is_ok()
     );
 }
+
+/// Follows shell `id` of session `s` to its end; its output and exit code.
+async fn to_the_end(shells: &Shells, id: &str) -> (String, Option<i32>) {
+    let mut follow = shells.follow("s", id).expect("a shell of the session");
+    let (mut after, mut text) = (0, String::new());
+    let followed = async {
+        loop {
+            match follow.next(after, 64) {
+                session::Next::Output { at, bytes, truncated } => {
+                    assert_eq!((at, truncated), (after, false));
+                    after = at + bytes.len() as u64;
+                    text.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                session::Next::Exit(code) => return code,
+                session::Next::Nothing => follow.moved().await,
+            }
+        }
+    };
+    let code = tokio::time::timeout(Duration::from_secs(10), followed).await;
+    (text, code.expect("the shell ended"))
+}
+
+#[tokio::test]
+async fn a_sessions_shell_tells_how_it_ended() {
+    use nexus_protocol::terminals::TerminalState;
+    let shells = shells(Limits::default());
+    let end = async |keys: &str| {
+        let opened = shells.open_terminal("s", std::env::temp_dir(), (80, 24), 1);
+        let id = opened.expect("a shell").id;
+        shells.write_terminal("s", &id, keys.as_bytes()).expect("typed");
+        let (text, code) = to_the_end(&shells, &id).await;
+        let now = shells.terminal("s", &id).expect("still listed");
+        assert_eq!(now.exit_code, code, "{text:?}");
+        assert_eq!(shells.write_terminal("s", &id, b"x"), Err(session::Refusal::Ended));
+        assert_eq!(shells.terminal("other", &id), Err(session::Refusal::Gone));
+        (now.state, code)
+    };
+    // One shell at a time: an ended one takes no place.
+    assert_eq!(end("exit 0\n").await, (TerminalState::Completed, Some(0)));
+    assert_eq!(end("exit 3\n").await, (TerminalState::Failed, Some(3)));
+    assert_eq!(end("kill -9 $$\n").await, (TerminalState::Interrupted, None));
+}

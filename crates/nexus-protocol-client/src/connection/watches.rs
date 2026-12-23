@@ -7,7 +7,8 @@ use nexus_protocol::args::{WatchAnswer, WatchSessionAnswer};
 use nexus_protocol::envelope::{CallId, SubId};
 use nexus_protocol::error::{ErrorObject, ErrorType};
 use nexus_protocol::session::{SessionEvents, SessionPush, SubscriptionEnded};
-use nexus_protocol::wire::Seq;
+use nexus_protocol::terminals::{TerminalPush, WatchTerminalAnswer};
+use nexus_protocol::wire::{Bytes, Seq};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -166,6 +167,7 @@ impl Connection {
         };
         let started = match &watched.subject {
             Subject::Session { .. } => read::<WatchSessionAnswer>(ok).map(|answer| (answer.sub, answer.head)),
+            Subject::Terminal { .. } => read::<WatchTerminalAnswer>(ok).map(|answer| (answer.sub, Seq(answer.head.0))),
             _ => read::<WatchAnswer>(ok).map(|answer| (answer.sub, Seq(0))),
         };
         match started {
@@ -184,7 +186,7 @@ impl Connection {
         let Some(watched) = self.watches.get_mut(&key) else {
             return;
         };
-        if error.code == "seq_ahead" && watched.subject.restart(&error) {
+        if watched.subject.restart(&error) {
             return self.start_watch(key, now);
         }
         if matches!(error.kind, ErrorType::RateLimit | ErrorType::ServerError) || error.code == "host_offline" {
@@ -246,6 +248,16 @@ impl Subject {
             }
             Subject::Sessions { filter, .. } => ("watchSessions", object(json!(filter))),
             Subject::Account { .. } => ("watchAccount", Map::new()),
+            Subject::Changes { args, .. } => ("watchSessionChanges", object(json!(args))),
+            Subject::Terminal {
+                session,
+                terminal,
+                after,
+                ..
+            } => (
+                "watchTerminal",
+                object(json!({"session": session, "terminal": terminal, "after": after})),
+            ),
         }
     }
 
@@ -254,6 +266,11 @@ impl Subject {
             Subject::Session { after, items, .. } => items.send(WatchItem::Started { after: *after, head }),
             Subject::Sessions { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
             Subject::Account { items } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Changes { items, .. } => items.send(WatchItem::Started { after: Seq(0), head }),
+            Subject::Terminal { after, items, .. } => items.send(WatchItem::Started {
+                after: Seq(after.0),
+                head,
+            }),
         }
     }
 
@@ -262,14 +279,22 @@ impl Subject {
             Subject::Session { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Sessions { items, .. } => items.send(WatchItem::Ended(error)),
             Subject::Account { items } => items.send(WatchItem::Ended(error)),
+            Subject::Changes { items, .. } => items.send(WatchItem::Ended(error)),
+            Subject::Terminal { items, .. } => items.send(WatchItem::Ended(error)),
         }
     }
 
-    /// `seq_ahead`: start from 0. False when it already did, so the error stands.
+    /// The app has more than the server: start from 0. False for another error, or when it already did, so the error
+    /// stands.
     fn restart(&mut self, error: &ErrorObject) -> bool {
         match self {
-            Subject::Session { after, items, .. } if after.0 > 0 => {
+            Subject::Session { after, items, .. } if error.code == "seq_ahead" && after.0 > 0 => {
                 *after = Seq(0);
+                items.send(WatchItem::Restarted(Box::new(error.clone())));
+                true
+            }
+            Subject::Terminal { after, items, .. } if error.param.as_deref() == Some("after") && after.0 > 0 => {
+                *after = Bytes(0);
                 items.send(WatchItem::Restarted(Box::new(error.clone())));
                 true
             }
@@ -283,6 +308,8 @@ impl Subject {
             Subject::Session { after, items, .. } => session_push(after, items, push, bytes),
             Subject::Sessions { items, .. } => list_push(items, "sessionsChanged", push, bytes),
             Subject::Account { items } => list_push(items, "accountChanged", push, bytes),
+            Subject::Changes { items, .. } => list_push(items, "sessionChanges", push, bytes),
+            Subject::Terminal { after, items, .. } => terminal_push(after, items, push, bytes),
         }
     }
 
@@ -292,6 +319,8 @@ impl Subject {
             Subject::Session { items, .. } => items.behind(),
             Subject::Sessions { items, .. } => items.behind(),
             Subject::Account { items } => items.behind(),
+            Subject::Changes { items, .. } => items.behind(),
+            Subject::Terminal { items, .. } => items.behind(),
         }
     }
 }
@@ -329,9 +358,43 @@ fn session_push(after: &mut Seq, items: &Items<SessionPush>, push: Push, bytes: 
             items.send(WatchItem::Ended(Box::new(error)));
             (false, Then::Remove { unwatch: false })
         }
-        SessionPush::Live(_) | SessionPush::Delta(_) => {
+        SessionPush::Live(_) | SessionPush::Delta(_) | SessionPush::Queue(_) => {
             items.push(push, bytes);
             (false, Then::GoOn)
+        }
+    }
+}
+
+/// Passes output on only when it goes on from `after`, or from a later byte that the server says is its first.
+fn terminal_push(after: &mut Bytes, items: &Items<TerminalPush>, push: Push, bytes: usize) -> (bool, Then) {
+    let push = match TerminalPush::read(push) {
+        Ok(Some(push)) => push,
+        Ok(None) => return (false, Then::GoOn),
+        Err(error) => {
+            items.send(WatchItem::Ended(unreadable(&error)));
+            return (false, Then::Remove { unwatch: true });
+        }
+    };
+    match push {
+        TerminalPush::Output(output) => {
+            if output.at != *after && !(output.truncated && output.at > *after) {
+                return (false, Then::WatchAgain { unwatch: true });
+            }
+            *after = output.end();
+            items.push(TerminalPush::Output(output), bytes);
+            (true, Then::GoOn)
+        }
+        TerminalPush::Exit(_) => {
+            items.push(push, bytes);
+            (true, Then::Remove { unwatch: false })
+        }
+        TerminalPush::Lagged(_) => {
+            items.push(push, bytes);
+            (false, Then::WatchAgain { unwatch: false })
+        }
+        TerminalPush::Ended(SubscriptionEnded { error }) => {
+            items.send(WatchItem::Ended(Box::new(error)));
+            (false, Then::Remove { unwatch: false })
         }
     }
 }
