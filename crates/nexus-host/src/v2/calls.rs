@@ -26,6 +26,8 @@ pub(super) struct Client {
     pub(super) peer: Peer,
     pub(super) limits: Limits,
     pub(super) place: Place,
+    /// The name in its hello, for the person.
+    pub(super) name: String,
     pub(super) running: super::commands::Running,
     /// The features of the app's hello: the work it does for this host's agents.
     pub(super) offers: Vec<nexus_protocol::hello::Feature>,
@@ -130,6 +132,7 @@ impl Client {
                 ok::<ops::ResolveSessionStart>(&resolved.map_err(super::commands::not_started)?)
             }
             name if name == ops::ListSessionTools::INFO.name => self.tools(call).await,
+            name if name == ops::ListAppActions::INFO.name => self.list_actions(call),
             name if name == ops::AnswerUiRequest::INFO.name => self.answer_ui(call).await,
             name if name == ops::ListTerminals::INFO.name => self.terminals(call).await,
             name if super::workspace::is_read(name) => self.read_workspace(call).await,
