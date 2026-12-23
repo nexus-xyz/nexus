@@ -30,6 +30,24 @@ pub use link_refusal::LinkRefusal;
 /// How long a command waits for the service to start or come back before it fails.
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
+/// How often a project links write that went to the service checks that its window is still there
+/// ([`Engine::revoke_on_leave`]).
+const LEAVE_POLL: Duration = Duration::from_millis(50);
+
+/// A token for one project links write sent to the service: unique for this app's run, and unlikely to repeat
+/// another app's ([`nexus_workbench::link_revokes`]).
+fn link_token() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_nanos());
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{now}-{next}", std::process::id())
+}
+
+/// How long a revoke may hold back the answer of the write it calls back ([`Engine::revoke_on_leave`]).
+const REVOKE_WAIT: Duration = Duration::from_secs(2);
+
 /// A store read or write off the async threads, as `nexus_workbench::api` runs its own.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     nexus_task::spawn_blocking(work)
@@ -401,6 +419,37 @@ impl Engine {
             return Err(expired());
         }
         remote.call_if_current(call, args, || !revoked()).await
+    }
+
+    /// Waits for the service's answer to a project links `write`. If `valid` ends first, it revokes `token`, so the
+    /// write, still waiting for the service's store, writes nothing (#2427). An older service refuses the revoke; its
+    /// write then runs as before.
+    async fn revoke_on_leave<T, E>(
+        remote: &Remote,
+        write: impl std::future::Future<Output = Result<T, E>>,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+        token: String,
+    ) -> Result<T, E> {
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                answer = &mut write => return answer,
+                () = tokio::time::sleep(LEAVE_POLL) => {
+                    if !valid() {
+                        // A write still waiting for the connection refuses itself; one already sent needs the revoke,
+                        // and a revoke that can't go out at once holds the window's answer no longer than REVOKE_WAIT.
+                        let revoke = async {
+                            if matches!(remote.status(), Status::Connected { .. }) {
+                                let call = json!({ "token": token });
+                                let revoke = Self::relay::<Value>(remote, "wb_project_links_revoke", call);
+                                let _ = tokio::time::timeout(REVOKE_WAIT, revoke).await;
+                            }
+                        };
+                        return tokio::join!(revoke, write).1;
+                    }
+                }
+            }
+        }
     }
 
     /// Arguments as JSON. The workbench's argument types all serialize.
@@ -1149,9 +1198,12 @@ impl Engine {
     ) -> Result<(), LinkRefusal> {
         let expired = || LinkRefusal::Lasting(link_refusal::EXPIRED.into());
         match &self.service {
+            // The service asks for the token under its store's lock; it is revoked if the window leaves meanwhile.
             Some(remote) => {
-                let args = json!({ "gateway": gateway, "links": links, "drops": drops });
-                match Self::relay_answer(remote, "wb_project_links_set", args, Some(&*valid)).await {
+                let token = link_token();
+                let args = json!({ "gateway": gateway, "links": links, "drops": drops, "token": token });
+                let write = Self::relay_answer(remote, "wb_project_links_set", args, Some(&*valid));
+                match Self::revoke_on_leave(remote, write, &*valid, token).await {
                     Ok(_) => Ok(()),
                     Err(_) if !valid() => Err(expired()),
                     Err(error) => Err(LinkRefusal::of_relay(error, &remote.status())),
@@ -1346,5 +1398,7 @@ impl Engine {
 
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_relay_tests;
 #[cfg(test)]
 mod project_links_tests;

@@ -24,6 +24,25 @@ impl Call {
         true
     }
 
+    /// A card waits on the person's spoken answer, and the call is not speaking: the next turn heard would answer it.
+    pub fn card_waits(&self) -> bool {
+        self.card_listens() && !matches!(self.state, VoiceState::Speaking | VoiceState::Interrupted)
+    }
+
+    /// An aside heard while a card waits ([`Call::card_waits`]): `lines` are said, and the card keeps listening for
+    /// its answer. Whether the words were taken.
+    pub fn beside_card(&mut self, lines: &[String]) -> bool {
+        if self.ended || !self.card_waits() {
+            return false;
+        }
+        if !lines.is_empty() {
+            let turn = self.turn;
+            self.utter(turn, &lines.join(" "));
+            self.close_utterance(turn);
+        }
+        true
+    }
+
     /// `turn`, asked, is answered here and not by the agent: `lines` are said one by one, then the call rests.
     pub fn answer_here(&mut self, turn: u64, lines: &[String], now: i64) {
         for line in lines {

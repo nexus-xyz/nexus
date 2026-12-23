@@ -140,22 +140,18 @@ pub enum InheritedEnv {
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
     pub remote: Vec<String>,
-    #[cfg(feature = "muse")]
     pub(crate) http: BTreeMap<String, HttpEntry>,
-    #[cfg(feature = "muse")]
     pub(crate) tool_timeouts: BTreeMap<String, u64>,
     pub invalid_names: Vec<String>,
     pub strip_inherited_fence: bool,
 }
 
-#[cfg(feature = "muse")]
 #[derive(Clone, PartialEq)]
 pub(crate) struct HttpEntry {
     pub url: String,
     pub headers: BTreeMap<String, String>,
 }
 
-#[cfg(feature = "muse")]
 impl std::fmt::Debug for HttpEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpEntry").finish_non_exhaustive()
@@ -163,10 +159,7 @@ impl std::fmt::Debug for HttpEntry {
 }
 
 impl SessionServers {
-    fn with_tool_timeout(&self, entry: serde_json::Value) -> serde_json::Value {
-        #[cfg(feature = "muse")]
-        let mut entry = entry;
-        #[cfg(feature = "muse")]
+    fn with_tool_timeout(&self, mut entry: serde_json::Value) -> serde_json::Value {
         if let Some(seconds) = entry["name"].as_str().and_then(|name| self.tool_timeouts.get(name)) {
             entry["toolTimeoutSec"] = serde_json::json!((*seconds).min(86_400));
         }
@@ -279,7 +272,6 @@ impl SessionMcp {
             remote: servers.remote.clone(),
             invalid_names: servers.invalid_names.clone(),
             left_out: servers.launchable.keys().cloned().collect(),
-            #[cfg(feature = "muse")]
             servers: http_entries(servers)
                 .map(|entry| servers.with_tool_timeout(entry))
                 .collect(),
@@ -336,7 +328,6 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
     }
 }
 
-#[cfg(feature = "muse")]
 fn http_entries(servers: &SessionServers) -> impl Iterator<Item = serde_json::Value> + '_ {
     servers.http.iter().map(|(name, entry)| {
         serde_json::json!({
@@ -344,11 +335,6 @@ fn http_entries(servers: &SessionServers) -> impl Iterator<Item = serde_json::Va
             "headers": entry.headers.iter().map(|(name, value)| serde_json::json!({"name": name, "value": value})).collect::<Vec<_>>(),
         })
     })
-}
-
-#[cfg(not(feature = "muse"))]
-fn http_entries(_: &SessionServers) -> std::iter::Empty<serde_json::Value> {
-    std::iter::empty()
 }
 
 /// What an agent that starts its local servers through the launcher gets ([`Harness::mcp_launcher`]): its arguments

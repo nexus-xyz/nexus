@@ -280,7 +280,7 @@ impl Workspace {
         self.projects.clear();
         self.code_list.archived.clear();
         self.code_list.archived_projects.clear();
-        self.inbox_state = inbox_view::InboxState::new();
+        self.inbox_state = inbox_view::new_state();
         self.org_scope.team_presence = Default::default();
         // A rename or a project page still open names the old organization's project.
         self.org_scope.project_ui = Default::default();

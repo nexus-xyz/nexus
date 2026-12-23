@@ -23,7 +23,7 @@ export function RestoreSheet({ question, onClose, onRestore }: { question: Resto
             Before “{excerpt}”
           </Text>
           <Text style={[styles.body, { color: theme.muted }]}>
-            The chat goes back to before this message, and the message goes back in the box to edit or send again. What came after stays saved, out of the
+            The session goes back to before this message, and the message goes back in the box to edit or send again. What came after stays saved, out of the
             model's context.
           </Text>
           <View style={styles.buttons}>

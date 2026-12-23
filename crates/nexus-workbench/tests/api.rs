@@ -1397,6 +1397,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
                     "localProjectId": p, "manual": false, "linkedAt": 1 }] }),
         ),
+        ("wb_project_links_revoke", json!({ "token": "t1" })),
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),

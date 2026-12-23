@@ -99,7 +99,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// `files` as a message to session `thread_id` takes them (`sendableFiles`): a file of one piece or less whole, a larger
 /// one first uploaded in pieces through `chunk` for that session only, then named by its upload id. A new session's id
-/// is [`crate::creation_thread_id`] of its creation request. `run` counts the pieces and stops at a cancel. A cancelled
+/// is `nexus_workbench::creation_thread_id` of its creation request. `run` counts the pieces and stops at a cancel. A cancelled
 /// or failed send deletes what it uploaded through `cancel`, and returns [`CANCELLED`] or the piece's error.
 pub async fn send_files<C, CF, X, XF>(
     thread_id: &str,

@@ -40,16 +40,20 @@ pub fn is_bubble(message: &Message) -> bool {
     }
 }
 
+/// What a press on the header does.
+pub type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// The header at the top of the thread (A13·e, A22): the mark at 60 px, the Assistant's name at 17 px with a 12 px
-/// chevron, and "Your assistant in <scope>" quietly under it (ASSISTANT.md §2). `on_click` opens its contact
-/// card.
+/// chevron, and "Your assistant in <scope>" quietly under it (ASSISTANT.md §2). `press` opens its
+/// contact card. Without one there is no chevron.
 pub fn header(
     name: SharedString,
     scope: SharedString,
     thinking: bool,
     palette: Palette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    press: Option<Press>,
 ) -> impl IntoElement {
+    let opens = press.is_some();
     v_flex().w_full().items_center().child(
         v_flex()
             .id("agent-header")
@@ -57,8 +61,7 @@ pub fn header(
             .gap(px(10.))
             .pt(px(18.))
             .pb(px(8.))
-            .cursor_pointer()
-            .on_click(on_click)
+            .when_some(press, |header, press| header.cursor_pointer().on_click(press))
             .child(avatar("agent-header-mark", HEADER_AVATAR, thinking, palette))
             .child(
                 v_flex()
@@ -68,11 +71,11 @@ pub fn header(
                         h_flex()
                             .gap(px(4.))
                             .child(div().text_size(px(17.)).text_color(palette.foreground).child(name))
-                            .child(
+                            .children(opens.then(|| {
                                 Icon::new(Lucide::ChevronRight)
                                     .size(px(12.))
-                                    .text_color(quiet_ink(palette)),
-                            ),
+                                    .text_color(quiet_ink(palette))
+                            })),
                     )
                     .child(
                         div()
@@ -283,4 +286,53 @@ pub fn round_button(id: &'static str, _palette: Palette) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
+}
+
+/// The composer's box (A22), at most `width` wide.
+pub fn composer_box(width: f32, palette: Palette) -> Div {
+    v_flex()
+        .relative()
+        .w_full()
+        .max_w(px(width))
+        .gap(px(10.))
+        .pt(px(12.))
+        .pr(px(12.))
+        .pb(px(10.))
+        .pl(px(16.))
+        .rounded(px(16.))
+        .bg(palette.raised)
+        .border_1()
+        .border_color(palette.border)
+}
+
+/// Send: the round button in the ink, full once there is text (`enabled`).
+pub fn send_button(enabled: bool, palette: Palette) -> Stateful<Div> {
+    round_button("agent-send", palette)
+        .bg(palette.primary)
+        .when(!enabled, |button| button.opacity(0.4))
+        .when(enabled, |button| {
+            button.cursor_pointer().hover(|style| style.opacity(0.88))
+        })
+        .aria_label("Send")
+        .child(
+            Icon::new(Lucide::ArrowUp)
+                .size(px(16.))
+                .text_color(palette.primary_foreground),
+        )
+}
+
+/// Stop, in Send's place while Nexus answers.
+pub fn stop_button(palette: Palette) -> Stateful<Div> {
+    round_button("agent-stop", palette)
+        .border_1()
+        .border_color(palette.border)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.hover))
+        .child(
+            div()
+                .size(px(8.))
+                .rounded(px(2.))
+                .border(px(1.5))
+                .border_color(palette.muted),
+        )
 }

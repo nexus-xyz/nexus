@@ -48,6 +48,7 @@ impl Workbench {
         }
         let (answer, answers) = oneshot::channel();
         let asked = Asked {
+            deny_only: false,
             tool: ask.command.clone(),
             input: ask.args.clone(),
             owner: None,

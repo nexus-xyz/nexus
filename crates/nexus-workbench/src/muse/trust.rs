@@ -7,11 +7,30 @@ use nexus_agents::Agent;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::claude_trust::Found;
+use crate::claude_trust::{Found, Launch, Limiter, Place, limited};
+use crate::event::StoredEvent;
 use crate::process::Spawn;
 
 const HOOKS: &str = ".muse/hooks.json";
 const ADMISSION_ENV: &str = "MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION";
+
+pub(crate) const LIMITER: Limiter = Limiter {
+    name: "Muse Code",
+    notice: "This project's own Muse Code config is off",
+    review: "This pull request's own Muse Code config is off",
+    changed: "This worktree's Muse Code config differs from the project's",
+    scan,
+    turned_on,
+};
+
+pub(crate) fn limit_project_settings(place: Place<'_>, events: &[StoredEvent]) -> Launch {
+    let limit = limited(&LIMITER, place, events);
+    Launch {
+        project_settings_limited: Some(limit.is_some()),
+        notice: limit.flatten(),
+        ..Launch::default()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ProjectTrust {
@@ -21,6 +40,10 @@ pub(crate) enum ProjectTrust {
 }
 
 impl ProjectTrust {
+    pub(super) fn from_limited(limited: bool) -> Self {
+        if limited { Self::Limited } else { Self::Trusted }
+    }
+
     pub(crate) fn is_trusted(self) -> bool {
         self == Self::Trusted
     }
@@ -248,9 +271,8 @@ mod tests {
     }
 
     fn decision(place: Place<'_>) -> ProjectTrust {
-        settings_limit(SessionAgent::Muse).expect("Muse trust rule")(place, &[])
-            .muse
-            .expect("project trust")
+        let launch = settings_limit(SessionAgent::Muse).expect("Muse trust rule")(place, &[]);
+        ProjectTrust::from_limited(launch.project_settings_limited.expect("project trust"))
     }
 
     #[test]
@@ -291,7 +313,7 @@ mod tests {
         fs::rename(worktree.join(".mcp.json"), folder.join(".mcp.json")).expect("different level");
         let limit = settings_limit(SessionAgent::Muse).expect("Muse trust rule");
         let launch = limit(at, &[]);
-        assert_eq!(launch.muse, Some(ProjectTrust::Limited));
+        assert_eq!(launch.project_settings_limited, Some(true));
         let text = launch.notice.expect("changed worktree notice");
         let event = crate::event::StoredEvent {
             thread_id: "test".into(),

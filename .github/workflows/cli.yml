@@ -1,5 +1,5 @@
 # Test the unsigned CLI on its own. The desktop app enables opencode, which changes the CLI catalog.
-# Check the CLI with and without its default features.
+# Check the CLI with and without its default features. The windows job tests the Windows-only phone control.
 name: cli
 
 on:
@@ -89,3 +89,43 @@ jobs:
       - name: cargo nextest with default features
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: cargo nextest run --locked -p nexus-cli
+
+  # The code that phone control runs only on Windows: the ConPTY relay, the console's keys and the loopback links of
+  # Claude Code's hooks and Codex's app-server. Unit tests only: the agents need sign-ins, and tests/runner.rs is
+  # Unix-only. It makes the same path decision as `cli`, so it runs beside it instead of after it.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: python .github/scripts/ci_changed.py "$BASE"
+      - name: Install Rust
+        if: ${{ steps.paths.outputs.run != 'false' }}
+        shell: bash
+        run: |
+          rustup toolchain install 1.100 --profile minimal --no-self-update
+          rustup default 1.100
+      # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ steps.paths.outputs.run != 'false' }}
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        if: ${{ steps.paths.outputs.run != 'false' }}
+        with:
+          tool: cargo-nextest@0.9.146
+      - name: cargo nextest, phone control
+        if: ${{ steps.paths.outputs.run != 'false' }}
+        shell: bash
+        run: >-
+          cargo nextest run --locked -p nexus-cli --no-default-features --features grok --lib
+          -E 'test(/^(agent_pty|codex_remote|claude_remote|antigravity_remote|grok_remote|session_log)::/)'
