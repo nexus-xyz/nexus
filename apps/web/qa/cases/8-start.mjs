@@ -6,7 +6,7 @@ const START = {
   person: { agent: "claude" },
   choices: { where: [{ kind: "cloud" }], agent: ["claude"] },
 };
-const NOT_IN_CODE = "Code sessions can't take images in the browser yet.";
+const NOT_IN_CODE = "Code sessions can't take images or files in the browser yet.";
 const calls = (t, name) => t.gateway.core.calls.filter(({ call }) => call === name).map(({ args }) => args);
 
 /** The starts Gateway got, once there are `n`: a message shows before its call goes out. */

@@ -217,7 +217,7 @@ operations! {
     InterruptSession = "interruptSession" (SessionCommandArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
-    /// Changes the agent, the model, the effort, the mode or fast mode.
+    /// Changes the agent, the model, the effort, the mode, fast mode, or who pays.
     ConfigureSession = "configureSession" (ConfigureSessionArgs => RowAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
@@ -238,7 +238,7 @@ operations! {
         scope: Some("sessions.start"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Ends a session. It stays readable.
-    StopSession = "stopSession" (SessionCommandArgs => Empty) {
+    StopSession = "stopSession" (StopSessionArgs => Empty) {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Renames, names, archives, pins, settles or snoozes a session, or sets if it continues at a limit's reset.
@@ -246,7 +246,7 @@ operations! {
         scope: Some("sessions.steer"), level: Stable, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// Deletes a session and its events.
-    DeleteSession = "deleteSession" (SessionCommandArgs => Empty) {
+    DeleteSession = "deleteSession" (DeleteSessionArgs => DeleteSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
     /// The action catalog this server offers.

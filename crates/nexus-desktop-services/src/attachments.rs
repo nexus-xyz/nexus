@@ -14,6 +14,8 @@
 //!   first ([`sendable_files`], as `attachment-upload.ts`).
 
 use nexus_desktop_ui::format::attachment_size;
+use nexus_desktop_ui::message_file::{self, DATA_FILE_TYPES};
+pub use nexus_desktop_ui::message_file::{data_file_type, image_type};
 use nexus_desktop_ui::message_image;
 pub use nexus_desktop_ui::message_image::{
     IMAGE_BYTES, IMAGE_COUNT, IMAGE_TOTAL_BYTES, IMAGE_TYPES, SEND_SIDE, fitted, is_image_type,
@@ -35,8 +37,6 @@ use nexus_workbench::attachments::{
 use serde_json::{Value, json};
 
 use crate::artifact_refs::{self, ArtifactRef};
-use nexus_desktop_values::file_types::DATA_FILE_TYPES;
-pub use nexus_desktop_values::file_types::{data_file_type, image_type};
 
 /// Where the composer sends: a chat through Gateway, or a Code session through its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +48,7 @@ pub enum Target {
 /// What a drop takes, under its label: a chat images and data files; a session any file, within its limits.
 pub fn drop_hint(target: Target) -> SharedString {
     match target {
-        Target::Chat => nexus_desktop_ui::i18n::tr("Images, CSV, JSON, text and Excel files"),
+        Target::Chat => nexus_desktop_ui::i18n::tr(message_file::DROP_HINT),
         Target::Code => nexus_desktop_ui::i18n::tr("Up to {count} files · {size} each")
             .replace("{count}", &nexus_workbench::attachments::MAX_FILES.to_string())
             .replace("{size}", &attachment_size(nexus_workbench::attachments::MAX_FILE_BYTES))
