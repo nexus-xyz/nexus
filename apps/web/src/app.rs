@@ -446,7 +446,7 @@ impl NexusWeb {
     pub(crate) fn account_path(&self, segment: &str) -> String {
         let route = Route {
             org: Some(segment.to_string()),
-            chat: None,
+            ..Route::default()
         };
         route.path(&self.base)
     }
