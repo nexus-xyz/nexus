@@ -79,10 +79,12 @@ impl ConnectorsPage {
             || self.chat_editor.review.is_some()
             || matches!(self.abilities.get(name), Some(Load::Loading));
         let count = writes.iter().filter(|id| draft.allows(name, id)).count();
-        let mut panel = v_flex().gap(px(12.)).child(
-            ui::label(format!("{count} of {} listed writes allowed", writes.len()), palette)
-                .debug_selector(|| "listed-write-count".into()),
-        );
+        let mut panel = v_flex().gap(px(12.)).when(!writes.is_empty(), |panel| {
+            panel.child(
+                ui::label(format!("{count} of {} listed writes allowed", writes.len()), palette)
+                    .debug_selector(|| "listed-write-count".into()),
+            )
+        });
         let labels = write_labels::WriteLabels::new(name, detail);
         let mut resources: Vec<_> = groups(name, &writes).into_iter().collect();
         resources.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
@@ -187,7 +189,7 @@ impl ConnectorsPage {
                     .flex_wrap()
                     .child(
                         ui::note(
-                            format!("{id} · Saved permission. This write is not in the current list."),
+                            format!("{id} · Saved permission. Could not verify this write in the current list."),
                             palette,
                         )
                         .max_w_full()
