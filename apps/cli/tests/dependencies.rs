@@ -22,6 +22,7 @@ const ALLOWED: &[&str] = &[
     "nexus-desktop-core",
     "nexus-desktop-updates",
     "nexus-desktop-values",
+    "nexus-pull-requests",
     // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
     "nexus-link",
     "nexus-local-agents",
