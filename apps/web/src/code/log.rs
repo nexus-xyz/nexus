@@ -9,6 +9,7 @@ use nexus_desktop_transcript::prompts::permission::Choices;
 use nexus_desktop_transcript::read;
 use nexus_protocol::session::StoredEvent;
 use nexus_protocol::turns::{Decision, OpenPrompt, PromptKind};
+use nexus_protocol::wire::Seq;
 use nexus_session_types::event::WbEvent;
 use nexus_view_models::millis;
 use nexus_view_models::session::Row;
@@ -29,6 +30,13 @@ pub struct Log {
 }
 
 impl Log {
+    /// Whether one of the agent's steps, or its turn, ended after `seq`: the session's files may be others now.
+    pub fn worked(events: &[StoredEvent], seq: Seq) -> bool {
+        let new = events.iter().rev().take_while(|stored| stored.seq > seq);
+        new.map(Row::of)
+            .any(|row| matches!(row, Row::Event(WbEvent::ToolResult { .. } | WbEvent::TurnEnd { .. })))
+    }
+
     pub fn read(events: &[StoredEvent]) -> Log {
         let events: Vec<(i64, i64, WbEvent)> = events
             .iter()
