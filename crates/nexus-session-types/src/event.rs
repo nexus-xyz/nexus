@@ -1817,7 +1817,10 @@ mod tests {
     fn live_fields_go_back_on_a_stored_summary_whole() {
         let mut pushed = stored_summary();
         pushed.started_mode = Some(PermissionMode::AcceptEdits);
-        pushed.capabilities = Some(Box::new(AgentCapabilities::default()));
+        pushed.capabilities = Some(Box::new(AgentCapabilities {
+            compact: true,
+            ..AgentCapabilities::default()
+        }));
         pushed.waits_on = vec!["child".into()];
         pushed.pending_results = 2;
         pushed.crew_paused = true;
@@ -1839,8 +1842,6 @@ mod tests {
         assert_ne!(live, LiveFields::default());
         let mut read = stored_summary();
         read.with_live(&live);
-        assert!(read.capabilities.is_none());
-        pushed.capabilities = None;
         assert_eq!(read, pushed);
         // Empty live fields clear what an earlier push put back.
         read.with_live(&LiveFields::default());
