@@ -21,7 +21,6 @@ use nexus_protocol_client::{CallError, Client, Status};
 use crate::conversation::{self, Conversation, Told};
 use crate::gateway::Failure;
 use crate::health::Health;
-use crate::images::Message;
 use crate::{notice, samples};
 
 /// How many chats stay live after the person leaves them.
@@ -45,11 +44,11 @@ pub enum Listed {
     Elsewhere,
 }
 
-/// This message did not go out: it belongs in the composer of the chat, or of the new chat.
+/// This text did not go out: it belongs in the composer of the chat, or of the new chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsent {
     pub chat: Option<String>,
-    pub message: Message,
+    pub text: String,
 }
 
 struct Kept {
@@ -143,11 +142,8 @@ impl Cloud {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         for kept in std::mem::take(&mut self.kept) {
             let id = kept.chat.read(cx).id(cx).map(str::to_owned);
-            for message in kept.chat.update(cx, |chat, _| chat.take_unsent()) {
-                cx.emit(Unsent {
-                    chat: id.clone(),
-                    message,
-                });
+            for text in kept.chat.update(cx, |chat, _| chat.take_unsent()) {
+                cx.emit(Unsent { chat: id.clone(), text });
             }
         }
         if let Some(client) = self.client.take() {
@@ -332,11 +328,11 @@ impl Cloud {
             let chat = kept.chat.read(cx);
             chat.id(cx).is_some() || chat.has_unsent()
         });
-        let told = cx.subscribe(&chat, |_, chat, Told::Unsent(message), cx| {
+        let told = cx.subscribe(&chat, |_, chat, Told::Unsent(text), cx| {
             let chat = chat.read(cx).id(cx).map(str::to_owned);
             cx.emit(Unsent {
                 chat,
-                message: message.clone(),
+                text: text.clone(),
             });
         });
         self.kept.push(Kept {
@@ -413,12 +409,12 @@ impl Cloud {
         .detach();
     }
 
-    /// Sends `message` in `chat`, and makes the chat first when it is a new one.
-    pub fn send(&mut self, chat: &Entity<Conversation>, message: Message, cx: &mut Context<Self>) {
+    /// Sends `text` in `chat`, and makes the chat first when it is a new one.
+    pub fn send(&mut self, chat: &Entity<Conversation>, text: String, cx: &mut Context<Self>) {
         let make = chat.update(cx, |chat, cx| {
             // The first message asks for the chat. One after it waits for the same answer.
             let first = chat.is_unborn() && !chat.has_unsent();
-            chat.send(message, cx);
+            chat.send(text, cx);
             first
         });
         let (true, Some(make_chat), Some(client)) = (make, &self.make_chat, self.client.clone()) else {

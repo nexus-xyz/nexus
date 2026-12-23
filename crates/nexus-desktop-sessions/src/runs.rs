@@ -452,19 +452,6 @@ impl Runs {
         }
     }
 
-    /// Sends `text` in place of a message that was just taken back, when the server has the session and takes it: that
-    /// server went back, and wakes the machine for the rest. False: it goes to the machine (`wb_send`).
-    pub async fn send_again(&self, thread: &str, text: &str) -> Result<bool, String> {
-        let Runs::There(relay) = self else {
-            return Ok(false);
-        };
-        let id = crate::send_once::new_id();
-        let sent = relay.machines.send_over_core(&relay.machine, thread, &id, text, false);
-        // The server may have it by now, so it does not go out a second time by itself.
-        sent.await
-            .map_err(|_| "Nexus didn't answer. Look at the session before you send it again.".into())
-    }
-
     /// Commit everything that changed in the session's folder as `message`: here, or on its server (`wb_commit`, the
     /// server's own git identity).
     pub fn commit(
