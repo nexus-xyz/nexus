@@ -1,4 +1,4 @@
-//! The `agentWork` operations that the shared scenarios cannot set up: files that come back, and what waits for what.
+//! The `agentWork` operations that the shared scenarios cannot set up: files that can come back, and what waits for what.
 
 use futures::FutureExt;
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ async fn restore(host: &mut Host, key: &str, after: u64, dry_run: bool) -> Value
 }
 
 #[test]
-fn the_files_of_a_turn_are_counted_and_then_come_back() {
+fn a_count_changes_no_file_and_a_restore_waits_for_the_turn() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;
         let folder = host.folder().to_path_buf();
@@ -24,7 +24,9 @@ fn the_files_of_a_turn_are_counted_and_then_come_back() {
             "durationMs": 1, "error": null});
         let end = serde_json::from_value(end).expect("an event");
         host.sessions["a"].does(end).expect("stored");
-        host.sessions["a"].rests().expect("stored");
+        let start = json!({"kind": "turnStart", "turnId": "tu_2"});
+        let start = serde_json::from_value(start).expect("an event");
+        host.sessions["a"].does(start).expect("stored");
         let name = nexus_workbench::changes_source::checkpoint_prefix("a");
         nexus_workbench::git::checkpoint(&folder, &format!("{name}{:010}", 3)).expect("a checkpoint");
         write(&folder, "a.txt", "two\n");
@@ -39,10 +41,10 @@ fn the_files_of_a_turn_are_counted_and_then_come_back() {
         let counted = restore(&mut host, "k2", 3, true).await;
         assert_eq!(counted["ok"]["files"], 2, "{counted}");
         assert_eq!(text(), "two\n", "it only counts");
-        let restored = restore(&mut host, "k3", 3, false).await;
-        assert_eq!(restored["ok"]["files"], 2, "{restored}");
-        assert_eq!(text(), "one\n");
-        assert!(!folder.join("b.txt").exists());
+        let refused = restore(&mut host, "k3", 3, false).await;
+        let reason = refused["error"]["message"].as_str().expect("a reason");
+        assert!(reason.contains("still working"), "{refused}");
+        assert_eq!(text(), "two\n");
     });
 }
 
