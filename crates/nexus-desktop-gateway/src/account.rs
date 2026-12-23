@@ -48,10 +48,7 @@ impl nexus_desktop_models::gateway_projects::ProjectsGateway for AccountGateway 
         key: String,
         if_match: String,
     ) -> DetailedRequest {
-        self.dispatch(|gate| gate.write_matched(verb, path, body, key, if_match))
-            .unwrap_or_else(|| {
-                Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
-            })
+        AccountGateway::write_matched(self, verb, path, body, key, if_match)
     }
 }
 
@@ -141,6 +138,28 @@ impl AccountGateway {
     /// A write with the caller's own `Idempotency-Key` (`Backend::write_keyed`).
     pub fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
         self.dispatch(|gate| gate.write_keyed(verb, path, body, key))
+            .unwrap_or_else(|| {
+                Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+            })
+    }
+
+    /// Read the value and the response tag under the same account guard.
+    pub fn read_versioned(&self, path: String) -> crate::backend::VersionedRead {
+        self.dispatch(|gate| gate.read_versioned(path)).unwrap_or_else(|| {
+            Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+        })
+    }
+
+    /// Send the version the person reviewed, even if another view read a newer version.
+    pub fn write_matched(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: String,
+        if_match: String,
+    ) -> DetailedRequest {
+        self.dispatch(|gate| gate.write_matched(verb, path, body, key, if_match))
             .unwrap_or_else(|| {
                 Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
             })

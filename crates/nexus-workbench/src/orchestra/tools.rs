@@ -1060,6 +1060,8 @@ mod tests {
                 "OpenCode",
                 #[cfg(feature = "grok")]
                 "Grok",
+                #[cfg(feature = "vibe")]
+                "Mistral Vibe",
             ],
             "or",
         );

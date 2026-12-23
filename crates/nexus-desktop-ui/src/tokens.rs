@@ -52,6 +52,13 @@ pub const COMPOSER_PADDING: f32 = 10.;
 /// The height of the heads that use it: the sidebar's and the main pane's top bar. Icons center on 22.
 /// Monospace face for source buffers and their gutters.
 pub const CODE_FONT: &str = "Geist Mono";
+/// The mono face of the sidebar's counts, ages and shortcuts: the system's own. A browser has only the fonts the app
+/// brings, and a name it does not know stops the page.
+pub const FIGURE_FONT: &str = if cfg!(target_family = "wasm") {
+    CODE_FONT
+} else {
+    "monospace"
+};
 
 /// The interface font: the system's own on macOS (SF Pro) and Windows (Segoe UI), as t3code and native apps use. GPUI
 /// maps `.SystemUIFont` to it. Linux has no one system font GPUI resolves, so it keeps DM Sans, bundled with the app
