@@ -1,12 +1,11 @@
 //! Who pays for a start: the organization through Gateway, the agent's own plan, or a provider saved on this computer.
 
-use nexus_client::agents::Route;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::start::{Choice, StartSource};
-use serde_json::Value;
 
 use super::facts::{SavedProvider, StartFacts};
 use super::refused;
+use super::rules::{Paying, plan_only, usual_payer};
 use crate::cloud_agent::cloud_agent;
 use crate::event::{SessionAgent, Via};
 use crate::harness::harness;
@@ -35,14 +34,6 @@ fn route_id(via: Via, agent: SessionAgent) -> InstanceId {
         (Via::Subscription, Some(coding)) => InstanceId::subscription_own(coding),
         _ => InstanceId::nexus(),
     }
-}
-
-/// Whether `agent` runs on its own plan only: Gateway has no route for it.
-fn plan_only(agent: SessionAgent) -> bool {
-    agent
-        .coding()
-        .is_some_and(|coding| coding.entry().billing.gateway.is_none())
-        && cloud_agent(agent).refused(Via::Nexus).is_some()
 }
 
 /// The routes a start of `agent` may take.
@@ -114,53 +105,16 @@ pub(super) fn resolve<'a>(
 }
 
 fn unasked(facts: &StartFacts, agent: SessionAgent, any_agent: bool, on_cloud: bool) -> (Via, StartSource) {
-    use StartSource::{Default, Person};
-    if facts.signed_out || plan_only(agent) {
-        return (Via::Subscription, Default);
-    }
-    if agent == SessionAgent::Nexus {
-        return (Via::Nexus, Default);
-    }
-    let picked = facts.pick(&["via", agent.as_str()]).and_then(Via::parse);
-    // The agent signs in on the machine itself, so its plan is the default only when the person has one.
-    if on_cloud && picked.is_none() && cloud_agent(agent).device_sign_in() {
-        let has_plan = facts.plans_allowed && facts.signed_in.contains(&agent);
-        return (if has_plan { Via::Subscription } else { Via::Nexus }, Default);
-    }
-    if any_agent {
-        return (
-            if facts.plans_allowed {
-                Via::Subscription
-            } else {
-                Via::Nexus
-            },
-            Person,
-        );
-    }
-    match picked {
-        Some(via) => (via, Person),
-        None => gateways_route(facts, agent),
-    }
-}
-
-/// The route when the person picked none: the one Gateway keeps for them; else the plan when Gateway's own route
-/// cannot run and the plan can; else Gateway's default.
-fn gateways_route(facts: &StartFacts, agent: SessionAgent) -> (Via, StartSource) {
-    let answer = facts.access.as_ref().filter(|_| facts.plans_allowed);
-    let (Some(answer), Some(coding)) = (answer, agent.coding()) else {
-        return (Via::Nexus, StartSource::Default);
-    };
-    let entry = nexus_client::agent_setup::agent_entry(Some(answer), coding);
-    let chosen = match entry["route"].as_str() {
-        Some("subscription") => Via::Subscription,
-        _ => Via::Nexus,
-    };
-    if entry["from"] == "preference" {
-        return (chosen, StartSource::Person);
-    }
-    let available =
-        |route| nexus_client::agent_setup::route_of(&entry, route).map(|view| view["available"] != Value::Bool(false));
-    let no_key = available(Route::Gateway) == Some(false) && available(Route::Subscription) != Some(false);
-    let via = if no_key { Via::Subscription } else { chosen };
-    (via, StartSource::Default)
+    usual_payer(
+        agent,
+        &Paying {
+            signed_out: facts.signed_out,
+            plans_allowed: facts.plans_allowed,
+            access: facts.access.as_ref(),
+            picked: facts.pick(&["via", agent.as_str()]).and_then(Via::parse),
+            any_agent,
+            on_cloud,
+            has_plan: facts.signed_in.contains(&agent),
+        },
+    )
 }

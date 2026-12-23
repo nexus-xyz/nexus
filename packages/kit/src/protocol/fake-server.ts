@@ -140,6 +140,17 @@ interface Turn {
   result?: JsonObject;
 }
 
+/** Why `answers` do not answer a prompt's questions, as `unfit_answers` in the nexus-protocol crate says it. */
+function unfitAnswers(input: JsonObject | undefined, answers: Record<string, string[]>): string | undefined {
+  const questions = (input?.questions ?? []) as JsonObject[];
+  const names = questions.map((question) => question.id ?? question.question).filter((name) => typeof name === "string");
+  const unknown = Object.keys(answers).find((name) => !names.includes(name));
+  if (unknown !== undefined) return `The prompt has no question "${unknown}".`;
+  if (names.length === 0) return "The prompt asks no question.";
+  const left = names.find((name) => !answers[name]?.some((entry) => entry.trim() !== ""));
+  return left === undefined ? undefined : `The question "${left}" has no answer.`;
+}
+
 interface Prompt {
   requestId: string;
   kind: "approval" | "ui";
@@ -705,6 +716,11 @@ export class FakeServer implements Target {
         if (!prompt) throw new Refusal("prompt_not_open", `Prompt ${requestId} is not open.`, "requestId");
         if (args.answers !== undefined && args.decision !== "allow") {
           throw new Refusal("invalid_request", "Only an allowed prompt has answers.", "answers");
+        }
+        if (args.answers) {
+          const asked = session.events.map((stored) => stored.event as JsonObject).findLast((event) => event.kind === "approval" && event.requestId === requestId);
+          const unfit = unfitAnswers(asked?.input as JsonObject | undefined, args.answers as Record<string, string[]>);
+          if (unfit) throw new Refusal("invalid_request", unfit, "answers");
         }
         if (prompt.feature !== undefined) {
           this.mustOffer(prompt.feature);

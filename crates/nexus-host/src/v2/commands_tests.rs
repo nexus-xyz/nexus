@@ -33,6 +33,23 @@ async fn asks(host: &mut Host, approval: Value) {
 }
 
 #[test]
+fn a_start_says_which_argument_is_at_fault() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        for (args, code, param) in [
+            (json!({"project": "none", "text": "Go"}), "start_refused", "project"),
+            (json!({"project": "none", "text": " "}), "invalid_request", "text"),
+        ] {
+            let answer = command(&mut host, "createSession", args).await;
+            assert_eq!(answer["error"]["code"], code, "{answer}");
+            assert_eq!(answer["error"]["param"], param, "{answer}");
+        }
+        let preview = call(&mut host, "resolveSessionStart", json!({"project": "none", "text": ""})).await;
+        assert_eq!(preview["error"]["param"], "project", "{preview}");
+    });
+}
+
+#[test]
 fn queued_messages_change_by_their_turn() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;
@@ -156,6 +173,15 @@ fn each_question_takes_its_own_answer() {
         )
         .await;
         assert_eq!(unknown["error"]["param"], "answers", "{unknown}");
+        let partial = command(
+            &mut host,
+            "answerSessionPrompt",
+            args("allow", json!({"colours": ["red"]})),
+        )
+        .await;
+        assert_eq!(partial["error"]["param"], "answers", "{partial}");
+        let now = call(&mut host, "getSession", json!({"session": "a"})).await;
+        assert_eq!(now["ok"]["prompts"][0]["requestId"], "rq", "still open: {now}");
         let given = json!({"Which one?": ["The first", "The second"], "colours": ["red", "blue"]});
         let answered = command(&mut host, "answerSessionPrompt", args("allow", given)).await;
         assert_eq!(answered["ok"], json!({}), "{answered}");

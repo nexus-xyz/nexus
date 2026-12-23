@@ -212,6 +212,29 @@ export interface Schedule {
   webhook: boolean;
   /** The webhook's address while its listener runs. */
   webhookUrl?: string;
+  /** When the person last turned it on: in Settings, or with Turn on on an agent's card (`session`). Absent: never. */
+  turnedOn?: { at: number; from: "settings" | "card"; session?: string };
+}
+
+/**
+ * A schedule as its approval card shows it (`request_schedule_enable`): the whole schedule, and its first run once it
+ * is on. `nextRun` is that run in the time zone the schedule runs in.
+ */
+export interface ScheduleCard {
+  scheduleId: string;
+  title: string;
+  prompt: string;
+  agent: Agent;
+  via: Via;
+  model: string | null;
+  permissionMode: PermissionMode;
+  worktree: boolean;
+  when: ScheduleWhen;
+  nextRunAt: number | null;
+  nextRun: string | null;
+  maxRunsPerDay: number;
+  catchUp: boolean;
+  webhook: boolean;
 }
 
 /** A webhook's address and token, shown once when it is turned on or its token replaced. */
@@ -815,12 +838,16 @@ export interface ThreadSummary {
   /** It is at the deepest level linked sessions go: its agent gets no tools, and its orchestration can't be turned on. Never stored. */
   atDepthLimit?: boolean;
 }
-/** A Confirm-tier app action an agent asked to run, such as `session.delete`: its card asks `question`. */
+/**
+ * A Confirm-tier app action an agent asked to run, such as `session.delete`: its card asks `question`. With action
+ * `schedule.enable`, the card asks to turn `schedule` on.
+ */
 export interface AppActionRequest {
   id: string;
   action: string;
   question: string;
   detail: string;
+  schedule?: ScheduleCard;
 }
 export type SessionStartPreference = "ask" | "new" | "here";
 /** Where a subsession runs: this computer, the cloud, or where the agent asks. */

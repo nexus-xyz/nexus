@@ -52,6 +52,21 @@ fn settle_refresh(gateway: &BackendFixture, level: &str, usable: bool, cx: &mut 
 }
 
 #[gpui_kit::test]
+fn an_older_catalog_cannot_restore_a_removed_service(cx: &mut TestAppContext) {
+    let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
+    answer(gateway.take("/v1/tenants/me"), json!({"permissions":[]}), cx);
+    let old = gateway.take("/v1/connectors");
+    page.update(cx, |page, cx| page.load(cx));
+    answer(gateway.take("/v1/tenants/me"), json!({"permissions":[]}), cx);
+    answer(gateway.take("/v1/connectors"), json!({"connectors":[]}), cx);
+    answer(old, json!({"connectors":[{"name":"retired"}]}), cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.gallery.shelves.is_empty());
+        assert!(matches!(&page.catalog, Load::Ready(items) if items.is_empty()));
+    });
+}
+
+#[gpui_kit::test]
 fn an_admins_own_page_reads_no_organization_rules(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
     answer(
@@ -72,6 +87,13 @@ fn an_admins_own_page_reads_no_organization_rules(cx: &mut TestAppContext) {
         assert!(page.availability.is_none() && page.chat.is_none());
     });
 
+    cx.update_window(_window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            page.open_result(window, cx);
+            assert!(page.open.is_none(), "Enter without a search must not select a service");
+        });
+    })
+    .unwrap();
     // Opening a row reads what agents can do with it, once.
     let card = page.read_with(cx, |page, _| {
         let Load::Ready(catalog) = &page.catalog else {

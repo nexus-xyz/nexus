@@ -287,6 +287,7 @@ mod tests {
             runs: Vec::new(),
             webhook: false,
             moved: None,
+            turned_on: None,
         }
     }
 

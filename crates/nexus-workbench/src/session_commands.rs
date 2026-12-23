@@ -10,7 +10,7 @@ use nexus_protocol::args::{
     AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, QueueChange, SendSessionMessageAnswer,
     SendSessionMessageArgs, UpdateSessionArgs, UploadAttachmentArgs,
 };
-use nexus_protocol::prompt_events::{always_suggestion, session_suggestion};
+use nexus_protocol::prompt_events::{always_suggestion, question_name, session_suggestion, unfit_answers};
 use nexus_protocol::turns::{Decision as Asked, PromptKind};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -52,16 +52,15 @@ fn plain_name(of: &str) -> String {
 
 /// The answers of a question's prompt, in the form its agent reads: by the question's `id` as a list, or by its text
 /// with the entries joined. `given` has each question's own entries. With none, `text` answers every question.
-fn answers(input: &Value, given: Option<&BTreeMap<String, Vec<String>>>, text: &str) -> Map<String, Value> {
+pub(crate) fn answers(input: &Value, given: Option<&BTreeMap<String, Vec<String>>>, text: &str) -> Map<String, Value> {
     let questions = input.get("questions").and_then(Value::as_array).into_iter().flatten();
     let answer = |question: &Value| {
-        let id = question.get("id").and_then(Value::as_str);
-        let key = id.or_else(|| question.get("question").and_then(Value::as_str))?;
+        let key = question_name(question)?;
         let entries = match given {
             Some(given) => given.get(key)?.clone(),
             None => vec![text.to_owned()],
         };
-        let value: Value = if id.is_some() {
+        let value: Value = if question.get("id").is_some_and(Value::is_string) {
             entries.into()
         } else {
             entries.join(", ").into()
@@ -146,7 +145,7 @@ impl Api {
     }
 
     /// The uploads `ids` as a message takes them: an image the agent can see, else a file on the session's computer.
-    fn attached(&self, session: &str, ids: &[String]) -> Done<(Vec<Image>, Vec<FileInput>)> {
+    pub(crate) fn attached(&self, session: &str, ids: &[String]) -> Done<(Vec<Image>, Vec<FileInput>)> {
         let (mut images, mut files) = (Vec::new(), Vec::new());
         if ids.is_empty() {
             return Ok((images, files));
@@ -176,12 +175,22 @@ impl Api {
         Ok((images, files))
     }
 
+    /// Gives new session `session` the uploads `ids`, which were sent before it had an id.
+    pub(crate) fn take_uploads(&self, session: &str, ids: &[String]) -> Done {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let root = self.attachments_root()?;
+        for id in ids {
+            attachments::take_unowned(&root, session, id)
+                .map_err(|_| Refusal::Argument("attachments", format!("There is no upload {id}.")))?;
+        }
+        Ok(())
+    }
+
     /// `uploadAttachment`: adds a chunk. After the last one, the id a message names the file by.
     pub async fn upload_attachment(&self, args: UploadAttachmentArgs) -> Done<Option<String>> {
-        let Some(session) = args.session else {
-            let reason = "This Nexus host takes uploads for a session that exists.".to_owned();
-            return Err(Refusal::Argument("session", reason));
-        };
+        let session = args.session.unwrap_or_else(|| attachments::NO_SESSION.to_owned());
         let root = self.attachments_root()?;
         let id = plain_name(&args.upload);
         let about = About {
@@ -255,12 +264,10 @@ impl Api {
                 return Err(Refusal::Argument("message", reason));
             }
             (PromptKind::Question, Decision::Allow, text) => {
-                let answers = answers(input, given, text.as_deref().unwrap_or_default());
-                if given.is_some() && answers.is_empty() {
-                    let reason = "The answers name none of the prompt's questions.".to_owned();
+                if let Some(reason) = given.and_then(|given| unfit_answers(input, given)) {
                     return Err(Refusal::Argument("answers", reason));
                 }
-                Some(answers)
+                Some(answers(input, given, text.as_deref().unwrap_or_default()))
             }
             _ => None,
         };
