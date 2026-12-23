@@ -6,3 +6,5 @@
 channel = "1.100"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
+
+# Disposable: starts the four workflows.
