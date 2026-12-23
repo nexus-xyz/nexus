@@ -258,6 +258,8 @@ fn a_session_with_no_choices_still_has_its_models(cx: &mut TestAppContext) {
     let (app, mut server, cx) = open(Some(&json!({"model": OPUS, "project": null})), cx);
     press("model-chip", &mut server, cx);
     assert!(cx.debug_bounds("mode-plan").is_none() && cx.debug_bounds("effort-high").is_none());
+    cx.simulate_keystrokes("escape");
+    settle(&mut server, cx);
     pick_model("haiku", &mut server, cx);
     assert_eq!(shown(&app, cx)[0].as_deref(), Some(HAIKU));
 }
