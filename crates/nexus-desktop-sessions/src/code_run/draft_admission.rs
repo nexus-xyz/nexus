@@ -296,7 +296,7 @@ pub(super) fn read_thread_scope(data: &Path, thread: &str) -> Result<Option<Sess
 
 /// Serializes tests that clear the process-wide local draft store.
 #[cfg(test)]
-pub(super) static LOCAL_DRAFT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static LOCAL_DRAFT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests;

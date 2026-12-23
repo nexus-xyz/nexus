@@ -47,6 +47,9 @@ use crate::client::{self, Connection, HelloError, Pushed};
 use crate::install::Installer;
 use crate::{CallError, Duplex, Result};
 
+/// A host that names it takes the core protocol (`docs/protocol`) on the stream that takes this one.
+pub const CORE_FEATURE: &str = "core-protocol";
+
 /// A stream to a running host, and what keeps it open.
 pub struct Opened {
     pub stream: Box<dyn Duplex>,
@@ -698,6 +701,11 @@ impl Remote {
     /// Whether both handles refer to the same relay, across connection attempts.
     pub fn same_relay(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Whether the host is connected and takes the core protocol ([`CORE_FEATURE`]).
+    pub fn takes_core(&self) -> bool {
+        matches!(self.status(), Status::Connected { host, .. } if host.features.iter().any(|named| named == CORE_FEATURE))
     }
 
     /// One more stream to the host, for the core protocol. Only while this connection is up, so that it never signs in

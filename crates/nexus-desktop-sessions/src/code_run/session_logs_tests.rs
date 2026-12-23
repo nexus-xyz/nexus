@@ -26,7 +26,7 @@ pub(crate) struct App {
     pub(crate) reader: CodeReader,
     id: &'static str,
     _kept: Option<crate::local_store::Kept>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 pub(crate) fn event(event: Value) -> WbEvent {
@@ -79,13 +79,18 @@ impl App {
             store,
             id,
             _kept: kept,
-            _root: root,
+            root,
         }
     }
 
     /// The session as the sidebar reads it.
     pub(crate) fn summary(&self) -> ThreadSummary {
         self.store.summary(self.id).expect("a read").expect("the session")
+    }
+
+    /// The folder of the app's store.
+    pub(crate) fn folder(&self) -> &Path {
+        self.root.path()
     }
 
     pub(crate) fn logs(&self) -> &Arc<SessionLogs> {

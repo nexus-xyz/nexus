@@ -6,6 +6,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::args::*;
+use crate::extras::*;
+use crate::related::*;
 use crate::start::*;
 use crate::terminals::*;
 use crate::workspace::*;
@@ -126,11 +128,14 @@ macro_rules! operations {
 }
 
 const SESSIONS: Option<&str> = Some("sessions");
+const RELATED_SESSIONS: Option<&str> = Some("relatedSessions");
 const ACCOUNT: Option<&str> = Some("account");
 const ACTIONS: Option<&str> = Some("actions");
 const WORKSPACE: Option<&str> = Some("workspace");
 const FULL_WORKSPACE: Option<&str> = Some("fullWorkspace");
+const WORKSPACE_EXTRAS: Option<&str> = Some("workspaceExtras");
 const TERMINALS: Option<&str> = Some("terminals");
+const SESSION_CARDS: Option<&str> = Some("sessionCards");
 const COMMAND_HISTORY: Option<&str> = Some("commandHistory");
 
 operations! {
@@ -225,6 +230,10 @@ operations! {
     RewindSession = "rewindSession" (RewindSessionArgs => Empty) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
     }
+    /// Adds what the app itself did in the session to the log: a voice call or a purchase.
+    AddSessionCard = "addSessionCard" (AddSessionCardArgs => Empty) {
+        scope: None, level: Internal, servers: Both, feature: SESSION_CARDS, changes_state: true, pushes: []
+    }
     /// Uploads a file in chunks, for a later message.
     UploadAttachment = "uploadAttachment" (UploadAttachmentArgs => UploadAttachmentAnswer) {
         scope: Some("sessions.steer"), level: Beta, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
@@ -248,6 +257,14 @@ operations! {
     /// Deletes a session and its events.
     DeleteSession = "deleteSession" (DeleteSessionArgs => DeleteSessionAnswer) {
         scope: None, level: Internal, servers: Both, feature: SESSIONS, changes_state: true, pushes: []
+    }
+    /// Starts a fork, a side chat or a subsession of a session.
+    StartFromSession = "startFromSession" (StartFromSessionArgs => RowAnswer) {
+        scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
+    }
+    /// Sends back, merges, keeps, discards or closes a session that comes from another one.
+    FinishSession = "finishSession" (FinishSessionArgs => FinishSessionAnswer) {
+        scope: None, level: Internal, servers: Both, feature: RELATED_SESSIONS, changes_state: true, pushes: []
     }
     /// The action catalog this server offers.
     ListAppActions = "listAppActions" (Empty => ListAppActionsAnswer) {
@@ -328,6 +345,31 @@ operations! {
     /// Commits, pushes and opens the pull request of the session's own branch, or updates the open one.
     OpenSessionPullRequest = "openSessionPullRequest" (OpenSessionPullRequestArgs => OpenSessionPullRequestAnswer) {
         scope: None, level: Internal, servers: Both, feature: FULL_WORKSPACE, changes_state: true,
+        pushes: []
+    }
+    /// Writes a file from an upload, if it still has the `sha256` the app read: for one over `limits.fileBytes`.
+    WriteSessionUpload = "writeSessionUpload" (WriteSessionUploadArgs => WriteSessionFileAnswer) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
+        pushes: []
+    }
+    /// The pull requests that are linked to a session, and the branches its agent pushed.
+    GetSessionPullRequests = "getSessionPullRequests" (SessionArgs => SessionPullRequests) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
+        pushes: []
+    }
+    /// Links pull requests to a session, takes them off, or says that one merged.
+    ChangeSessionPullRequests = "changeSessionPullRequests" (ChangeSessionPullRequestsArgs => SessionPullRequests) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
+        pushes: []
+    }
+    /// The shell commands that the person keeps for a project.
+    GetProjectCommands = "getProjectCommands" (GetProjectCommandsArgs => ProjectCommands) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: false,
+        pushes: []
+    }
+    /// Replaces the commands of a project. It starts none.
+    SetProjectCommands = "setProjectCommands" (SetProjectCommandsArgs => ProjectCommands) {
+        scope: None, level: Internal, servers: Both, feature: WORKSPACE_EXTRAS, changes_state: true,
         pushes: []
     }
     /// The session's terminals: the person's shells and the shared commands.

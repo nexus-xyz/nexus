@@ -263,6 +263,8 @@ struct Server {
     since_read: Option<SinceRead>,
     /// The core protocol to a server's engine, once a call needed it (`machines/core_servers.rs`).
     engine: Option<nexus_protocol_client::Client>,
+    /// The sessions' shared commands, as a Commands pane read them from that engine.
+    shells: Arc<crate::code_run::local_shells::LocalShells>,
 }
 
 /// The projects and sessions that a call's answer or a push changed after `wb_overview` was asked for.
@@ -675,6 +677,7 @@ impl Machines {
             followed: HashMap::new(),
             since_read: None,
             engine: None,
+            shells: Arc::default(),
         }
     }
 
@@ -1286,9 +1289,9 @@ impl Machines {
     }
 
     /// The person's action on a session's shared terminal on server or cloud machine `machine`, from the window that
-    /// checked it: the host's `host_terminal`, over SSH or through Gateway's relay (`Cloud::call`). A Commands pane's
-    /// poll does not wake a sleeping cloud machine ([`nexus_remote::activity::terminal_wakes`]): it waits for the
-    /// connection instead.
+    /// checked it: through a server's own engine (`core_servers.rs`), else the host's `host_terminal`, over SSH or
+    /// through Gateway's relay (`Cloud::call`). A Commands pane's poll does not wake a sleeping cloud machine
+    /// ([`nexus_remote::activity::terminal_wakes`]): it waits for the connection instead.
     pub fn terminal(
         &self,
         machine: &str,
@@ -1313,8 +1316,16 @@ impl Machines {
                 return answered;
             }
         };
-        let call = json!({ "threadId": thread, "op": op, "args": args });
+        let there = self.commands_there(machine);
+        let (thread, op) = (thread.to_owned(), op.to_owned());
         self.runtime.spawn_boxed(async move {
+            if let Some((client, shells)) = there
+                && let Some(done) = shells.call(Some(client), &thread, &op, &args).await
+            {
+                let _ = answer.send(done);
+                return;
+            }
+            let call = json!({ "threadId": thread, "op": op, "args": args });
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
         });

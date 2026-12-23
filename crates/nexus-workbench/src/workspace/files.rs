@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::wire::Bytes;
 use nexus_protocol::workspace::{
-    Encoding, EntryKind, FileEntry, FileMatch, ListSessionFilesAnswer, ReadSessionFileAnswer, SearchBy,
+    BaseHash, Encoding, EntryKind, FileEntry, FileMatch, ListSessionFilesAnswer, ReadSessionFileAnswer, SearchBy,
     SearchSessionFilesAnswer, SearchSessionFilesArgs, TextRange, WriteSessionFileAnswer, WriteSessionFileArgs,
 };
 use sha2::{Digest as _, Sha256};
@@ -494,14 +494,18 @@ fn read_at(full: &Path, path: &str, offset: u64, length: usize) -> Found<ReadSes
     })
 }
 
-/// Writes the whole file, while it still has the hash the app read. The new content goes to a file beside it, which
-/// then takes its name, so a write that fails leaves the old file whole.
-pub(super) fn write(root: &Path, args: &WriteSessionFileArgs, most: u32) -> Found<WriteSessionFileAnswer> {
-    let path = args.path.as_str();
+/// The place that a write means. None is inside `.git`.
+fn writable(root: &Path, path: &str) -> Found<Inside> {
     let place = resolve(root, path)?;
-    if place.in_git() {
-        return Err(Problem::of("path_protected", "path", format!("{path} is inside .git.")));
+    match place.in_git() {
+        true => Err(Problem::of("path_protected", "path", format!("{path} is inside .git."))),
+        false => Ok(place),
     }
+}
+
+/// Writes the whole file from the content of the call.
+pub(super) fn write(root: &Path, args: &WriteSessionFileArgs, most: u32) -> Found<WriteSessionFileAnswer> {
+    writable(root, &args.path)?;
     let content = match &args.encoding {
         Encoding::Utf8 => args.content.as_bytes().to_vec(),
         Encoding::Base64 => STANDARD
@@ -516,6 +520,13 @@ pub(super) fn write(root: &Path, args: &WriteSessionFileArgs, most: u32) -> Foun
         let message = format!("A write holds at most {most} bytes.");
         return Err(Problem::of("file_too_large", "content", message));
     }
+    write_bytes(root, &args.path, &content, &args.base_sha256)
+}
+
+/// Writes the whole file, while it still has the hash the app read. The new content goes to a file beside it, which
+/// then takes its name, so a write that fails leaves the old file whole.
+pub(super) fn write_bytes(root: &Path, path: &str, content: &[u8], base: &BaseHash) -> Found<WriteSessionFileAnswer> {
+    let place = writable(root, path)?;
     let failed = |error: std::io::Error| match error.kind() {
         // A name on the way is a file, or this computer does not let Nexus write there.
         ErrorKind::NotADirectory | ErrorKind::AlreadyExists | ErrorKind::PermissionDenied => {
@@ -546,7 +557,7 @@ pub(super) fn write(root: &Path, args: &WriteSessionFileArgs, most: u32) -> Foun
             format!("{path} is not the file the app read."),
         )
     };
-    if now != args.base_sha256.0 {
+    if now != base.0 {
         return Err(changed());
     }
     std::fs::create_dir_all(folder).map_err(failed)?;
@@ -559,7 +570,7 @@ pub(super) fn write(root: &Path, args: &WriteSessionFileArgs, most: u32) -> Foun
         beside.permissions(std::fs::Permissions::from_mode(0o666));
     }
     let mut file = beside.tempfile_in(folder).map_err(failed)?;
-    file.write_all(&content).map_err(failed)?;
+    file.write_all(content).map_err(failed)?;
     match &old {
         Some(old) => {
             file.as_file().set_permissions(old.permissions()).map_err(failed)?;
@@ -575,7 +586,7 @@ pub(super) fn write(root: &Path, args: &WriteSessionFileArgs, most: u32) -> Foun
         }
     }
     Ok(WriteSessionFileAnswer {
-        sha256: hex(Sha256::digest(&content)),
+        sha256: hex(Sha256::digest(content)),
         size: Bytes(content.len() as u64),
     })
 }

@@ -12,7 +12,8 @@ use nexus_protocol_client::{BoxFuture, Client, Config, Status, Tokens, TokioRunt
 use nexus_remote::machine::{Opened, Remote};
 use nexus_task::SpawnBoxed as _;
 
-use super::{Machines, Reach};
+use super::{Machines, Reach, Server};
+use crate::code_run::local_shells::LocalShells;
 
 /// How long a call waits for the stream. After it, the call goes the older way.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
@@ -62,31 +63,48 @@ impl Transport for SecondStream {
 }
 
 impl Machines {
+    /// The connection to `server`'s engine: the one it has when `keeps` says so, else a new one. None: it is a cloud
+    /// machine, it is not connected, or its host does not say that it takes the protocol. Such a host refuses each
+    /// stream, and each one is a sign-in over SSH.
+    fn engine_of(&self, server: &mut Server, keeps: impl Fn(&Client) -> bool) -> Option<Client> {
+        let Reach::Ssh(remote) = &server.reach else {
+            return None;
+        };
+        if !remote.takes_core() {
+            return None;
+        }
+        if let Some(client) = server.engine.as_ref().filter(|client| keeps(client)) {
+            return Some(client.clone());
+        }
+        let stream = SecondStream {
+            remote: remote.clone(),
+            opened: Arc::default(),
+            keep: Arc::default(),
+        };
+        let mut config = Config::new("desktop", env!("CARGO_PKG_VERSION"), stream.clone());
+        config.timings.answer = ANSWER_WAIT;
+        let (client, driver) = Client::new(config, stream, TokioRuntime::default());
+        self.runtime.spawn_boxed(driver.run());
+        if let Some(old) = server.engine.replace(client.clone()) {
+            old.close();
+        }
+        Some(client)
+    }
+
+    /// The engine of server `machine`, up or not, and the commands read from it. A Commands pane asks many times a
+    /// second, so it opens one connection and leaves the next try to that one.
+    pub(super) fn commands_there(&self, machine: &str) -> Option<(Client, Arc<LocalShells>)> {
+        self.with_server(machine, |server| {
+            let client = self.engine_of(server, |_| true)?;
+            Some((client, server.shells.clone()))
+        })?
+    }
+
     /// The engine of server `machine`, for a call that waits for it. None: it is a cloud machine, it is not connected,
     /// or its host is too old for the protocol.
     pub(crate) async fn server_engine(&self, machine: &str) -> Option<Client> {
-        let client = self.with_server(machine, |server| {
-            let Reach::Ssh(remote) = &server.reach else {
-                return None;
-            };
-            let open = |client: &Client| matches!(client.status(), Status::Up | Status::Connecting);
-            if let Some(client) = server.engine.as_ref().filter(|client| open(client)) {
-                return Some(client.clone());
-            }
-            let stream = SecondStream {
-                remote: remote.clone(),
-                opened: Arc::default(),
-                keep: Arc::default(),
-            };
-            let mut config = Config::new("desktop", env!("CARGO_PKG_VERSION"), stream.clone());
-            config.timings.answer = ANSWER_WAIT;
-            let (client, driver) = Client::new(config, stream, TokioRuntime::default());
-            self.runtime.spawn_boxed(driver.run());
-            if let Some(old) = server.engine.replace(client.clone()) {
-                old.close();
-            }
-            Some(client)
-        })??;
+        let open = |client: &Client| matches!(client.status(), Status::Up | Status::Connecting);
+        let client = self.with_server(machine, |server| self.engine_of(server, open))??;
         let mut changes = Box::pin(client.status_changes());
         let settled = async {
             loop {
@@ -118,3 +136,7 @@ impl Machines {
         let _ = tokio::time::timeout(LIST_WAIT, shown).await;
     }
 }
+
+#[cfg(test)]
+#[path = "core_servers_tests.rs"]
+mod tests;

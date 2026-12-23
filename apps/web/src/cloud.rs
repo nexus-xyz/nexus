@@ -222,7 +222,12 @@ impl Cloud {
             let timer = cx.background_executor().timer(due);
             cx.spawn(async move |this, cx| {
                 timer.await;
-                this.update(cx, |_, cx| cx.notify()).ok();
+                this.update(cx, |this, cx| {
+                    // A browser's timer drops the part of a millisecond, so it can ring just before the time.
+                    this.wait_for_notice(cx);
+                    cx.notify();
+                })
+                .ok();
             })
         });
     }

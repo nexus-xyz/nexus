@@ -34,6 +34,20 @@ for (const status of [403, 404, 429, 500, 503]) {
 }
 
 Object.assign(cases, {
+  async "a timer that rings early"(t) {
+    t.gateway.core.fail("watchSessions", 503, { times: Infinity });
+    const ctx = await t.context();
+    // A browser may ring a timer just before its time. Here it always does, by more.
+    await ctx.addInitScript(() => {
+      const real = globalThis.setTimeout;
+      globalThis.setTimeout = (run, ms, ...rest) => real(run, ms > 5000 ? ms - 3 : ms, ...rest);
+    });
+    const app = await t.open("/acme", { ctx, ready: false });
+    await app.drawn();
+    const text = await app.until((x) => x.alert !== "", 15_000);
+    t.check(text?.alert.startsWith("Your chats are taking a while"), `it still says that the chats take a while, got "${text?.alert}"`);
+  },
+
   async "500 on opening a chat"(t) {
     t.gateway.core.fail("watchSession", 500, { times: 1 });
     const app = await t.open("/acme");
