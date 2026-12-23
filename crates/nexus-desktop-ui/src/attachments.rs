@@ -51,7 +51,10 @@ pub fn drop_hint(target: Target) -> SharedString {
         Target::Chat => crate::i18n::tr(message_file::DROP_HINT),
         Target::Code => crate::i18n::tr("Up to {count} files · {size} each")
             .replace("{count}", &nexus_session_types::attachments::MAX_FILES.to_string())
-            .replace("{size}", &attachment_size(nexus_session_types::attachments::MAX_FILE_BYTES))
+            .replace(
+                "{size}",
+                &attachment_size(nexus_session_types::attachments::MAX_FILE_BYTES),
+            )
             .into(),
     }
 }

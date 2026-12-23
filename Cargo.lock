@@ -6624,7 +6624,6 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "gpui_platform_apple",
- "image",
  "interprocess",
  "keyring",
  "libc",
