@@ -13,7 +13,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::project_files::{self, SearchMatch, SearchResult};
+use nexus_workbench::project_files::{SearchMatch, SearchResult};
 
 use super::project_files::{
     PICKER_LIMIT, group_matches, in_folder, in_name, match_ranges, match_span, offered, pick_files, picker_query,
