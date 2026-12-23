@@ -115,6 +115,24 @@ fn the_shared_settings_source_uses_windows_profile_variable_casing() {
     }
 }
 
+#[test]
+fn conflicting_windows_profile_spellings_do_not_share_settings() {
+    let agent = SessionAgent::Codex;
+    let home = Path::new("home");
+    let mut env = HashMap::from([
+        ("Codex_Home".into(), "first account".into()),
+        ("codex_home".into(), "second account".into()),
+    ]);
+    assert_eq!(agent_home_in(agent, home, &env, false), Some(home.join(".codex")));
+    assert_eq!(agent_home_in(agent, home, &env, true), None);
+
+    env.insert("codex_home".into(), "first account".into());
+    assert_eq!(
+        agent_home_in(agent, home, &env, true),
+        Some(PathBuf::from("first account"))
+    );
+}
+
 #[tokio::test]
 async fn a_child_receives_the_selected_account_profile() {
     for (agent, canonical, other_case) in [

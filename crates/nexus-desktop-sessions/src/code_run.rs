@@ -3867,16 +3867,28 @@ fn agent_home_in(
     env: &HashMap<String, String>,
     ignore_case: bool,
 ) -> Option<PathBuf> {
+    let alternate = if ignore_case
+        && let Some(variable) = accounts::account_variable(agent)
+        && !env.contains_key(variable)
+    {
+        let mut values = env
+            .iter()
+            .filter_map(|(key, value)| key.eq_ignore_ascii_case(variable).then_some(value));
+        let first = values.next();
+        if let Some(first) = first
+            && values.any(|value| value != first)
+        {
+            // An ambiguous source must not share settings from either profile.
+            return None;
+        }
+        first.map(|value| (variable, value))
+    } else {
+        None
+    };
+
     accounts::profile_dir(agent, home, &|name| {
         env.get(name)
-            .or_else(|| {
-                if ignore_case {
-                    env.iter()
-                        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
-                } else {
-                    None
-                }
-            })
+            .or(alternate.and_then(|(key, value)| (key == name).then_some(value)))
             .cloned()
     })
 }
