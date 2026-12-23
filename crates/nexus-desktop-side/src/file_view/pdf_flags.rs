@@ -30,6 +30,9 @@ const EDGE_GAP: f32 = 2.;
 const FLAG_GAP: f32 = 2.;
 const STACK_STEP: f32 = 3.;
 const STACK_EDGES: usize = 2;
+/// PROVISIONAL: flags of one page whose tops are within one flag's height plus 8 px join one stack, so a page's notes
+/// that stand close read as one flag.
+const JOIN_DISTANCE: f32 = FLAG_HEIGHT + 8.;
 /// A text block's margin, in points, until the page's text has been read: the narrowest measured in a book.
 const DEFAULT_MARGIN: f32 = 34.7;
 /// A jump lands this share of a page above its note, so the note is not at the reading line itself.
@@ -108,6 +111,34 @@ pub(super) fn stack(wanted: &[(usize, f32)], lowest: f32) -> Vec<Group> {
     groups
 }
 
+/// Group flags of one page that stand near each other: `flags` are each flag's page and top (in any order); answers
+/// groups of indexes, each in height order and each from one page, whose tops lie within `JOIN_DISTANCE` of the
+/// group's first. The groups come in the order of their first flag's top.
+pub(super) fn bunch(flags: &[(usize, f32)]) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..flags.len()).collect();
+    order.sort_by(|a, b| flags[*a].1.total_cmp(&flags[*b].1).then(a.cmp(b)));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    // The open group of each page, as its index in `groups`.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    for n in order {
+        let (page, top) = flags[n];
+        let near = open
+            .iter()
+            .find(|(p, _)| *p == page)
+            .map(|(_, at)| *at)
+            .filter(|at| top - flags[groups[*at][0]].1 <= JOIN_DISTANCE);
+        match near {
+            Some(at) => groups[at].push(n),
+            None => {
+                open.retain(|(p, _)| *p != page);
+                open.push((page, groups.len()));
+                groups.push(vec![n]);
+            }
+        }
+    }
+    groups
+}
+
 /// Where a note's height share becomes a flag's top: the page's own height while it shows whole, else the view's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Rail {
@@ -175,6 +206,9 @@ pub(super) struct Placed {
     pub(super) x: f32,
     pub(super) y: f32,
     pub(super) reach: f32,
+    /// Whether the flag shows its page's label: a page's label shows once per edge, the other flags of that page are
+    /// plain tabs of their note's colour.
+    pub(super) labelled: bool,
     pub(super) notes: Vec<NoteId>,
 }
 
@@ -246,14 +280,33 @@ pub(super) fn plan(pdf: &PdfPages, view: (f32, f32)) -> Vec<Placed> {
             let share = at.spot((box_[3] - box_[1]) / layout.scale).down;
             flags.push((note, rail.top_of(share)));
         }
-        let wanted: Vec<(usize, f32)> = flags.iter().enumerate().map(|(n, (_, top))| (n, *top)).collect();
+        // Notes of one page that stand near each other join before the flags are stacked.
+        let tops: Vec<(usize, f32)> = flags
+            .iter()
+            .map(|(note, top)| (note.page().unwrap_or(0), *top))
+            .collect();
+        let bunches = bunch(&tops);
+        let wanted: Vec<(usize, f32)> = bunches
+            .iter()
+            .enumerate()
+            .map(|(n, members)| (n, tops[members[0]].1))
+            .collect();
+        let mut named: Vec<usize> = Vec::new();
         for group in stack(&wanted, rail.lowest) {
+            let members: Vec<usize> = group.members.iter().flat_map(|n| bunches[*n].iter().copied()).collect();
+            let page = tops[members[0]].0;
+            // Each page's label shows once per edge, on its highest flag.
+            let labelled = !named.contains(&page);
+            if labelled {
+                named.push(page);
+            }
             placed.push(Placed {
                 side,
                 x: if left { out } else { view.0 - out - reach },
                 y: group.y,
                 reach,
-                notes: group.members.iter().map(|n| flags[*n].0.id.clone()).collect(),
+                labelled,
+                notes: members.iter().map(|n| flags[*n].0.id.clone()).collect(),
             });
         }
     }
@@ -398,7 +451,7 @@ pub(super) fn flags(pdf: &PdfPages, view: (f32, f32), cx: &mut Context<FileView>
                 .cursor_pointer()
                 .role(accesskit::Role::Button)
                 .aria_label(label)
-                .child(name)
+                .children(flag.labelled.then_some(name))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_flag(hovered.clone(), *over, cx)))
                 .on_click(cx.listener(move |this, _, _, cx| this.go_to_note(&id, cx)))
                 .into_any_element(),
