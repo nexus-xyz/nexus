@@ -406,7 +406,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "nestedSessions" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -791,8 +791,13 @@ export type ListSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
-  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`. */
   details?: boolean;
+  /**
+   * Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+   * feature.
+   */
+  within?: string | null;
   /** The `next` of the page before. */
   cursor?: string | null;
   /** At most 200. */
@@ -1353,6 +1358,8 @@ export type SessionDelta = {
 
 /** More facts about a session. A field that is absent, false or 0 does not apply. */
 export type SessionDetails = {
+  /** The id that its cloud machine itself gives it. Only in a list with `within`. `id` is its name in every call. */
+  machineSession?: string | null;
   status: SessionStatus;
   /** Who pays, by the id that a start takes as `provider`: `nexus`, `subscription:claude:own` or a saved provider. */
   provider: string;
@@ -1644,6 +1651,8 @@ export type SetProjectCommandsArgs = {
 /** A chat beside a session. */
 export type SideChat = {
   id: string;
+  /** The id that its cloud machine itself gives it, as in the details of a session. */
+  machineSession?: string | null;
   status: SessionStatus;
   updatedAt: Time;
   /** As on a row. */
@@ -2082,8 +2091,13 @@ export type WatchSessionsArgs = {
   state?: SessionState[];
   /** `true`: only archived rows. `false`: only rows not archived. Absent: both. */
   archived?: boolean | null;
-  /** Each row has its `details`. Only for a server with the `sessionDetails` feature. */
+  /** Each row has its `details`. Only for a server with the `sessionDetails` feature, or in a list with `within`. */
   details?: boolean;
+  /**
+   * Only this session and every one below it, each with its `parent`. Only for a server with the `nestedSessions`
+   * feature.
+   */
+  within?: string | null;
 };
 
 export type WatchTerminalAnswer = {

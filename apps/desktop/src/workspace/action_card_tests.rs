@@ -307,12 +307,15 @@ fn only_a_click_turns_a_schedule_on(cx: &mut TestAppContext) {
                 model: None,
                 permission_mode: PermissionMode::AcceptEdits,
                 worktree: true,
+                repo: None,
                 when: When::Manual,
                 next_run_at: None,
                 next_run: None,
                 max_runs_per_day: 12,
                 catch_up: true,
                 webhook: false,
+                overlap: Default::default(),
+                timeout_minutes: None,
             };
             request.schedule = Some(Box::new(card.to_value().expect("the card as JSON")));
         });

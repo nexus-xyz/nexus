@@ -1903,17 +1903,14 @@ mod tests {
         #[cfg(feature = "opencode")]
         {
             assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);
-            assert_eq!(modes_within(SessionAgent::Opencode, Auto), [Plan, Default, AcceptEdits]);
-            assert_eq!(mode_refusal(SessionAgent::Opencode, Default, Default), None);
             assert_eq!(
-                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions).as_deref(),
-                Some(
-                    "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-                     The modes it offers here: permission_mode plan or default or acceptEdits."
-                )
+                modes_within(SessionAgent::Opencode, Auto),
+                [Plan, Default, AcceptEdits, Auto]
             );
         }
         for agent in [
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode,
             SessionAgent::Claude,
             SessionAgent::Codex,
             SessionAgent::Nexus,

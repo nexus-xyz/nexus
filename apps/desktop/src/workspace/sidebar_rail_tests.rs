@@ -108,6 +108,15 @@ fn on_the_rail_draws_and_its_tabs_change_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_lists_buttons_line_up_with_the_heads(cx: &mut TestAppContext) {
+    crate::paths::set_new_design_in_memory(true);
+    let (_workspace, cx) = fixture(cx, vec![project("app", vec![session("one", "app")])]);
+    let new = cx.debug_bounds("rail-work-new").expect("Work's plus");
+    let forward = cx.debug_bounds("forward").expect("Forward, over it");
+    assert_eq!(new.center().x, forward.center().x);
+}
+
+#[gpui_kit::test]
 fn archived_stays_under_the_work_list(cx: &mut TestAppContext) {
     crate::paths::set_new_design_in_memory(true);
     let sessions = (0..30).map(|n| session(&format!("s{n}"), "app")).collect();
@@ -260,6 +269,19 @@ fn the_chat_tab_lists_the_channels_over_the_chats_with_nexus(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(drawn(cx, "rail-chat-list"));
     assert!(!drawn(cx, "board-new-group") && !drawn(cx, "rail-chats-head"));
+}
+
+#[gpui_kit::test]
+fn the_sidebar_is_the_same_card_with_and_without_channels(cx: &mut TestAppContext) {
+    let (workspace, cx) = with_channels(cx);
+    let with = cx.debug_bounds("sidebar-card").expect("the card, with channels");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.org_scope.board = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let without = cx.debug_bounds("sidebar-card").expect("the card, without channels");
+    assert_eq!(with, without);
 }
 
 #[gpui_kit::test]

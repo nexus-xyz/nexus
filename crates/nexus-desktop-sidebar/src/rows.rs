@@ -276,7 +276,8 @@ pub fn project_head(id: &str, palette: Palette) -> Stateful<Div> {
         .hover(move |style| style.bg(palette.hover).text_color(palette.foreground))
 }
 
-/// How many sessions a project holds (`project-count-<id>`), at its head's right end.
+/// How many sessions a project holds (`project-count-<id>`), at its head's right end, in the rows' state
+/// marks' column.
 pub fn project_count(id: &str, total: usize, palette: Palette) -> Div {
     let selector = format!("project-count-{id}");
     div()
@@ -284,7 +285,7 @@ pub fn project_count(id: &str, total: usize, palette: Palette) -> Div {
         .min_w(px(16.))
         .flex_none()
         .flex()
-        .justify_end()
+        .justify_center()
         .child(hint(total.to_string(), palette))
 }
 
@@ -302,13 +303,14 @@ pub fn handoff_caption(line: String, indent: f32, palette: Palette) -> Div {
 /// The gap over a group head, between it and the list above.
 pub const HEAD_GAP: f32 = 10.;
 
-/// A group head with no title yet: a section's puts its name or name field in it, then its ⋯.
+/// A group head with no title yet: a section's puts its name or name field in it, then its ⋯. A 22px button at
+/// its end centers over the rows' state marks.
 pub fn group_head_frame(palette: Palette) -> Div {
     h_flex()
         .h(px(ROW))
         .mt(px(HEAD_GAP))
         .pl(px(8.))
-        .pr(px(4.))
+        .pr(px(5.))
         .text_size(px(ROW_TEXT))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.foreground)

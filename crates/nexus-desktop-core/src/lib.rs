@@ -16,7 +16,7 @@ pub mod app;
 pub mod atomic_file;
 pub mod cache;
 pub mod chat;
-pub mod chat_rewind;
+pub use nexus_desktop_values::chat_rewind;
 pub use nexus_desktop_values::chat_width;
 pub mod cloud;
 pub mod crash;

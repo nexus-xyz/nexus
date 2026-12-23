@@ -11,6 +11,7 @@ use gpui_kit::*;
 use super::code_view::CodeView;
 use super::side_pane::Tool;
 use super::{View, Workspace, glyph};
+use crate::cloud::CloudState;
 use crate::cloud::words::{self, StartLine};
 use crate::i18n::tr;
 use crate::machines::NOT_HERE;
@@ -18,12 +19,30 @@ use crate::pages::ui;
 use crate::palette::Palette;
 
 const ROW: &str = "Asleep · a message wakes it";
-/// Why a terminal panel opens nothing.
-pub(super) const NO_SHELL: &str = "The machine is asleep. Wake it to open a terminal.";
+const ROW_STOPPING: &str = "Going to sleep · a message wakes it";
 
-/// What tab `tool` says while the machine sleeps.
-fn note(tool: Tool) -> &'static str {
+/// Why a terminal panel opens nothing.
+pub(super) fn no_shell(workspace: &Workspace) -> SharedString {
+    tr(match stopping(workspace) {
+        true => "The machine is going to sleep. Wake it to open a terminal.",
+        false => "The machine is asleep. Wake it to open a terminal.",
+    })
+}
+
+/// Whether the open session's machine still goes to sleep, rather than sleeps.
+fn stopping(workspace: &Workspace) -> bool {
+    let View::Code(view) = &workspace.view else {
+        return false;
+    };
+    workspace
+        .cloud_machine_of_session(&view.id)
+        .is_some_and(|machine| machine.info.state == CloudState::Stopping)
+}
+
+/// What tab `tool` says while the machine sleeps, or still goes to sleep (`stopping`).
+fn note(tool: Tool, stopping: bool) -> &'static str {
     match tool {
+        _ if stopping => "The machine is going to sleep. This shows once it wakes.",
         Tool::Changes => "The machine is asleep. Changes show once it wakes.",
         Tool::Files => "The machine is asleep. Files show once it wakes.",
         Tool::Browser => "The machine is asleep. The page shows once it wakes.",
@@ -71,6 +90,7 @@ pub(super) fn row(
     if !workspace.open_session_asleep() || workspace.machine_coming(view) || workspace.cloud_delivering(&view.id) {
         return None;
     }
+    let row = if stopping(workspace) { ROW_STOPPING } else { ROW };
     Some(
         h_flex()
             .debug_selector(|| "cloud-asleep-row".into())
@@ -86,7 +106,7 @@ pub(super) fn row(
             .text_size(px(13.))
             .text_color(palette.muted)
             .child(glyph(Lucide::Moon, palette.icon).size(px(14.)))
-            .child(div().flex_1().min_w(px(0.)).truncate().child(tr(ROW)))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(tr(row)))
             .child(wake_button("cloud-wake", palette, cx))
             .into_any_element(),
     )
@@ -113,7 +133,7 @@ pub(super) fn tab(
     let (text, wakes) = match line {
         Some(StartLine::Busy(text)) => (text.into(), false),
         Some(StartLine::Failed(text)) => (text.into(), true),
-        None => (tr(note(tool)), true),
+        None => (tr(note(tool, stopping(workspace))), true),
     };
     Some(
         v_flex()

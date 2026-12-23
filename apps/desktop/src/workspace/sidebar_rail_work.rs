@@ -181,6 +181,7 @@ fn head(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> impl I
 fn new_button(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let open = ws.overlay.add_group_menu();
     let button = small_button("rail-work-new", Lucide::Plus, palette)
+        .debug_selector(|| "rail-work-new".into())
         .size(px(26.))
         .bg(palette.hover)
         .when(open, |button| button.bg(palette.selected))

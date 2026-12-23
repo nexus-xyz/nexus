@@ -85,6 +85,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "a subsession starts a real agent (`commands_tests.rs` has its refusals)",
     ),
     ("rest-facts", "a played agent leaves no work in the background"),
+    (
+        "nested-sessions",
+        "the engine's list has every session already, so it takes no `within`",
+    ),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
