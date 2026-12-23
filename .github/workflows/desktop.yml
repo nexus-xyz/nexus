@@ -31,7 +31,7 @@ env:
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
   # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
   # The three systems, as release.yml's green() reads a merge queue run. A push skipped on this proof is a green push
-  # run, which green() accepts without reading its jobs: the queue passed the three systems on that commit, or on an
+  # run, which green() accepts without reading its jobs. The queue passed the three systems on that commit, or on an
   # earlier one with the same files in CI_PATHS.
   CI_QUEUE_PROOF: |-
     desktop (ubuntu-latest)
