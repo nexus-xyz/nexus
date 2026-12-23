@@ -260,10 +260,8 @@ fn profile_env(
     profiles: &AccountProfiles,
 ) -> HashMap<String, String> {
     let mut env = env.clone();
-    if let Some(account) = crate::accounts::config_dir(profiles.get(&agent).map(PathBuf::as_path))
-        && let Some(variable) = crate::accounts::account_variable(agent)
-    {
-        env.insert(variable.into(), account.to_string_lossy().into_owned());
+    if let Some(account) = crate::accounts::config_dir(profiles.get(&agent).map(PathBuf::as_path)) {
+        crate::accounts::set_account_dir_env(&mut env, agent, account);
     }
     env
 }
@@ -440,10 +438,8 @@ pub async fn check_launch_payer(
     program: PathBuf,
     mut env: HashMap<String, String>,
 ) -> Result<()> {
-    if let Some(dir) = crate::accounts::config_dir(request.account_dir.as_deref())
-        && let Some(variable) = crate::accounts::account_variable(request.agent)
-    {
-        env.insert(variable.into(), dir.to_string_lossy().into_owned());
+    if let Some(dir) = crate::accounts::config_dir(request.account_dir.as_deref()) {
+        crate::accounts::set_account_dir_env(&mut env, request.agent, dir);
     }
     check_spawn_payer(
         request.required_payer,

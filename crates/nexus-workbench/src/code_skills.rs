@@ -315,8 +315,8 @@ impl Workbench {
                 Some(id) => Some(self.account_dir(agent, &id)?),
                 None => self.active_choice_profile(agent),
             };
-            if let Some((var, home)) = crate::accounts::account_variable(agent).zip(home) {
-                env.insert(var.into(), home.to_string_lossy().into_owned());
+            if let Some(home) = home {
+                crate::accounts::set_account_dir_env(&mut env, agent, &home);
             }
         }
         let args = if kind == SkillProbe::Claude {

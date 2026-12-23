@@ -62,6 +62,11 @@ impl Problem {
         Problem::of("file_not_found", "path", format!("The session has no file {path}."))
     }
 
+    /// The message leaves the path out: a client can send a very long one.
+    fn no_such_name() -> Problem {
+        Problem::argument("path", "This computer takes no such file name. It can be too long.")
+    }
+
     fn no_folder() -> Problem {
         Problem::new("file_not_found", "This session's folder is gone.")
     }

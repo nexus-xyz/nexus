@@ -42,6 +42,10 @@ nexus-credentials.workspace = true
 # `nexus chat --image`: the files as base64 (the workspace's pin, which nexus-client already builds).
 base64.workspace = true
 nexus-client = { workspace = true, features = ["blocking", "mcp", "runner"] }
+# `nexus sessions` for cloud sessions: Gateway's core protocol (src/sessions_cloud.rs).
+nexus-protocol.workspace = true
+nexus-protocol-client.workspace = true
+nexus-task = { path = "../../crates/nexus-task" }
 serde.workspace = true
 serde_json.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }
@@ -83,6 +87,7 @@ tokio-tungstenite.workspace = true
 portable-pty = "=0.9.0"
 
 [dev-dependencies]
+nexus-protocol-fake = { path = "../../crates/nexus-protocol-fake" }
 axum.workspace = true
 
 [[test]]

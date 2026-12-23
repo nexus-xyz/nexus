@@ -325,7 +325,7 @@ async fn a_secret_field_or_a_purchase_is_refused_on_the_machine() {
     .await;
     assert_eq!(secret["isError"], true);
     let said = text(&secret)["error"].as_str().unwrap_or_default().to_string();
-    assert!(said.contains("a password") && said.contains("cloud machine"), "{said}");
+    assert!(said.contains("a password") && said.contains("no window"), "{said}");
     let bought = tool(&browsers, "t1", "browser_click", json!({"selector": "#buy"})).await;
     assert_eq!(bought["isError"], true);
     let said = text(&bought)["error"].as_str().unwrap_or_default().to_string();
@@ -510,21 +510,36 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     let build = home.join(".nexus/browsers/chromium-1234/chrome-linux64");
     std::fs::create_dir_all(&build).expect("dirs");
     std::fs::write(build.join("chrome"), "").expect("file");
-    assert_eq!(program(None, "".into(), &home), Some(build.join("chrome")));
+    assert_eq!(program(None, "".into(), Vec::new(), &home), Some(build.join("chrome")));
     // Chrome on the path wins over Playwright's.
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
     std::fs::write(bin.join("google-chrome"), "").expect("file");
     assert_eq!(
-        program(None, bin.clone().into_os_string(), &home),
+        program(None, bin.clone().into_os_string(), Vec::new(), &home),
         Some(bin.join("google-chrome"))
     );
     // The variable wins over both, when it names a file.
     assert_eq!(
-        program(Some(build.join("chrome")), bin.clone().into_os_string(), &home),
+        program(
+            Some(build.join("chrome")),
+            bin.clone().into_os_string(),
+            Vec::new(),
+            &home
+        ),
         Some(build.join("chrome"))
     );
-    assert_eq!(program(None, "".into(), &home.join("none")), None);
+    assert_eq!(program(None, "".into(), Vec::new(), &home.join("none")), None);
+    // A Mac's or Windows's Chrome is on no `PATH`.
+    assert_eq!(
+        program(
+            None,
+            "".into(),
+            vec![home.join("absent"), build.join("chrome")],
+            &home.join("none")
+        ),
+        Some(build.join("chrome"))
+    );
     let _ = std::fs::remove_dir_all(&home);
 
     assert_eq!(
