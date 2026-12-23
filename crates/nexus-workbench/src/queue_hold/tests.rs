@@ -710,4 +710,38 @@ async fn quitting_after_the_carrier_was_sent_keeps_the_inbox_message_delivered()
     assert_eq!(message.delivered_seq, Some(seq));
 }
 
+/// The agent refused a message for its turn and runs it as the next one, and a notice may still open a turn. Send now on
+/// a queued message then puts it behind that reserved turn. In front of it, the reserved turn would come up after the
+/// message's own, with nothing left for the agent to do: a turn that never ends.
+#[tokio::test]
+async fn send_now_during_a_notice_goes_behind_a_turn_the_agent_already_has() {
+    use crate::steered_notices::{NoticeKind, TurnCause};
+    let (workbench, live) = fixture();
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+    }
+    for cause in [TurnCause::Ordinary, TurnCause::DriverInput(None)] {
+        workbench
+            .begin_turn("t", &live, false, None, true, cause)
+            .expect("open or reserve a turn");
+    }
+    let reserved = live.state().turns.back().map(|turn| turn.id.clone());
+    let mut seqs = vec![];
+    for text in ["first", "second"] {
+        workbench.queue("t", text).await.expect("queue a message");
+        seqs.extend(live.state().turns.back().and_then(|turn| turn.seq));
+    }
+    live.state()
+        .steered_notices
+        .push("notice".into(), NoticeKind::Other, None, None, Instant::now());
+    workbench.queue_steer("t", seqs[1]).expect("send the second now");
+
+    let state = live.state();
+    assert_eq!(state.turns.get(1).map(|turn| turn.id.clone()), reserved);
+    let waiting: Vec<_> = state.turns.iter().filter_map(|turn| turn.seq).collect();
+    assert_eq!(waiting, [seqs[1], seqs[0]]);
+}
+
 mod shutdown;
