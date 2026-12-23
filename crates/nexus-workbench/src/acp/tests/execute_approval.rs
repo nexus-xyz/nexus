@@ -121,7 +121,7 @@ fn send_execute_update(driver: &mut Driver, update: Value) {
 }
 
 #[test]
-fn an_execute_permission_frame_without_an_mcp_match_clears_the_old_identity() {
+fn an_explicit_command_and_an_earlier_mcp_call_show_both_reports() {
     let earlier = json!({"ServerName":"fixture","ToolName":"lookup","Arguments":{"query":"first"}});
     let raw = json!({"command":"make","args":["check"]});
     let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
@@ -132,10 +132,11 @@ fn an_execute_permission_frame_without_an_mcp_match_clears_the_old_identity() {
         "title":"Lookup","kind":"other","name":"call_mcp_tool","rawInput":earlier}),
     );
     let out = execute_ask(&mut driver, "Build", &raw);
+    let expected = json!({"command":"make","reportedInputs":[earlier,raw],"currentReport":2});
     assert!(
         out.iter()
             .any(|event| matches!(event, Out::Event(WbEvent::Approval {tool,input,..})
-            if tool == "Bash" && input == &raw))
+            if tool == "Bash" && input == &expected))
     );
 }
 
@@ -295,10 +296,8 @@ fn an_explicit_command_takes_precedence_over_a_retained_wrapper() {
     let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
     driver.session = Some(SESSION.into());
     let lookup = json!({"ServerName":"fixture","ToolName":"lookup","Arguments":{"query":"fixture"}});
-    for (stage, input) in [
-        ("tool_call", &lookup),
-        ("tool_call_update", &json!({"Arguments":{"query":"check"}})),
-    ] {
+    let partial = json!({"Arguments":{"query":"check"}});
+    for (stage, input) in [("tool_call", &lookup), ("tool_call_update", &partial)] {
         send_execute_update(
             &mut driver,
             json!({"sessionUpdate":stage,"toolCallId":"fixture","kind":"execute","name":"call_mcp_tool","rawInput":input}),
@@ -306,11 +305,12 @@ fn an_explicit_command_takes_precedence_over_a_retained_wrapper() {
     }
     let raw = json!({"CommandLine":"make","Arguments":["check"]});
     let output = execute_ask(&mut driver, "Build", &raw);
+    let expected = json!({"command":"make","reportedInputs":[lookup,partial,{"command":"make","Arguments":["check"]}],"currentReport":3});
     assert!(
         output
             .iter()
             .any(|out| matches!(out, Out::Event(WbEvent::Approval { tool, input, .. })
-            if tool == "Bash" && input == &json!({"command":"make","Arguments":["check"]})))
+            if tool == "Bash" && input == &expected))
     );
 }
 
@@ -329,7 +329,6 @@ fn execute_reports_are_kept_until_a_later_report_contains_them() {
         ("dropped field", &[&full, &command], &[0, 1]),
         ("changed field", &[&full, &changed], &[0, 1]),
         ("empty report without kind", &[&full, &empty], &[0]),
-        ("inherited MCP identity", &[&full], &[0]),
         ("context omitted", &[&contextual, &full], &[1]),
         (
             "three reports drop execution settings",
@@ -346,15 +345,6 @@ fn execute_reports_are_kept_until_a_later_report_contains_them() {
     for (case, reports, kept) in cases {
         let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
         driver.session = Some(SESSION.into());
-        if *case == "inherited MCP identity" {
-            send_execute_update(
-                &mut driver,
-                json!({"sessionUpdate":"tool_call","toolCallId":"fixture",
-                "kind":"execute","name":"call_mcp_tool","rawInput":{
-                    "ServerName":"fixture","ToolName":"lookup","Arguments":{"query":"fixture"}
-                }}),
-            );
-        }
         for (index, input) in reports.iter().enumerate() {
             let mut update = json!({"sessionUpdate":if index == 0 {"tool_call"} else {"tool_call_update"},
                 "toolCallId":"fixture","rawInput":input});
@@ -379,4 +369,27 @@ fn execute_reports_are_kept_until_a_later_report_contains_them() {
             assert_eq!(actual["currentReport"], expected.len(), "{case}");
         }
     }
+}
+
+#[test]
+fn synthetic_antigravity_shell_call_keeps_reports_that_arrive_before_its_kind() {
+    let mut driver = Driver::new(&start(), crate::harness::antigravity::ACP_PROFILE);
+    driver.session = Some(SESSION.into());
+    let arguments = json!({"Arguments":["check"]});
+    let folder = json!({"cwd":"/work"});
+    for (status, input) in [("tool_call", &arguments), ("tool_call_update", &folder)] {
+        send_execute_update(
+            &mut driver,
+            json!({"sessionUpdate":status,"toolCallId":"fixture","rawInput":input}),
+        );
+    }
+    let out = execute_ask(&mut driver, "Build", &json!({"CommandLine":"make"}));
+    let expected = json!({
+        "command":"make","currentReport":3,"reportedInputs":[arguments, folder, {"command":"make"}]
+    });
+    assert!(
+        out.iter()
+            .any(|out| matches!(out, Out::Event(WbEvent::Approval { tool, input, .. })
+            if tool == "Bash" && input == &expected))
+    );
 }

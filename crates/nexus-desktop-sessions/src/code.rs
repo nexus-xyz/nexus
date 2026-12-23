@@ -2270,9 +2270,33 @@ mod tests {
             })
             .expect("Codex approval");
         let expected = request["params"]["command"].as_str().expect("recorded command");
-        assert_eq!(
-            folded_approval_summary(SessionAgent::Codex, approval),
-            expected.lines().next().unwrap()
+        let store = CodeStore {
+            data: std::path::PathBuf::new(),
+            store: Store::in_memory().unwrap(),
+            scope: "gateway|org".into(),
+            include_local: false,
+            sources: source_memo::SourceMemo::off(),
+        };
+        let mut summary = ordered_thread("thread", "p", 1, None);
+        summary.agent = SessionAgent::Codex;
+        store
+            .store
+            .insert_thread(&nexus_workbench::store::ThreadRecord {
+                summary,
+                native_id: "native".into(),
+                native_started: true,
+                scope: "gateway|org".into(),
+                fork_from: None,
+                seed: None,
+                automatic_title: false,
+                delivered_seq: 0,
+                halt: None,
+            })
+            .unwrap();
+        store.store.append("thread", 1, &approval).unwrap();
+        let transcript = store.reader().transcript("thread", None, false).unwrap();
+        assert!(
+            matches!(&transcript.blocks[..], [Block::Approval { summary, .. }] if summary == expected.lines().next().unwrap())
         );
     }
 

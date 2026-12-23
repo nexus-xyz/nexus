@@ -61,6 +61,40 @@ pub fn shell_input(input: &serde_json::Value) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(fields))
 }
 
+/// The folder a request reports. A disagreement must not fall back to the session's folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestFolder<'a> {
+    Absent,
+    Reported(&'a str),
+    Uncertain,
+}
+
+pub const FOLDER_KEYS: [&str; 3] = ["cwd", "workdir", "working_directory"];
+
+/// Read an agreed folder from all inputs shown for the request.
+pub fn request_folder(input: &serde_json::Value) -> RequestFolder<'_> {
+    fn one(input: &serde_json::Value) -> RequestFolder<'_> {
+        let mut fields = FOLDER_KEYS.iter().filter_map(|key| input.get(key));
+        let Some(first) = fields.next() else {
+            return RequestFolder::Absent;
+        };
+        match first.as_str() {
+            Some(folder) if !folder.is_empty() && fields.all(|field| field == first) => RequestFolder::Reported(folder),
+            _ => RequestFolder::Uncertain,
+        }
+    }
+    let Some(reports) = input.get("reportedInputs").and_then(serde_json::Value::as_array) else {
+        return one(input);
+    };
+    let mut folders = reports.iter().map(one);
+    let first = folders.next().unwrap_or(RequestFolder::Absent);
+    if folders.all(|folder| folder == first) {
+        first
+    } else {
+        RequestFolder::Uncertain
+    }
+}
+
 /// An opened call's output, cut (`previewOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {
@@ -175,6 +209,32 @@ pub fn diff_rows(before: &str, after: &str) -> Vec<(Sign, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_names_a_folder_only_when_all_reports_agree() {
+        use serde_json::json;
+        for (input, expected) in [
+            (json!({"cwd":"/deploy"}), RequestFolder::Reported("/deploy")),
+            (
+                json!({"reportedInputs":[{"cwd":"/deploy"},{"workdir":"/deploy"}]}),
+                RequestFolder::Reported("/deploy"),
+            ),
+            (
+                json!({"reportedInputs":[{"command":"make"},{"cwd":"/deploy"}]}),
+                RequestFolder::Uncertain,
+            ),
+            (
+                json!({"reportedInputs":[{"cwd":"/prod"},{"cwd":"/deploy"}]}),
+                RequestFolder::Uncertain,
+            ),
+            (
+                json!({"reportedInputs":[{"command":"make"},{"command":"test"}]}),
+                RequestFolder::Absent,
+            ),
+        ] {
+            assert_eq!(request_folder(&input), expected, "{input}");
+        }
+    }
 
     fn lines(n: usize) -> String {
         (1..=n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")

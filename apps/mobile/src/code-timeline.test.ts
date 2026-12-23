@@ -193,3 +193,7 @@ it("shows the title of a tool call with no reported command", () => {
   ], false).find((item) => item.kind === "work");
   expect(work?.steps[0]?.detail).toBe("Build fixture");
 });
+
+it("uses a list command instead of the description when both arrive", () => {
+  expect(summarize("Bash", { command: ["git", "status"], description: "Check the branch" }).detail).toBe('["git","status"]');
+});

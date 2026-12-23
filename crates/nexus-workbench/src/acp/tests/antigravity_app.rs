@@ -156,7 +156,7 @@ fn antigravity_shows_raw_input_when_a_wrapped_mcp_call_is_malformed() {
 }
 
 #[test]
-fn antigravity_approval_uses_the_tools_name_and_arguments_from_the_permission_frame() {
+fn antigravity_approval_keeps_both_reports_and_names_the_current_tool() {
     let mut driver = antigravity(&start());
     driver.session_mcp(SessionMcp {
         servers: vec![json!({"name": crate::orchestra::SERVER})],
@@ -175,15 +175,16 @@ fn antigravity_approval_uses_the_tools_name_and_arguments_from_the_permission_fr
     let input = json!({"session_ids": ["real"]});
     let asked = wrapped_call("nexus_app", "wait_sessions", &input);
     let out = driver.read(&tool_permission(&asked));
+    let expected = json!({"reportedInputs":[first["rawInput"],asked["rawInput"]],"currentReport":2});
     assert!(out.iter().any(|item| matches!(
         item, Out::Event(WbEvent::Approval { tool, input: args, .. })
-            if tool == "mcp__nexus_app__wait_sessions" && args == &input
+            if tool == "mcp__nexus_app__wait_sessions" && args == &expected
     )));
     assert!(sent(&out).is_empty());
 }
 
 #[test]
-fn antigravity_partial_permission_frame_keeps_the_tool_and_uses_new_arguments() {
+fn antigravity_partial_permission_frame_preserves_the_old_and_current_arguments() {
     let mut driver = antigravity(&start());
     opened(&mut driver);
     let first = wrapped_call("fixture", "lookup", &json!({"query": "old"}));
@@ -196,9 +197,10 @@ fn antigravity_partial_permission_frame_keeps_the_tool_and_uses_new_arguments() 
     let fresh = json!({"query":"new","limit":2});
     let permission = json!({"toolCallId":first["toolCallId"],"rawInput":{"Arguments":fresh}});
     let out = driver.read(&tool_permission(&permission));
+    let expected = json!({"reportedInputs":[first["rawInput"],permission["rawInput"]],"currentReport":2});
     assert!(out.iter().any(|event| matches!(
         event, Out::Event(WbEvent::Approval {tool,input,..})
-            if tool == "mcp__fixture__lookup" && input == &fresh
+            if tool == "mcp__fixture__lookup" && input == &expected
     )));
 }
 

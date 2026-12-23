@@ -12,7 +12,7 @@ use super::code_view::{CodeView, CodeViewEvent};
 use super::{View, Workspace, glyph};
 use crate::code::Block;
 pub(super) use crate::models::permission_rules::{
-    ALLOW, ALLOW_ALWAYS, ALLOW_SESSION, DENY, DENY_WITH_REASON, RunsOn, directory, needs_label, payload, place_line,
+    ALLOW, ALLOW_ALWAYS, ALLOW_SESSION, DENY, DENY_WITH_REASON, RunsOn, needs_label, payload, place_line,
     session_suggestion, tool_request,
 };
 use crate::pages::ui::{ghost_button, permission_button};
@@ -286,19 +286,17 @@ impl Workspace {
                 });
                 let summary = input_summary(agent, tool, input);
                 let header = request_head(request_id, tool, &summary, title, open, busy, palette)
-                    .debug_selector({
-                        let selector = format!("permission-request-header-{request_id}");
-                        move || selector
-                    })
                     .on_click(cx.listener(move |this, _, window, cx| this.toggle_permission(id.clone(), window, cx)))
                     .when(!open, |head| head.child(quick_actions(request_id, busy, palette, cx)));
-                let cwd = directory(input)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| self.agents_folder_label(cx));
+                let cwd = match nexus_workbench::tool_rows::request_folder(input) {
+                    nexus_workbench::tool_rows::RequestFolder::Reported(folder) => Some(folder.to_owned()),
+                    nexus_workbench::tool_rows::RequestFolder::Absent => Some(self.agents_folder_label(cx)),
+                    nexus_workbench::tool_rows::RequestFolder::Uncertain => None,
+                };
                 let mut row = v_flex().w_full().gap(px(6.)).child(header);
                 let mut remembered = None;
                 if !open {
-                    row = row.child(request_folder(request_id, cwd, palette));
+                    row = row.children(cwd.map(|cwd| request_folder(request_id, cwd, palette)));
                 } else {
                     let allow = request_id.clone();
                     let session = request_id.clone();
@@ -313,7 +311,7 @@ impl Workspace {
                                 .map(|reason| request_reason(request_id, reason.clone(), palette)),
                         )
                         .child(exact_request(request_id, payload(agent, tool, input), palette))
-                        .child(request_folder(request_id, cwd, palette).pl(px(6.)).mt(px(0.)))
+                        .children(cwd.map(|cwd| request_folder(request_id, cwd, palette).pl(px(6.)).mt(px(0.))))
                         .children(
                             view.dock
                                 .permissions

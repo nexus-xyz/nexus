@@ -1,10 +1,8 @@
 //! Exact input and concise previews for command approvals.
 
 use nexus_session_types::event::SessionAgent;
-use nexus_session_types::tool_rows::COMMAND_KEYS;
+use nexus_session_types::tool_rows::{COMMAND_KEYS, FOLDER_KEYS, RequestFolder, request_folder};
 use serde_json::Value;
-
-const FOLDER_KEYS: [&str; 3] = ["cwd", "workdir", "working_directory"];
 
 /// Exact command text, including compound and multiline commands. Generic tools retain their full input.
 pub fn payload(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String {
@@ -52,18 +50,21 @@ fn compact_command<'a>(agent: Option<SessionAgent>, tool: &str, input: &'a Value
 }
 
 pub fn directory(input: &Value) -> Option<&str> {
-    FOLDER_KEYS
-        .into_iter()
-        .find_map(|key| input.get(key).and_then(Value::as_str))
+    match request_folder(input) {
+        RequestFolder::Reported(folder) => Some(folder),
+        RequestFolder::Absent | RequestFolder::Uncertain => None,
+    }
 }
 
-/// The one-line request text comes from the input offered for approval.
+/// The request preview comes from the input offered for approval.
 pub fn input_summary(agent: Option<SessionAgent>, tool: &str, input: &Value) -> String {
     if !matches!(tool, "Bash" | "exec_command") {
         return summarize(input);
     }
-    if let Some(command) = compact_command(agent, tool, input).or_else(|| input.as_str()) {
-        return summarize_line(command);
+    if let Some(command) = compact_command(agent, tool, input).or_else(|| input.as_str())
+        && let Some(line) = command.lines().find(|line| !line.trim().is_empty())
+    {
+        return summarize_line(line);
     }
     if input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty) {
         String::new()
@@ -97,4 +98,17 @@ fn summarize_line(line: &str) -> String {
         short.push('…');
     }
     short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn command_previews_use_the_first_non_empty_line() {
+        for command in ["make check\nprintf fixture", "\n  \nmake check\nprintf fixture"] {
+            assert_eq!(input_summary(None, "Bash", &json!({"command":command})), "make check");
+        }
+    }
 }

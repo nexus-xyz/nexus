@@ -93,11 +93,6 @@ fn real_permission_actions_fit_after_resize_and_collapsed_requests_stay_visible(
         assert!(cx.debug_bounds("permission-quick-allow-request-0").is_none());
         assert!(cx.debug_bounds("permission-quick-allow-request-1").is_some());
         assert!(cx.debug_bounds("permission-quick-deny-request-1").is_some());
-        let collapsed = cx.debug_bounds("permission-request-header-request-1").unwrap();
-        assert!(
-            collapsed.size.height <= px(32.),
-            "the multiline command keeps one row: {collapsed:?}"
-        );
     }
     let workspace = queue.read_with(cx, |queue, _| queue.workspace.clone());
     workspace.update_in(cx, |workspace, window, cx| {

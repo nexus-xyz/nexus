@@ -39,6 +39,18 @@ fn said(seq: i64, at: i64, text: &str, parent: Option<&str>) -> StoredEvent {
 }
 
 #[test]
+fn side_chat_uses_its_agent_for_the_command_summary() {
+    let command = "\nprintf fixture\nprintf follow-up";
+    let ask = serde_json::from_value(serde_json::json!({
+        "kind":"approval","requestId":"fixture","tool":"Bash",
+        "input":{"command":command,"run_in_background":true},"suggestions":[]
+    }))
+    .expect("Claude approval");
+    let blocks = super::own_blocks(&[event(1, 100, ask)], 100, nexus_workbench::event::SessionAgent::Claude);
+    assert!(matches!(&blocks[..], [Block::Approval { summary, .. }] if summary == "printf fixture"));
+}
+
+#[test]
 fn side_questions_keep_the_question_and_require_a_complete_command() {
     assert_eq!(
         side_question("/btw Explain this\nwithout edits"),

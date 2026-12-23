@@ -23,6 +23,7 @@ mod mode_option;
 mod permission;
 mod profile;
 mod steering;
+mod tool_reports;
 mod usage;
 mod wire;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
@@ -306,8 +307,7 @@ struct Call {
     /// The server's arguments without the agent's wrapper.
     mcp_input: Option<Value>,
     path: Option<String>,
-    raw_input: Value,
-    earlier_execute_inputs: Vec<Value>,
+    reports: Vec<tool_reports::Report>,
     content: Vec<Value>,
     raw_output: Value,
     status: String,
@@ -319,68 +319,13 @@ struct Call {
 }
 
 impl Call {
-    fn update_wrapped_input(&mut self, input: &Value) {
-        if empty_tool_input(input) {
-            return;
-        }
-        if let (Some(previous), Some(next)) = (self.raw_input.as_object_mut(), input.as_object()) {
-            if ["ServerName", "ToolName"].iter().any(|key| {
-                previous
-                    .get(*key)
-                    .zip(next.get(*key))
-                    .is_some_and(|(old, new)| old != new)
-            }) {
-                self.raw_input = input.clone();
-                return;
-            }
-            previous.extend(next.clone());
-        } else {
-            self.raw_input = input.clone();
-        }
+    fn last_input(&self) -> &Value {
+        self.reports
+            .iter()
+            .rev()
+            .find_map(|report| report.input.as_ref())
+            .unwrap_or(&Value::Null)
     }
-
-    fn update_execute_input(&mut self, input: Option<&Value>) {
-        let normalize = |command: &str| {
-            if command.trim().is_empty() {
-                Value::Null
-            } else {
-                json!({"command": command})
-            }
-        };
-        if let Some(command) = self.raw_input.as_str() {
-            self.raw_input = normalize(command);
-        }
-        let Some(input) = input else { return };
-        let normalized = input.as_str().map(normalize);
-        let input = normalized.as_ref().unwrap_or(input);
-        if empty_tool_input(input) {
-            return;
-        }
-        let previous = std::mem::replace(&mut self.raw_input, input.clone());
-        if !empty_tool_input(&previous) {
-            self.earlier_execute_inputs.push(previous);
-        }
-        self.earlier_execute_inputs
-            .retain(|earlier| !report_contains(input, earlier));
-    }
-}
-
-fn report_contains(later: &Value, earlier: &Value) -> bool {
-    earlier == later
-        || earlier
-            .as_object()
-            .zip(later.as_object())
-            .is_some_and(|(earlier, later)| {
-                earlier.iter().all(|(key, value)| {
-                    matches!(key.as_str(), "description" | "timeout") || later.get(key) == Some(value)
-                })
-            })
-}
-
-fn empty_tool_input(input: &Value) -> bool {
-    input.is_null()
-        || input.as_object().is_some_and(serde_json::Map::is_empty)
-        || input.as_str().is_some_and(|text| text.trim().is_empty())
 }
 
 /// Memory instructions for a conversation opening with the host-provided MCP servers.
@@ -1123,6 +1068,7 @@ impl Driver {
         let tool_failure = self.tool_failure.take();
         let interrupted = tool_failure.is_none() && stopped;
         out.extend(self.end_text());
+        let servers = self.mcp.names();
         for id in self.open_calls.drain() {
             if let Some(call) = self.calls.get_mut(&id)
                 && !call.shown
@@ -1132,7 +1078,7 @@ impl Driver {
                     call.mcp_name = None;
                     call.mcp_input = None;
                 }
-                out.push(Self::show_tool(&self.profile, id, call));
+                out.push(Self::show_tool(&self.profile, &servers, id, call));
             }
         }
         if self.profile.collects_usage()
@@ -1561,29 +1507,13 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// MCP calls can have kind `execute`. Use their qualified name and arguments before checking the kind.
-    fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
-        if let Some(name) = &call.mcp_name {
-            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
-            return (name.clone(), input.clone());
+    fn shown_as(call: &Call, profile: &Profile, servers: &[String], approval: bool) -> (String, Value) {
+        if let Some(presentation) = tool_reports::reconcile(call, profile, servers, approval) {
+            return presentation;
         }
-        if call.kind == "execute" {
-            let input = if empty_tool_input(&call.raw_input) {
-                json!({})
-            } else {
-                crate::tool_rows::shell_input(&call.raw_input).unwrap_or_else(|| call.raw_input.clone())
-            };
-            if !call.earlier_execute_inputs.is_empty() {
-                let mut reports: Vec<&Value> = call.earlier_execute_inputs.iter().collect();
-                reports.push(&input);
-                // The current report is the last entry, numbered from one.
-                let mut display = json!({"reportedInputs": reports, "currentReport": reports.len()});
-                if let Some(command) = input.get("command") {
-                    display["command"] = command.clone();
-                }
-                return ("Bash".into(), display);
-            }
-            return ("Bash".into(), input);
+        if let Some(name) = &call.mcp_name {
+            let input = call.mcp_input.as_ref().unwrap_or_else(|| call.last_input());
+            return (name.clone(), input.clone());
         }
         let diff = call
             .content
@@ -1614,7 +1544,7 @@ impl Driver {
             (kind @ ("read" | "edit"), None) => {
                 let title = call.title.trim();
                 let name = if title.is_empty() { kind } else { title };
-                (crate::tool_rows::acp_title_name(name), call.raw_input.clone())
+                (crate::tool_rows::acp_title_name(name), call.last_input().clone())
             }
             _ => {
                 let name = [&call.name, &call.title]
@@ -1622,15 +1552,15 @@ impl Driver {
                     .find(|name| !name.is_empty())
                     .cloned()
                     .unwrap_or_else(|| profile.name.to_string());
-                (name, call.raw_input.clone())
+                (name, call.last_input().clone())
             }
         }
     }
 
-    fn show_tool(profile: &Profile, id: String, call: &mut Call) -> Out {
+    fn show_tool(profile: &Profile, servers: &[String], id: String, call: &mut Call) -> Out {
         call.shown = true;
-        let (name, mut input) = Self::shown_as(call, profile);
-        if call.kind == "execute" && call.mcp_name.is_none() && empty_tool_input(&call.raw_input) {
+        let (name, mut input) = Self::shown_as(call, profile, servers, false);
+        if name == "Bash" && !tool_reports::nonempty(&input) {
             input = json!({"description": call.title});
         }
         Out::Event(WbEvent::Tool {
@@ -1670,14 +1600,29 @@ impl Driver {
         let id = id.to_string();
         out.extend(self.end_text());
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
+        let servers = self.mcp.names();
         let call = self.calls.entry(id.clone()).or_default();
-        let prior_wrapper = call.name == "call_mcp_tool";
         let native_shell = self.profile.app_http.is_some_and(|app| {
             update["title"]
                 .as_str()
                 .is_some_and(|name| name == app.shell || app.shell_aliases.contains(&name))
         });
         let execute_frame = field(update, "kind").map_or(native_shell, |kind| kind == "execute");
+        let mcp_tool = self
+            .profile
+            .mcp_tool_name
+            .and_then(|normalize| normalize(update, &servers));
+        let raw = update.get("rawInput").filter(|input| tool_reports::nonempty(input));
+        if raw.is_some() || mcp_tool.is_some() || execute_frame {
+            call.reports.push(tool_reports::Report {
+                input: raw.cloned(),
+                mcp: mcp_tool.as_ref().map(|tool| McpTool {
+                    name: tool.name.clone(),
+                    input: tool.input.as_deref().cloned().map(Cow::Owned),
+                }),
+                execute: execute_frame,
+            });
+        }
         if let Some(kind) = text("kind") {
             call.kind = kind;
         } else if native_shell {
@@ -1696,48 +1641,6 @@ impl Driver {
         {
             call.result_wrapper = Some(wrapper);
         }
-        let input = update.get("rawInput");
-        let explicit_command = call.kind == "execute"
-            && input.is_some_and(|input| {
-                crate::tool_rows::COMMAND_KEYS
-                    .iter()
-                    .any(|key| input.get(*key).is_some())
-            });
-        let fresh_command = explicit_command && field(update, "name") != Some("call_mcp_tool");
-        let wrapped_mcp = !generic
-            && !fresh_command
-            && call.name == "call_mcp_tool"
-            && (!execute_frame
-                || field(update, "name").is_some()
-                || input.is_none_or(|input| {
-                    empty_tool_input(input)
-                        || ["ServerName", "ToolName", "Arguments"]
-                            .iter()
-                            .any(|key| input.get(*key).is_some())
-                }));
-        if wrapped_mcp {
-            if let Some(input) = input {
-                call.update_wrapped_input(input);
-            }
-        } else if !generic && call.kind == "execute" {
-            if prior_wrapper && (execute_frame || fresh_command) {
-                call.raw_input = Value::Null;
-                call.earlier_execute_inputs.clear();
-                if field(update, "name").is_none() {
-                    call.name.clear();
-                }
-            }
-            call.update_execute_input(input);
-        } else if let Some(input) = input
-            && (generic || !empty_tool_input(input) || empty_tool_input(&call.raw_input))
-        {
-            call.raw_input = input.clone();
-        }
-        let wrapped = wrapped_mcp.then(|| json!({"name":call.name,"rawInput":call.raw_input}));
-        let mcp_tool = self
-            .profile
-            .mcp_tool_name
-            .and_then(|normalize| normalize(wrapped.as_ref().unwrap_or(update), &self.mcp.names()));
         if self.profile.mcp_result_wrapper.is_some() {
             if update.get("rawOutput").is_some() && !asked {
                 call.mcp_name = mcp_tool.as_ref().map(|tool| tool.name.clone());
@@ -1751,9 +1654,6 @@ impl Driver {
             if let Some(input) = tool.input {
                 call.mcp_input = Some(input.into_owned());
             }
-        } else if execute_frame || fresh_command {
-            call.mcp_name = None;
-            call.mcp_input = None;
         }
         if (!generic || !call.ended)
             && let Some(status) = text("status")
@@ -1792,13 +1692,13 @@ impl Driver {
             && call.kind.is_empty()
             && call.name.is_empty()
             && call.mcp_name.is_none()
-            && call.raw_input.is_null();
+            && call.last_input().is_null();
         let waits_for_diff = call.mcp_name.is_none()
             && matches!(call.kind.as_str(), "edit" | "delete" | "move")
             && call.content.is_empty();
         let waits_for_result = call.result_wrapper.is_some();
         if !call.shown && (ended || (!waits_for_result && (asked || !(waits_for_kind || waits_for_diff)))) {
-            out.push(Self::show_tool(&self.profile, id.clone(), call));
+            out.push(Self::show_tool(&self.profile, &servers, id.clone(), call));
         }
         if ended && !call.ended {
             call.ended = true;
@@ -1924,6 +1824,7 @@ impl Driver {
         let mut out = self.taken(true);
         out.extend(self.tool(call, true));
         let tool_use_id = tool_use_id.map(String::from);
+        let servers = self.mcp.names();
         let (tool, input) = tool_use_id
             .as_ref()
             .and_then(|id| self.calls.get(id))
@@ -1931,10 +1832,7 @@ impl Driver {
                 if generic {
                     return ("ACP tool".into(), call.permission_snapshot.approval_input());
                 }
-                match call.result_wrapper {
-                    Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
-                    None => Self::shown_as(call, &self.profile),
-                }
+                Self::shown_as(call, &self.profile, &servers, true)
             })
             .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
         let suggestions = options

@@ -85,7 +85,7 @@ fn groks_use_tool_events_show_the_qualified_tool_arguments_and_result() {
     );
     let call = driver.calls.get(CALL).expect("the pending call");
     assert_eq!(
-        Driver::shown_as(call, &driver.profile),
+        Driver::shown_as(call, &driver.profile, &driver.mcp.names(), false),
         ("mcp__nexus__ping".into(), input)
     );
 

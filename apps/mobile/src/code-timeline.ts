@@ -293,8 +293,12 @@ export function summarize(name: string, raw: unknown): Summary {
   const input = record(raw);
   const path = (key = "file_path") => shortPath(text(input[key]) || text(input.path) || text(input.notebook_path));
   switch (name) {
-    case "Bash":
-      return { verb: "Run", detail: firstLine(text(input.command) || text(input.description)), code: true };
+    case "Bash": {
+      const key = ["command", "cmd", "Command", "CommandLine"].find((name) => Object.hasOwn(input, name));
+      const command = key === undefined ? text(input.description)
+        : typeof input[key] === "string" ? input[key] : JSON.stringify(input[key]) ?? "";
+      return { verb: "Run", detail: firstLine(command), code: true };
+    }
     case "BashOutput":
       return { verb: "Read output", detail: text(input.bash_id), code: true };
     case "KillShell":
