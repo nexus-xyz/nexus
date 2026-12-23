@@ -17,6 +17,7 @@ use nexus_desktop_sidebar::panel;
 use nexus_desktop_ui::buttons::{focusable, glyph};
 use nexus_desktop_ui::i18n::{self, tr};
 use nexus_desktop_ui::palette::{Palette, ThemeChoice};
+use nexus_desktop_ui::settings_fields::SettingsFields;
 use nexus_desktop_ui::{chat_width, zoom};
 use nexus_desktop_values::chat_width::ChatWidth;
 use nexus_session_types::reply_reveal::ReplyStreaming;
@@ -26,6 +27,7 @@ use crate::app::{NexusWeb, narrow};
 #[cfg(target_family = "wasm")]
 use crate::platform::{replies as kept_replies, save_replies, save_theme};
 use crate::settings_pages::{self, Place};
+use crate::settings_search::Search;
 use crate::shell;
 
 const THEME: &str = "theme";
@@ -33,6 +35,12 @@ const LANGUAGE: &str = "language";
 const WIDTH: &str = "chat-width";
 const REPLIES: &str = "show-replies";
 const MOTION: &str = "reduce-motion";
+
+/// The settings the page draws. On a narrow window every conversation width is as wide as the screen.
+pub(crate) fn drawn(narrow: bool) -> &'static [&'static str] {
+    let all = &[THEME, LANGUAGE, MOTION, REPLIES, WIDTH];
+    if narrow { &all[..4] } else { all }
+}
 
 /// "Show replies" as picked, for every chat that is open.
 struct Replies(ReplyStreaming);
@@ -94,12 +102,16 @@ pub struct SettingsOpen {
     themes: [FocusHandle; 3],
     pub(crate) language: Entity<LanguagePicker>,
     _language: Subscription,
+    pub(crate) search: Search,
+    pub(crate) list_scroll: ScrollHandle,
+    /// Shows a setting a search found: the page scrolls to it and marks it.
+    pub(crate) fields: SettingsFields,
     /// What happened to each setting's last change.
     status: HashMap<&'static str, RowStatus>,
 }
 
 impl SettingsOpen {
-    pub(crate) fn new(cx: &mut Context<NexusWeb>) -> SettingsOpen {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<NexusWeb>) -> SettingsOpen {
         cx.set_global(Replies(kept_replies()));
         follow_kept(cx);
         let language = cx.new(|_| LanguagePicker::default());
@@ -114,6 +126,9 @@ impl SettingsOpen {
             themes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             language,
             _language: changed,
+            search: Search::new(window, cx),
+            list_scroll: ScrollHandle::new(),
+            fields: SettingsFields::new(window, ScrollHandle::new()),
             status: HashMap::new(),
         }
     }
@@ -163,12 +178,13 @@ impl NexusWeb {
     /// Settings are no longer on screen. False: they were not.
     pub(crate) fn leave_settings(&mut self, cx: &mut Context<Self>) -> bool {
         self.settings.status.clear();
+        self.settings.fields.clear();
         self.settings.language.update(cx, |picker, cx| picker.leave(cx));
         std::mem::take(&mut self.settings.open)
     }
 
     /// "Back to app": the chat or the channel under Settings.
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
         if !self.leave_settings(cx) {
             return;
         }
@@ -190,7 +206,14 @@ impl NexusWeb {
     /// Gives Settings the keys once they show, so Escape and Tab reach them.
     pub(crate) fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.open && std::mem::take(&mut self.settings.wants_keys) {
-            window.focus(&self.settings.keys, cx);
+            self.clear_search_words(window, cx);
+            // As on Desktop, Settings open with the keys in their search. On a phone that would raise its keyboard.
+            if self.sidebar_open(window) && !narrow(window) {
+                let words = self.settings.search.words.clone();
+                words.update(cx, |words, cx| words.focus(window, cx));
+            } else {
+                window.focus(&self.settings.keys, cx);
+            }
         }
     }
 
@@ -269,14 +292,27 @@ impl NexusWeb {
                 this.changed(MOTION, kept, cx);
             }),
         );
+        let fields = self.settings.fields.clone();
+        let theme = fields.field(THEME, theme, None, cx);
+        let language = fields.field(LANGUAGE, language, None, cx);
+        let motion = fields.field(MOTION, motion, None, cx);
+        let replies = fields.field(REPLIES, replies, None, cx);
+        let width = width.map(|width| fields.field(WIDTH, width, None, cx));
         frame::page(narrow)
+            .track_scroll(&fields.scroll())
             .track_focus(&self.settings.keys)
             .key_context("Settings")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !this.shell.has_menu() {
-                    cx.stop_propagation();
-                    this.close_settings(cx);
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" if !this.shell.has_menu() => this.close_settings(cx),
+                    // The key the search shows. A field on the page keeps it.
+                    "/" if this.settings.keys.is_focused(window) && this.sidebar_open(window) => {
+                        let words = this.settings.search.words.clone();
+                        words.update(cx, |words, cx| words.focus(window, cx));
+                    }
+                    _ => return,
                 }
+                cx.stop_propagation();
             }))
             .child(
                 v_flex()
@@ -329,7 +365,7 @@ impl NexusWeb {
     }
 
     /// Opens a page of Settings: here, or nexus.inc's with a full page load.
-    fn open_page(&mut self, place: Place, cx: &mut Context<Self>) {
+    pub(crate) fn open_page(&mut self, place: Place, cx: &mut Context<Self>) {
         match place {
             Place::Here => {
                 self.list_open = false;
@@ -347,11 +383,26 @@ impl NexusWeb {
     }
 
     /// Settings' list, in the sidebar's place. A page that nexus.inc draws has the arrow of a link that leaves.
-    pub(crate) fn render_settings_list(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_settings_list(
+        &self,
+        width: f32,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let names = crate::shell::names(self.session());
         let account = self.session().and_then(|session| session.account.as_ref());
-        let mut rows = div().id("settings-nav");
-        for (ix, (part, pages)) in settings_pages::rows(account).into_iter().enumerate() {
+        let mut rows = div().id("settings-nav").track_scroll(&self.settings.list_scroll);
+        let searches = self.settings.search.searches();
+        if searches {
+            rows = rows.children(self.render_found(palette, window, cx));
+        }
+        let parts = if searches {
+            Vec::new()
+        } else {
+            settings_pages::rows(account)
+        };
+        for (ix, (part, pages)) in parts.into_iter().enumerate() {
             let label = match part {
                 Part::You => {
                     let lead = frame::disc(panel::initials(&names.person), palette);
@@ -388,7 +439,10 @@ impl NexusWeb {
         }
         let back = frame::back(palette).on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
         let ground = nexus_desktop_ui::frost::Look::now(&palette).panel;
-        frame::nav(back, None, rows, ground, palette)
+        let search =
+            frame::search_box(&self.settings.search.words, palette).debug_selector(|| "settings-search".into());
+        frame::nav(back, Some(search), rows, ground, palette)
+            .capture_key_down(cx.listener(Self::settings_list_key))
             .debug_selector(|| "settings-list".into())
             .w(px(width))
             .into_any_element()

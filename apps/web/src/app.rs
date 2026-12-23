@@ -292,7 +292,7 @@ impl NexusWeb {
             _copied_reset: None,
             shell,
             channels: ChannelsOpen::default(),
-            settings: SettingsOpen::new(cx),
+            settings: SettingsOpen::new(window, cx),
             lane: Default::default(),
             start: crate::start::Start::default(),
             transcript_focus,
@@ -1256,6 +1256,7 @@ impl Render for NexusWeb {
         }
         let palette = crate::shell::palette(window, cx);
         // The kit draws Markdown, inputs and scrollbars from its own theme.
+        cx.set_global(nexus_desktop_ui::palette::Theme(palette));
         kit_theme::apply(crate::shell::is_dark(window, cx), window, cx);
         self.sync_placeholder(window, cx);
         let root = div()

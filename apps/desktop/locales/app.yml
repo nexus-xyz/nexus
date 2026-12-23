@@ -1765,3 +1765,9 @@ _version: 2
 "Keep in list":
   es: "Mantener en la lista"
   pt-BR: "Manter na lista"
+"Search settings":
+  es: "Buscar en la configuración"
+  pt-BR: "Buscar nas configurações"
+"No settings match.":
+  es: "Ninguna opción coincide."
+  pt-BR: "Nenhuma configuração corresponde."

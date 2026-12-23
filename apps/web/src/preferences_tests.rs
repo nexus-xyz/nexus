@@ -184,3 +184,26 @@ fn the_languages_menu_takes_the_keys_before_settings_do(cx: &mut TestAppContext)
     draw(cx);
     assert!(!drawn("settings", cx));
 }
+
+#[gpui_kit::test]
+fn the_search_over_the_list_has_the_keys_and_shows_the_setting(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    click("open-settings", cx);
+    cx.simulate_input("streaming");
+    draw(cx);
+    assert!(drawn("settings-hit-0", cx) && !drawn("settings-hit-1", cx));
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(
+        app.read_with(cx, |app, _| app.settings.fields.highlighted_target()),
+        Some("show-replies")
+    );
+    // The first Escape in the search clears it, the second leaves.
+    click("settings-search", cx);
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(drawn("settings", cx) && !drawn("settings-hit-0", cx));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!drawn("settings", cx) && drawn("composer-surface", cx));
+}

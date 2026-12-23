@@ -598,7 +598,12 @@ impl Workspace {
                     .fields
                     .field("show-replies", self.render_show_replies(palette, cx), None, cx),
             )
-            .child(self.render_chat_width(palette, cx))
+            .child(
+                self.settings
+                    .shell
+                    .fields
+                    .field("chat-width", self.render_chat_width(palette, cx), None, cx),
+            )
             .child(self.render_privacy(account, palette, cx))
     }
 

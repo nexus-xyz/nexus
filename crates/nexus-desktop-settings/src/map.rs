@@ -839,6 +839,20 @@ impl Dest {
                         S::Appearance,
                     ),
                     field(
+                        "Show replies",
+                        "How a reply appears while the agent writes it.",
+                        "show-replies",
+                        &["streaming", "word", "paragraph", "typing", "answer"],
+                        S::Appearance,
+                    ),
+                    field(
+                        "Conversation width",
+                        "How wide the conversation and the composer are.",
+                        "chat-width",
+                        &["chat", "column", "wide", "narrow", "full width", "line length"],
+                        S::Appearance,
+                    ),
+                    field(
                         "Notifications",
                         "Get an alert when a session needs your attention.",
                         "notifications",

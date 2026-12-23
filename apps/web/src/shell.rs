@@ -274,7 +274,7 @@ impl NexusWeb {
                             style.size.height = Some(relative(1.).into());
                             let content = panel::frame_content(width);
                             let content = if self.settings.open {
-                                content.child(self.render_settings_list(width, palette, cx))
+                                content.child(self.render_settings_list(width, palette, window, cx))
                             } else {
                                 content
                                     .child(self.shell.sidebar.clone().cached(style))

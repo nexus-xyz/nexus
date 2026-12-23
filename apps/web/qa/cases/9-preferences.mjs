@@ -6,6 +6,9 @@ const kept = (app) => app.page.evaluate(() => JSON.parse(localStorage.getItem("n
 /** The gear at the sidebar's foot, and the page's controls, in a window 1280 by 800. */
 const GEAR = [234, 774];
 
+/** Takes the keys from the list's search to the page: a press beside its column, on nothing. */
+async function onPage(app) { await app.click(1262, 780); await app.wait(100); }
+
 async function gear(app) { await app.click(...GEAR); await app.wait(300); await app.quiet(); }
 
 const looks = Object.fromEntries(["light", "dark"].map((scheme) => [`the page, ${scheme}`, async (t) => {
@@ -42,6 +45,7 @@ export default {
   async "a choice is kept, with the keyboard alone"(t) {
     const app = await t.open(SETTINGS);
     await app.quiet();
+    await onPage(app);
     // The three theme cards, Language, Reduce motion, then the three ways to show replies.
     for (let i = 0; i < 5; i += 1) await app.page.keyboard.press("Tab");
     await app.page.keyboard.press("Enter"); await app.wait(200);
@@ -64,6 +68,7 @@ export default {
     const dark = async () => (await app.pixel(1262, 780))[0] < 100;
     t.check(!(await dark()), "it starts as the system asks");
     // System is picked; the key before it goes round to Dark.
+    await onPage(app);
     await app.page.keyboard.press("Tab"); await app.page.keyboard.press("ArrowLeft"); await app.wait(400); await app.quiet();
     t.check(await dark() && (await theme()) === "dark", `the page is dark at once and the choice is kept, got ${await theme()}`);
     await t.shot("dark on a light system");
@@ -80,7 +85,7 @@ export default {
 
   async "a language, with the keyboard, and the browser's own"(t) {
     const app = await t.open(SETTINGS);
-    await app.quiet(); await t.shot("english");
+    await app.quiet(); await t.shot("english"); await onPage(app);
     for (let i = 0; i < 4; i += 1) await app.page.keyboard.press("Tab");
     await app.page.keyboard.press("Enter"); await app.wait(300); await app.quiet(); await t.shot("menu");
     await app.page.keyboard.type("port"); await app.wait(300);
@@ -97,6 +102,7 @@ export default {
     await app.quiet(); await t.shot("standard");
     const before = await app.page.screenshot();
     await app.click(234, 974); await app.wait(300); await app.quiet();
+    await onPage(app);
     // The theme's cards, Language, Reduce motion, the three ways to show replies, then Standard and Wide.
     for (let i = 0; i < 10; i += 1) await app.page.keyboard.press("Tab");
     await app.page.keyboard.press("Enter"); await app.wait(300); await app.quiet();
@@ -130,7 +136,7 @@ export default {
     await app.quiet();
     const asked = app.page.waitForRequest((request) => request.isNavigationRequest(), { timeout: 8_000 });
     // Integrations, the row under Preferences.
-    await app.click(100, 182);
+    await app.click(100, 218);
     const { pathname } = new URL((await asked).url());
     t.check(pathname === "/app/acme/settings/connectors", `the row leads to nexus.inc's page, got ${pathname}`);
   },
@@ -141,6 +147,26 @@ export default {
     await app.page.touchscreen.tap(24, 22); await app.wait(300); await app.quiet();
     await t.shot("list");
     t.check(app.url === SETTINGS, "the list is Settings' own");
+  },
+
+  async "a search over the list"(t) {
+    const app = await t.open(SETTINGS);
+    await app.quiet();
+    // The search has the keys as Settings open.
+    await app.page.keyboard.type("width"); await app.wait(300); await app.quiet(); await t.shot("found");
+    await app.page.keyboard.press("Enter"); await app.wait(400); await t.shot("the setting is marked");
+    t.check(app.url === SETTINGS, "a setting on this page opens nothing else");
+    await app.quiet();
+    // Its first control has the keys: Standard, then Wide.
+    await app.page.keyboard.press("Tab"); await app.page.keyboard.press("Enter"); await app.wait(300);
+    t.check((await kept(app)).chatWidth?.preset === "wide", `the found setting has the keys, got ${JSON.stringify(await kept(app))}`);
+    // The key the search shows.
+    await onPage(app); await app.page.keyboard.press("/"); await app.wait(100);
+    await app.page.keyboard.press("Control+a"); await app.page.keyboard.type("integr"); await app.wait(300); await app.quiet(); await t.shot("a page");
+    const asked = app.page.waitForRequest((request) => request.isNavigationRequest(), { timeout: 8_000 });
+    await app.page.keyboard.press("Enter");
+    const { pathname } = new URL((await asked).url());
+    t.check(pathname === "/app/acme/settings/connectors", `a page of nexus.inc's opens there, got ${pathname}`);
   },
 
   async "search over Settings"(t) {

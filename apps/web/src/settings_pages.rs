@@ -3,6 +3,7 @@
 
 use nexus_client_core::account::Account;
 use nexus_desktop_settings::map::{Dest, Part, Visibility, layout};
+use nexus_desktop_settings::search::search;
 
 /// Where a row leads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,13 +41,51 @@ fn place(dest: Dest) -> Option<Place> {
     })
 }
 
-/// The list of `account`, in Desktop's order. Desktop folds some pages under another's row, as Billing under Usage; here
-/// each has a row of its own, after that one. Nobody known yet: what everyone has.
-pub(crate) fn rows(account: Option<&Account>) -> Vec<(Part, Vec<(Dest, Place)>)> {
+fn visibility(account: Option<&Account>) -> Visibility {
     let permissions = account
         .map(|account| account.permissions.as_slice())
         .unwrap_or_default();
-    let visibility = Visibility::of(permissions, account.is_some_and(Account::personal), true);
+    Visibility::of(permissions, account.is_some_and(Account::personal), true)
+}
+
+/// What a search over the list found.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Found {
+    pub(crate) label: &'static str,
+    /// The page a setting is on; empty for a page.
+    pub(crate) on: &'static str,
+    pub(crate) place: Place,
+    /// The setting on a page here.
+    pub(crate) anchor: Option<&'static str>,
+}
+
+/// What `query` names, best first: pages, and the settings this app draws (`drawn`). A setting on one of nexus.inc's
+/// pages gives the page: Desktop's page for it may have more on it than nexus.inc's.
+pub(crate) fn find(query: &str, account: Option<&Account>, drawn: &[&'static str]) -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
+    for hit in search(query, &visibility(account)) {
+        let Some(place) = place(hit.dest) else { continue };
+        let page = hit.dest.title();
+        let setting = hit.anchor.filter(|_| place == Place::Here);
+        if setting.is_some_and(|anchor| !drawn.contains(&anchor))
+            || found.iter().any(|one| one.place == place && one.anchor == setting)
+        {
+            continue;
+        }
+        found.push(Found {
+            label: if setting.is_some() { hit.label } else { page },
+            on: if setting.is_some() { page } else { "" },
+            place,
+            anchor: setting,
+        });
+    }
+    found
+}
+
+/// The list of `account`, in Desktop's order. Desktop folds some pages under another's row, as Billing under Usage; here
+/// each has a row of its own, after that one. Nobody known yet: what everyone has.
+pub(crate) fn rows(account: Option<&Account>) -> Vec<(Part, Vec<(Dest, Place)>)> {
+    let visibility = visibility(account);
     let held = |row: Dest| {
         let others = Dest::ALL
             .into_iter()
@@ -108,6 +147,33 @@ mod tests {
     fn a_personal_account_has_no_people() {
         let account = json!({ "user": null, "tenant": { "kind": "personal" } });
         assert!(!listed(&account).concat().contains(&"People"));
+    }
+
+    #[test]
+    fn a_search_finds_the_settings_here_and_the_pages_of_nexus_inc() {
+        let account: Account = serde_json::from_value(json!({
+            "user": null, "tenant": { "kind": "company" }, "role": "owner", "permissions": ["org.billing", "spend.read_all"]
+        }))
+        .expect("an account");
+        let drawn = ["theme", "show-replies"];
+        let names = |query: &str| -> Vec<_> {
+            let found = find(query, Some(&account), &drawn);
+            found.into_iter().map(|one| (one.label, one.place)).collect()
+        };
+        assert_eq!(names("theme")[0], ("Theme", Place::Here));
+        assert_eq!(names("streaming")[0], ("Show replies", Place::Here));
+        assert!(names("transparency").is_empty(), "Desktop has it, this app does not");
+        assert!(names("billing").contains(&("Billing", Place::Nexus("settings/billing"))));
+        for query in ["usage", "key", "model", "a"] {
+            let found = names(query);
+            let mut once = found.clone();
+            once.dedup();
+            assert_eq!(found, once, "{query}: each place once");
+        }
+        assert!(
+            find("billing", None, &drawn).iter().all(|one| one.label != "Billing"),
+            "not for a person who may not see it"
+        );
     }
 
     #[test]
