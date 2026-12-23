@@ -19,7 +19,10 @@ impl ConnectorsPage {
         let name = &card.connector.name;
         let detail = self.chat_editor.details.get(name).filter(|_| card.connector.offered);
         let saved = self.chat_editor.saved.as_ref()?;
-        let writes = detail.map(|detail| policy::writes(name, detail)).unwrap_or_default();
+        let writes = match detail {
+            Some(detail) => policy::writes(name, detail),
+            None => std::collections::BTreeSet::new(),
+        };
         let retained: Vec<_> = saved
             .operations
             .iter()
