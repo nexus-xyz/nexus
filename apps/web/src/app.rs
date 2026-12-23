@@ -35,6 +35,7 @@ use crate::images::Message;
 use crate::lines::{Kind, Line};
 use crate::model_menu::{self, ModelMenu};
 use crate::route::{self, History, Links, PREVIEW_ORG, Route};
+use crate::search;
 use crate::settings::SettingsOpen;
 use crate::skills::Skills;
 use crate::transcript::Transcript;
@@ -130,6 +131,13 @@ pub struct NexusWeb {
     pub(crate) links: Links,
     /// The org slug in the address. None until nexus.inc names it.
     org: Option<String>,
+    /// Reads the person's accounts for the switcher (`accounts.rs`). None: nobody signed in here.
+    pub(crate) read_orgs: Option<crate::gateway::ReadOrgs>,
+    /// The switcher's list on its way. A new read drops the one before.
+    pub(crate) reading_orgs: Option<Task<()>>,
+    /// Where the switcher went: a native build has no page to load.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) went_to: Option<String>,
     /// The tab's title as last set.
     shown_title: String,
     /// In a narrow window, whether the chat list fills it (else the open chat does). It starts true on a home
@@ -149,6 +157,8 @@ pub struct NexusWeb {
     pub(crate) model_menu: Entity<ModelMenu>,
     /// The composer's `/` menu (`skills.rs`).
     pub(crate) skills: Skills,
+    /// The search over the page, while it is open (`search.rs`).
+    pub(crate) search: Option<search::Open>,
     /// The person drags files over the page.
     pub(crate) files_over: bool,
     /// How many pastes, drops and picks are being read, and whether the message goes out after them.
@@ -251,6 +261,10 @@ impl NexusWeb {
             base,
             links,
             org: None,
+            read_orgs: None,
+            reading_orgs: None,
+            #[cfg(not(target_family = "wasm"))]
+            went_to: None,
             shown_title: String::new(),
             list_open,
             history: History::new(place()),
@@ -261,6 +275,7 @@ impl NexusWeb {
             composer,
             model_menu,
             skills: Skills::default(),
+            search: None,
             files_over: false,
             attaching: 0,
             send_when_ready: false,
@@ -284,6 +299,7 @@ impl NexusWeb {
             _subscriptions: vec![subscription, picks, caret, sidebar_events, cloud_changes, unsent],
         };
         this.follow_history(cx);
+        Self::follow_search_key(window, cx);
         #[cfg(target_family = "wasm")]
         {
             Self::follow_file_pastes(window, cx);
@@ -500,12 +516,11 @@ impl NexusWeb {
                 ("Choose an account", self.links.choose_account()),
                 ("Sign out", self.links.sign_out()),
             ],
-            Phase::Ready => {
-                vec![
-                    ("Settings", self.settings_path().unwrap_or_default()),
-                    ("Sign out", self.links.sign_out()),
-                ]
-            }
+            Phase::Ready => vec![
+                ("Settings", self.settings_path().unwrap_or_default()),
+                ("Switch account", self.links.choose_account()),
+                ("Sign out", self.links.sign_out()),
+            ],
         };
         let link = |(title, href): (&str, String)| crate::a11y::Link {
             href,
@@ -513,6 +528,19 @@ impl NexusWeb {
             current: title == "Settings" && self.settings.open,
         };
         pages.into_iter().map(link).collect()
+    }
+
+    pub(crate) fn links(&self) -> &Links {
+        &self.links
+    }
+
+    /// The address of the account with this `segment`: a new chat there.
+    pub(crate) fn account_path(&self, segment: &str) -> String {
+        let route = Route {
+            org: Some(segment.to_string()),
+            ..Route::default()
+        };
+        route.path(&self.base)
     }
 
     /// The address of chat `id`.
@@ -576,6 +604,7 @@ impl NexusWeb {
         let client = nexus_desktop_protocol::connect(config, &socket, cx);
         self.cloud
             .update(cx, |cloud, cx| cloud.connect(client.clone(), sign_in.make_chat(), cx));
+        self.read_orgs = Some(sign_in.read_orgs());
         self.look_for_protocol(client, cx);
         self.follow_network(cx);
         self._sign_in = Some(cx.spawn(async move |this, cx| {
@@ -1227,6 +1256,7 @@ impl Render for NexusWeb {
         kit_theme::apply(crate::shell::is_dark(window), window, cx);
         self.sync_placeholder(window, cx);
         let root = div()
+            .relative()
             .size_full()
             .flex()
             .bg(palette.background)
@@ -1263,6 +1293,7 @@ impl Render for NexusWeb {
                     }
                 });
                 root.child(self.render_frame(palette, main, window, cx))
+                    .children(self.search.as_ref().map(|open| open.search.clone()))
             }
         }
     }
