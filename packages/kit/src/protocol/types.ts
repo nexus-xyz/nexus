@@ -847,7 +847,10 @@ export type OpenPrompt = {
   summary: string;
   /** The decisions the agent accepts. */
   options: PromptOption[];
-  /** For a `ui` prompt: the app feature it waits for. Only an app that offers it can answer. */
+  /**
+   * A `ui` prompt names the app feature that handles it.
+   * An approval can require a full review before the person allows it.
+   */
   feature?: Feature | null;
 };
 
