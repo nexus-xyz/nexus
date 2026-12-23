@@ -18,6 +18,7 @@
 //! - [`extras`]: large saves, a session's pull requests and its project's commands.
 //! - [`folders`]: the folders of the engine's computer.
 //! - [`project_settings`]: a project's name, its place in the list and its setup script.
+//! - [`projects`]: the list of projects as it changes, and the clones that become projects.
 //! - [`turn_events`]: how a turn ended and what it gave, by the session's events.
 //! - [`wire`]: the wire rules every type follows.
 //! - [`lint`] and [`compat`]: the checks on `protocol.json`: the wire rules, and no breaking change to a stable operation.
@@ -38,6 +39,7 @@ pub mod hello;
 pub mod lint;
 pub mod ops;
 pub mod project_settings;
+pub mod projects;
 pub mod prompt_events;
 pub mod related;
 pub mod requests;

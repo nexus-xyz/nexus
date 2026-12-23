@@ -31,6 +31,8 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Peer, Server, serve_socket};
 
 /// The scenarios this host does not play, by name, and why.
 const SKIPPED: &[(&str, &str)] = &[
+    ("watch-projects", "this engine does not have the `projects` feature yet"),
+    ("clone-project", "this engine does not have the `projects` feature yet"),
     (
         "lagged",
         "a slow app's events wait in the store, so no subscription ends",

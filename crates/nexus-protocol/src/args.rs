@@ -62,6 +62,10 @@ pub struct ListProjectsArgs {
     /// Only this organization's projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
+    /// `true`: only archived projects. Absent: only projects not archived. Only for a server with the `projects`
+    /// feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

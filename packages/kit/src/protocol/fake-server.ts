@@ -4,7 +4,7 @@
 import type { Json, JsonObject, Received, Setup, SetupSession, SetupStart, SetupTool, Target } from "./conformance";
 import { changeAgentWork, readAgentWork } from "./fake-agent-work";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
-import { FakeProjects } from "./fake-projects";
+import { FakeProjects, projectsChange, type Told } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
@@ -50,6 +50,7 @@ const WITHOUT_COMPUTER = new Set(["getSession", "listSessionEvents", "watchSessi
 const INTERNAL = new Set([
   "answerUiRequest",
   "addProject",
+  "cloneProject",
   "listFolders",
   "getProjectSettings",
   "updateProject",
@@ -89,6 +90,7 @@ const INTERNAL = new Set([
 
 /** The operations that change state: each needs idempotencyKey. */
 const CHANGES_STATE = new Set([
+  "cloneProject",
   "addProject",
   "updateProject",
   "removeProject",
@@ -137,6 +139,8 @@ const REQUIRED: Record<string, string[]> = {
   unwatch: ["sub"],
   watchAccount: [],
   listProjects: [],
+  watchProjects: [],
+  cloneProject: ["source"],
   addProject: ["folder"],
   listFolders: ["path"],
   getProjectSettings: ["project"],
@@ -163,8 +167,8 @@ const REQUIRED: Record<string, string[]> = {
   finishSession: ["session", "how"],
   listSessionTools: ["session"],
   uploadAttachment: ["upload", "name", "mediaType", "data", "done"],
-  resolveSessionStart: ["project", "text"],
-  createSession: ["project", "text"],
+  resolveSessionStart: ["text"],
+  createSession: ["text"],
   answerUiRequest: ["request"],
   listSessionFiles: ["session"],
   searchSessionFiles: ["session", "query", "by"],
@@ -292,6 +296,7 @@ interface Watch {
   follows:
     | { kind: "events"; queue: string }
     | { kind: "account" }
+    | { kind: "projects"; told: Told }
     | { kind: "changes"; ask: Ask; sent: string }
     | { kind: "terminal"; terminal: string }
     | ({ kind: "sessions" } & ListWatch);
@@ -580,7 +585,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "projects", "noProject"],
       limits: this.limits,
       now: this.now(),
     };
@@ -712,6 +717,16 @@ export class FakeServer implements Target {
         });
         return { sub };
       }
+      case "watchProjects": {
+        const sub = this.newSub();
+        after.push(() => {
+          const told = this.projects.now(this.nexusApp());
+          this.app.watches.set(sub, { session: "", follows: { kind: "projects", told }, read: 0 });
+          const all = projectsChange({ projects: new Map(), clones: new Map() }, told, true);
+          if (all) this.sendTo(sub, "projectsChanged", all);
+        });
+        return { sub };
+      }
       case "watchSessions": {
         const sub = this.newSub();
         after.push(() => {
@@ -737,7 +752,7 @@ export class FakeServer implements Target {
       case "getTurn":
         return this.turnPage(args.session, args.turn, args.offset);
       case "listProjects":
-        return { projects: this.projects.list().filter((project) => args.org === undefined || project.org === args.org) };
+        return { projects: this.projects.list(args) };
       case "signInEngine":
         for (const field of ["gateway", "org"]) {
           if (args[field] === "") throw new Refusal("invalid_request", `${field} is empty.`, field);
@@ -776,6 +791,14 @@ export class FakeServer implements Target {
   private change(name: string, args: JsonObject, after: (() => void)[]): JsonObject {
     if (name === "createSession") return this.createSession(args, after);
     if (name === "uploadAttachment") return this.upload(args);
+    if (name === "cloneProject") {
+      const answer = this.projects.clone(args);
+      after.push(() => {
+        this.sendProjects();
+        this.projects.cloneEnds(String((answer.clone as JsonObject).id));
+      });
+      return answer;
+    }
     if (name === "addProject") return this.projects.add(args);
     if (name === "updateProject") return this.projects.update(args);
     if (name === "removeProject") return this.projects.remove(args);
@@ -1010,7 +1033,7 @@ export class FakeServer implements Target {
       state: "running",
       where: value("where"),
       org: null,
-      project: String(args.project),
+      project: args.project === undefined ? null : String(args.project),
       agent: value("agent"),
       model: value("model"),
       parent: null,
@@ -1211,6 +1234,24 @@ export class FakeServer implements Target {
   private sendChanges(): void {
     this.sendQueues();
     this.sendLists();
+    this.sendProjects();
+  }
+
+  /** The connection is one of the owner's Nexus apps. */
+  private nexusApp(): boolean {
+    return !this.app.guest && !this.app.thirdParty;
+  }
+
+  private sendProjects(): void {
+    this.each(() => {
+      for (const [sub, { follows }] of [...this.app.watches]) {
+        if (follows.kind !== "projects") continue;
+        const now = this.projects.now(this.nexusApp());
+        const change = projectsChange(follows.told, now, false);
+        follows.told = now;
+        if (change) this.sendTo(sub, "projectsChanged", change);
+      }
+    });
   }
 
   private sendQueues(): void {

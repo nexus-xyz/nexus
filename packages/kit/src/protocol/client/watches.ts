@@ -34,6 +34,7 @@ export interface Watch {
 export type Subject =
   | { call: "watchSession"; session: string; after: Seq; give(item: WatchItem<SessionPush>): void }
   | { call: "watchSessions"; push: "sessionsChanged"; args: Fields; give(item: WatchItem<never>): void }
+  | { call: "watchProjects"; push: "projectsChanged"; args: Fields; give(item: WatchItem<never>): void }
   | { call: "watchAccount"; push: "accountChanged"; args: Fields; give(item: WatchItem<never>): void };
 
 interface Watched {

@@ -7,7 +7,8 @@
 //! It also offers the workspace and terminal operations, over files and output it keeps in memory.
 //! It plays Gateway for a session on a person's computer, and an engine that connected to Gateway itself.
 //! It lists a session's tools, asks an app for one, and starts sessions by the settings of the scenario.
-//! It plays the engine of a person's computer too: an app signs it in, and adds its one folder as a project.
+//! It plays the engine of a person's computer too: an app signs it in, adds its one folder as a project, and
+//! clones repositories of GitHub.
 //! The hello token `$var:guestToken` signs in a person each session is shared with, and `$var:appToken` a third-party
 //! app of the owner. Any other token is the owner's Nexus app.
 //! Its queue fills by message count only: it keeps no byte limit and does not merge waiting deltas.
@@ -29,6 +30,7 @@ mod extras;
 mod lists;
 mod own_computer;
 mod project_settings;
+mod projects;
 mod queue;
 mod related;
 #[cfg(not(target_family = "wasm"))]
@@ -46,6 +48,7 @@ use nexus_protocol::conformance::{Received, Setup, SetupStart, SetupWorkspace, T
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::extras::ProjectCommand;
 use nexus_protocol::hello::{Auth, Feature, Limits, PROTOCOL_VERSION, ServerHello, ServerInfo, ServerKind};
+use nexus_protocol::projects::ProjectClone;
 use nexus_protocol::rows::{Org, Project};
 use nexus_protocol::wire::Time;
 use nexus_protocol::workspace::{ChangedFile, WatchSessionChangesArgs};
@@ -98,6 +101,7 @@ enum Follows {
     Terminal(String),
     /// The person's organizations and projects, which stay as the setup has them.
     Account,
+    Projects(projects::Told),
     /// The rows a filter takes, and each row it sent last, by id.
     Sessions {
         filter: WatchSessionsArgs,
@@ -148,6 +152,8 @@ pub struct FakeServer {
     projects: Vec<Project>,
     /// By the project's id.
     kept_projects: BTreeMap<String, project_settings::Kept>,
+    /// By id.
+    clones: BTreeMap<String, ProjectClone>,
     /// The tools that wait for an app.
     ui_waits: Vec<UiWait>,
     limits: Limits,
@@ -214,6 +220,8 @@ impl FakeServer {
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
                 Feature::Folders,
+                Feature::Projects,
+                Feature::NoProject,
             ],
             limits: self.limits,
             auth: self.token_expires_ms.map(|ms| Auth {
@@ -292,7 +300,7 @@ impl FakeServer {
                 Follows::Events(_) => json!({"session": watch.session, "after": watch.read}),
                 Follows::Changes { .. } => json!({"session": watch.session}),
                 Follows::Terminal(terminal) => json!({"session": watch.session, "terminal": terminal}),
-                Follows::Account | Follows::Sessions { .. } => json!({}),
+                Follows::Account | Follows::Projects(_) | Follows::Sessions { .. } => json!({}),
             };
             self.push(json!({"event": "lagged", "sub": sub, "payload": payload}), None, None);
         }
