@@ -456,7 +456,7 @@ async fn start_run(
         (started.session, machine, failed)
     };
     // A start that went on after a restart or a failed step: its times are not a whole start's.
-    let resumed = reconnecting || failed.is_some();
+    let mut resumed = reconnecting || failed.is_some();
     // Gateway can end the session while its machine is still queued or booting: its deadline ends the wait too.
     let comes_up = machine_or_thread(
         start,
@@ -485,11 +485,17 @@ async fn start_run(
                 return Ok(thread);
             }
             cloud.wake(&machine)?;
+            // The machine list says the machine woke: `running` reads it, as for a reopened start.
+            machines.sync(&settings());
             let woke = beside(
                 running(machines, &machine, None, &start.waiting),
                 start_steps::watch_machine(machines, &machine, run),
             );
             clock.step("running", woke.await)?;
+            // Its time includes Gateway's run and the machine's sleep: no whole start's time.
+            resumed = true;
+            // The app reached the machine itself, so its copy of the notes goes, as on any start it reaches.
+            send_memory(cloud, &machine, start).await;
             Some(thread)
         }
         Err(failure) => {
