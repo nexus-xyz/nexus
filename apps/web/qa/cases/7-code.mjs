@@ -54,6 +54,14 @@ const asks = both(async (t, scheme) => {
 });
 
 export default {
+  async "paste an image"(t) {
+    const app = await open(t, [...running, ENDED]);
+    await app.type("Look at "); await app.pasteImage(64, 64, "this");
+    const { alert, attached } = await app.until((text) => text.alert !== "", 5000); await app.quiet(); await t.shot("refused");
+    t.check(alert === "Code sessions can't take images in the browser yet.", `the app says why not, got "${alert}"`);
+    t.check(attached === "" && (await app.draft()) === "Look at this", "the words copied with it stay");
+  },
+
   "a session in light": reads.light,
   "a session in dark": reads.dark,
   "a permission in light": permits.light,
