@@ -23,10 +23,7 @@ mod watch_limit;
 
 pub use watch_limit::WatchNoticeLimit;
 
-/// How the notice of a command a provider ran outside the shared terminal starts (`observe.rs`), followed by its bypass
-/// code and `)`. An agent with its own shell bypasses on every command, so a reader may show only the first notice of
-/// each code.
-pub const BYPASS_NOTICE: &str = "Terminal bypass (";
+pub use nexus_session_types::session_lines::BYPASS_NOTICE;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;

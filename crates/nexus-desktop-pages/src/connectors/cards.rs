@@ -179,6 +179,20 @@ pub(super) fn availability_status(availability: &Availability) -> Status {
     }
 }
 
+pub(super) fn suspended_status<'a>(accounts: impl Iterator<Item = &'a Connection>) -> Option<Status> {
+    let mut total = 0;
+    let mut suspended = 0;
+    for account in accounts {
+        total += 1;
+        suspended += usize::from(account.suspended);
+    }
+    match suspended {
+        0 => None,
+        n if n == total => Some(status("Suspended", Tone::Off)),
+        n => Some(status(format!("{n} of {total} suspended"), Tone::Warn)),
+    }
+}
+
 /// Whose account it runs with, from the reader's side (`accountStatus`).
 pub(super) fn account_status(
     connector: &Connector,
@@ -192,6 +206,9 @@ pub(super) fn account_status(
         if mine.iter().any(|item| item.needs_reconnect) {
             return Some(status("Your account needs reconnecting", Tone::Warn));
         }
+        if let Some(problem) = suspended_status(mine.iter().copied()) {
+            return Some(problem);
+        }
         return Some(match (mine.len(), connector.usable) {
             (count, _) if count > 1 => status(format!("You have {count} accounts"), Tone::On),
             (1, _) => status("You're connected", Tone::On),
@@ -203,6 +220,9 @@ pub(super) fn account_status(
     if takes("org") {
         if org.iter().any(|item| item.needs_reconnect) {
             return Some(status("Organization account needs reconnecting", Tone::Warn));
+        }
+        if let Some(problem) = suspended_status(org.iter().copied()) {
+            return Some(problem);
         }
         if !chose && connector.usable == Access::Unavailable {
             return Some(status("Not available to you", Tone::Off));
@@ -325,8 +345,8 @@ pub(super) fn card(
         }
     }
     Card {
-        name: connector_name(&connector.name),
-        line: short_line(&connector.description),
+        name: connector.display_name.clone(),
+        line: connector.purpose.clone(),
         mine: mine.into_iter().cloned().collect(),
         org: org.into_iter().cloned().collect(),
         availability: availability.cloned(),
@@ -397,6 +417,9 @@ pub(super) fn row_status(card: &Card, rights: Rights) -> Option<Status> {
     if card.mine.iter().chain(&card.org).any(|item| item.needs_reconnect) {
         return Some(status("Reconnect needed", Tone::Warn));
     }
+    if let Some(problem) = suspended_status(card.mine.iter().chain(&card.org)) {
+        return Some(problem);
+    }
     match card.mine.len() {
         0 => {}
         1 => return Some(status("Connected", Tone::On)),
@@ -433,13 +456,11 @@ pub(super) fn quick_connect(card: &Card, rights: Rights) -> bool {
         && connector.oauth
 }
 
-/// Whether a card matches the filter: its display name, its id or its line, any case. An empty filter matches all.
+/// Every word must occur, but a task can span the service name and an operation summary.
 pub(super) fn matches_filter(card: &Card, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty()
-        || [&card.name, &card.connector.name, &card.line]
-            .iter()
-            .any(|text| text.to_lowercase().contains(&query))
+    query
+        .split_whitespace()
+        .all(|word| card.connector.search.contains(&word.to_lowercase()))
 }
 
 /// A tone's dot, as Outside access colours its own: mint for working, amber for a step to take (never red, which is

@@ -94,7 +94,7 @@ pub(super) fn parse_clock(text: &str) -> Option<u16> {
 }
 
 /// "Every 2 hours", "Mon, Thu at 09:00", "Weekdays at 08:30", "Only when started".
-pub(super) fn describe_when(when: &When) -> String {
+pub fn describe_when(when: &When) -> String {
     const DAY: u32 = 24 * 60;
     match when {
         When::Manual => "Only when started".into(),
