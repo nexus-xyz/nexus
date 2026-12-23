@@ -86,12 +86,8 @@ fn before(waiting: &[i64], message: i64, position: u32) -> Option<i64> {
 impl Workbench {
     /// The seqs of the messages that wait for the running turn, first the next one.
     fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
-        let Some(live) = self.live(thread_id) else {
-            return Vec::new();
-        };
-        let state = live.state();
-        let waiting = state.turns.iter().filter(|turn| turn.held.is_some());
-        waiting.filter_map(|turn| turn.seq).collect()
+        let line = self.waiting_line(thread_id);
+        line.into_iter().map(|(seq, _)| seq).collect()
     }
 
     /// The approval that opened prompt `request_id`, while it waits for its answer.

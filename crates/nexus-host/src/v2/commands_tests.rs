@@ -3,7 +3,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
-use nexus_protocol::conformance::AsyncTarget;
+use nexus_protocol::conformance::{AsyncTarget, Received};
 use serde_json::{Value, json};
 
 use super::commands::Lanes;
@@ -69,6 +69,84 @@ fn queued_messages_change_by_their_turn() {
         assert_eq!(events(&mut host, "queueCancel").await[0]["seq"], seqs[1]);
         let now = call(&mut host, "getSession", json!({"session": "a"})).await;
         assert_eq!(now["ok"]["row"]["queued"], 2);
+    });
+}
+
+/// The next `sessionQueue`, past the events that come before it: each message's turn, text and hold.
+async fn queue(host: &mut Host) -> Value {
+    loop {
+        let push = frame(host).await;
+        match push["event"].as_str() {
+            Some("sessionEvents") => {}
+            Some("sessionQueue") => return push["payload"]["queue"].clone(),
+            _ => panic!("{push}"),
+        }
+    }
+}
+
+/// An app that starts again has the words of what waits. It gets the whole list after each change, and only then.
+#[test]
+fn an_app_gets_the_words_of_the_messages_that_wait() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let send = json!({"session": "a", "text": "Add a run"});
+        let one = command(&mut host, "sendSessionMessage", send).await["ok"]["turn"].take();
+        host.connect().await;
+        host.send(json!({"hello": {"protocol": 2, "token": "t"}})).await;
+        assert!(frame(&mut host).await["hello"].is_object());
+        let watched = call(&mut host, "watchSession", json!({"session": "a", "after": 3})).await;
+        assert_eq!(watched["ok"]["head"], 3, "{watched}");
+        let said = |turn: &Value, text: &str, held: bool| json!({"turn": turn, "text": text, "held": held});
+        let live = frame(&mut host).await;
+        assert_eq!(
+            live["payload"]["queue"],
+            json!([said(&one, "Add a run", false)]),
+            "{live}"
+        );
+
+        let send = json!({"session": "a", "text": "Then a swim"});
+        let two = command(&mut host, "sendSessionMessage", send).await["ok"]["turn"].take();
+        let both = json!([said(&one, "Add a run", false), said(&two, "Then a swim", false)]);
+        assert_eq!(queue(&mut host).await, both);
+
+        let changes = [
+            (
+                &one,
+                json!({"kind": "edit", "text": "Add two runs"}),
+                json!([said(&one, "Add two runs", false), said(&two, "Then a swim", false)]),
+            ),
+            (
+                &two,
+                json!({"kind": "move", "position": 1}),
+                json!([said(&two, "Then a swim", false), said(&one, "Add two runs", false)]),
+            ),
+            (
+                &one,
+                json!({"kind": "hold", "held": true}),
+                json!([said(&two, "Then a swim", false), said(&one, "Add two runs", true)]),
+            ),
+            (
+                &two,
+                json!({"kind": "cancel"}),
+                json!([said(&one, "Add two runs", true)]),
+            ),
+        ];
+        for (turn, change, now) in changes {
+            let args = json!({"session": "a", "message": turn, "change": change});
+            let changed = command(&mut host, "changeQueuedMessage", args).await;
+            assert_eq!(changed["ok"], json!({}), "{changed}");
+            assert_eq!(queue(&mut host).await, now);
+        }
+
+        // The hold it has already, and an event of the turn that runs, say nothing of the queue.
+        let again = json!({"session": "a", "message": one, "change": {"kind": "hold", "held": true}});
+        assert_eq!(command(&mut host, "changeQueuedMessage", again).await["ok"], json!({}));
+        let text = json!({"kind": "text", "id": "m_1", "text": "Done", "parent": null});
+        host.sessions["a"]
+            .does(serde_json::from_value(text).expect("an event"))
+            .expect("stored");
+        assert_eq!(frame(&mut host).await["event"], "sessionEvents");
+        assert!(matches!(host.receive().await, Received::Quiet));
     });
 }
 

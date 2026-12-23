@@ -48,10 +48,16 @@ const SKIPPED: &[(&str, &str)] = &[
         "terminal-shared-command",
         "this host does not offer the commands that the agent and the person share yet",
     ),
-    ("queue", NO_WORDS),
-    ("interrupt", NO_WORDS),
-    ("queue-words", NO_WORDS),
-    ("stop-holds-queue", NO_WORDS),
+    ("queue", LOGS_AT_ONCE),
+    (
+        "interrupt",
+        "send now adds the message to the running turn, and does not stop it",
+    ),
+    ("queue-words", LOGS_AT_ONCE),
+    (
+        "stop-holds-queue",
+        "only a chat holds what waits, and this host runs coding sessions",
+    ),
     (
         "session-list",
         "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
@@ -72,7 +78,9 @@ const SKIPPED: &[(&str, &str)] = &[
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
 
-const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
+// `commands_tests.rs` has the queue's tests.
+const LOGS_AT_ONCE: &str =
+    "this host stores a message when it is sent, also one that waits, so the events have other places";
 // `row_facts_tests.rs` has these rules' tests.
 const CLOCK: &str = "the host stores its machine's time, which no test moves";
 
