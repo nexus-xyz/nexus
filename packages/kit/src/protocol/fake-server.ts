@@ -915,7 +915,7 @@ export class FakeServer implements Target {
     const text = String(start.text ?? "");
     if (kind === "child" && text.trim() === "") throw new Refusal("invalid_request", "A subsession needs a task.", "text");
     const id = `cs_${this.sessionCounter++}`;
-    const titles = { fork: session.row.title, sideChat: "Side chat", child: text };
+    const titles = { fork: session.row.title ?? "", sideChat: "Side chat", child: text };
     const started = this.emptySession({
       ...session.row,
       ...(start.agent === undefined ? {} : { agent: start.agent }),
