@@ -217,7 +217,10 @@ impl AgentsTool {
     /// that work started or ended.
     fn due(&self, every: Duration, row: Option<RowWork>) -> bool {
         let now = Instant::now();
-        self.next <= now || self.read_at.is_some_and(|at| at + every <= now || row != self.row)
+        self.next <= now
+            || self
+                .read_at
+                .is_some_and(|at| at + every <= now || (row.is_some() && row != self.row))
     }
 
     fn refresh_live(&mut self, store: &crate::stream::DraftStore, cx: &mut App) {
