@@ -1,17 +1,32 @@
-//! Images in a chat's message, from the paste to the server.
+//! Images and data files in a chat's message, from the paste, the drop or the picker to the server.
 
 use super::*;
-use crate::images::Offered;
+use crate::images::{Files, Offered};
 
 const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-fn paste(app: &Entity<NexusWeb>, bytes: Vec<u8>, cx: &mut VisualTestContext) {
-    let offered = Offered {
-        name: "Pasted image.png".into(),
-        media_type: "image/png".into(),
+fn offered(name: &str, media_type: &str, bytes: Vec<u8>) -> Offered {
+    Offered {
+        name: name.into(),
+        media_type: media_type.into(),
+        size: bytes.len(),
         bytes: futures::future::ready(Ok(bytes)).boxed_local(),
-    };
+    }
+}
+
+fn paste(app: &Entity<NexusWeb>, bytes: Vec<u8>, cx: &mut VisualTestContext) {
+    let offered = offered("Pasted image.png", "image/png", bytes);
     cx.update(|window, cx| app.update(cx, |app, cx| app.attach(vec![offered], false, window, cx)));
+}
+
+/// The person drags files over the page, drops them, or picks them.
+fn files(app: &Entity<NexusWeb>, files: Files, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| app.update(cx, |app, cx| app.on_files(files, window, cx)));
+    draw(cx);
+}
+
+fn note(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) -> Option<String> {
+    app.read_with(cx, |app, _| app.paste_note.as_ref().map(|note| note.to_string()))
 }
 
 fn dot() -> Vec<u8> {
@@ -112,4 +127,63 @@ fn a_paste_says_why_it_takes_no_image(cx: &mut TestAppContext) {
         Some("Pasted image.png is not an image Nexus can read.")
     );
     assert_eq!(attached(&app, cx), 7);
+}
+
+#[gpui_kit::test]
+fn dropped_files_go_up_with_the_message(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
+    files(&app, Files::Dragged(true), cx);
+    assert!(app.read_with(cx, |app, _| app.files_over));
+    // Windows says a CSV is Excel's. Its name decides.
+    let csv = offered("sales.csv", "application/vnd.ms-excel", b"a,b\n1,2".to_vec());
+    files(
+        &app,
+        Files::Given(vec![csv, offered("dot.png", "image/png", dot())]),
+        cx,
+    );
+    assert!(!app.read_with(cx, |app, _| app.files_over));
+    assert_eq!((attached(&app, cx), note(&app, cx)), (2, None));
+    // The caret is in the composer.
+    cx.simulate_input("Sum it");
+    cx.simulate_keystrokes("enter");
+    server.settle(cx);
+    let uploads = server.calls("uploadAttachment");
+    let sent = |at: usize| (uploads[at]["name"].as_str(), uploads[at]["mediaType"].as_str());
+    assert_eq!(sent(0), (Some("sales.csv"), Some("text/csv")));
+    assert_eq!(sent(1), (Some("dot.png"), Some("image/png")));
+    let message = &server.calls("sendSessionMessage")[0];
+    assert_eq!(message["text"], "Sum it");
+    assert_eq!(message["attachments"].as_array().map(Vec::len), Some(2));
+}
+
+#[gpui_kit::test]
+fn a_chat_says_which_files_it_leaves_out(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    let give = |given: Vec<Offered>, cx: &mut VisualTestContext| {
+        files(&app, Files::Given(given), cx);
+        (attached(&app, cx), note(&app, cx).unwrap_or_default())
+    };
+    let text = |name: &str| offered(name, "text/plain", b"words".to_vec());
+    // The one it takes still goes in.
+    let (count, why) = give(vec![text("a.txt"), offered("a.pdf", "application/pdf", vec![1])], cx);
+    assert_eq!(
+        (count, why.as_str()),
+        (1, "A chat takes images and data files (CSV, JSON, text and Excel).")
+    );
+    // It does not read a file it will not take.
+    let mut large = text("large.csv");
+    large.size = 6 * 1024 * 1024;
+    large.bytes = futures::future::pending().boxed_local();
+    let (count, why) = give(vec![large], cx);
+    assert_eq!(
+        (count, why.as_str()),
+        (1, "large.csv is too large: a file may be at most 5 MB.")
+    );
+    let (count, why) = give((0..8).map(|at| text(&format!("{at}.txt"))).collect(), cx);
+    assert_eq!((count, why.as_str()), (8, "A message takes at most 8 files."));
+    // Images have a count of their own.
+    assert_eq!(
+        give(vec![offered("dot.png", "image/png", dot())], cx),
+        (9, String::new())
+    );
 }
