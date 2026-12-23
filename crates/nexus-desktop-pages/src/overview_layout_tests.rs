@@ -90,9 +90,14 @@ fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
 
 fn shaped_width(cx: &mut VisualTestContext, text: &str, size: f32) -> f32 {
     cx.update(|window, _| {
-        let mut run = gpui_kit::TextRun::default();
-        run.len = text.len();
-        run.font.family = "Geist Mono".into();
+        let run = gpui_kit::TextRun {
+            len: text.len(),
+            font: gpui_kit::Font {
+                family: "Geist Mono".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let line = window
             .text_system()
             .shape_line(text.to_string().into(), px(size), &[run], None);
