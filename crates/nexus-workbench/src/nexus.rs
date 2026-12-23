@@ -425,6 +425,7 @@ impl Driver {
                 raw: json!("acceptForSession"),
             }],
             parent: None,
+            feature: None,
         }));
         out
     }

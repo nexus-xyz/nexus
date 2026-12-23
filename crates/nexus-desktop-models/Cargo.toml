@@ -12,6 +12,9 @@ license = "MIT"
 [features]
 # Grok on the person's subscription, for `plan_book`'s Grok tests. The app turns it on with its own `grok` feature.
 grok = ["nexus-workbench/grok"]
+copilot = ["nexus-workbench/copilot"]
+vibe = ["nexus-workbench/vibe"]
+muse = ["nexus-workbench/muse"]
 # The app's tests read a few model states that only tests need (`ProjectsMode::probing`, ...). `cfg(test)` is set
 # only for this crate's own tests.
 test-support = ["nexus-desktop-services/test-support"]
@@ -22,9 +25,14 @@ nexus-client = { path = "../nexus-client", features = ["mcp"] }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 # The Code session data the sidebar reads (`code_sessions`), at its old path here.
 nexus-session-types = { workspace = true }
+nexus-assistant.workspace = true
 nexus-desktop-core = { path = "../nexus-desktop-core" }
 nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
+# The Inbox's rules, at their old path here (`inbox`).
+nexus-desktop-inbox = { path = "../nexus-desktop-inbox" }
+nexus-desktop-values = { path = "../nexus-desktop-values" }
+nexus-desktop-transcript = { path = "../nexus-desktop-transcript" }
 # A bot run's events from Gateway's stored history (`bots_runs.rs`), read with its page type.
 nexus-cloud = { path = "../nexus-cloud" }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }

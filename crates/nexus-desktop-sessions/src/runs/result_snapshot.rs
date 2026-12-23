@@ -195,6 +195,7 @@ mod tests {
             base: None,
             changes: None,
             tests: None,
+            started_by_person: false,
             seq,
         };
         let row = append(

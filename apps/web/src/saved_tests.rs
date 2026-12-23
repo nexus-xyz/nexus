@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use nexus_desktop_ui::saved::Saved;
 use nexus_desktop_values::chat_width::{ChatWidth, Preset};
+use nexus_session_types::reply_reveal::ReplyStreaming;
 
 use super::{Shelf, Stored};
 
@@ -36,7 +37,13 @@ fn each_choice_reads_back_what_was_saved() {
     saved.save_chat_width(width).expect("saved");
     saved.save_transparency("custom", 40, 12).expect("saved");
     saved.save_language(Some("pt-BR".into())).expect("saved");
+    saved.save_replies(ReplyStreaming::Whole).expect("saved");
 
+    assert_eq!(saved.replies(), ReplyStreaming::Whole);
+    assert_eq!(
+        kept(Some(r#"{"replyStreaming":"later"}"#)).replies(),
+        ReplyStreaming::Paragraph
+    );
     assert_eq!(saved.last_appearance_dark(), Some(true));
     assert_eq!(saved.zoom(), 1.25);
     assert!(saved.reduce_motion());

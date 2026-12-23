@@ -1334,3 +1334,31 @@ fn an_overview_entry_this_build_cannot_read_leaves_the_others_listed() {
     );
     assert!(each_readable::<Project>("m1", &Value::Null).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn machine_transcript_keeps_the_session_agents_compact_command_summary() {
+    let fake = Fake::new(PROTOCOL);
+    let mut summary = thread("t-summary", "running");
+    summary["agent"] = json!("codex");
+    fake.host.lock().unwrap().threads.push(summary);
+    let machines = machines(&fake);
+    machines.sync(&settings(&[("m-summary", "me@box")]));
+    until("Codex session", || machines.thread("m-summary", "t-summary").is_some()).await;
+    fake.push_event(
+        "t-summary",
+        json!({
+            "kind":"approval","requestId":"fixture","tool":"Bash",
+            "input":{"command":"make check","environmentId":"local"},"suggestions":[]
+        }),
+    );
+    until("approval", || {
+        machines
+            .transcript("m-summary", "t-summary", false)
+            .and_then(Result::ok)
+            .is_some_and(|log| log.last == 1)
+    })
+    .await;
+    let log = machines.transcript("m-summary", "t-summary", false).unwrap().unwrap();
+    assert!(matches!(&log.blocks[..], [crate::code::Block::Approval { summary, .. }] if summary == "make check"));
+    machines.shutdown();
+}

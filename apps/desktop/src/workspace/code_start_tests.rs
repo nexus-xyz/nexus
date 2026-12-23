@@ -116,6 +116,41 @@ fn a_start_answer_for_another_draft_leaves_this_one(cx: &mut TestAppContext) {
     });
 }
 
+/// The list on screen was read before the session was made: the view waits for the next one, and does not say that the
+/// session is not here. Once listed, a session that leaves the list is missing.
+#[gpui_kit::test]
+fn a_session_just_started_is_not_missing_before_the_list_has_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let (workspace, cx, draft) = starting(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let missing = |workspace: &Workspace| match &workspace.view {
+            View::Code(view) => workspace.code_missing(view),
+            _ => panic!("the Code view stays open"),
+        };
+        let id = "my-session".to_string();
+        workspace.on_code_events(vec![CodeEvent::Created { draft, id: id.clone() }], window, cx);
+        workspace.code_list.loaded = true;
+        workspace.just_started_listed();
+        assert!(!missing(workspace), "a read from before the start lands");
+
+        workspace.projects = vec![crate::code::CodeProject {
+            id: "project".into(),
+            name: "project".into(),
+            branch: None,
+            pinned: false,
+            remotes: Vec::new(),
+            sessions: vec![crate::workspace::session_keys::tests::session(&id)],
+            machine: None,
+            added_at: 0,
+            empty_workspace: false,
+        }];
+        workspace.just_started_listed();
+        assert!(!missing(workspace));
+        workspace.projects.clear();
+        assert!(missing(workspace), "it was listed, and it is gone");
+    });
+}
+
 /// Its own failure: the view offers Try again and Edit, and New session takes a start again.
 #[gpui_kit::test]
 fn its_own_failure_ends_the_start(cx: &mut TestAppContext) {

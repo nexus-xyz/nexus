@@ -267,7 +267,7 @@ export default function Sessions() {
       ) : undefined}
       ListEmptyComponent={history.loading || history.opening ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
+          {locked ? "No locked sessions." : agent ? `No sessions by ${agent}.` : "Your sessions appear here, wherever they run."}
         </Text>
       )}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{section.title}</Text>}

@@ -5,7 +5,7 @@ or graphics card is needed. They are run by hand; CI does not run them.
 
 ## Run
 
-Build the bundle first (`apps/web/scripts/build.sh`). Install Playwright and its Chromium outside the repository:
+Build the bundle first (`apps/web/scripts/build.sh`). Run `npm ci` in the repository's root. Install Playwright and its Chromium outside the repository:
 
 ```sh
 npm install --prefix ~/qa playwright && npx --prefix ~/qa playwright install chromium
@@ -51,11 +51,15 @@ The variable keeps the browsers of other Playwright versions, which `playwright 
 | --- | --- |
 | `cases/` | The cases, one file per area. |
 | `browser.mjs` | Starts a browser with a software graphics card, and drives the app with real mouse, keys and touch. |
-| `gateway.mjs` | Serves the bundle and the fake Gateway from one address. It can fail, stall and cut answers short. |
+| `gateway.mjs` | Serves the bundle and the fake Gateway from one address: the page, the sign-in and a new chat. |
+| `board.mjs` | A Board in memory, for Channels. The fake Gateway serves it once a case calls `serveBoard`. It also runs alone, for Nexus Desktop. |
+| `assistant.mjs` | The Assistant in memory. The fake Gateway serves it once a case calls `serveAssistant`. |
+| `core.mjs` | The fake Gateway's core protocol, on `packages/kit/src/protocol/fake-server.ts`. It answers messages, and it can refuse, stall and break the connection. |
+| `code-session.mjs` | The Code session that the cases of `7-code.mjs` open. |
 | `run.mjs`, `measure.mjs` | The two commands. |
 
 ## Add a case
 
 A case is a named function in a file under `cases/`. It gets `t`: `t.open(address)` opens the app, `t.gateway` holds the
-chats and the faults, `t.check(true or false, what should hold)` records an answer, and `t.shot(name)` keeps a picture.
+chats and the faults (`t.gateway.core.fail` refuses a call), `t.check(true or false, what should hold)` records an answer, and `t.shot(name)` keeps a picture.
 The app draws on a canvas, so read its text from the accessibility copy (`app.text()`), not from the page.

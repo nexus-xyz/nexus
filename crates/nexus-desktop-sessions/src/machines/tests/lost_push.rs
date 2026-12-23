@@ -14,6 +14,7 @@ fn question() -> WbEvent {
         description: None,
         suggestions: vec![],
         parent: None,
+        feature: None,
     }
 }
 
@@ -26,6 +27,12 @@ async fn a_push_lost_on_the_way_is_read_back_at_the_next_live_row() {
     let (machine, thread) = ("lost-push", "t-lost-push");
     machines.sync(&settings(&[(machine, "me@box")]));
     until("connected", || matches!(status(&machines), Status::Connected { .. })).await;
+    // The relay finishes its initial catch-up before delivering any live push.
+    fake.push("wb:thread", super::thread("t-lost-push-fence", "idle"));
+    until("the first live push arrives", || {
+        machines.thread(machine, "t-lost-push-fence").is_some()
+    })
+    .await;
     let asked = row(thread, 1, question());
     fake.host.lock().expect("fake host").events.push(asked.clone());
     let pending = || {

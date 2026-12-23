@@ -18,6 +18,16 @@ pub struct Terminal {
     private: bool,
     created_at: String,
     exit_code: Option<i32>,
+    command: Option<String>,
+    background: bool,
+    /// The agent got the result of the last `share`.
+    shared: bool,
+    started_at: Option<String>,
+    ended_at: Option<String>,
+    /// Closed after it ended. `restore` brings it back.
+    pub off_the_list: bool,
+    /// What the agent typed in it.
+    pub agent_inputs: Vec<String>,
     kept: Vec<u8>,
     /// The bytes before `kept` that are gone.
     dropped: u64,
@@ -31,13 +41,52 @@ impl Terminal {
             title: kind.to_owned(),
             state: state.to_owned(),
             size,
-            driver: if kind == "shell" { "person" } else { "agent" },
+            driver: match kind == "shell" || state == "awaitingUser" {
+                true => "person",
+                false => "agent",
+            },
             private: false,
             created_at: at.to_owned(),
             exit_code: None,
+            command: None,
+            background: false,
+            shared: false,
+            started_at: (state == "running").then(|| at.to_owned()),
+            ended_at: None,
+            off_the_list: false,
+            agent_inputs: Vec::new(),
             kept: Vec::new(),
             dropped: 0,
         }
+    }
+
+    /// Sets the command it runs, which is its title too.
+    pub fn runs(&mut self, command: Option<&str>) {
+        if let Some(command) = command {
+            self.command = Some(command.to_owned());
+            self.title = command.to_owned();
+        }
+    }
+
+    /// The person opened it. The agent waits for no command of theirs.
+    pub fn opened(&mut self, command: Option<&str>) {
+        self.runs(command);
+        self.driver = "person";
+        self.background = self.kind == "command" && command.is_some();
+    }
+
+    pub fn is_ended_command(&self) -> bool {
+        self.kind == "command" && !self.is_open()
+    }
+
+    /// A new terminal that asks the person about a command they declined.
+    pub fn ask_again(&self, id: &str, command: Option<&str>, at: &str) -> Result<Terminal, ErrorObject> {
+        if self.state != "declined" {
+            return Err(self.wrong_state());
+        }
+        let mut again = Terminal::new(id, &self.kind, "awaitingUser", self.size, at);
+        again.runs(command.or(self.command.as_deref()));
+        Ok(again)
     }
 
     pub fn head(&self) -> u64 {
@@ -69,6 +118,24 @@ impl Terminal {
         if let Some(code) = self.exit_code {
             view["exitCode"] = code.into();
         }
+        let texts = [
+            ("command", &self.command),
+            ("startedAt", &self.started_at),
+            ("endedAt", &self.ended_at),
+        ];
+        for (name, text) in texts {
+            if let Some(text) = text {
+                view[name] = text.as_str().into();
+            }
+        }
+        if !self.agent_inputs.is_empty() {
+            view["agentInputs"] = self.agent_inputs.len().into();
+        }
+        for (name, set) in [("background", self.background), ("shared", self.shared)] {
+            if set {
+                view[name] = true.into();
+            }
+        }
         view
     }
 
@@ -96,9 +163,18 @@ impl Terminal {
         out
     }
 
-    pub fn end(&mut self, state: &str, code: Option<i32>) {
+    pub fn end(&mut self, state: &str, code: Option<i32>, at: &str) {
         self.state = state.to_owned();
         self.exit_code = code;
+        if self.started_at.is_some() {
+            self.ended_at = Some(at.to_owned());
+        }
+    }
+
+    /// The server keeps nothing of what it printed so far.
+    fn forget(&mut self) {
+        self.dropped = self.head();
+        self.kept.clear();
     }
 
     /// Refuses what only a running terminal takes, such as keys.
@@ -118,7 +194,7 @@ impl Terminal {
         ErrorObject::new("terminal_wrong_state", message).with_param("terminal")
     }
 
-    pub fn change(&mut self, change: &TerminalChange) -> Result<(), ErrorObject> {
+    pub fn change(&mut self, change: &TerminalChange, at: &str) -> Result<(), ErrorObject> {
         let command = self.kind == "command";
         let (waits, runs) = (
             command && self.state == "awaitingUser",
@@ -126,21 +202,35 @@ impl Terminal {
         );
         match change {
             TerminalChange::Rename { title } => self.title = title.clone(),
-            TerminalChange::Run { command } if waits => {
+            TerminalChange::Run {
+                command,
+                expected,
+                private,
+            } if waits && (expected.is_none() || *expected == self.command) => {
                 self.state = "running".into();
-                if let Some(command) = command {
-                    self.title = command.clone();
-                }
+                self.started_at = Some(at.to_owned());
+                self.private = *private;
+                self.runs(command.as_deref());
             }
-            TerminalChange::Decline if waits => self.end("declined", None),
-            TerminalChange::Stop if runs => self.end("interrupted", None),
+            TerminalChange::Decline if waits => self.end("declined", None, at),
+            TerminalChange::Stop if runs => self.end("interrupted", None, at),
             TerminalChange::Take if runs => self.driver = "person",
             TerminalChange::Return if runs && !self.private => self.driver = "agent",
             TerminalChange::Hide if runs => {
                 self.private = true;
+                self.shared = false;
                 self.driver = "person";
+                self.forget();
             }
-            TerminalChange::Share if command && self.private => self.private = false,
+            TerminalChange::Share { result } if command && self.private => {
+                self.shared = result.is_some();
+                if result.is_none() {
+                    self.private = false;
+                    self.forget();
+                }
+            }
+            TerminalChange::Background { on } if runs && self.command.is_some() => self.background = *on,
+            TerminalChange::Restore if self.off_the_list => self.off_the_list = false,
             _ => return Err(self.wrong_state()),
         }
         Ok(())

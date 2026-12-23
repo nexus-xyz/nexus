@@ -100,6 +100,7 @@ impl Workspace {
         // Gateway's rows may name the open cloud session's own id (`session_key.rs`), or an ending machine's rows.
         self.cloud_event(crate::session_model::Event::GatewayRows, cx);
         self.roll_up_pulls();
+        self.read_told_session();
         self.probe_controlled_from(cx);
         cx.notify();
     }
@@ -193,8 +194,9 @@ impl Workspace {
         // Gateway's sessions are read beside the servers' rows, at most once per READ_EVERY and only with an account:
         // a signed-out window keeps the window for the read it can make. The list never waits for them.
         let tree_gateway = (!only_local).then(|| self.account_gateway()).flatten();
+        let version = self.machine_source.rows_version();
         let tree_read = tree_gateway
-            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now()))
+            .filter(|_| self.code_state.gateway_tree.due(std::time::Instant::now(), version))
             .map(|gateway| {
                 let answer = gateway.query(nexus_client::agent_routes::CLOUD_SESSIONS.into());
                 let deadline = cx.background_executor().timer(crate::code::cloud_children::READ_WITHIN);
@@ -278,6 +280,7 @@ impl Workspace {
                 // The tree Gateway last answered files the new list too, so a refresh between two reads keeps it.
                 this.code_state.gateway_tree.nest(&mut projects);
                 this.projects = projects;
+                this.just_started_listed();
                 // A subsession that came or went changes its parent's pull requests (`pull_rollup.rs`).
                 this.roll_up_pulls();
                 // A session started from a section's "+" shows there from its first listing (`sidebar_sections.rs`).
@@ -302,6 +305,7 @@ impl Workspace {
                 }
                 // The open session's `updated_at` may have moved (`controlled_from.rs`), and its turn ended
                 // (`plan_probe.rs`).
+                this.read_told_session();
                 this.probe_controlled_from(cx);
                 this.probe_plans_in_view(cx);
                 // A turn that ended with Nexus commands queued runs the first (`slash.rs`).
@@ -406,6 +410,8 @@ impl Workspace {
             .as_deref()
             .is_none_or(|machine| machines.forwards_previews(machine));
         let local = self.code.as_ref().map(CodeStore::reader);
+        // This computer's engine tells what comes next in the session (`session_logs.rs`).
+        let logs = self.runner.as_ref().map(|runner| runner.session_logs());
         let last_seq = view.last_seq;
         let loaded = view.loaded;
         let start = view.start;
@@ -427,6 +433,12 @@ impl Workspace {
                     .transcript(&machine, &id, older)
                     .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
                 None => local.map(|reader| {
+                    if let Some(logs) = logs {
+                        let seen = (loaded && last_seq > 0).then_some(last_seq);
+                        let read = logs.transcript(&reader, &id, start, older, seen)?;
+                        let commands = read.is_some().then(|| reader.commands(&id)).flatten();
+                        return Ok((read, commands));
+                    }
                     if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
                         Ok((None, None))
                     } else {
@@ -478,7 +490,10 @@ impl Workspace {
         let mut preview = None;
         match result {
             Some(Ok((Some(read), commands)))
-                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
+                if !view.loaded
+                    || (read.last, read.start) != (view.last_seq, view.start)
+                    // What waits on Gateway changes with no event (`machines/core_queue.rs`).
+                    || !crate::code::queued(&read.blocks).eq(crate::code::queued(&view.blocks)) =>
             {
                 if local_preview {
                     preview = view

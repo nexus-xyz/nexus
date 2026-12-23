@@ -1,5 +1,5 @@
 # Test the unsigned CLI on its own. The desktop app enables opencode, which changes the CLI catalog.
-# Check the default CLI catalog and the build with Grok enabled.
+# Check the CLI with and without its default features.
 name: cli
 
 on:
@@ -8,7 +8,9 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/cli/**", "crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py"]
+    # Wider than the decision: crates/** and vendor/** for the CLI's crates. The first step narrows it as on every
+    # event. .github/scripts/test_cargo_closure.py fails when these miss a path the decision runs on.
+    paths: ["apps/cli/**", "crates/**", "vendor/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "VERSION", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", "docs/protocol/README.md", "packages/kit/recipes/**", "packages/kit/fixtures/**", "packages/kit/src/fixtures/**", "packages/kit/src/link/*.fixture.json", "apps/desktop/packaging/testdata/notice-cases.json", ".github/workflows/cli.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/test_ci_changed.py", ".github/scripts/test_cargo_closure.py"]
 
 permissions:
   contents: read
@@ -20,9 +22,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the job's first step.
+  # The paths whose change runs the checks, read by the job's first step. To them it adds the folders of the CLI and
+  # of every local crate it builds, read from the Cargo manifests (.github/scripts/cargo_closure.py). A manifest's
+  # change always runs. The files the CLI's crates read outside their folders are here too:
+  # .github/scripts/test_cargo_closure.py fails when one is missing.
   CI_PATHS: >-
-    apps/cli/** crates/** Cargo.toml Cargo.lock rust-toolchain.toml VERSION rustfmt.toml deny.toml .cargo/** build/** .github/workflows/cli.yml .github/scripts/ci_changed.py
+    Cargo.toml apps/*/Cargo.toml crates/*/Cargo.toml Cargo.lock rust-toolchain.toml VERSION rustfmt.toml deny.toml
+    .cargo/** build/**
+    docs/protocol/README.md packages/kit/recipes/** packages/kit/fixtures/** packages/kit/src/fixtures/**
+    packages/kit/src/link/*.fixture.json crates/nexus-browser/src/page.js
+    apps/desktop/packaging/testdata/notice-cases.json .github/workflows/cli.yml
+    .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/test_ci_changed.py
+    .github/scripts/test_cargo_closure.py
+  CI_CARGO_CLOSURE: apps/cli
+  # A push to main diffs its `before` against its head, so a push outside the closure skips too.
+  CI_PUSH_DIFFS: "true"
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -48,8 +62,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         env:
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+          # A push's `before` is all zeros when it creates the branch: git cannot diff it, so the checks run.
+          BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
+      - name: Test the path decision
+        if: ${{ steps.paths.outputs.run != 'false' }}
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Install Rust
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: |
@@ -65,9 +83,9 @@ jobs:
       - name: cargo nextest
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: cargo nextest run --locked -p nexus-cli --no-default-features
-      - name: cargo clippy with grok
+      - name: cargo clippy with default features
         if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo clippy --locked -p nexus-cli --no-default-features --features grok --all-targets -- -D warnings
-      - name: cargo nextest with grok
+        run: cargo clippy --locked -p nexus-cli --all-targets -- -D warnings
+      - name: cargo nextest with default features
         if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo nextest run --locked -p nexus-cli --no-default-features --features grok
+        run: cargo nextest run --locked -p nexus-cli

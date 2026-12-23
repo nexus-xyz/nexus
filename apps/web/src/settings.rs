@@ -1,0 +1,295 @@
+//! Settings in the browser, drawn with Desktop's pieces (`nexus-desktop-settings`): their list in the sidebar's place and
+//! the open page beside it, over the chat or channel the person came from. This app draws one page so far, Preferences;
+//! the list leads to nexus.inc's for the others (`settings_pages.rs`).
+//! What a person picks is kept in this browser ([`crate::saved`]).
+
+use std::collections::HashMap;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::v_flex;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_desktop_settings::change::{RowStatus, SAVED_FOR};
+use nexus_desktop_settings::map::Part;
+use nexus_desktop_settings::{frame, kit, motion, show_replies};
+use nexus_desktop_sidebar::panel;
+use nexus_desktop_ui::buttons::{focusable, glyph};
+use nexus_desktop_ui::i18n::tr;
+use nexus_desktop_ui::palette::Palette;
+use nexus_desktop_ui::zoom;
+use nexus_session_types::reply_reveal::ReplyStreaming;
+use web_time::Instant;
+
+use crate::app::NexusWeb;
+#[cfg(target_family = "wasm")]
+use crate::platform::{replies as kept_replies, save_replies};
+use crate::settings_pages::{self, Place};
+
+const REPLIES: &str = "show-replies";
+const MOTION: &str = "reduce-motion";
+
+/// "Show replies" as picked, for every chat that is open.
+struct Replies(ReplyStreaming);
+
+impl Global for Replies {}
+
+/// How a reply appears while the agent writes it.
+pub(crate) fn replies(cx: &App) -> ReplyStreaming {
+    cx.try_global::<Replies>().map(|picked| picked.0).unwrap_or_default()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn kept_replies() -> ReplyStreaming {
+    ReplyStreaming::default()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn save_replies(_: ReplyStreaming) -> Result<(), String> {
+    Ok(())
+}
+
+/// What the window holds for Settings.
+pub struct SettingsOpen {
+    pub(crate) open: bool,
+    /// Channels were on screen before, so the way back leads to them.
+    over_channels: bool,
+    /// The same for the Assistant.
+    over_assistant: bool,
+    /// Settings just opened: they take the keys in the next frame.
+    wants_keys: bool,
+    keys: FocusHandle,
+    /// What happened to each setting's last change.
+    status: HashMap<&'static str, RowStatus>,
+}
+
+impl SettingsOpen {
+    pub(crate) fn new(cx: &mut Context<NexusWeb>) -> SettingsOpen {
+        cx.set_global(Replies(kept_replies()));
+        SettingsOpen {
+            open: false,
+            over_channels: false,
+            over_assistant: false,
+            wants_keys: false,
+            keys: cx.focus_handle(),
+            status: HashMap::new(),
+        }
+    }
+}
+
+impl NexusWeb {
+    /// Settings, Channels or the Assistant have the main column, not the chat.
+    pub(crate) fn covered(&self) -> bool {
+        self.settings.open || self.channels.active() || self.assistant.active()
+    }
+
+    /// The address of Settings. None while nexus.inc has not named the organization.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn settings_path(&self) -> Option<String> {
+        self.route_to(crate::route::Route {
+            settings: true,
+            ..Default::default()
+        })
+    }
+
+    /// Opens Settings, and gives them the address. Where they are nexus.inc's own page, the browser goes there.
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        if !self.links.settings_here()
+            && let Some(path) = self.settings_path()
+        {
+            return crate::gateway::go(&path);
+        }
+        self.want_settings(cx);
+        self.set_address(true);
+    }
+
+    /// Opens Settings, with no change to the address.
+    pub(crate) fn want_settings(&mut self, cx: &mut Context<Self>) {
+        self.shell.close_menus();
+        // A narrow window has room for the page or the list, as with a chat.
+        self.list_open = false;
+        if !self.settings.open {
+            let over_channels = self.leave_channels();
+            let over_assistant = self.leave_assistant();
+            self.settings.open = true;
+            self.settings.over_channels = over_channels;
+            self.settings.over_assistant = over_assistant;
+            self.settings.wants_keys = true;
+        }
+        cx.notify();
+    }
+
+    /// Settings are no longer on screen. False: they were not.
+    pub(crate) fn leave_settings(&mut self) -> bool {
+        self.settings.status.clear();
+        std::mem::take(&mut self.settings.open)
+    }
+
+    /// "Back to app": the chat or the channel under Settings.
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.leave_settings() {
+            return;
+        }
+        if self.settings.over_channels {
+            self.want_channels(cx);
+        } else if self.settings.over_assistant {
+            self.want_assistant_again(cx);
+        } else {
+            self.wants_caret = true;
+        }
+        self.list_open = false;
+        self.set_address(true);
+        cx.notify();
+    }
+
+    /// What has the keys in Settings while they are open.
+    pub(crate) fn settings_keys(&self) -> Option<FocusHandle> {
+        self.settings.open.then(|| self.settings.keys.clone())
+    }
+
+    /// Gives Settings the keys once they show, so Escape and Tab reach them.
+    pub(crate) fn follow_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.open && std::mem::take(&mut self.settings.wants_keys) {
+            window.focus(&self.settings.keys, cx);
+        }
+    }
+
+    /// The open page.
+    pub(crate) fn render_settings(&self, narrow: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let status = |anchor| self.settings.status.get(anchor);
+        let pick = cx.listener(|this, mode: &ReplyStreaming, _, cx| {
+            let kept = save_replies(*mode);
+            if kept.is_ok() {
+                cx.set_global(Replies(*mode));
+            }
+            this.changed(REPLIES, kept, cx);
+        });
+        let replies = show_replies::render(
+            replies(cx),
+            None,
+            status(REPLIES).and_then(|status| status.tag(palette)),
+            status(REPLIES).and_then(RowStatus::failure),
+            palette,
+            move |mode, window, cx| pick(&mode, window, cx),
+        );
+        let motion = motion::render(
+            nexus_desktop_ui::saved::saved().reduce_motion(),
+            status(MOTION),
+            palette,
+            cx.listener(|this, on: &bool, _, cx| {
+                let kept = zoom::set_reduce_motion(*on, cx);
+                this.changed(MOTION, kept, cx);
+            }),
+        );
+        frame::page(narrow)
+            .track_focus(&self.settings.keys)
+            .key_context("Settings")
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !this.shell.has_menu() {
+                    cx.stop_propagation();
+                    this.close_settings(cx);
+                }
+            }))
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(kit::SETTINGS_COLUMN))
+                    .mx_auto()
+                    .child(frame::page_title(tr("Preferences"), palette))
+                    .child(kit::note(tr("Kept in this browser."), palette).pt(px(8.)))
+                    .child(motion)
+                    .child(replies),
+            )
+            .into_any_element()
+    }
+
+    /// Says what happened to a change beside its control. "Saved" goes after a moment.
+    fn changed(&mut self, anchor: &'static str, kept: Result<(), String>, cx: &mut Context<Self>) {
+        let status = match kept {
+            Ok(()) => RowStatus::Saved(Instant::now()),
+            Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
+        };
+        if matches!(status, RowStatus::Saved(_)) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SAVED_FOR).await;
+                this.update(cx, |this, cx| {
+                    let over = |status: &RowStatus| matches!(status, RowStatus::Saved(at) if at.elapsed() >= SAVED_FOR);
+                    if this.settings.status.get(anchor).is_some_and(over) {
+                        this.settings.status.remove(anchor);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.settings.status.insert(anchor, status);
+        cx.notify();
+    }
+
+    /// Opens a page of Settings: here, or nexus.inc's with a full page load.
+    fn open_page(&mut self, place: Place, cx: &mut Context<Self>) {
+        match place {
+            Place::Here => {
+                self.list_open = false;
+                cx.notify();
+            }
+            #[cfg(target_family = "wasm")]
+            Place::Nexus(path) => {
+                if let Some(org) = self.org.as_deref() {
+                    crate::gateway::go(&self.links.workspace(org, path));
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Place::Nexus(_) => {}
+        }
+    }
+
+    /// Settings' list, in the sidebar's place. A page that nexus.inc draws has the arrow of a link that leaves.
+    pub(crate) fn render_settings_list(&self, width: f32, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let names = crate::shell::names(self.session());
+        let account = self.session().and_then(|session| session.account.as_ref());
+        let mut rows = div().id("settings-nav");
+        for (ix, (part, pages)) in settings_pages::rows(account).into_iter().enumerate() {
+            let label = match part {
+                Part::You => {
+                    let lead = frame::disc(panel::initials(&names.person), palette);
+                    frame::part_label(lead.into_any_element(), tr("You"), SharedString::default(), palette)
+                }
+                Part::Org => {
+                    let lead = if names.personal {
+                        frame::icon16(Lucide::User, palette.icon).into_any_element()
+                    } else {
+                        frame::disc(panel::initials(&names.organization), palette).into_any_element()
+                    };
+                    let role = account.and_then(|account| account.role.as_deref()).unwrap_or_default();
+                    let role = if names.personal { "" } else { frame::role_label(role) };
+                    frame::part_label(lead, names.organization.clone(), tr(role), palette)
+                }
+            };
+            rows = rows.child(label.when(ix > 0, |label| label.mt(px(16.))));
+            for (dest, place) in pages {
+                let id = format!("settings-nav-{}", dest.slug());
+                let here = place == Place::Here;
+                let row = frame::nav_row(
+                    id.into(),
+                    frame::dest_icon(dest),
+                    tr(dest.title()),
+                    here,
+                    false,
+                    palette,
+                )
+                .when(!here, |row| row.child(glyph(Lucide::ArrowUpRight, palette.faint)));
+                rows = rows.child(
+                    focusable(row, palette).on_click(cx.listener(move |this, _, _, cx| this.open_page(place, cx))),
+                );
+            }
+        }
+        let back = frame::back(palette).on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)));
+        let ground = nexus_desktop_ui::frost::Look::now(&palette).panel;
+        frame::nav(back, None, rows, ground, palette)
+            .debug_selector(|| "settings-list".into())
+            .w(px(width))
+            .into_any_element()
+    }
+}

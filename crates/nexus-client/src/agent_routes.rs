@@ -5,16 +5,14 @@
 //! caller sends the call with its own transport and reads the answer as it always did.
 
 use crate::url::enc;
+pub use nexus_client_core::agent_sessions::{
+    conversation_children, session_approvals, session_hand_back, session_messages, session_stop, session_take_over,
+};
 
 /// `GET` and `PUT`: which coding agents the organization lets this person use.
 pub const ACCESS: &str = "/v1/agents/access";
 /// `GET`: the agent sessions the organization has run, newest first.
 pub const SESSIONS: &str = "/v1/agents/sessions";
-
-/// `GET`: the sessions an Assistant conversation started.
-pub fn conversation_children(conversation: &str) -> String {
-    format!("/v1/agents/conversations/{}/children", enc(conversation))
-}
 
 /// The OTLP logs endpoint for one subscription session.
 pub fn session_usage(session: &str) -> String {
@@ -379,6 +377,9 @@ pub fn mint_result_for(
     }
 }
 
+/// The core protocol's WebSocket (`docs/protocol`). A Gateway without it answers 404, or 503 `core_socket_off`.
+pub const CORE: &str = "/v1/core";
+
 /// `POST`: starts a cloud session. `GET`: the person's cloud sessions.
 pub const CLOUD_SESSIONS: &str = "/v1/sessions";
 
@@ -390,33 +391,6 @@ pub fn session(session: &str) -> String {
 /// `GET`: a page of a cloud machine's stored events for one thread (`after`, `before`, `limit`).
 pub fn cloud_history_events(machine: &str, thread: &str) -> String {
     format!("/v1/cloud/machines/{}/history/{}/events", enc(machine), enc(thread))
-}
-
-/// `POST`: stops a session.
-pub fn session_stop(session: &str) -> String {
-    format!("/v1/sessions/{}/stop", enc(session))
-}
-
-/// `POST` `{ "text" }`: a message to a session.
-pub fn session_messages(session: &str) -> String {
-    format!("/v1/sessions/{}/messages", enc(session))
-}
-
-/// `POST` `{ "requestId", "decision", "message"? }`: the person's answer to a session's open prompt, as its child
-/// card relays it.
-pub fn session_approvals(session: &str) -> String {
-    format!("/v1/sessions/{}/approvals", enc(session))
-}
-
-/// `POST`: the person takes over a session their Assistant conversation started; the conversation relays none of
-/// its prompts until they hand it back.
-pub fn session_take_over(session: &str) -> String {
-    format!("/v1/sessions/{}/take-over", enc(session))
-}
-
-/// `POST`: hands a session the person took over back to their Assistant conversation.
-pub fn session_hand_back(session: &str) -> String {
-    format!("/v1/sessions/{}/hand-back", enc(session))
 }
 
 #[cfg(test)]

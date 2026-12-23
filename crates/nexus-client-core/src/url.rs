@@ -59,6 +59,12 @@ pub fn search(query: &[(&str, Option<String>)]) -> String {
     }
 }
 
+/// A session id: `cs_` and 40 lowercase hex digits, as Gateway makes them. Nothing else goes in a path.
+pub fn valid_session_id(id: &str) -> bool {
+    id.strip_prefix("cs_")
+        .is_some_and(|rest| rest.len() == 40 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

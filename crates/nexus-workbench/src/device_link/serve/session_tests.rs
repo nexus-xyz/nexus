@@ -752,6 +752,78 @@ async fn a_run_of_another_account_is_not_carried() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A computer whose generation changes while its socket is open. It answers a request with the request's body.
+#[cfg(unix)]
+struct Changing(Arc<ThreadRun>, std::sync::atomic::AtomicI64);
+
+#[cfg(unix)]
+impl crate::device_link::host::Computer for Changing {
+    fn workbench(&self) -> &Workbench {
+        &self.0.wb
+    }
+    fn info(&self) -> BoxFuture<'_, Option<Info>> {
+        let mut info = state(Arc::new(Account(identity(), Default::default()))).info;
+        info.generation = self.1.load(Ordering::SeqCst);
+        Box::pin(async { Some(info) })
+    }
+    fn request<'a>(&'a self, _: &'a str, body: serde_json::Value) -> BoxFuture<'a, serde_json::Value> {
+        Box::pin(async { body })
+    }
+    fn performer(&self) -> Arc<dyn Performer> {
+        self.0.performer.clone()
+    }
+    fn owns(&self, _: &Identity, _: &str) -> Option<String> {
+        None
+    }
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn drain(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// The socket opened before the app raised the computer's generation at start: a phone's request still carries the
+/// one the computer has now, or the computer refuses it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_request_carries_the_computers_generation_of_now_not_of_when_the_socket_opened() {
+    let root = std::env::temp_dir().join(format!("nexus-generation-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("folder");
+    let (_wb, run, _agent, account) = a_run(&root, crate::event::ThreadStatus::Running);
+    let computer = Arc::new(Changing(run, 1.into()));
+    let (outbox, up) = mpsc::channel(64);
+    let (down, inbox) = mpsc::unbounded_channel();
+    let socket = nexus_task::spawn(super::run(
+        computer.clone(),
+        state(account),
+        Link { outbox, inbox },
+        Arc::new(|| {}),
+        Arc::new(nexus_link::local::Hub::default()),
+    ));
+    let mut gateway = Gateway { up, down };
+    gateway.send(Down::Hello {
+        server_time: json!(0),
+        sessions: Vec::new(),
+        viewers_ready: false,
+    });
+    for generation in [1, 2] {
+        computer.1.store(generation, Ordering::SeqCst);
+        gateway.send(Down::Request {
+            id: uuid::Uuid::new_v4().to_string(),
+            request: json!({"kind": "describeProjects"}),
+            device: "dev_phone".into(),
+            expires_at: serde_json::Value::Null,
+        });
+        match gateway.next(|up| matches!(up, Up::Reply { .. })).await {
+            Up::Reply { reply, .. } => assert_eq!(reply["generation"], json!(generation)),
+            _ => unreachable!(),
+        }
+    }
+    socket.abort();
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The desktop app's computer: its runner device signs, and Gateway takes each vouch it is sent.
 #[cfg(unix)]
 struct Runner {

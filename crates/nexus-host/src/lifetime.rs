@@ -2,8 +2,9 @@
 //!
 //! - It stays while a client is connected or work holds the lease ([`nexus_workbench::lease`]): a running session, a
 //!   question that waits for the person, a queued message.
-//! - With "Keep agents running" on, it also stays for work that starts at a time ([`stays`]), and else stops after
-//!   [`crate::local::Options::idle_exit`].
+//! - With "Keep agents running" on, it also stays for work that starts at a time, for a pull request an agent or the
+//!   person asked it to watch ([`crate::pull_watch`]), and while its own sign-in still tries ([`stays`]). Else it stops
+//!   after [`crate::local::Options::idle_exit`].
 //! - With the switch off, it stops [`LEFT_ALONE`] after its last client left. While session sync or today's Remote
 //!   control is on, it keeps the longer wait, so a phone can still reach it.
 //!
@@ -36,9 +37,16 @@ fn keep_running() -> bool {
     OnceLock::get(&KEEP_RUNNING).is_none_or(|read| read())
 }
 
-/// Whether the service stays up with no client and nothing busy.
+/// Whether the service stays up with no client and nothing busy. Until its own sign-in is done, the service does not
+/// know its schedules, so one that started offline waits for the network.
 pub(crate) fn stays(server: &Server) -> bool {
-    keep_running() && server.api.workbench().awaits_a_time()
+    let signs_in = || server.local.as_ref().is_some_and(|host| host.own_account().trying());
+    let watches = || {
+        let host = server.local.as_ref();
+        host.and_then(|host| host.pull_watch())
+            .is_some_and(|watch| watch.armed())
+    };
+    keep_running() && (server.api.workbench().awaits_a_time() || signs_in() || watches())
 }
 
 /// How long the service waits with no client and nothing busy before it stops. `idle_exit`: the wait with the switch

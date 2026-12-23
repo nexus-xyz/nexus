@@ -1,0 +1,27 @@
+{
+  "name": "terminal-share-a-result",
+  "about": "The person runs a command that the agent asked for, only if it is still the text they read, and hides it from the start. A share with `result` gives the agent that text, and the terminal stays private. A share without one ends the hiding.",
+  "covers": ["terminals"],
+  "needs": ["terminals"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "terminals": [{"id": "tm_1", "kind": "command", "command": "npm login", "state": "awaitingUser"}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "listTerminals", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "ok": {"terminals": [{"id": "tm_1", "command": "npm login", "state": "awaitingUser", "startedAt": "$absent", "private": false}]}}},
+    {"send": {"id": 2, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "run", "expected": "npm logout"}, "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "error": {"type": "invalid_request_error", "code": "terminal_wrong_state", "param": "terminal"}}},
+    {"send": {"id": 3, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "run", "expected": "npm login", "private": true}, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"terminal": {"state": "running", "private": true, "command": "npm login", "startedAt": "$time", "shared": "$absent"}}}},
+    {"send": {"id": 4, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "share", "result": "Signed in."}, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 4, "ok": {"terminal": {"private": true, "shared": true}}}},
+    {"send": {"id": 5, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "hide"}, "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 5, "ok": {"terminal": {"private": true, "shared": "$absent", "driver": "person"}}}},
+    {"send": {"id": 6, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "share"}, "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 6, "ok": {"terminal": {"private": false, "shared": "$absent"}}}},
+    {"send": {"id": 7, "call": "changeTerminal", "args": {"session": "cs_a", "terminal": "tm_1", "change": {"kind": "share", "result": "Again."}, "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 7, "error": {"type": "invalid_request_error", "code": "terminal_wrong_state", "param": "terminal"}}},
+    {"expectQuiet": null}
+  ]
+}

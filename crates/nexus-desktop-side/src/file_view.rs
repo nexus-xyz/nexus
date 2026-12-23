@@ -911,12 +911,12 @@ impl FileView {
         match &self.place {
             Place::Here(Err(error)) => Task::ready(Err(error.clone())),
             Place::Here(Ok(folder)) => {
-                let dir = folder.path.clone();
+                let folder = folder.clone();
                 cx.background_executor().spawn(async move {
                     if !valid() {
                         return Err("This file view is no longer active.".into());
                     }
-                    output_files::read(&dir, &path).map(|preview| (preview, true))
+                    folder.preview(&path).await.map(|preview| (preview, true))
                 })
             }
             Place::Server(server) => {

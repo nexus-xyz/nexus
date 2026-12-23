@@ -4,7 +4,6 @@
 use nexus_protocol::error::ErrorObject;
 use serde_json::{Value, json};
 
-use crate::calls::Effect;
 use crate::{FakeServer, Follows, not_found, text};
 
 /// The calls on a session that Gateway answers without the computer. A new message waits there.
@@ -53,25 +52,10 @@ impl FakeServer {
         let Ok(session) = self.session_mut(id) else { return };
         session.row["where"]["online"] = online.into();
         if !online {
-            return self.end_watches(id, |follows| *follows != Follows::Events, &offline());
+            return self.end_watches(id, |follows| !matches!(follows, Follows::Events(_)), &offline());
         }
         // The first message that waited starts. The others wait for its turn, as on any engine.
-        if session.running.is_some() || session.held.is_empty() {
-            return;
-        }
-        let held = std::mem::take(&mut session.held);
-        if let Some((turn, text)) = held.into_iter().next() {
-            self.run(Effect::Store {
-                session: id.to_owned(),
-                event: json!({"kind": "user", "text": text}),
-                turn: None,
-            });
-            self.run(Effect::Store {
-                session: id.to_owned(),
-                event: json!({"kind": "turnStart", "turnId": turn}),
-                turn: Some(turn),
-            });
-        }
+        self.run_queue(id);
     }
 
     /// Ends the subscriptions to a session that follow what `which` picks.
