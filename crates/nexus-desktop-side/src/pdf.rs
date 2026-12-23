@@ -342,6 +342,13 @@ fn named<'a>(xref: &'a XRef, catalog: &Dict<'a>, key: &[u8]) -> Option<Object<'a
 /// The text of the page for a screen reader (its text runs, visible or not, joined by spaces), and each visible glyph
 /// with its box, placed by `start`.
 pub(super) fn text_of(sheet: &Page<'_>, start: Affine) -> (String, Vec<PageGlyph>) {
+    let (text, glyphs, _) = content_of(sheet, start);
+    (text, glyphs)
+}
+
+/// As `text_of`, and the boxes of what else the page draws (paths and images), `[left, top, right, bottom]` placed as
+/// the glyphs are: where a figure's drawing lies, for a link preview to show all of it.
+pub(super) fn content_of(sheet: &Page<'_>, start: Affine) -> (String, Vec<PageGlyph>, Vec<[f32; 4]>) {
     let cache = InterpreterCache::new();
     let mut context = Context::new(
         start,
@@ -353,7 +360,7 @@ pub(super) fn text_of(sheet: &Page<'_>, start: Affine) -> (String, Vec<PageGlyph
     let mut text = TextRuns::default();
     interpret_page(sheet, &mut context, &mut text);
     let joined = text.runs.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-    (joined, text.glyphs)
+    (joined, text.glyphs, text.ink)
 }
 
 /// A hayro device that keeps each glyph run's Unicode text, and each visible glyph's box.
@@ -361,8 +368,19 @@ pub(super) fn text_of(sheet: &Page<'_>, start: Affine) -> (String, Vec<PageGlyph
 struct TextRuns {
     runs: Vec<String>,
     glyphs: Vec<PageGlyph>,
+    /// The box of each path and image drawn.
+    ink: Vec<[f32; 4]>,
     /// The last run was a fill: text both filled and stroked comes as a fill, then the same run as a stroke.
     filled: bool,
+}
+
+impl TextRuns {
+    fn keep_ink(&mut self, rect: Rect) {
+        if rect.x0.is_finite() && rect.y0.is_finite() && rect.x1.is_finite() && rect.y1.is_finite() {
+            self.ink
+                .push([rect.x0 as f32, rect.y0 as f32, rect.x1 as f32, rect.y1 as f32]);
+        }
+    }
 }
 
 /// The text of a glyph, or none when the font gives no Unicode for it.
@@ -450,10 +468,18 @@ impl<'a> Device<'a> for TextRuns {
         }
         self.runs.push(text);
     }
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        use hayro::hayro_interpret::kurbo::Shape;
+        if !matches!(mode, DrawMode::Invisible) && !path.elements().is_empty() {
+            self.keep_ink(props.transform.transform_rect_bbox(path.bounding_box()));
+        }
+    }
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
-    fn draw_image(&mut self, _: PdfImage<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn draw_image(&mut self, image: PdfImage<'a, '_>, props: ImageDrawProps<'a>) {
+        let pixels = Rect::new(0., 0., f64::from(image.width()), f64::from(image.height()));
+        self.keep_ink(props.transform.transform_rect_bbox(pixels));
+    }
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 }
@@ -617,6 +643,85 @@ pub(crate) mod tests {
             "9 px to the em: {}",
             drawn.glyphs[0].em
         );
+    }
+
+    /// A page of four stacked rows of plots, from 92 to 522 points down, and a caption under them.
+    const TALL_FIGURE: &str = "0.8 g 100 600 400 100 re f 100 490 400 100 re f 100 380 400 100 re f \
+                               100 270 400 100 re f \
+                               0 g BT /F1 10 Tf 72 740 Td (Body text above.) Tj ET \
+                               BT /F1 10 Tf 72 100 Td (Body text below.) Tj ET \
+                               BT /F1 10 Tf 72 250 Td (Figure 1.1 A tall figure.) Tj ET";
+
+    #[test]
+    fn the_drawn_paths_of_a_page_give_their_boxes_where_the_page_draws_them() {
+        let bytes = Arc::new(pdf_of(1, TALL_FIGURE));
+        let pdf = Pdf::new(bytes).expect("the PDF reads");
+        let sheet = &pdf.pages()[0];
+        let (_, _, ink) = content_of(sheet, sheet.initial_transform(true).to_kurbo());
+        // PDF y 600..700 is 92..192 down a 792 point page.
+        assert_eq!(ink.len(), 4);
+        assert!(
+            ink.iter()
+                .any(|mark| (mark[1] - 92.).abs() < 0.01 && (mark[3] - 192.).abs() < 0.01),
+            "{ink:?}"
+        );
+    }
+
+    #[test]
+    fn a_link_preview_of_a_tall_figures_caption_starts_at_the_top_row_where_a_fixed_share_cut_it() {
+        use crate::pdf_preview::band;
+        let bytes = Arc::new(pdf_of(1, TALL_FIGURE));
+        let pdf = Pdf::new(bytes).expect("the PDF reads");
+        let sheet = &pdf.pages()[0];
+        let (_, glyphs, ink) = content_of(sheet, sheet.initial_transform(true).to_kurbo());
+        let caption = glyphs.iter().find(|glyph| glyph.text == "F").expect("the caption").rect[1];
+        let lands = Some(caption - 2.);
+        let fixed = band((612., 792.), lands, &glyphs, &[]);
+        assert!(fixed[1] > 92., "the fixed share starts below the top row: {fixed:?}");
+        let [_, top, _, bottom] = band((612., 792.), lands, &glyphs, &ink);
+        assert!((80. ..=92.).contains(&top), "the top row is shown: {top}");
+        assert!(
+            bottom > caption + 8. && bottom < caption + 40.,
+            "and the caption: {bottom}"
+        );
+    }
+
+    /// Link previews of figure captions in a real book, on every page whose first caption is "Figure 5.1":
+    /// `PDF_BENCH=book.pdf cargo test -p nexus-desktop-side -- pdf::tests::real_book_figure_band --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_book_figure_band() {
+        use crate::pdf_preview::band;
+        let Ok(path) = std::env::var("PDF_BENCH") else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let pdf = Pdf::new(Arc::new(bytes)).expect("the PDF reads");
+        for (n, sheet) in pdf.pages().iter().enumerate() {
+            let (width, height) = sheet.render_dimensions();
+            let (_, glyphs, ink) = content_of(sheet, sheet.initial_transform(true).to_kurbo());
+            let opens = |at: usize| {
+                let word: String = glyphs[at..]
+                    .iter()
+                    .flat_map(|glyph| glyph.text.chars())
+                    .filter(|char| !char.is_whitespace())
+                    .take(9)
+                    .collect();
+                word == "Figure5.1"
+            };
+            let Some(first) = (0..glyphs.len()).find(|at| glyphs[*at].text == "F" && opens(*at)) else {
+                continue;
+            };
+            if n < 20 {
+                continue;
+            }
+            let lands = Some(glyphs[first].rect[1] - 2.);
+            println!("page {} ({width}x{height}): {} marks", n + 1, ink.len());
+            println!("  fixed {:?}", band((width, height), lands, &glyphs, &[]));
+            println!("  whole {:?}", band((width, height), lands, &glyphs, &ink));
+        }
     }
 
     #[test]
