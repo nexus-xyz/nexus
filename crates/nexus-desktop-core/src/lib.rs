@@ -5,27 +5,13 @@
 //! GPUI uses it. Nothing here takes an `AppHandle`: what needs the toolkit comes in through a seam the shell provides
 //! ([`app::set_version`], [`notify::Notifier`]).
 
-pub mod agent;
-pub mod agent_approvals;
-pub mod agent_brief;
-pub mod agent_cards;
-pub mod agent_children;
+pub use nexus_assistant::{
+    agent, agent_approvals, agent_brief, agent_cards, agent_children, agent_compaction, agent_composer,
+    agent_conversations, agent_discover, agent_memory, agent_memory_import, agent_privacy, agent_remembered,
+    agent_runs_on, agent_texts, agent_thread, agent_trust, agent_vault, agent_watches,
+};
 pub use nexus_workbench::agent_cli_config;
-pub mod agent_compaction;
-pub mod agent_composer;
-pub mod agent_conversations;
-pub mod agent_discover;
-pub mod agent_memory;
-pub mod agent_memory_import;
-pub mod agent_privacy;
-pub mod agent_remembered;
-pub mod agent_runs_on;
 pub mod agent_sandbox;
-pub mod agent_texts;
-pub mod agent_thread;
-pub mod agent_trust;
-pub mod agent_vault;
-pub mod agent_watches;
 pub mod app;
 pub mod atomic_file;
 pub mod cache;
@@ -56,13 +42,13 @@ pub mod org_locks;
 pub mod own_keychain;
 pub use nexus_desktop_values::page_links;
 pub mod pane_layout;
-pub mod pane_resize;
+pub use nexus_desktop_values::pane_resize;
 pub mod panel;
 pub mod path_notices;
 pub mod plugins;
 pub mod policy;
 pub mod prefs;
-pub mod presence;
+pub use nexus_desktop_values::presence;
 pub mod prompt_link;
 pub mod provider_keys;
 pub mod provider_settings;
@@ -85,4 +71,4 @@ pub mod usage;
 pub mod vault_import;
 pub mod vault_local;
 pub mod vault_op;
-pub mod web_url;
+pub use nexus_desktop_values::web_url;

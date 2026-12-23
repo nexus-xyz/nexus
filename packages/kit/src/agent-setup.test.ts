@@ -187,11 +187,12 @@ describe("each agent's text", () => {
   });
 
   it("names each catalog agent and advertises only released launchers", () => {
-    const agents: AgentName[] = ["claude", "codex", "antigravity", "grok"];
-    expect(agents.map(agentLabel)).toEqual(["Claude Code", "Codex", "Antigravity", "Grok"]);
-    expect(agents.map(knownAgentName)).toEqual(["Claude Code", "Codex", "Antigravity", "Grok"]);
-    expect(agents.map(agentPlan)).toEqual(["Claude", "ChatGPT", "Google AI", "Grok"]);
+    const agents: AgentName[] = ["claude", "codex", "antigravity", "opencode", "grok", "muse"];
+    expect(agents.map(agentLabel)).toEqual(["Claude Code", "Codex", "Antigravity", "OpenCode", "Grok", "Muse Code"]);
+    expect(agents.map(knownAgentName)).toEqual(["Claude Code", "Codex", "Antigravity", "OpenCode", "Grok", "Muse Code"]);
+    expect(agents.map(agentPlan)).toEqual(["Claude", "ChatGPT", "Google AI", "configured provider", "Grok", "Muse Code"]);
     expect(AGENT_LAUNCHERS).toEqual(["nexus claude", "nexus codex", "nexus agy", "nexus opencode", "nexus grok"]);
+    expect(resumeCommand({ agent: "muse", agentSessionId: "m_1", status: "succeeded", via: "subscription" })).toBeUndefined();
   });
 
   it("lists the Gateway route of an agent without one as unavailable, with the reason the Rust client gives", () => {

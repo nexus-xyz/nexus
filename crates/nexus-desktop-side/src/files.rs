@@ -393,15 +393,19 @@ impl Files {
         match &self.place {
             Place::Here(Err(error)) => Task::ready((Err(error.clone()), HashMap::new())),
             Place::Here(Ok(folder)) => {
-                let dir = folder.path.clone();
+                let folder = folder.clone();
                 cx.background_executor().spawn(async move {
                     if !valid() {
                         return (Err("This Files view is no longer active.".into()), HashMap::new());
                     }
-                    let list = if all { list_all(&dir) } else { files::read(&dir) };
-                    let list = list.map(|list| (list.files, list.truncated));
-                    let mut status = git_status(&dir);
-                    status.extend(ignored(&dir).into_iter().map(|path| (path, IGNORED)));
+                    let dir = &folder.path;
+                    let list = if all {
+                        list_all(dir).map(|list| (list.files, list.truncated))
+                    } else {
+                        folder.files(files::read).await
+                    };
+                    let mut status = git_status(dir);
+                    status.extend(ignored(dir).into_iter().map(|path| (path, IGNORED)));
                     (list, status)
                 })
             }

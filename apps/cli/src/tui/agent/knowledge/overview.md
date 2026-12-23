@@ -37,7 +37,7 @@ Read this page first when someone asks what Nexus is or what it can do. The `abo
 | Agent | What it is | Topic |
 | --- | --- | --- |
 | The Nexus agent | Nexus's own coding agent, in the `nexus` CLI and the desktop app's Code sessions. It works in a folder with tools, on any model the organization allows | `agent` |
-| {{agents}} | Coding agents. For CLI sessions, use {{launchers}}. | `coding-agents`, `plan-agents` |
+| {{agents}} | Coding agents. For CLI sessions, use {{launchers}}. | `coding-agents`, `plan-agents`, `opencode` |
 | The person's assistant | Nexus, the first row of the sidebar in the apps, `@nexus` in Slack. It answers as the person and keeps a memory | `assistant` |
 
 ## What is in it

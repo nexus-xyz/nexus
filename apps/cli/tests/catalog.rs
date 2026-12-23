@@ -15,8 +15,12 @@ fn the_catalog_is_commands_json() {
     let catalog = without_agent(catalog, "copilot", "NEXUS_COPILOT_AUTH");
     let fixture: serde_json::Value = serde_json::from_str(COMMANDS_JSON).expect("commands.json");
     assert_eq!(format!("{}\n", pretty(&fixture)), COMMANDS_JSON, "fixture formatting");
+    #[cfg(not(feature = "muse"))]
+    let fixture = without_agent(fixture, "muse", "NEXUS_MUSE_AUTH");
     #[cfg(not(feature = "grok"))]
     let fixture = without_agent(fixture, "grok", "NEXUS_GROK_AUTH");
+    #[cfg(not(feature = "vibe"))]
+    let fixture = without_agent(fixture, "vibe", "NEXUS_VIBE_AUTH");
     #[cfg(not(feature = "staff"))]
     let fixture = without_staff(fixture);
     assert_eq!(
@@ -47,7 +51,12 @@ fn without_plans(catalog: serde_json::Value) -> serde_json::Value {
 }
 
 /// Compare the shipped fixture after removing a build-only difference.
-#[cfg(any(not(feature = "grok"), feature = "copilot"))]
+#[cfg(any(
+    not(feature = "grok"),
+    not(feature = "muse"),
+    not(feature = "vibe"),
+    feature = "copilot"
+))]
 fn without_agent(mut catalog: serde_json::Value, agent: &str, route_env: &str) -> serde_json::Value {
     use serde_json::Value;
     fn strip(value: &mut Value, agent: &str, route_env: &str) {

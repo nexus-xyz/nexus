@@ -1,0 +1,33 @@
+# The Assistant's rules and its conversation's state, with no UI toolkit: the agent API's paths, bodies, answers and
+# words, and what each answer changes in the thread. Desktop draws it, and the browser app can. Portable: no files, no
+# processes, no tokio, so it builds for wasm32-unknown-unknown.
+[package]
+name = "nexus-assistant"
+description = "The Assistant's rules and its conversation's state, for Nexus's apps, with no UI."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+nexus-client-core.workspace = true
+nexus-session-types.workspace = true
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url = "=2.5.9"
+web-time = "=1.1.0"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The browser's clock for `Local`: std's `SystemTime::now` panics on wasm32-unknown-unknown.
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std", "wasmbind"] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"

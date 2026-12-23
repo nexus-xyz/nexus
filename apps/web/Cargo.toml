@@ -39,7 +39,20 @@ nexus-desktop-transcript = { path = "../../crates/nexus-desktop-transcript" }
 nexus-desktop-command-tray = { path = "../../crates/nexus-desktop-command-tray" }
 # Desktop's sidebar: its view, rows and panel, which the browser draws as Desktop does (`shell.rs`). Without `native`:
 # there is no computer to read here, and the tests on Linux run the code the browser runs.
+# What Settings is drawn with (`settings.rs`).
+nexus-desktop-settings = { path = "../../crates/nexus-desktop-settings" }
 nexus-desktop-sidebar = { path = "../../crates/nexus-desktop-sidebar", default-features = false }
+# Desktop's Channels and its client for the Board they are on (`channels.rs`). Without `native`, as the sidebar.
+nexus-desktop-channels = { path = "../../crates/nexus-desktop-channels", default-features = false }
+nexus-board-client = { path = "../../crates/nexus-board-client" }
+# The Assistant's conversation (`assistant.rs`): its rules, and what Desktop draws it with.
+nexus-assistant = { workspace = true }
+nexus-desktop-assistant = { path = "../../crates/nexus-desktop-assistant" }
+# New session's where line, its chips and the project menu's rows (`start.rs`). Without `native`, as the sidebar.
+nexus-desktop-new-session = { path = "../../crates/nexus-desktop-new-session", default-features = false }
+# A shell's screen (`code/terminal.rs`), as Desktop's Terminal tab reads it. The protocol carries its bytes in base64.
+alacritty_terminal = "=0.26.0"
+base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = "=0.4.35"
@@ -50,7 +63,7 @@ nexus-session-types = { workspace = true, features = ["opencode", "grok"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 js-sys = "=0.3.107"
-web-sys = { version = "=0.3.107", features = ["Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage"] }
+web-sys = { version = "=0.3.107", features = ["AbortController", "AbortSignal", "ReadableStream", "ReadableStreamDefaultReader", "Window", "Document", "Location", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "UrlSearchParams", "Url", "History", "Element", "EventTarget", "Navigator", "Event", "MouseEvent", "HtmlElement", "Node", "CssStyleDeclaration", "Storage", "ClipboardEvent", "DataTransfer", "DragEvent", "HtmlInputElement", "FileList", "DataTransferItem", "DataTransferItemList", "File", "Blob", "BlobPropertyBag", "AddEventListenerOptions", "ImageBitmap", "ImageBitmapOptions", "ResizeQuality", "ImageEncodeOptions", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d"] }
 # Randomness in the browser comes from `crypto.getRandomValues`. Each getrandom line the graph holds needs its flag.
 getrandom03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
 uuid = { version = "=1.28.0", features = ["js"] }

@@ -132,9 +132,10 @@
     },
     {
       "name": "a saved server with one model runs it",
-      "facts": {"signedOut": true, "plansAllowed": false, "access": null, "providers": [{"id": "server:1", "name": "My server", "agents": ["claude"], "models": ["llama"]}]},
-      "intent": {"provider": "server:1"},
-      "starts": {"where": "local", "agent": "claude", "model": "llama", "effort": null, "mode": "auto", "provider": "server:1", "worktree": false, "base": null, "review": null}
+      "feature": "opencode",
+      "facts": {"signedOut": true, "plansAllowed": false, "access": null, "providers": [{"id": "server:1", "name": "My server", "agents": ["opencode"], "models": ["llama"]}]},
+      "intent": {"agent": "opencode", "provider": "server:1"},
+      "starts": {"where": "local", "agent": "opencode", "model": "llama", "effort": null, "mode": "default", "provider": "server:1", "worktree": false, "base": null, "review": null}
     },
     {
       "name": "OpenCode drops a model that its route does not list, with its effort",

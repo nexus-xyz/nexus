@@ -314,7 +314,7 @@ function CloudTranscript({ id, thread, ask, kept }: { id: string; thread?: strin
   const hasDraft = !!draft.trim() || hasFiles;
   const stopping = working && !hasDraft && !attachments.preparing;
   const cards = (list: typeof approvals) => list.map((approval) => (
-    <CodeApprovalCard key={approval.requestId} approval={approval} disabled={!!busy} onSubmit={answer} />
+    <CodeApprovalCard key={approval.requestId} approval={approval} agent={row.agent ?? undefined} disabled={!!busy} onSubmit={answer} />
   ));
 
   return <ScreenKeyboardAvoidingView behavior="padding" style={[styles.screen, { backgroundColor: theme.screen }]}>

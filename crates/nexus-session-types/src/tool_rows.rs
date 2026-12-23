@@ -26,6 +26,36 @@ pub fn display_name(name: &str) -> &str {
     name.strip_prefix(ACP_TITLE_PREFIX).unwrap_or(name)
 }
 
+/// The fields used by agents to carry shell command text.
+pub const COMMAND_KEYS: [&str; 4] = ["command", "cmd", "Command", "CommandLine"];
+
+/// The folder a request reports. A disagreement must not fall back to the session's folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestFolder<'a> {
+    Absent,
+    Reported(&'a str),
+    Uncertain,
+}
+
+pub const FOLDER_KEYS: [&str; 3] = ["cwd", "workdir", "working_directory"];
+
+/// Read the request's folder when its folder fields agree.
+pub fn request_folder(input: &serde_json::Value) -> RequestFolder<'_> {
+    let mut fields = FOLDER_KEYS.iter().filter_map(|key| input.get(key));
+    let Some(first) = fields.next() else {
+        return RequestFolder::Absent;
+    };
+    match first.as_str() {
+        Some(folder) if !folder.is_empty() && fields.all(|field| field == first) => RequestFolder::Reported(folder),
+        _ => RequestFolder::Uncertain,
+    }
+}
+
+/// A quick approval can show a single action line if the visible text is uncut.
+pub fn shows_whole_line(exact: &str, shown: &str) -> bool {
+    exact == shown && !exact.trim().is_empty() && !exact.contains(['\n', '\r'])
+}
+
 /// An opened call's output, cut (`previewOutput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {

@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::agent_models::Model;
 use crate::event::SessionAgent;
 use crate::project_defaults::ProjectDefaults;
-use crate::provider::InstanceId;
+use crate::provider::{InstanceId, Provider, ProviderSet, ProviderSettings};
 
 /// Everything a start depends on, read before it is resolved. The rules themselves read nothing.
 #[derive(Debug, Clone, Default)]
@@ -62,6 +62,24 @@ pub struct SavedProvider {
     pub agents: Vec<SessionAgent>,
     /// A server's own models. None: the provider runs the agent's.
     pub models: Option<Vec<String>>,
+}
+
+impl SavedProvider {
+    /// The providers that `settings` name, in the order Settings lists them.
+    pub fn list(settings: &ProviderSettings) -> Vec<SavedProvider> {
+        let set = ProviderSet::from_settings(settings, &Default::default(), None, true);
+        let of = |provider: &dyn Provider| SavedProvider {
+            id: provider.id().clone(),
+            name: provider.name(),
+            agents: provider.agents(),
+            models: settings
+                .servers
+                .iter()
+                .find(|server| &server.id == provider.id())
+                .map(|server| server.models.clone()),
+        };
+        set.iter().map(of).collect()
+    }
 }
 
 #[derive(Debug, Clone, Default)]

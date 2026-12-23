@@ -70,6 +70,15 @@ impl Workbench {
         found.expect("a command").clone()
     }
 
+    /// The agent types `text` in shell `id`.
+    pub fn agent_types(&self, id: &str, text: &str) {
+        let entry = self.played(id);
+        let mut state = entry.state();
+        state.info.input_count += 1;
+        let store = self.store();
+        store.terminal_submission(&state.info, text).expect("a record");
+    }
+
     pub fn command_prints(&self, id: &str, bytes: &[u8]) {
         self.played(id).prints(bytes);
     }

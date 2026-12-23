@@ -40,19 +40,31 @@ const SKIPPED: &[(&str, &str)] = &[
     ("workspace-shared-no-repository", GUEST),
     ("workspace-owner-only", GUEST),
     ("workspace-shared-extras", GUEST),
+    ("workspace-extras-owner-only", GUEST),
+    ("agent-work-owner-only", GUEST),
     (
         "account",
         "this host has no list of the person's organizations and projects",
     ),
     ("ui-who-answers", GUEST),
     (
+        "sign-in-engine",
+        "a cloud machine signs itself in, and `sign_in_tests.rs` plays the service of a computer",
+    ),
+    (
         "terminal-lagged",
         "a slow app's output waits with the terminal, so no subscription ends",
     ),
-    ("queue", NO_WORDS),
-    ("interrupt", NO_WORDS),
-    ("queue-words", NO_WORDS),
-    ("stop-holds-queue", NO_WORDS),
+    ("queue", LOGS_AT_ONCE),
+    (
+        "interrupt",
+        "send now adds the message to the running turn, and does not stop it",
+    ),
+    ("queue-words", LOGS_AT_ONCE),
+    (
+        "stop-holds-queue",
+        "only a chat holds what waits, and this host runs coding sessions",
+    ),
     (
         "session-list",
         "this test's sessions start with none archived, and list pushes wait a second on a clock that stands still",
@@ -68,12 +80,18 @@ const SKIPPED: &[(&str, &str)] = &[
         "listing",
         "a settle ends the session's agent, and the next message starts a real one",
     ),
+    (
+        "subsession",
+        "a subsession starts a real agent (`commands_tests.rs` has its refusals)",
+    ),
     ("rest-facts", "a played agent leaves no work in the background"),
 ];
 
 const GUEST: &str = "a client with the host's token is the owner, and Gateway keeps anyone else out";
 
-const NO_WORDS: &str = "this host does not send the words of the messages that wait yet";
+// `commands_tests.rs` has the queue's tests.
+const LOGS_AT_ONCE: &str =
+    "this host stores a message when it is sent, also one that waits, so the events have other places";
 // `row_facts_tests.rs` has these rules' tests.
 const CLOCK: &str = "the host stores its machine's time, which no test moves";
 
@@ -85,7 +103,7 @@ const OLDER: &str = "cs_old";
 /// (`start_resolver`'s shared cases cover its rules).
 const NOT_PLAYED: &[&str] = &["computer", "start"];
 
-const SCOPE: &str = "gw|org_1";
+pub(super) const SCOPE: &str = "gw|org_1";
 
 fn ms(row: &Value, field: &str) -> i64 {
     let text = row[field].as_str().unwrap_or_default();
@@ -126,10 +144,60 @@ fn summary(row: &Value) -> Map<String, Value> {
         let stop = json!({"resetsAt": resets_at, "scheduled": limited["scheduled"]});
         summary.insert("limited".to_owned(), stop);
     }
+    if let Some(from) = row.get("handoffFrom") {
+        let from = json!({"threadId": from["session"], "title": from["title"], "agent": from["agent"]});
+        summary.insert("handoffFrom".to_owned(), from);
+    }
+    if let Some(details) = row.get("details") {
+        summary.extend(stored(details));
+    }
     // A scenario's agent that no host knows stands for one with no fast mode.
     let known = row["agent"].as_str().and_then(SessionAgent::parse);
     let agent = known.unwrap_or(SessionAgent::Nexus);
     summary.insert("agent".to_owned(), agent.as_str().into());
+    summary
+}
+
+/// What the store holds of a row's `details`.
+fn stored(details: &Value) -> Map<String, Value> {
+    let mut summary = Map::new();
+    for (field, own) in [
+        ("costUsd", "costUsd"),
+        ("contextTokens", "contextTokens"),
+        ("contextWindow", "contextWindow"),
+        ("account", "account"),
+        ("source", "sourceThreadId"),
+        ("group", "groupId"),
+        ("startedBy", "spawnedBy"),
+        ("orchestration", "orchestration"),
+        ("crossProject", "crossProject"),
+    ] {
+        if let Some(value) = details.get(field) {
+            summary.insert(own.to_owned(), value.clone());
+        }
+    }
+    if details["provider"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("subscription:"))
+    {
+        summary.insert("via".to_owned(), "subscription".into());
+    }
+    let pulls = json!({"pullRequest": details["pullRequest"], "pullRequests": details["pullRequests"]});
+    if let Some(worktree) = details.get("worktree") {
+        let mut worktree = worktree.clone();
+        worktree["path"] = "/a/worktree".into();
+        worktree["pullRequest"] = pulls["pullRequest"].clone();
+        worktree["pullRequests"] = pulls["pullRequests"].clone();
+        worktree["review"] = details["review"].clone();
+        if let Some(changes) = worktree.get_mut("changes") {
+            changes["fileCount"] = changes["files"].take();
+            changes["files"] = json!([]);
+            changes["seq"] = 1.into();
+        }
+        summary.insert("worktree".to_owned(), worktree);
+    } else if let Some(urls) = details.get("pullRequests") {
+        summary.insert("pullRequests".to_owned(), urls.clone());
+    }
     summary
 }
 
@@ -192,9 +260,12 @@ pub(super) struct Host {
     pub(super) peer: Peer,
     paused: bool,
     stop: watch::Sender<bool>,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     folder: std::path::PathBuf,
 }
+
+/// The folder that a scenario adds as a project. No session works there: the sessions here have no project.
+const NEW_PROJECT: &str = "website";
 
 impl Host {
     /// Where every session's agent works.
@@ -228,6 +299,7 @@ impl Host {
         let home = root.path().to_path_buf();
         let folder = home.join("folder");
         std::fs::create_dir(&folder).expect("a folder");
+        std::fs::create_dir(home.join(NEW_PROJECT)).expect("a folder");
         let server = Server {
             api: Api::new(
                 workbench,
@@ -261,7 +333,7 @@ impl Host {
             paused: false,
             stop: watch::channel(false).0,
             folder,
-            _root: root,
+            root,
         }
     }
 
@@ -306,7 +378,11 @@ impl Host {
 
 impl AsyncTarget for Host {
     fn vars(&self) -> Vars {
-        Vars::from([("token".to_owned(), self.server.token.clone().into())])
+        let new_project = self.root.path().join(NEW_PROJECT);
+        Vars::from([
+            ("token".to_owned(), self.server.token.clone().into()),
+            ("folder".to_owned(), new_project.to_string_lossy().into()),
+        ])
     }
 
     async fn setup(&mut self, setup: &Setup) {
@@ -356,6 +432,9 @@ impl AsyncTarget for Host {
                         terminal.state.as_deref() == Some("awaitingUser"),
                     );
                     workbench.play_command(&facts.id, id, command, waits, output);
+                    for text in &terminal.agent_inputs {
+                        workbench.agent_types(id, text);
+                    }
                 } else {
                     self.shells().play(&facts.id, id, output);
                 }

@@ -414,6 +414,32 @@ fn an_older_catalog_cannot_restore_a_removed_service(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn denied_personal_accounts_do_not_imply_organization_setup(cx: &mut TestAppContext) {
+    let (page, gateway, window) = fixture_on(super::Side::Mine, cx);
+    answer(gateway.take("/v1/tenants/me"), json!({"permissions":[]}), cx);
+    answer(
+        gateway.take("/v1/connectors"),
+        json!({"connectors":[{"name":"mail", "connects":["user"], "oauth":true, "usable":true}]}),
+        cx,
+    );
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            let (group, cards) = &page.gallery.shelves[0];
+            assert_eq!(*group, super::Shelf::Restricted);
+            let card = cards[0].clone();
+            assert!(!super::quick_connect(&card, Rights::default()));
+            page.toggle(&card, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        gateway.pending.lock().unwrap().is_empty(),
+        "no account, policy or authorization requests"
+    );
+}
+
+#[gpui_kit::test]
 fn an_admins_own_page_reads_no_organization_rules(cx: &mut TestAppContext) {
     let (page, gateway, _window) = fixture_on(super::Side::Mine, cx);
     answer(

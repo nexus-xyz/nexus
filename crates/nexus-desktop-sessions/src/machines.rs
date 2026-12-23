@@ -40,12 +40,17 @@ use crate::cloud::{Cloud, CloudInfo, CloudProgress};
 mod cloud_memory;
 mod core_calls;
 mod core_log;
+mod core_place;
+mod core_queue;
 mod core_rows;
+mod core_servers;
 mod core_shells;
+mod core_tabs;
 mod hooks;
 mod machine_browser;
 mod server_tools;
 pub(crate) use core_calls::Unheard;
+pub(crate) use core_queue::waits_on_gateway;
 pub use hooks::{MachineHooks, Told};
 pub use machine_browser::machine_tabs;
 pub use server_tools::ServerTools;
@@ -197,6 +202,8 @@ pub struct Machines {
     core_open: Mutex<VecDeque<(String, String)>>,
     /// Reads the sessions' rows over it (`machines/core_rows.rs`).
     core_rows: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Those rows.
+    core_sessions: Mutex<core_rows::Rows>,
     /// The shells that opened over it (`machines/core_shells.rs`).
     core_shells: core_shells::CoreShells,
     me: Weak<Machines>,
@@ -254,6 +261,10 @@ struct Server {
     /// What changed while the connect's `wb_overview` read was on its way. It is newer than that read, so the read
     /// leaves it as it is.
     since_read: Option<SinceRead>,
+    /// The core protocol to a server's engine, once a call needed it (`machines/core_servers.rs`).
+    engine: Option<nexus_protocol_client::Client>,
+    /// The sessions' shared commands, as a Commands pane read them from that engine.
+    shells: Arc<crate::code_run::local_shells::LocalShells>,
 }
 
 /// The projects and sessions that a call's answer or a push changed after `wb_overview` was asked for.
@@ -268,6 +279,16 @@ struct SinceRead {
 }
 
 impl Server {
+    /// Its connections close. The host and its sessions keep running.
+    fn close(&self) {
+        if let Some(engine) = &self.engine {
+            engine.close();
+        }
+        if let Reach::Ssh(remote) = &self.reach {
+            remote.close();
+        }
+    }
+
     /// Keep the connect's read of the projects and sessions, under what changed since it was asked for.
     /// Answers what the hooks are told of it.
     fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) -> Vec<Told> {
@@ -329,6 +350,8 @@ struct Followed {
     carried_commands: Option<(i64, Vec<String>)>,
     /// The log over the core protocol, for a cloud machine's session (`core_log.rs`).
     log: core_log::Log,
+    /// Its messages that wait on Gateway (`core_queue.rs`).
+    queue: core_queue::CoreQueue,
 }
 
 impl Followed {
@@ -351,11 +374,8 @@ pub fn get() -> Arc<Machines> {
     static MACHINES: OnceLock<Arc<Machines>> = OnceLock::new();
     MACHINES
         .get_or_init(|| {
-            let links: Links = Arc::new(|machine: &MachineSetting| {
-                Arc::new(SshLink {
-                    installer: installer(&machine.ssh),
-                }) as Arc<dyn Link>
-            });
+            let links: Links =
+                Arc::new(|machine: &MachineSetting| Arc::new(SshLink::new(installer(&machine.ssh))) as Arc<dyn Link>);
             let machines = Machines::new(links, Backoff::default(), crate::code_run::runtime());
             #[cfg(not(any(test, feature = "test-support")))]
             if let Some(hooks) = MachineHooks::of_this_app() {
@@ -468,6 +488,7 @@ impl Machines {
             core: Mutex::new(None),
             core_open: Mutex::default(),
             core_rows: Mutex::new(None),
+            core_sessions: Mutex::default(),
             core_shells: Default::default(),
             me: me.clone(),
         })
@@ -625,9 +646,7 @@ impl Machines {
             state.servers = servers;
         }
         for server in gone {
-            if let Reach::Ssh(remote) = &server.reach {
-                remote.close();
-            }
+            server.close();
             // Removed, or at another address: its forwards reach the old one.
             self.close_previews(Some(&server.setting.id));
             self.known_features.forget(&server.setting.id);
@@ -657,6 +676,8 @@ impl Machines {
             threads: HashMap::new(),
             followed: HashMap::new(),
             since_read: None,
+            engine: None,
+            shells: Arc::default(),
         }
     }
 
@@ -664,9 +685,7 @@ impl Machines {
     pub fn shutdown(&self) {
         if let Ok(state) = self.state.lock() {
             for server in &state.servers {
-                if let Reach::Ssh(remote) = &server.reach {
-                    remote.close();
-                }
+                server.close();
             }
         }
         if let Some(cloud) = self.cloud_machines() {
@@ -712,9 +731,10 @@ impl Machines {
 
     /// Whether machine `machine` is connected and its host names `feature` in its hello (`host.features`).
     pub fn has_feature(&self, machine: &str, feature: &str) -> bool {
-        self.remote(machine).is_ok_and(|remote| {
+        let named = self.remote(machine).is_ok_and(|remote| {
             matches!(remote.status(), Status::Connected { host, .. } if host.features.iter().any(|named| named == feature))
-        })
+        });
+        named || self.tabs_cover(machine, feature)
     }
 
     /// The name machine `machine`'s host gives itself, while it is connected (the Connection pane's execution host).
@@ -885,7 +905,7 @@ impl Machines {
                 .iter()
                 .map(|(seq, (at, event))| (*seq, *at, event.clone()))
                 .collect::<Vec<_>>();
-            (false, before, Some(Ok((shown, more))))
+            (false, before, Some(Ok((shown, more, followed.queue.shown()))))
         })?;
         if start {
             self.read_page(machine, thread, None);
@@ -896,16 +916,18 @@ impl Machines {
         self.follow_log(machine, thread);
         // Reducing a long transcript must not hold the mutex that UI status reads use.
         answer.map(|answer| {
-            answer.map(|(events, more)| {
+            answer.map(|(events, more, waiting)| {
                 crate::stream::settle(
                     &crate::stream::DraftStore::Machine(machine.into()),
                     thread,
                     events.iter().map(|(_, _, event)| event),
                 );
-                Transcript {
+                let mut transcript = Transcript {
                     more,
-                    ..Transcript::of(events)
-                }
+                    ..Transcript::for_agent(events, self.thread(machine, thread).map(|summary| summary.agent))
+                };
+                core_queue::show(&mut transcript, waiting);
+                transcript
             })
         })
     }
@@ -1232,13 +1254,28 @@ impl Machines {
                 return answered;
             }
         };
+        if let Some(done) = self.queue_over_core(machine, call, &args) {
+            self.runtime.spawn_boxed(async move {
+                let done = done.await.map(|()| Value::Null);
+                let _ = answer.send(done.map_err(|refusal| error(CallError::Refused(refusal))));
+            });
+            return answered;
+        }
         let over_core = self.call_over_core(machine, call, &args);
+        let tabs_over_core = self.tabs_over_core(machine, call, &args);
+        let args = core_queue::for_machine(call, args);
         let (machine, call, me) = (machine.to_string(), call.to_string(), self.me.clone());
         self.runtime.spawn_boxed(async move {
             if let Some(done) = over_core
                 && done.await
             {
                 let _ = answer.send(Ok(Value::Null));
+                return;
+            }
+            if let Some(done) = tabs_over_core
+                && let Some(done) = done.await
+            {
+                let _ = answer.send(done.map_err(error));
                 return;
             }
             let thread = args.get("threadId").and_then(Value::as_str).map(str::to_string);
@@ -1252,9 +1289,9 @@ impl Machines {
     }
 
     /// The person's action on a session's shared terminal on server or cloud machine `machine`, from the window that
-    /// checked it: the host's `host_terminal`, over SSH or through Gateway's relay (`Cloud::call`). A Commands pane's
-    /// poll does not wake a sleeping cloud machine ([`nexus_remote::activity::terminal_wakes`]): it waits for the
-    /// connection instead.
+    /// checked it: through a server's own engine (`core_servers.rs`), else the host's `host_terminal`, over SSH or
+    /// through Gateway's relay (`Cloud::call`). A Commands pane's poll does not wake a sleeping cloud machine
+    /// ([`nexus_remote::activity::terminal_wakes`]): it waits for the connection instead.
     pub fn terminal(
         &self,
         machine: &str,
@@ -1279,8 +1316,16 @@ impl Machines {
                 return answered;
             }
         };
-        let call = json!({ "threadId": thread, "op": op, "args": args });
+        let there = self.commands_there(machine);
+        let (thread, op) = (thread.to_owned(), op.to_owned());
         self.runtime.spawn_boxed(async move {
+            if let Some((client, shells)) = there
+                && let Some(done) = shells.call(Some(client), &thread, &op, &args).await
+            {
+                let _ = answer.send(done);
+                return;
+            }
+            let call = json!({ "threadId": thread, "op": op, "args": args });
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
         });

@@ -105,6 +105,9 @@ pub(super) fn resolve(
     if let Some(branch) = &intent.branch {
         crate::git::check_ref_arg("branch", branch).map_err(|why| refused("branch", why))?;
     }
+    if let Some(prefix) = &intent.branch_prefix {
+        crate::git::check_branch_prefix(prefix).map_err(|why| refused("branchPrefix", why))?;
+    }
     let usual = usual_base(known).filter(|_| forks);
     let mut bases: Vec<&String> = if closed.is_none() {
         known.iter().collect()

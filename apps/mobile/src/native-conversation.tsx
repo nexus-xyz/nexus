@@ -266,7 +266,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           {/* The activity and receipt lines sit over the transcript too: the screen fades in behind the whole dock. */}
           <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
-          <CodeControls key={threadId} core={core} threadId={threadId} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
+          <CodeControls key={threadId} core={core} threadId={threadId} agent={view.thread?.agent ?? undefined} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
             unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} />
         </View>
       ) : null}
