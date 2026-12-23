@@ -1,3 +1,4 @@
+use super::format::axis_text;
 use super::*;
 use crate::usage_caps::{self, Cap, Verdict};
 use nexus_desktop_ui::tooltip::Tip as _;
@@ -96,20 +97,23 @@ impl UsagePage {
                         palette.destructive,
                         format!(
                             "On pace for {} by {resets}, over the {} budget. Calls stop when it runs out.",
-                            cents(*projected),
-                            budget_text(budget)
+                            projected_text(*projected),
+                            overview_limit(budget)
                         ),
                     ),
                     "close" => (
                         palette.warning,
                         format!(
                             "On pace for {} by {resets}, close to the budget. Calls stop when it runs out.",
-                            cents(*projected)
+                            projected_text(*projected)
                         ),
                     ),
                     _ => (
                         palette.muted,
-                        format!("On pace for {} by {resets}, well within the budget.", cents(*projected)),
+                        format!(
+                            "On pace for {} by {resets}, well within the budget.",
+                            projected_text(*projected)
+                        ),
                     ),
                 };
                 (Some((share(*projected, budget).min(1.), color)), Some(line), color)
@@ -132,14 +136,14 @@ impl UsagePage {
                             .line_height(px(38.))
                             .font_weight(FontWeight::LIGHT)
                             .text_color(palette.strong)
-                            .child(cents(spend.spent)),
+                            .child(spend_text(spend.spent)),
                     )
                     .child(
                         div()
                             .debug_selector(|| "usage-budget-of".into())
                             .text_size(px(14.))
                             .text_color(palette.muted)
-                            .child(format!("of {} budget", budget_text(budget))),
+                            .child(format!("of {} budget", overview_limit(budget))),
                     ),
             )
             .child(div().mt(px(14.)).mb(px(8.)).child(parts::bar(
@@ -161,9 +165,9 @@ impl UsagePage {
                     .text_color(palette.faint)
                     .child(caption_label("usage-budget-start").child(short_date(&iso_day(spend.period_start(today())))))
                     .child(caption_label("usage-budget-left").child(if spend.reserved > 0. {
-                        format!("{} held for calls in flight", cents(spend.reserved))
+                        format!("{} held for calls in flight", spend_text(spend.reserved))
                     } else {
-                        format!("{} left", cents(spend.remaining.max(0.)))
+                        format!("{} left", spend_text(spend.remaining.max(0.)))
                     }))
                     .child(caption_label("usage-budget-resets").child(format!("Resets {resets}"))),
             )
@@ -195,7 +199,7 @@ impl UsagePage {
         let change = match (now, before) {
             (Some(now), Some(before)) => {
                 let change = now.totals.spent - before.totals.spent;
-                if change.abs() < 0.005 {
+                if change == 0. {
                     format!("Same as {}", span.versus().trim_start_matches("vs. "))
                 } else {
                     format!("{} {}", cents_signed(change), span.versus())
@@ -217,7 +221,7 @@ impl UsagePage {
                     .line_height(px(38.))
                     .font_weight(FontWeight::LIGHT)
                     .text_color(palette.strong)
-                    .child(now.map(|r| cents(r.totals.spent)).unwrap_or_else(|| "…".into())),
+                    .child(now.map(|r| spend_text(r.totals.spent)).unwrap_or_else(|| "…".into())),
             )
             .child(
                 div()
@@ -230,7 +234,7 @@ impl UsagePage {
             Load::Ready(spend) if spend.budget.is_none() => {
                 let resets = short_date(&spend.resets_at.clone().unwrap_or_else(next_month));
                 column = column.child(ui::note(
-                    format!("{} left for you · resets {resets}", cents(spend.remaining.max(0.))),
+                    format!("{} left for you · resets {resets}", spend_text(spend.remaining.max(0.))),
                     palette,
                 ));
             }
@@ -297,9 +301,9 @@ impl UsagePage {
                 rows.push((
                     "Your limit".into(),
                     me.and_then(|p| p.limit)
-                        .map(budget_text)
+                        .map(overview_limit)
                         .unwrap_or_else(|| "None".into()),
-                    me.map(|p| format!("{} spent", cents(p.spent))).unwrap_or_default(),
+                    me.map(|p| format!("{} spent", spend_text(p.spent))).unwrap_or_default(),
                 ));
             }
             None => {
@@ -310,7 +314,7 @@ impl UsagePage {
         if let Some(prevented) = now.filter(|r| r.scope == "org").and_then(|r| r.prevented.as_ref()) {
             rows.push((
                 "Stopped by limits".into(),
-                cents(prevented.amount),
+                spend_text(prevented.amount),
                 format!(
                     "{} {}",
                     ui::count(prevented.calls),
@@ -373,7 +377,8 @@ impl UsagePage {
         let labeled = labeled_days(&days);
         let gap = px(if days.len() > 45 { 1. } else { 3. });
         let y_axis = v_flex()
-            .w(px(48.))
+            .min_w(px(48.))
+            .whitespace_nowrap()
             .h(px(CHART_H))
             .flex_none()
             .justify_between()
@@ -383,11 +388,7 @@ impl UsagePage {
                     .text_color(palette.faint)
                     .text_right()
                     .pr(px(6.))
-                    .child(if top < 3. {
-                        format!("${tick:.2}")
-                    } else {
-                        budget_text(*tick)
-                    })
+                    .child(axis_text(*tick, top))
             }));
         let grid = ticks.iter().map(|tick| {
             div()
@@ -404,9 +405,9 @@ impl UsagePage {
                 .iter()
                 .zip(column.values.iter())
                 .filter(|(_, value)| **value > 0.)
-                .map(|(series, value)| (hue(series.hue, palette), series.label.clone(), cents(*value)))
+                .map(|(series, value)| (hue(series.hue, palette), series.label.clone(), spend_text(*value)))
                 .collect();
-            let tip_title = format!("{} · {}", long_date(&column.day), cents(column.total));
+            let tip_title = format!("{} · {}", long_date(&column.day), spend_text(column.total));
             let tip_foot = format!("{} calls · click for its calls", ui::count(column.calls));
             let day = column.day.clone();
             let mut bar = v_flex()
@@ -449,7 +450,7 @@ impl UsagePage {
         });
         let estimate_height = (estimate / top) as f32 * CHART_H;
         let estimates = future.iter().map(|day| {
-            let tip = format!("{} · about {} at this pace", long_date(day), cents(estimate));
+            let tip = format!("{} · about {} at this pace", long_date(day), projected_text(estimate));
             div()
                 .id(SharedString::from(format!("usage-estimate-{day}")))
                 .flex_1()
@@ -493,13 +494,20 @@ impl UsagePage {
             .flex_wrap()
             .gap(px(16.))
             .mt(px(10.))
-            .children(stack.series.iter().map(|series| {
+            .children(stack.series.iter().enumerate().map(|(ix, series)| {
                 h_flex()
                     .gap(px(6.))
                     .text_size(px(12.))
                     .child(div().size(px(8.)).rounded(px(2.)).bg(hue(series.hue, palette)))
                     .child(div().text_color(palette.muted).child(series.label.clone()))
-                    .child(div().text_color(palette.faint).child(cents(series.total)))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("usage-legend-spent-{ix}"))
+                            .whitespace_nowrap()
+                            .flex_none()
+                            .text_color(palette.faint)
+                            .child(spend_text(series.total)),
+                    )
             }))
             .when(!future.is_empty(), |legend| {
                 legend.child(div().flex_1()).child(
@@ -511,22 +519,24 @@ impl UsagePage {
             });
         v_flex()
             .child(
-                h_flex().child(y_axis).child(
-                    div().flex_1().h(px(CHART_H)).relative().children(grid).child(
-                        h_flex()
-                            .absolute()
-                            .inset_0()
-                            .items_end()
-                            .gap(gap)
-                            .children(bars)
-                            .children(estimates),
-                    ),
+                // The grid and dates share a column. Longer tick labels move both by the same amount.
+                h_flex().items_start().child(y_axis).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(
+                            div().h(px(CHART_H)).relative().children(grid).child(
+                                h_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .items_end()
+                                    .gap(gap)
+                                    .children(bars)
+                                    .children(estimates),
+                            ),
+                        )
+                        .child(x_labels),
                 ),
-            )
-            .child(
-                h_flex()
-                    .child(div().w(px(48.)).flex_none())
-                    .child(div().flex_1().child(x_labels)),
             )
             .child(legend)
             .when(stack.max <= 0., |chart| {
@@ -607,7 +617,10 @@ impl UsagePage {
                     )
                     .child(share_cell(120., 70., group.share, palette))
                     .child(right(70., ui::count(group.figures.calls), palette.muted))
-                    .child(right(80., cents(group.figures.spent), palette.strong))
+                    .child(
+                        right(80., spend_text(group.figures.spent), palette.strong)
+                            .debug_selector(move || format!("usage-team-spent-{ix}")),
+                    )
                     .when(caps_shown, |row| row.child(self.cap_cell(ix, group, cap, palette)))
                     .child(ui::icon(gpui_kit::assets::IconName::ChevronRight, palette.icon))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -678,7 +691,7 @@ impl UsagePage {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(palette.muted)
-                    .child(format!("{} · {}", budget_text(pace.limit), pace.verdict.word())),
+                    .child(format!("{} · {}", overview_limit(pace.limit), pace.verdict.word())),
             )
             .into_any_element()
     }
@@ -797,7 +810,7 @@ impl UsagePage {
                     .child(share_cell(170., 110., group.share, palette))
                     .child(right(NUM_W, ui::count(group.figures.calls), palette.muted))
                     .child(right(120., average, palette.muted))
-                    .child(right(NUM_W, cents(group.figures.spent), palette.strong))
+                    .child(right(NUM_W, spend_text(group.figures.spent), palette.strong))
                     .child(ui::icon(gpui_kit::assets::IconName::ChevronRight, palette.icon))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let key = key.clone();

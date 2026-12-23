@@ -1,5 +1,6 @@
 # Test the unsigned CLI on its own. The desktop app enables opencode, which changes the CLI catalog.
-# Check the CLI with and without its default features. The windows job tests the Windows-only phone control.
+# Check the CLI with its default features, and outside pull requests also without them. The windows job tests the
+# Windows-only phone control.
 name: cli
 
 on:
@@ -52,10 +53,10 @@ jobs:
   # and every later step runs only when it does. A skipped change passes with its steps skipped, in one runner start.
   # A decision that fails or times out runs the checks: only an explicit run=false skips them.
   cli:
-    # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
-    # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
-    # ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    # Boat (RUNNER_OPEN_M, or RUNNER_OPEN_L while it is unset) for a push to main or a merge group (reviewed code, as on
+    # main), or a pull request whose author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else,
+    # and no such variable: ubuntu-latest. This picks a machine; it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -87,11 +88,13 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         with:
           tool: cargo-nextest@0.9.146
+      # A pull request tests the default features, which ship. The merge queue, and a push to main that runs the
+      # checks, also test without them: a break only there sends the pull request back from the queue.
       - name: cargo clippy
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
         run: cargo clippy --locked -p nexus-cli --no-default-features --all-targets -- -D warnings
       - name: cargo nextest
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
         run: cargo nextest run --locked -p nexus-cli --no-default-features
       - name: cargo clippy with default features
         if: ${{ steps.paths.outputs.run != 'false' }}
