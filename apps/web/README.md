@@ -121,6 +121,12 @@ someone's computer never shows (`Cloud::listed`).
   is none here.
 - The dock says "Starting a machine" while the machine comes up. A machine that sleeps and one that is offline look the
   same to the protocol, so one sentence covers both.
+- Rewind is beside Copy under each of the person's messages. It asks first. Then the message is back in the composer,
+  without its images: the server gives none back. Files stay as they are.
+- A session's menu in the sidebar ends it, after a question. An ended session can be read, and a line says so in the
+  composer's place.
+- A session that was snoozed or settled has "Unsnooze" or "Keep in list" in the same menu. A machine that sleeps has no
+  button: the protocol has no call for it, and a message wakes it.
 - A project with no session in the browser does not show. A server that lists no projects gets every session under
   General.
 
@@ -135,7 +141,7 @@ Left out, because what each one needs is not in the browser. A control that coul
   from its name, a sub-agent's own page, a click on a watched command, and Run on a shell block.
 - **Starting work:** a new Code session, a project's "+" and menu, "Implement in a new session", fork, compare and
   handoff.
-- **Changing a session:** the model, effort and mode pickers, Restore, Rewind and Edit, End, and Wake.
+- **Changing a session:** the model, effort and mode pickers, Restore, Edit, Snooze and Settle.
 - **In the transcript:** find, the overview at the edge, the prompt pinned at the top, code highlighting, batches of
   subsession results, file and artifact cards in a sent message, and what a turn cost.
 - **In the dock:** edit and reorder for messages that wait, the usage limit row, "Move to background", secret requests,

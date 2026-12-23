@@ -5,7 +5,7 @@ use gpui_kit::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point,
 use super::*;
 
 /// One Code session, `cs_c`, with two turns that ended. `change` is put over its row.
-fn open(change: &Value, cx: &mut TestAppContext) -> (Entity<NexusWeb>, Server, &mut VisualTestContext) {
+fn open<'a>(change: &Value, cx: &'a mut TestAppContext) -> (Entity<NexusWeb>, Server, &'a mut VisualTestContext) {
     let mut code = row("cs_c", "Fix the login", "code", "cloud", 6);
     code["agent"] = "claude".into();
     code["listing"] = json!({"pinned": false, "settled": false});

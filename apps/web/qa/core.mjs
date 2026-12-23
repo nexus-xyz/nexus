@@ -145,7 +145,21 @@ export class Core {
       const nexus = fault.retryAfterMs ? { nexus: { retryAfterMs: fault.retryAfterMs } } : {};
       return tab.socket.send(JSON.stringify({ id: frame.id, error: { type, code, message: `made to fail with ${fault.status}`, ...nexus } }));
     }
+    if (frame.call === "rewindSession" || frame.call === "stopSession") {
+      tab.socket.send(JSON.stringify({ id: frame.id, ok: {} }));
+      return this.steer(frame);
+    }
     this.fake.as(tab.app, () => this.fake.send(frame));
+    this.flush();
+  }
+
+  /** What a machine does for the two calls the fake server does not offer. */
+  steer({ call, args }) {
+    if (call === "rewindSession") this.fake.emit({ session: args.session, event: { kind: "rewind", before: args.to, cursor: null } });
+    else {
+      this.fake.sessions.get(args.session).row.state = "stopped";
+      this.fake.sendChanges();
+    }
     this.flush();
   }
 
