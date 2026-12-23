@@ -50,8 +50,10 @@ pub(super) struct PdfNotes {
     pub(super) selected: Option<pdf_notes::NoteId>,
     /// The card being typed in, dragged or showing its menu (`pdf_cards.rs`).
     pub(super) cards: super::pdf_cards::Cards,
-    /// Ink: the stroke being drawn, what ⌘Z takes back, and each page's ink bitmaps (`pdf_ink.rs`).
+    /// Ink: the stroke being drawn, and each page's ink bitmaps (`pdf_ink.rs`).
     pub(super) ink: super::pdf_ink::PdfInk,
+    /// What ⌘Z takes back: strokes, erases and deleted notes (`pdf_undo.rs`).
+    pub(super) undo: super::pdf_undo::History,
     /// Highlights and passage notes: where each is found, and their popover (`pdf_passages.rs`).
     pub(super) passages: super::pdf_passages::Passages,
     /// The card the pointer rests on and ⌥ held, which peek (`pdf_peek.rs`).

@@ -15,7 +15,8 @@
 //! the reader's memory cap (`Holder::NoteInk`) and freed with `free_image` once its page is no longer shown, or once
 //! a fresher one shows. A card's ink is a few strokes: always paths.
 //!
-//! ⌘Z takes back the last stroke drawn or the strokes last rubbed out; Escape first cancels a stroke being drawn (or
+//! ⌘Z takes back the last stroke drawn or the strokes last rubbed out (the notes' one history, `pdf_undo.rs`), and the
+//! chunks they fall in are drawn again as for any change; Escape first cancels a stroke being drawn (or
 //! puts back what a drag of the eraser rubbed out), then puts the tool down.
 
 use std::collections::HashMap;
@@ -27,9 +28,11 @@ use super::super::pdf_notes::{CARD_INK, Full, Hue, Ink, Kind, Note, NoteId, Note
 use super::pdf_canvas::free_image;
 use super::pdf_marks::{MarkupTool, PagePlace};
 use super::pdf_memory::{self, Held, Holder, Rank, Slot};
+use super::pdf_undo::Change;
 use super::*;
 
-// The Pen and the Eraser (P and E, toggles), and taking back the last stroke (⌘Z), from the page.
+// The Pen and the Eraser (P and E, toggles), and taking back the last change to the notes (⌘Z, `pdf_undo.rs`), from the
+// page.
 actions!(file_view, [PdfPenTool, PdfEraserTool, UndoPdfInk]);
 
 /// The keys of the Pen and the Eraser, and of taking ink back (`main.rs`).
@@ -59,9 +62,6 @@ const TILE: f32 = 128.;
 
 /// A tile of a page, by its column and row.
 type Tile = (i32, i32);
-
-/// How many changes ⌘Z can take back.
-const MOST_UNDO: usize = 200;
 
 /// Strokes, each a line through its points.
 pub(super) type Strokes = Vec<Vec<[f32; 2]>>;
@@ -171,12 +171,6 @@ struct Erasing {
     removed: Vec<(NoteId, Vec<[f32; 2]>)>,
 }
 
-/// A change ⌘Z takes back.
-enum Undo {
-    Drew(Target, Vec<[f32; 2]>),
-    Erased(Target, Vec<(NoteId, Vec<[f32; 2]>)>),
-}
-
 /// One chunk of a page's ink at a zoom bucket and theme: what the memory cap lets go by.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(super) struct InkKey {
@@ -210,13 +204,12 @@ struct Bitmap {
     used: u64,
 }
 
-/// One open PDF's ink: the stroke being drawn or the eraser being dragged, what ⌘Z takes back, and each page's ink as
-/// bitmaps.
+/// One open PDF's ink: the stroke being drawn or the eraser being dragged, and each page's ink as bitmaps. (What ⌘Z
+/// takes back is the notes' one history, `pdf_undo.rs`.)
 #[derive(Default)]
 pub(super) struct PdfInk {
     pub(super) live: Option<Live>,
     erasing: Option<Erasing>,
-    undo: Vec<Undo>,
     /// The chunks of each page (from 1) as of a notes revision, and the strokes' width.
     strokes: HashMap<usize, PageChunks>,
     bitmaps: Vec<Bitmap>,
@@ -460,7 +453,7 @@ pub(super) fn erase(
 }
 
 /// Put strokes rubbed out back on their notes; a page ink note gone comes back with its id.
-fn put_back(notes: &mut Notes, target: &Target, removed: Vec<(NoteId, Vec<[f32; 2]>)>) {
+pub(super) fn put_back(notes: &mut Notes, target: &Target, removed: Vec<(NoteId, Vec<[f32; 2]>)>) {
     for (id, stroke) in removed {
         if notes.get(&id).is_some() {
             let _ = notes.update(&id, |note| {
@@ -487,7 +480,7 @@ fn put_back(notes: &mut Notes, target: &Target, removed: Vec<(NoteId, Vec<[f32; 
 }
 
 /// Take the last stroke equal to `stroke` off `target`; a page ink note left with none goes.
-fn take_off(notes: &mut Notes, target: &Target, stroke: &[[f32; 2]]) {
+pub(super) fn take_off(notes: &mut Notes, target: &Target, stroke: &[[f32; 2]]) {
     for id in target_notes(notes, target).into_iter().rev() {
         let mut found = false;
         let mut left = 0;
@@ -720,7 +713,7 @@ fn fits(bitmap: &Bitmap, strokes: &Strokes) -> bool {
 
 /// Where page `page` (from 0) is painted, and its size in points: on the canvas, in the laid-out document; one page at
 /// a time, in the drawn sheets.
-fn page_place(pdf: &PdfPages, page: usize) -> Option<(PagePlace, [f32; 2])> {
+pub(super) fn page_place(pdf: &PdfPages, page: usize) -> Option<(PagePlace, [f32; 2])> {
     if pdf.mode == ReadMode::OnePage {
         let (sheets, _) = pdf.drawn.as_ref()?;
         let sheet = sheets.iter().find(|sheet| sheet.page == page + 1)?;
@@ -770,7 +763,7 @@ fn target_place(pdf: &PdfPages, target: &Target) -> Option<(PagePlace, [f32; 2])
 
 /// The window position of the top left of what the pages are painted in: the scrolled document, or one page at a
 /// time's sheets.
-fn container_origin(pdf: &PdfPages) -> Option<Point<Pixels>> {
+pub(super) fn container_origin(pdf: &PdfPages) -> Option<Point<Pixels>> {
     if pdf.mode == ReadMode::OnePage {
         return pdf.image_bounds.get().map(|bounds| bounds.origin);
     }
@@ -983,7 +976,7 @@ pub(super) fn with_ink_keys<E: InteractiveElement>(element: E, cx: &mut Context<
             cx.listener(|this, _: &PdfEraserTool, window, cx| this.toggle_ink_tool(MarkupTool::Eraser, window, cx)),
         )
         .on_action(cx.listener(|this, _: &UndoPdfInk, _, cx| {
-            if !this.undo_ink(cx) {
+            if !this.undo_notes(cx) {
                 cx.propagate();
             }
         }))
@@ -1153,19 +1146,16 @@ impl FileView {
                 log::warn!("the PDF's notes are full: a stroke was not kept");
                 return;
             }
-            Undo::Drew(target, stroke)
+            Change::Drew(target, stroke)
         } else if let Some(erasing) = ink.erasing.take() {
             if erasing.removed.is_empty() {
                 return;
             }
-            Undo::Erased(erasing.target, erasing.removed)
+            Change::Erased(erasing.target, erasing.removed)
         } else {
             return;
         };
-        if ink.undo.len() >= MOST_UNDO {
-            ink.undo.remove(0);
-        }
-        ink.undo.push(change);
+        pdf.notes.undo.push(change);
         self.notes_changed(cx);
     }
 
@@ -1190,25 +1180,6 @@ impl FileView {
             self.notes_changed(cx);
         }
         cx.notify();
-        true
-    }
-
-    /// ⌘Z: take back the last stroke drawn, or put back the strokes last rubbed out. Answers whether there was one.
-    pub(super) fn undo_ink(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(pdf) = self.pdf_mut() else {
-            return false;
-        };
-        if pdf.notes.ink.live.is_some() || pdf.notes.ink.erasing.is_some() {
-            return false;
-        }
-        let (Some(change), Some(notes)) = (pdf.notes.ink.undo.pop(), pdf.notes.notes.as_mut()) else {
-            return false;
-        };
-        match change {
-            Undo::Drew(target, stroke) => take_off(notes, &target, &stroke),
-            Undo::Erased(target, removed) => put_back(notes, &target, removed),
-        }
-        self.notes_changed(cx);
         true
     }
 

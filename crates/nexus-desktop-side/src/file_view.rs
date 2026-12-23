@@ -56,6 +56,7 @@ mod pdf_notes_list;
 mod pdf_passages;
 mod pdf_peek;
 mod pdf_toolbar;
+mod pdf_undo;
 use editor::{Draft, LocalDocument, Resolve};
 pub use pdf_cards::{DeletePdfNote, EditPdfNote, NOTE_EDITOR_CONTEXT, NOTE_KEYS_CONTEXT, NOTE_TOOL_KEYS, PdfNoteTool};
 pub use pdf_contents::CONTENTS_KEYS;
