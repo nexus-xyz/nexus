@@ -1960,8 +1960,12 @@ impl Driver {
 
     /// The agent asks before a tool runs.
     fn approve(&mut self, rpc: Value, params: &Value, valid_envelope: bool) -> Vec<Out> {
+        let frame = &params["toolCall"];
         if self.profile.permission_presentation.is_some()
-            && let Some((request_id, _)) = self.asking.iter().find(|(_, asking)| asking.rpc == rpc)
+            && let Some((request_id, _)) = self.asking.iter().find(|(_, asking)| {
+                asking.rpc == rpc
+                    && (!self.profile.lists_every_change || asking.call.as_deref() != field(frame, "toolCallId"))
+            })
         {
             let request_id = request_id.clone();
             if let Some(call) = self.asking.remove(&request_id).and_then(|asking| asking.call) {
@@ -1969,7 +1973,6 @@ impl Driver {
             }
             return vec![Out::Cancelled { request_id }, Self::cancelled_approval(&rpc)];
         }
-        let frame = &params["toolCall"];
         let generic = self.profile.is_generic();
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         let tool_use_id = if generic {
