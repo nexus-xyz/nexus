@@ -11,6 +11,10 @@ use crate::Workbench;
 use crate::shell_pty::session::{Next, Refusal};
 use crate::turn_results::wire_time;
 
+#[cfg(all(test, unix))]
+#[path = "session_tests.rs"]
+mod tests;
+
 type Result<T> = std::result::Result<T, Refusal>;
 
 /// The most ended commands in a list, the newest ones. Some agents run every command with their own tools, and each

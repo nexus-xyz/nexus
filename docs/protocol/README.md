@@ -210,17 +210,24 @@ Workspace operations, under the `workspace` feature:
 | `searchSessionFiles` | Finds files by name, or lines by text. | `workspace.read` | beta |
 | `readSessionFile` | Reads a file or a range, with its `sha256`. | `workspace.read` | beta |
 | `writeSessionFile` | Writes a file, if it still has the `sha256` the app read. | none | internal |
-| `getSessionChanges` | The changed files against a turn, the base or `HEAD`. | `workspace.read` | beta |
+| `getSessionChanges` | The changed files against a turn, a commit, the session's start, the base or `HEAD`. | `workspace.read` | beta |
 | `getSessionDiff` | One file's changes, as hunks. | `workspace.read` | beta |
 | `watchSessionChanges` | The changed files, then the list again on each change. | `workspace.read` | beta |
 | `getSessionGit` | Branch, upstream, ahead and behind, uncommitted changes, commits and pull requests. | `workspace.read` | beta |
-| `runSessionGit` | Commits, fetches, pulls, creates a branch or switches branch. | none | internal |
+| `runSessionGit` | Commits, fetches, pulls, pushes, creates a branch or switches branch. | none | internal |
 
 <!-- /protocol.json -->
 
 More workspace operations, under the `fullWorkspace` feature:
 
 <!-- protocol.json: fullWorkspace -->
+
+| Operation | What it does | Scope | Level |
+| --- | --- | --- | --- |
+| `readSessionOutput` | Reads a file that an answer names, also one outside the session's folder. | none | internal |
+| `listSessionDiffs` | A page of the changed files with their hunks: the whole patch in few calls. | `workspace.read` | beta |
+| `openSessionPullRequest` | Commits, pushes and opens the pull request of the session's own branch, or updates the open one. | none | internal |
+
 <!-- /protocol.json -->
 
 <!-- protocol.json: terminals -->
