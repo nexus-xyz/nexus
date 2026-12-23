@@ -129,8 +129,7 @@ pub struct QueuedMessage {
     /// The id its turn will have. `changeQueuedMessage` takes it as `message`.
     pub turn: String,
     pub text: String,
-    /// It waits until a person lets it go: a person held it, or in a chat the answer before it was
-    /// stopped or failed.
+    /// It waits until a person lets it go: a person held it, or the turn before it was stopped or failed.
     pub held: bool,
     /// Why the server could not start it, such as a limit that was reached. It is `held` then.
     #[serde(default, skip_serializing_if = "Option::is_none")]

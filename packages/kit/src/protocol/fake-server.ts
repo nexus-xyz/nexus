@@ -7,7 +7,7 @@ import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeProjects } from "./fake-projects";
 import { type Answer, Refusal } from "./fake-refusal";
 import { refused, resolveStart } from "./fake-start";
-import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
+import { changeQueue, goOn, isHeld, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
 
@@ -310,7 +310,7 @@ function relist(session: Session, change: { pinned?: boolean; settled?: boolean;
 }
 
 /** A message that waits, as `sessionLive` and `sessionQueue` say it. */
-const said = ({ id, text, held }: QueuedMessage) => ({ turn: id, text, held });
+const said = (queued: QueuedMessage) => ({ turn: queued.id, text: queued.text, held: isHeld(queued) });
 
 /** One app's connection. */
 export interface Connection {
@@ -535,9 +535,9 @@ export class FakeServer implements Target {
     const event = emit.event as JsonObject;
     if (event.kind === "turnEnd") {
       this.answerWaits((wait) => wait.session === sessionId && wait.turn === String(event.turnId));
-      // In a chat, a stopped or failed answer holds what waits: the person reads it first.
-      if (!session.now && event.status !== "completed" && session.row.kind === "chat") {
-        session.queue = session.queue.map((queued) => (queued.held ? queued : { ...queued, held: true, byEnd: true }));
+      // A turn that was stopped or failed holds what waits: the person reads it first.
+      if (!session.now && event.status !== "completed") {
+        session.queue = session.queue.map((queued) => ({ ...queued, byEnd: true }));
       }
       session.now = false;
       this.runQueue(sessionId);
@@ -808,9 +808,10 @@ export class FakeServer implements Target {
         session.row.actedAt = this.now();
         delete session.row.limited;
         relist(session, { settled: false });
+        session.queue = goOn(session.queue);
         if (session.running || isOffline(session)) {
           session.turns.set(id, { id, state: "queued" });
-          session.queue.push({ id, text: String(args.text), held: false });
+          session.queue.push({ id, text: String(args.text) });
           return { turn: id, queued: true, position: session.queue.length };
         }
         session.turns.set(id, { id, state: "queued" });
@@ -1190,7 +1191,7 @@ export class FakeServer implements Target {
   /** Starts the first message that waits and is not held, when no turn runs. */
   private runQueue(sessionId: string): void {
     const session = this.sessions.get(sessionId);
-    const next = session?.queue.find(({ held }) => !held);
+    const next = session?.queue.find((queued) => !isHeld(queued));
     if (!session || session.running || isOffline(session) || !next) return;
     session.queue = session.queue.filter((queued) => queued !== next);
     this.happen({ session: sessionId, event: { kind: "user", text: next.text } });
