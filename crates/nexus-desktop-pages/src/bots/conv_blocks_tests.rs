@@ -167,6 +167,22 @@ fn a_worker_card_sits_under_the_turn_that_started_it_and_settles_when_its_end_co
 }
 
 #[test]
+fn only_a_workers_own_end_settles_its_card() {
+    // A turn that is no worker's end but names a worker, as a later Gateway might.
+    let started = json!({ "kind": "event", "generation": 1, "state": "done",
+        "worker": { "sessionId": "cs_w", "originRun": "brun_1" } });
+    let origin = card(
+        "brun_1",
+        "10:00",
+        None,
+        Some(started),
+        json!([{ "id": "cs_w", "role": "worker" }]),
+    );
+    let chat = draw(std::slice::from_ref(&origin), true, &[]);
+    assert_eq!(heads(&chat), ["event brun_1", "worker cs_w done false"]);
+}
+
+#[test]
 fn a_finished_worker_card_says_the_first_line_of_what_the_bot_said_of_its_end() {
     let started = json!({ "kind": "event", "generation": 1, "state": "done" });
     let origin = card(

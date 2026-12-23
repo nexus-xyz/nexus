@@ -47,3 +47,18 @@ fn an_end_whose_turn_is_on_another_page_keeps_its_worker_and_says_so() {
     assert_eq!((rows[0].session.as_str(), rows[0].done), ("cs_a", true));
     assert_eq!(woke_by(&alone, None).short, "A worker finished · Check #2241");
 }
+
+#[test]
+fn an_end_whose_worker_its_starting_turn_does_not_list_keeps_its_row() {
+    let event = json!({ "kind": "event", "generation": 1, "state": "done" });
+    let started = card("brun_1", event, json!([{ "id": "cs_run", "role": "run" }]));
+    let page = [end("brun_2", "cs_a", "brun_1"), started.clone()];
+    assert!(worker_rows(&started, &page).is_empty());
+    let rows = worker_rows(&page[0], &page);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.session.as_str(), row.done))
+            .collect::<Vec<_>>(),
+        [("cs_a", true)]
+    );
+}

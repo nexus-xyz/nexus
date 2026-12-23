@@ -249,30 +249,35 @@ fn waits_for(reason: &RunReason) -> Option<Note> {
     })
 }
 
-/// `standing` in a chat whose conversation is `conversation`. While its machine waits for the owner's computer to sign
-/// it in (`needsSignIn`), the run the bot takes next says so, as a run that waits for that computer does: it starts
-/// when the computer is back, with nothing to do here. A line that says what else it waits for stays.
-pub fn in_conversation(standing: Standing, conversation: Option<&Conversation>) -> Standing {
+/// `standing` of `card` in a chat whose conversation is `conversation`: None when the bot does not talk as one
+/// conversation. While its machine waits for the owner's computer to sign it in (`needsSignIn`), the turn the bot takes
+/// next says so, as a run that waits for that computer does. A late one keeps Take back: the computer may stay off
+/// for hours. A run that is not a turn does not wait for that sign-in, and a line that says what else a run waits for
+/// stays.
+pub fn in_conversation(standing: Standing, card: &RunCard, conversation: Option<&Conversation>) -> Standing {
     let signing_in = conversation.is_some_and(|conversation| conversation.needs_sign_in);
-    let starting = match &standing.line {
-        Line::Starting => true,
-        // The late-start note: it would ask the person to wait, or take the message back, for a sign-in.
-        Line::Note(note) => note.act == Some(Act::TakeBack),
-        Line::None | Line::Working => false,
+    let act = match &standing.line {
+        Line::Starting => None,
+        // The late-start note.
+        Line::Note(note) if note.act == Some(Act::TakeBack) => Some(Act::TakeBack),
+        Line::Note(_) | Line::None | Line::Working => return standing,
     };
-    if !signing_in || standing.place != Place::Chat || !starting {
+    if !signing_in || card.turn.is_none() || standing.place != Place::Chat {
         return standing;
     }
     Standing {
         place: Place::Chat,
         line: Line::Note(Note {
             trouble: false,
-            title: "Waiting for your computer".into(),
+            title: WAITING_FOR_SIGN_IN.into(),
             detail: None,
-            act: None,
+            act,
         }),
     }
 }
+
+/// The line of a turn whose conversation waits for the owner's computer to sign it in.
+pub const WAITING_FOR_SIGN_IN: &str = "Waiting for your computer";
 
 /// A run the budget refused. One note: the run's own error says the same (`run_blocks` drops it).
 fn budget_limit(reason: &RunReason) -> Note {

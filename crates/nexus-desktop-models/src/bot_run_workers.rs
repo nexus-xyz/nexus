@@ -4,6 +4,7 @@
 
 use nexus_client::bot_conversation::{TurnKind, TurnWorker};
 use nexus_client::bot_sessions::{CardRole, RunCard};
+use nexus_desktop_ui::i18n::tr;
 
 /// A worker session, as a row under its turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +23,8 @@ pub fn ended(card: &RunCard) -> Option<&TurnWorker> {
 }
 
 /// The rows under `card`: the workers it started, with what `shown` (the page's cards) says of their ends. A
-/// `worker_end` turn whose starting turn is not on the page has its worker's row under itself, so the session still
-/// opens from History.
+/// `worker_end` turn whose worker no card on the page lists has that worker's row under itself, so the session still
+/// opens from History: its starting turn is on another page, or Gateway did not list the worker on it.
 pub fn worker_rows(card: &RunCard, shown: &[RunCard]) -> Vec<WorkerRow> {
     let end_of = |session: &str| {
         shown
@@ -42,17 +43,22 @@ pub fn worker_rows(card: &RunCard, shown: &[RunCard]) -> Vec<WorkerRow> {
                 session: session.id.clone(),
                 label: end
                     .and_then(|end| end.title.clone())
-                    .unwrap_or_else(|| format!("Worker {}", at + 1)),
+                    .unwrap_or_else(|| format!("{} {}", tr("Worker"), at + 1)),
                 done: end.is_some(),
             }
         })
         .collect();
     if let Some(worker) = ended(card) {
-        let origin_shown = shown.iter().any(|other| other.run.id == worker.origin_run);
-        if !origin_shown {
+        let listed = shown.iter().any(|other| {
+            other
+                .sessions
+                .iter()
+                .any(|session| session.role == CardRole::Worker && session.id == worker.session_id)
+        });
+        if !listed {
             rows.push(WorkerRow {
                 session: worker.session_id.clone(),
-                label: worker.title.clone().unwrap_or_else(|| "Worker".into()),
+                label: worker.title.clone().unwrap_or_else(|| tr("Worker").to_string()),
                 done: true,
             });
         }

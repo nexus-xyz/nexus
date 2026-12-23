@@ -78,7 +78,8 @@ struct WorkerEnd<'a> {
     result: Option<String>,
 }
 
-/// The first line of the bot's answer in a turn's `events`: its first text, past the turn's own prompt.
+/// The first line of the bot's answer in a turn's `events`: its first top-level text, past the turn's own prompt. An
+/// answer that opens with a tool call gives the first text after it.
 pub fn result_line(events: &[RunEvent]) -> Option<String> {
     events.iter().find_map(|(_, _, event)| match event {
         Some(WbEvent::Text { text, parent: None, .. }) => text
@@ -107,14 +108,13 @@ pub fn blocks<'a>(
     let ends: Vec<WorkerEnd> = cards
         .iter()
         .filter_map(|card| {
-            let turn = card.turn.as_ref()?;
+            // Only a worker's own end says it finished, as History does.
+            let turn = card.turn.as_ref().filter(|turn| turn.kind == TurnKind::WorkerEnd)?;
             let worker = turn.worker.as_ref()?;
             Some(WorkerEnd {
                 session: &worker.session_id,
                 title: worker.title.clone(),
-                result: (turn.kind == TurnKind::WorkerEnd)
-                    .then(|| result_line(turn_events(card)))
-                    .flatten(),
+                result: result_line(turn_events(card)),
             })
         })
         .collect();

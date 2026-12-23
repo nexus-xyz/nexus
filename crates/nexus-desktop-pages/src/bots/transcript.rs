@@ -199,7 +199,12 @@ impl BotPage {
         let chat = bots.chat(&self.id).ready()?;
         let read = matches!(bots.run_log(&card.run.id), RunLog::Read(read) if !read.events.is_empty());
         let standing = stand(bots.bot(&self.id)?, card, &chat.cards, read, now_ms());
-        Some(in_conversation(standing, chat.session.conversation.as_ref()))
+        let conversation = chat
+            .session
+            .conversation
+            .as_ref()
+            .filter(|_| bots.is_conversation(&self.id));
+        Some(in_conversation(standing, card, conversation))
     }
 
     /// Bring the chat's blocks, text views and list up to date with the cards and what was read of each run.

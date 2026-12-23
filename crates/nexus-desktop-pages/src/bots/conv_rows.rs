@@ -30,6 +30,7 @@ pub(super) fn said(line: &str) -> SharedString {
         _ if line == words::STOP_UNCERTAIN_DETAIL => tr("Part of it may have run."),
         _ if line == words::DELIVERY_UNCERTAIN => tr("Nexus can't tell if the bot got this message"),
         _ if line == words::DELIVERY_UNCERTAIN_DETAIL => tr("Send it again if you still need it."),
+        _ if line == words::WAITING_FOR_SIGN_IN => tr("Waiting for your computer"),
         _ if line == words::HISTORY_OFF => tr("This turn couldn't finish: cloud history was turned off"),
         _ if line == SKIP_BUSY => tr("The bot was busy, so these were not skipped. Try again."),
         _ if line == SKIP_STARTED => tr("It already started, so it was not skipped."),

@@ -7,7 +7,7 @@
 //! and every bot on an older Gateway, keeps today's chat, where each message starts a run.
 
 use gpui_kit::Context;
-use nexus_client::bot_conversation;
+use nexus_client::bot_conversation::{self, TurnState};
 use nexus_client::bot_sessions::BotSession;
 use nexus_client::bots::{Bot, BotKind, BotOwnerKind, BotPays, BotRunsOn};
 use nexus_desktop_services::gateway_call::Verb;
@@ -52,16 +52,28 @@ impl Bots {
             .is_some_and(|bot| conversation(self.conversation_served, bot, session))
     }
 
-    /// Bot `id` talks as one conversation that has begun, so Start fresh has something to end. False until its chat
-    /// was read.
+    /// Bot `id` talks as one conversation that has begun, so Start fresh has something to end, and nothing of that
+    /// conversation is under way: no turn the bot works on, no Stop or Skip on its way. Those would act on a
+    /// conversation the chat no longer follows. False until its chat was read.
     pub fn can_start_fresh(&self, id: &str) -> bool {
-        let begun = self.chat(id).ready().is_some_and(|chat| {
-            chat.session
-                .conversation
-                .as_ref()
-                .is_some_and(|conversation| conversation.session_id.is_some())
+        let Some(chat) = self.chat(id).ready() else {
+            return false;
+        };
+        let begun = chat
+            .session
+            .conversation
+            .as_ref()
+            .is_some_and(|conversation| conversation.session_id.is_some());
+        let under_way = chat.cards.iter().any(|card| {
+            let working = card.turn.as_ref().is_some_and(|turn| {
+                matches!(
+                    turn.state,
+                    TurnState::Leased | TurnState::Sending | TurnState::Accepted | TurnState::Stopping
+                )
+            });
+            working || self.skipping(&card.run.id) || *self.stopping(&card.run.id) == WriteState::Sending
         });
-        begun && self.is_conversation(id)
+        begun && !under_way && self.is_conversation(id)
     }
 
     /// Whether bot `id`'s conversation is starting fresh now.

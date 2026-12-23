@@ -173,6 +173,41 @@ fn start_fresh_asks_gateway_for_the_chats_session_then_reads_it_again(cx: &mut T
     }
 }
 
+/// Company bot_a's conversation chat, begun, with one card in turn state `state`.
+fn conversation(cx: &mut TestAppContext, state: &str) -> Fixture {
+    let f = fixture(cx);
+    f.enter("acme", cx);
+    f.bots.update(cx, |bots, cx| bots.set_conversation_served(true, cx));
+    let mut company = bot("bot_a", "custom", "Alpha");
+    company["ownerKind"] = json!("company");
+    f.gateway.answer("/v1/bots", Ok(json!({ "bots": [company] })));
+    cx.run_until_parked();
+    f.bots.update(cx, |bots, cx| bots.open_chat("bot_a", cx));
+    f.gateway
+        .answer(SESSIONS, Ok(json!({ "id": "bss_1", "botId": "bot_a" })));
+    cx.run_until_parked();
+    let mut turn = card("brun_2", "queued", "two");
+    turn["turn"] = json!({ "kind": "message", "state": state, "group": "g_1" });
+    let session = json!({ "id": "bss_1", "conversation": { "sessionId": "cs_c1", "generation": 1 } });
+    f.gateway
+        .answer(SESSION, Ok(json!({ "session": session, "runs": [turn] })));
+    cx.run_until_parked();
+    f
+}
+
+#[gpui_kit::test]
+fn start_fresh_waits_until_nothing_of_the_conversation_is_under_way(cx: &mut TestAppContext) {
+    let fresh = |f: &Fixture, cx: &mut TestAppContext| f.bots.read_with(cx, |bots, _| bots.can_start_fresh("bot_a"));
+    let f = conversation(cx, "queued");
+    assert!(fresh(&f, cx), "a turn that only waits goes to the new conversation");
+    f.bots.update(cx, |bots, cx| bots.skip("bot_a", "brun_2", cx));
+    assert!(!fresh(&f, cx), "a Skip on its way");
+    for state in ["sending", "accepted", "stopping"] {
+        let f = conversation(cx, state);
+        assert!(!fresh(&f, cx), "a turn {state}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_gateway_without_the_route_is_not_asked_again(cx: &mut TestAppContext) {
     let f = waiting(cx);

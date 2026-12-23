@@ -16,6 +16,7 @@ use nexus_client::bots::{BotRunPage, BotRunStatus, RUNS_MAX};
 use crate::bot_run_stops::not_started;
 use nexus_desktop_services::model::epoch_ms;
 use nexus_desktop_ui::format::usd_flat;
+use nexus_desktop_ui::i18n::tr;
 
 /// Runs on one page.
 pub const PAGE: usize = 20;
@@ -371,8 +372,8 @@ pub fn woke_by(card: &RunCard, trigger: Option<&str>) -> WokeBy {
     // A conversation's turn for the end of a session the bot started: it names that session.
     if let Some(worker) = crate::bot_run_workers::ended(card) {
         let short = match &worker.title {
-            Some(title) => format!("A worker finished · {title}"),
-            None => "A worker finished".to_string(),
+            Some(title) => format!("{} · {title}", tr("A worker finished")),
+            None => tr("A worker finished").to_string(),
         };
         return WokeBy {
             icon: WokeIcon::Event,

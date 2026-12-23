@@ -24,6 +24,7 @@ use nexus_desktop_models::bot_trigger_edit::Known;
 use nexus_desktop_models::bot_trigger_rows;
 use nexus_desktop_models::bots::history::HistoryWatch;
 use nexus_desktop_models::bots::{Bots, BotsEvent};
+use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::motion;
 use nexus_desktop_ui::tooltip::Tip as _;
 
@@ -272,15 +273,15 @@ impl BotHistory {
     /// session read-only.
     fn render_worker(&self, worker: WorkerRow, palette: Palette) -> AnyElement {
         let (icon, tip) = if worker.done {
-            (Lucide::Check, "Finished")
+            (Lucide::Check, tr("Finished"))
         } else {
-            (Lucide::LoaderCircle, "Working")
+            (Lucide::LoaderCircle, tr("Working"))
         };
         let open = self.open_session.clone().map(|open| {
             let id = worker.session.clone();
             ui::button(
                 SharedString::from(format!("bot-worker-open-{}", worker.session)),
-                "Open",
+                tr("Open"),
                 palette,
             )
             .h(px(24.))

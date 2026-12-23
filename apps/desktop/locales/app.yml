@@ -1783,3 +1783,12 @@ _version: 2
 "The bot forgets this conversation. Its history stays in History.":
   es: "El bot olvida esta conversación. Su historial queda en History."
   pt-BR: "O bot esquece esta conversa. O histórico fica em History."
+"Waiting for your computer":
+  es: "Esperando a tu computadora"
+  pt-BR: "Aguardando seu computador"
+"A worker finished":
+  es: "Terminó un trabajador"
+  pt-BR: "Um worker terminou"
+"Worker":
+  es: "Trabajador"
+  pt-BR: "Worker"
