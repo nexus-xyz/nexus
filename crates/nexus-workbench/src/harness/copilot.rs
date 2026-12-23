@@ -120,6 +120,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     tool_presentation: None,
     mcp_tool_name: None,
+    lists_every_change: false,
     permission_presentation: Some(PermissionPresentation {
         identify: Some(configured_tool),
         present: present_permission,
