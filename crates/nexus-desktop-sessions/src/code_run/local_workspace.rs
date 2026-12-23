@@ -54,7 +54,16 @@ impl LocalWorkspace {
     /// The answer of the workbench's `call`, or why the engine refused it. None: the engine did not do it, so the older
     /// way can.
     pub async fn change<T: DeserializeOwned>(&self, call: &'static str, args: Value) -> Option<Result<T, String>> {
-        let (core, args) = (self.core()?, self.args(args));
+        self.done_by(self.core()?, call, args).await
+    }
+
+    async fn done_by<T: DeserializeOwned>(
+        &self,
+        core: CoreWorkspace,
+        call: &'static str,
+        args: Value,
+    ) -> Option<Result<T, String>> {
+        let args = self.args(args);
         let work = self.runtime.spawn_boxed(async move { core.call(call, &args).await });
         let Ok(done) = work.await else {
             return Some(Err(ANSWER_LOST.into()));
@@ -84,7 +93,11 @@ impl LocalWorkspace {
     pub async fn preview(&self, folder: &Path, path: &str) -> Option<Preview> {
         let read = |offset: Option<u64>| async move {
             let args = json!({ "path": path, "offset": offset });
-            self.read("wb_file_preview", args).await.ok_or_else(String::new)
+            let core = self.core().ok_or_else(String::new)?;
+            let core = core.in_folder(folder.to_string_lossy().into_owned());
+            self.done_by(core, "wb_file_preview", args)
+                .await
+                .unwrap_or_else(|| Err(String::new()))
         };
         let mut preview = output_files::read_whole(read, true).await.ok()?;
         // An editor watches the file itself, which a link in the path can name differently.
