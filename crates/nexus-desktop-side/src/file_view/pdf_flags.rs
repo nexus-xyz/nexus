@@ -437,7 +437,7 @@ fn preview(
     let column = rows.iter().take(6).enumerate().map(|(n, note)| {
         let page = note.page().unwrap_or(1);
         let down = note.point().map_or(0., |at| {
-            let height = layout_height(pdf, at.page).unwrap_or(0.);
+            let height = page_height(pdf, at.page).unwrap_or(0.);
             at.spot(height).down
         });
         let chapter = chapter_at(pdf, Spot { page, down });
@@ -513,12 +513,9 @@ fn preview(
     Some(crate::motion::fade_in(popover, ("pdf-note-flag-in", at)).into_any_element())
 }
 
-/// The height in points of page `page` (from 1) on the canvas's layout, in a layout that shows one.
-fn layout_height(pdf: &PdfPages, page: usize) -> Option<f32> {
-    let canvas = pdf.canvas.as_ref().filter(|_| pdf.mode != ReadMode::OnePage)?;
-    let layout = canvas.layout.as_ref()?;
-    let [_, top, _, bottom] = *layout.pages.get(page.checked_sub(1)?)?;
-    Some((bottom - top) / layout.scale)
+/// The height in points of page `page` (from 1), as the Notes list reads it (`Canvas::page_height`).
+fn page_height(pdf: &PdfPages, page: usize) -> Option<f32> {
+    pdf.canvas.as_ref()?.page_height(page)
 }
 
 /// The title of the chapter of the outline being read at `at`, if the PDF has an outline.
@@ -662,7 +659,7 @@ impl FileView {
         let Some(note) = pdf.notes.notes.as_ref().and_then(|notes| notes.get(id)) else {
             return;
         };
-        let Some(to) = landing(note, |page| layout_height(pdf, page)) else {
+        let Some(to) = landing(note, |page| page_height(pdf, page)) else {
             return;
         };
         pdf.flags.hover = None;
@@ -693,7 +690,7 @@ impl FileView {
         let found: Vec<(NoteId, Spot)> = notes
             .in_page_order()
             .into_iter()
-            .filter_map(|note| Some((note.id.clone(), landing(note, |page| layout_height(pdf, page))?)))
+            .filter_map(|note| Some((note.id.clone(), landing(note, |page| page_height(pdf, page))?)))
             .collect();
         let spots: Vec<Spot> = found.iter().map(|(_, spot)| *spot).collect();
         // Still where the last step landed: go on from that note, though other notes land on the same line.

@@ -131,7 +131,7 @@ impl Canvas {
         self.sizes.len()
     }
 
-    /// Page `page`'s (from 1) height in points, for a place on it as a share of the page (the Notes list).
+    /// Page `page`'s (from 1) height in points, for a place on it as a share of the page (the Notes list, the flags).
     pub(super) fn page_height(&self, page: usize) -> Option<f32> {
         self.sizes.get(page.checked_sub(1)?).map(|size| size.1)
     }

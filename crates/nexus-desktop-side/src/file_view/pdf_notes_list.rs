@@ -343,10 +343,6 @@ pub(super) fn export_text(pdf: &PdfPages) -> Option<String> {
     Some(export::markdown(&groups, &source))
 }
 
-fn hue_colour(hue: Hue) -> Hsla {
-    rgb(hue.rgb()).into()
-}
-
 impl FileView {
     /// Open the Notes tab, with focus in its filter, or close the sidebar when it shows the notes already (⌥⌘4).
     pub(super) fn toggle_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -783,7 +779,12 @@ pub(super) fn body(pdf: &PdfPages, _pane: f32, palette: Palette, cx: &mut Contex
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .when(on, |swatch| swatch.border_1().border_color(palette.foreground))
-                .child(div().size(px(12.)).rounded_full().bg(hue_colour(hue)))
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(super::pdf_passages::hue_colour(hue)),
+                )
                 .tip_icon(hue.name())
                 .role(accesskit::Role::Button)
                 .aria_toggled(if on {
@@ -864,7 +865,13 @@ pub(super) fn body(pdf: &PdfPages, _pane: f32, palette: Palette, cx: &mut Contex
                             .role(accesskit::Role::ListItem)
                             .aria_label(row.label.clone())
                             .aria_selected(marked)
-                            .child(div().flex_none().size(px(10.)).rounded_full().bg(hue_colour(row.hue)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(10.))
+                                    .rounded_full()
+                                    .bg(super::pdf_passages::hue_colour(row.hue)),
+                            )
                             .child(div().flex_1().min_w(px(0.)).truncate().child(text))
                             .when_some(row.name.clone(), |line, name| {
                                 line.child(

@@ -272,7 +272,8 @@ pub(super) fn drawn_on(notes: &Notes, passages: &Passages, page: usize, glyphs: 
         .collect()
 }
 
-fn hue_colour(hue: Hue) -> Hsla {
+/// A note colour as it draws: highlights, markers, swatches and the Notes list's dots.
+pub(super) fn hue_colour(hue: Hue) -> Hsla {
     rgb(hue.rgb()).into()
 }
 
