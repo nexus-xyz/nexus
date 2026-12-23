@@ -1,5 +1,5 @@
 import { newIdempotencyKey, type CoreClient } from "@nexus/kit";
-import { openCloudRelay, relayApprove, relayRename, relayReserveSleep, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket, type SleepReservation } from "@nexus/kit/cloud-relay";
+import { openCloudRelay, relayApprove, relayRename, relayReserveSleep, relaySend, relaySendFiles, relayStop, relayTaskOutput, relayTaskStop, relayThreadEvents, type CloudRelay, type RelayApproval, type RelayFile, type RelaySocket, type RelayThreadEvent, type SleepReservation } from "@nexus/kit/cloud-relay";
 import { steerRoute, type CloudRow } from "./cloud-sessions";
 import type { SessionCommands } from "./core-session";
 import type { OpenSessionCalls, SessionCalls } from "./core-session-calls";
@@ -85,15 +85,22 @@ export class CloudSteer {
     return "ended";
   }
 
-  async taskEvents(target: SteerTarget, afterSeq: number) {
+  /** The session's events after `afterSeq`. Gateway keeps the machine's log with the same numbers, so either can go on from the other. */
+  async taskEvents(target: SteerTarget, afterSeq: number): Promise<RelayThreadEvent[]> {
+    const calls = await this.agentWork(target);
+    const stored = calls && await storedEvents(calls, thread(target), afterSeq);
+    if (stored) return stored;
     return relayThreadEvents(await this.host(target), { threadId: thread(target), afterSeq });
   }
 
   async taskOutput(target: SteerTarget, taskId: string) {
+    const output = await (await this.agentWork(target))?.read("readTaskOutput", { task: taskId });
+    if (output) return output;
     return relayTaskOutput(await this.host(target), { threadId: thread(target), taskId });
   }
 
   async stopTask(target: SteerTarget, taskId: string): Promise<void> {
+    if (await (await this.agentWork(target))?.change("changeTask", { change: { kind: "stop", task: taskId } })) return;
     await relayTaskStop(await this.host(target), { threadId: thread(target), taskId });
   }
 
@@ -127,6 +134,12 @@ export class CloudSteer {
     const calls = this.sessions.get(sessionId) ?? this.openCalls?.(sessionId);
     if (calls) this.sessions.set(sessionId, calls);
     return calls;
+  }
+
+  /** The session's calls, on a Gateway that offers the work of its agent. */
+  private async agentWork(target: SteerTarget): Promise<SessionCalls | undefined> {
+    const calls = this.calls(target);
+    return await calls?.offers("agentWork") ? calls : undefined;
   }
 
   /** Closes the streams; the next action opens them again. */
@@ -192,3 +205,16 @@ const thread = (target: SteerTarget) => {
   if (!target.threadId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
   return target.threadId;
 };
+
+/** Every event that Gateway has after `after`, page by page. Undefined: Gateway did not answer one of them. */
+async function storedEvents(calls: SessionCalls, threadId: string, after: number): Promise<RelayThreadEvent[] | undefined> {
+  const all: RelayThreadEvent[] = [];
+  for (let last = after; ;) {
+    const page = await calls.read("listSessionEvents", { after: last });
+    if (!page) return undefined;
+    for (const { seq, at, event } of page.events) all.push({ threadId, seq, at: Date.parse(at), event });
+    const next = page.events.at(-1)?.seq ?? page.head;
+    if (next >= page.head || next <= last) return all;
+    last = next;
+  }
+}
