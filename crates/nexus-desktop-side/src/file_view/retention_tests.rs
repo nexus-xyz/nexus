@@ -1101,7 +1101,8 @@ fn open_laid_out(
     panic!("the PDF never laid out");
 }
 
-/// The page (from 1) at the canvas's reading line and how far down it, in points: what the reader sees there.
+/// The page (from 1) at the canvas's reading line, `GAP` below the toolbar, and how far down it, in points: what the
+/// reader sees there.
 fn line_read(view: &mut FileView) -> (usize, f32) {
     let canvas = pdf_of(view).canvas.as_ref().expect("the canvas opened");
     let layout = canvas.layout.as_ref().expect("laid out");
@@ -1109,7 +1110,8 @@ fn line_read(view: &mut FileView) -> (usize, f32) {
     let spot = canvas.spot(640.).expect("laid out");
     // Across on the spot's page: in a spread, the side read.
     let left = layout.pages[spot.page - 1][0] + 1.;
-    let (page, _, down) = layout.locate(left, y + super::super::pdf_layout::GAP);
+    let line = y + super::pdf_toolbar::TOOLBAR + super::super::pdf_layout::GAP;
+    let (page, _, down) = layout.locate(left, line);
     (page + 1, down)
 }
 
@@ -1645,6 +1647,311 @@ fn find_in_a_pdf_without_text_says_it_has_none(cx: &mut TestAppContext) {
         assert!(find.find.no_text());
         assert_eq!(find.label(), "", "the line under the field says it instead of a count");
     });
+}
+
+/// How far down the canvas's view page `page` (from 1) starts: under the toolbar while it is less than its height.
+fn page_top_in_view(view: &mut FileView, page: usize) -> f32 {
+    let canvas = pdf_of(view).canvas.as_ref().expect("the canvas opened");
+    canvas.layout.as_ref().expect("laid out").pages[page - 1][1] - canvas.scrolled().1
+}
+
+#[gpui_kit::test]
+fn every_jump_lands_below_the_toolbar_go_to_page_link_back_contents_and_find(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::GAP;
+    use super::pdf_toolbar::TOOLBAR;
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    std::fs::write(dir.path().join("book.pdf"), linked_pdf()).unwrap();
+    let saved = FileViewState {
+        path: "book.pdf".into(),
+        ..Default::default()
+    };
+    let view = open_laid_out(&host, dir.path(), saved, cx);
+    first_page_read(&view, cx);
+    let draw = |view: &gpui_kit::Entity<FileView>, cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let below = TOOLBAR + GAP;
+    // Opened at the top, the first page starts whole below the toolbar.
+    view.update(cx, |view, _| assert_eq!(page_top_in_view(view, 1), below));
+    // Going to a page brings its top just below the toolbar.
+    view.update(cx, |view, cx| view.go_to(12, cx));
+    draw(&view, cx);
+    view.update(cx, |view, _| {
+        assert_eq!(page_top_in_view(view, 12), below);
+        assert_eq!(pdf_of(view).page, 12, "the page shown most below the toolbar");
+    });
+    // Back returns to the first page's top, below the toolbar.
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(&view, cx);
+    view.update(cx, |view, _| assert_eq!(page_top_in_view(view, 1), below));
+    // Reading a line part way down page 1, a link goes to page 30's top below the toolbar, and Back returns to the
+    // line read, at the same place in the view.
+    let target = view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_mut().unwrap();
+        canvas.scroll_to((0., 150.));
+        canvas.texts[&0].links[0].target.clone()
+    });
+    let read = view.update(cx, |view, cx| {
+        let read = line_read(view);
+        view.follow(target, cx);
+        read
+    });
+    draw(&view, cx);
+    view.update(cx, |view, _| assert_eq!(page_top_in_view(view, 30), below));
+    view.update(cx, |view, cx| assert!(view.travel(true, cx)));
+    draw(&view, cx);
+    view.update(cx, |view, _| {
+        let (page, down) = line_read(view);
+        assert_eq!(page, read.0);
+        assert!((down - read.1).abs() < 0.5, "{down} and {}", read.1);
+        let scrolled = pdf_of(view).canvas.as_ref().unwrap().scrolled().1;
+        assert!((scrolled - 150.).abs() < 0.5, "{scrolled}");
+    });
+    // A contents entry 392 points down page 5 lands on the reading line, below the toolbar.
+    let outlined = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    outlined.update_in(cx, |view, window, cx| {
+        view.toggle_contents(window, cx);
+        view.jump_to_entry(2, window, cx);
+    });
+    draw(&outlined, cx);
+    outlined.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let (_, line) = canvas.layout.as_ref().unwrap().place(4, 0., 392.);
+        assert!((line - canvas.scrolled().1 - below).abs() < 0.5);
+    });
+    // A find match comes into view below the toolbar, and out from under the find bar docked under it.
+    let found = open_for_find(&host, dir.path(), "find.pdf", find_pdf(), cx);
+    found.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    find_typed(&found, "loss function", cx);
+    found.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.find.label(), "1 of 3");
+        let hit = pdf.find.find.matches().unwrap().current_hit().unwrap().clone();
+        let canvas = pdf.canvas.as_ref().unwrap();
+        let lines = super::super::reader::line_boxes(&canvas.texts[&hit.page].glyphs, hit.first, hit.last);
+        let layout = canvas.layout.as_ref().unwrap();
+        let (scroll_x, scroll_y) = canvas.scrolled();
+        let (left, top) = layout.place(hit.page, lines[0][0], lines[0][1]);
+        let (right, _) = layout.place(hit.page, lines[0][2], lines[0][3]);
+        let (top, left, right) = (top - scroll_y, left - scroll_x, right - scroll_x);
+        assert!(top > below, "the match at {top} lies below the toolbar");
+        let covered = pdf.find.covered(canvas.view_size(640.));
+        assert!(covered[1] >= TOOLBAR, "the bar docks under the toolbar: {covered:?}");
+        assert!(
+            top >= covered[3] || right <= covered[0] || left >= covered[2],
+            "the match at {top} is not under the bar {covered:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_view_menu_sets_the_layout_zoom_theme_and_contents_and_checks_the_ones_shown(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::Zoom;
+    use super::ReadMode;
+    use super::pdf_toolbar::{Fit, ViewItem, ViewItem as V, view_groups};
+    init(cx);
+    let dir = TempDir::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host);
+    let view = open_outlined(&host, dir.path(), FileViewState::default(), cx);
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.draw_pdf(window, cx));
+        cx.run_until_parked();
+    };
+    let items = |view: &mut FileView, fit: Fit| -> Vec<(ViewItem, bool)> {
+        view_groups(pdf_of(view), fit)
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .collect()
+    };
+    let checked = |view: &mut FileView| -> Vec<ViewItem> {
+        items(view, Fit::Full)
+            .into_iter()
+            .filter_map(|(item, checked)| checked.then_some(item))
+            .collect()
+    };
+    let choose = |item: ViewItem, cx: &mut gpui_kit::VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            pdf_of(view).view_menu = true;
+            view.choose_view(item, window, cx);
+            assert!(!pdf_of(view).view_menu, "choosing {item:?} closes the menu");
+        });
+        draw(cx);
+    };
+    view.update(cx, |view, _| {
+        assert_eq!(
+            checked(view),
+            [
+                V::Layout(ReadMode::Continuous),
+                V::Zoom(Zoom::FitWidth),
+                V::Theme(Theme::Light)
+            ]
+        );
+        let all: Vec<ViewItem> = items(view, Fit::Full).into_iter().map(|(item, _)| item).collect();
+        assert!(all.contains(&V::Contents), "a PDF with an outline offers its contents");
+        assert!(
+            !all.contains(&V::ZoomIn) && !all.contains(&V::ZoomOut),
+            "zoom in and out are on the toolbar"
+        );
+        let compact: Vec<ViewItem> = items(view, Fit::Compact).into_iter().map(|(item, _)| item).collect();
+        assert!(
+            compact.contains(&V::ZoomIn) && compact.contains(&V::ZoomOut),
+            "in a narrow row they move here"
+        );
+    });
+    choose(V::Layout(ReadMode::Book), cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).mode), ReadMode::Book);
+    choose(V::Zoom(Zoom::FitPage), cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::FitPage);
+    choose(V::Zoom(Zoom::Scale(1.)), cx);
+    view.update(cx, |view, _| {
+        let pdf = pdf_of(view);
+        assert_eq!(pdf.zoom, Zoom::Scale(1.));
+        assert_eq!(pdf.canvas.as_ref().unwrap().layout.as_ref().unwrap().scale, 1.);
+    });
+    choose(V::ZoomIn, cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::Scale(1.1));
+    choose(V::ZoomOut, cx);
+    assert_eq!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::Scale(1.));
+    choose(V::Theme(Theme::Sepia), cx);
+    choose(V::Contents, cx);
+    view.update(cx, |view, _| {
+        assert_eq!(pdf_of(view).theme, Theme::Sepia);
+        assert!(pdf_of(view).contents.shows());
+        assert_eq!(
+            checked(view),
+            [
+                V::Layout(ReadMode::Book),
+                V::Zoom(Zoom::Scale(1.)),
+                V::Theme(Theme::Sepia),
+                V::Contents
+            ]
+        );
+    });
+    // One page at a time has no zoom to choose.
+    choose(V::Layout(ReadMode::OnePage), cx);
+    view.update(cx, |view, _| {
+        assert_eq!(pdf_of(view).mode, ReadMode::OnePage);
+        let groups = view_groups(pdf_of(view), Fit::Compact);
+        assert!(groups.iter().all(|(name, _)| *name != Some("Zoom")));
+    });
+    // A PDF without an outline offers no contents.
+    std::fs::write(dir.path().join("plain.pdf"), super::super::pdf::tests::pdf(4)).unwrap();
+    let saved = FileViewState {
+        path: "plain.pdf".into(),
+        ..Default::default()
+    };
+    let plain = open_laid_out(&host, dir.path(), saved, cx);
+    plain.update(cx, |view, _| {
+        assert!(items(view, Fit::Full).iter().all(|(item, _)| *item != V::Contents));
+    });
+}
+
+/// Open `name` in `dir` as the window's own view, `wide` by 600, and draw it until its canvas has laid the pages out
+/// and the toolbar shows.
+fn open_drawn<'a>(
+    dir: &std::path::Path,
+    name: &str,
+    wide: f32,
+    cx: &'a mut TestAppContext,
+) -> (gpui_kit::Entity<FileView>, &'a mut gpui_kit::VisualTestContext) {
+    let place = place(dir);
+    let saved = FileViewState {
+        path: name.into(),
+        ..Default::default()
+    };
+    let mut made = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| FileView::restore(place, saved, Arc::new(|| true), window, cx));
+        made = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = made.expect("the view is made with its window");
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(wide), gpui_kit::px(600.)));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let laid_out = view.update(cx, |view, _| {
+            matches!(&view.state, State::Ready { body: Body::Pdf(pdf), .. }
+                if pdf.canvas.as_ref().is_some_and(|canvas| canvas.layout.is_some()))
+        });
+        if laid_out && cx.debug_bounds("pdf-zoom").is_some() {
+            return (view, cx);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the PDF never laid out");
+}
+
+#[gpui_kit::test]
+fn in_a_narrow_pane_the_toolbar_keeps_one_row_and_moves_zoom_out_and_in_into_the_view_menu(cx: &mut TestAppContext) {
+    use super::super::pdf_layout::{GAP, Zoom};
+    use super::pdf_toolbar::{TOOLBAR, ViewItem};
+    init(cx);
+    let dir = TempDir::new();
+    // An outline, and a page field long enough for the narrow row: "Page 40 of 40" with the contents button.
+    std::fs::write(dir.path().join("book.pdf"), outlined_pdf()).unwrap();
+    let (view, cx) = open_drawn(dir.path(), "book.pdf", 300., cx);
+    let bounds = |cx: &mut gpui_kit::VisualTestContext, name: &'static str| cx.debug_bounds(name);
+    let toolbar = bounds(cx, "pdf-toolbar").expect("the toolbar shows");
+    assert_eq!(f32::from(toolbar.size.height), TOOLBAR, "one row");
+    for kept in ["pdf-page-number", "pdf-zoom", "pdf-view"] {
+        let control = bounds(cx, kept).unwrap_or_else(|| panic!("{kept} stays"));
+        assert!(toolbar.contains(&control.center()), "{kept} in the toolbar's row");
+    }
+    assert!(bounds(cx, "pdf-zoom-out").is_none() && bounds(cx, "pdf-zoom-in").is_none());
+    // The View menu has them instead.
+    view.update(cx, |view, cx| {
+        pdf_of(view).view_menu = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(bounds(cx, "pdf-view-zoom-in").is_some() && bounds(cx, "pdf-view-zoom-out").is_some());
+    view.update_in(cx, |view, window, cx| view.choose_view(ViewItem::ZoomIn, window, cx));
+    cx.run_until_parked();
+    assert_ne!(view.update(cx, |view, _| pdf_of(view).zoom), Zoom::FitWidth);
+    // Wide, every control shows in the row and the menu leaves zoom in and out to it.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(600.)));
+    view.update(cx, |view, cx| {
+        pdf_of(view).view_menu = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(bounds(cx, "pdf-zoom-out").is_some() && bounds(cx, "pdf-zoom-in").is_some());
+    assert!(bounds(cx, "pdf-view-zoom-in").is_none());
+    // Fit page fits a page gone to whole in the view below the toolbar.
+    view.update_in(cx, |view, window, cx| {
+        view.choose_view(ViewItem::Zoom(Zoom::FitPage), window, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.go_to(3, cx));
+    for _ in 0..3 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    view.update(cx, |view, _| {
+        let canvas = pdf_of(view).canvas.as_ref().unwrap();
+        let (_, high) = canvas.view_size(1200.);
+        let [_, top, _, bottom] = canvas.layout.as_ref().unwrap().pages[2];
+        let scrolled = canvas.scrolled().1;
+        assert_eq!(top - scrolled, TOOLBAR + GAP, "its top just below the toolbar");
+        assert!(
+            bottom - scrolled <= high - GAP + 0.5,
+            "its foot at {} in a {high} view",
+            bottom - scrolled
+        );
+    });
+    // The find bar docks under the toolbar's right.
+    view.update_in(cx, |view, window, cx| view.open_find(window, cx));
+    cx.run_until_parked();
+    let toolbar = bounds(cx, "pdf-toolbar").unwrap();
+    let find = bounds(cx, "pdf-find").expect("the find bar shows");
+    assert!(find.top() >= toolbar.bottom(), "{find:?} under {toolbar:?}");
+    assert!(find.right() > toolbar.right() - gpui_kit::px(16.), "on its right");
 }
 
 /// The PDF one page at a time, the path these draws go through (the PDF reader's canvas has its own thread).
