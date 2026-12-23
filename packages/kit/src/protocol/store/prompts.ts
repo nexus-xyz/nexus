@@ -1,8 +1,8 @@
 // What an open prompt shows and which answers it takes, by the `approval` event that opened it. The rules are those of
 // crates/nexus-protocol/src/prompt_events.rs.
-import type { EventBody, OpenPrompt, PromptOption } from "../types";
+import type { EventBody, OpenPrompt, PromptOption, PromptQuestion, QuestionOption } from "../types";
 
-const QUESTION_TOOL = "AskUserQuestion";
+export const QUESTION_TOOL = "AskUserQuestion";
 /** The longest summary, in characters. */
 const SUMMARY_CHARS = 200;
 
@@ -39,6 +39,29 @@ function summary(event: EventBody, tool: string): string {
   return characters.length > SUMMARY_CHARS ? `${characters.slice(0, SUMMARY_CHARS).join("")}…` : line;
 }
 
+/** The questions in the `input` of an agent's request, in order: each one that `answers` must name. */
+export function questionsOf(input: unknown): PromptQuestion[] {
+  const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+  const list = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isObject) : []);
+  return list(isObject(input) ? input.questions : undefined).flatMap((asked) => {
+    const name = text(asked.id) ?? text(asked.question);
+    if (name === undefined) return [];
+    const options = list(asked.options).flatMap((option): QuestionOption[] => {
+      const [label, description] = [text(option.label), text(option.description)];
+      return label === undefined ? [] : [{ label, ...(description !== undefined && { description }) }];
+    });
+    const header = text(asked.header);
+    return [{
+      name,
+      question: text(asked.question) ?? name,
+      ...(header !== undefined && { header }),
+      options,
+      multiple: asked.multiSelect === true,
+      secret: asked.isSecret === true,
+    }];
+  });
+}
+
 /** The prompt that an `approval` event opens. */
 export function promptOf(requestId: string, event: EventBody): OpenPrompt {
   const tool = typeof event.tool === "string" ? event.tool : "";
@@ -46,5 +69,12 @@ export function promptOf(requestId: string, event: EventBody): OpenPrompt {
   const options: PromptOption[] = [{ decision: "allow", label: question ? "Answer" : "Allow" }];
   if (hasSessionRule(event.suggestions)) options.push({ decision: "allowSession", label: "Allow for this session" });
   options.push({ decision: "deny", label: "Deny" });
-  return { requestId, kind: question ? "question" : "approval", summary: summary(event, tool), options };
+  const questions = question ? questionsOf(event.input) : [];
+  return {
+    requestId,
+    kind: question ? "question" : "approval",
+    summary: summary(event, tool),
+    options,
+    ...(questions.length > 0 && { questions }),
+  };
 }

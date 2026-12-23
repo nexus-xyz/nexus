@@ -602,6 +602,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "40-session-details",
     "41-agent-work",
     "42-agent-work-owner-only",
+    "50-last-turn",
+    "51-fork",
     "computer/01-connects-out",
     "computer/02-offline",
     "computer/03-waiting-message",

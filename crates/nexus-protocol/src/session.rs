@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::envelope::Push;
 use crate::error::ErrorObject;
+use crate::facts::TextKind;
 use crate::rows::{Org, Project, SessionRow};
 use crate::turns::{OpenPrompt, Turn};
 use crate::wire::{Seq, Time};
@@ -165,6 +166,9 @@ pub struct Delta {
     /// The sub-agent's tool call the text belongs to. Absent: the main answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Whether it is an answer or the agent's thinking. Absent: the server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TextKind>,
 }
 
 /// `lagged`: the server ended this subscription because the app fell behind. Watch again from `after`.

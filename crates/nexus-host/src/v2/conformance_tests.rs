@@ -84,6 +84,10 @@ const SKIPPED: &[(&str, &str)] = &[
         "subsession",
         "a subsession starts a real agent (`commands_tests.rs` has its refusals)",
     ),
+    (
+        "fork",
+        "a fork needs a git project and an agent that ran (`session_rows_tests.rs` has its row)",
+    ),
     ("rest-facts", "a played agent leaves no work in the background"),
 ];
 

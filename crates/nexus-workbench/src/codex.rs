@@ -938,12 +938,9 @@ impl Driver {
                 // The files are back either way; the conversation going on with more than the files is said, not fatal.
                 let mut out: Vec<Out> = error
                     .map(|error| {
-                        Out::Event(WbEvent::Notice {
-                            kind: None,
-                            text: format!(
-                                "Codex could not forget the reverted turns ({error}), so it may still refer to them."
-                            ),
-                        })
+                        Out::Event(WbEvent::notice(format!(
+                            "Codex could not forget the reverted turns ({error}), so it may still refer to them."
+                        )))
                     })
                     .into_iter()
                     .collect();

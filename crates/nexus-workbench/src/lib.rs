@@ -4818,14 +4818,11 @@ impl Workbench {
             .iter()
             .filter(|stored| matches!(stored.event, WbEvent::TurnEnd { .. }))
             .count();
-        let notice = WbEvent::Notice {
-            kind: None,
-            text: format!(
-                "Forked from \"{}\" after {turn_count} {}. The files are as they were then, in a worktree of its own.",
-                s.title,
-                if turn_count == 1 { "turn" } else { "turns" }
-            ),
-        };
+        let notice = WbEvent::notice(format!(
+            "Forked from \"{}\" after {turn_count} {}. The files are as they were then, in a worktree of its own.",
+            s.title,
+            if turn_count == 1 { "turn" } else { "turns" }
+        ));
         let copied = events
             .iter()
             .filter(|stored| {
@@ -6071,6 +6068,7 @@ impl Workbench {
                     WbEvent::Notice {
                         text: text.clone(),
                         kind: notice_kind.cloned(),
+                        audience: None,
                     },
                 )
             {

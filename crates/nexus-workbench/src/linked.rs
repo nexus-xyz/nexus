@@ -1665,15 +1665,12 @@ impl Workbench {
                             && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
                             && let Err(error) = self.append(
                                 id,
-                                WbEvent::Notice {
-                                    kind: None,
-                                    text: format!(
-                                        "A session above this one lowered its permissions, so {} stopped. \
+                                WbEvent::notice(format!(
+                                    "A session above this one lowered its permissions, so {} stopped. \
                                          It runs in {} when it resumes.",
-                                        agent.label(),
-                                        mode_label(within),
-                                    ),
-                                },
+                                    agent.label(),
+                                    mode_label(within),
+                                )),
                             )
                         {
                             eprintln!("nexus-workbench: {id}: {error}");

@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::details::SessionDetails;
+use crate::facts::LastTurn;
 use crate::open_enum;
 use crate::wire::Time;
 
@@ -60,6 +61,12 @@ pub struct SessionRow {
     /// A server that keeps names sends it on every row. Absent: `updateSession` does not take `name` here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// How the latest turn ended. Absent while a turn runs, and when none ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<LastTurn>,
+    /// The session that this one is a fork of. It may be deleted since. Absent: it is no fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_of: Option<String>,
     /// The person's plan refused the last turn at its usage limit. Absent once they send a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited: Option<Limited>,

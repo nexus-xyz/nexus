@@ -10,6 +10,8 @@ import { refused, resolveStart } from "./fake-start";
 import { changeQueue, type ListWatch, listed, listPages, type QueuedMessage, listChange } from "./fake-sessions";
 import { FakeTerminal } from "./fake-terminals";
 import { type Ask, askOf, decode, FakeWorkspace, page, repoOf, total } from "./fake-workspace";
+import { QUESTION_TOOL, questionsOf } from "./store/prompts";
+import type { PromptQuestion } from "./types";
 
 const START_MS = Date.UTC(2026, 11, 21, 7, 0, 0);
 const HELLO_WITHIN_MS = 10_000;
@@ -228,13 +230,45 @@ function unfitAnswers(input: JsonObject | undefined, answers: Record<string, str
   return left === undefined ? undefined : `The question "${left}" has no answer.`;
 }
 
+/**
+ * The ended turn whose failure an `error` event explains, as `Failure` in the nexus-protocol crate says it. The row then
+ * has the reason too.
+ */
+function explains(session: Session, event: JsonObject): string | undefined {
+  const { failure } = session;
+  switch (event.kind) {
+    case "turnEnd":
+      session.failure = undefined;
+      if (event.status === "error") {
+        const error = typeof event.error === "string" && event.error.trim() !== "" ? event.error : undefined;
+        session.failure = { turn: String(event.turnId), error };
+      }
+      return undefined;
+    case "error": {
+      session.failure = undefined;
+      const text = String(event.text);
+      if (!failure || (failure.error !== undefined && failure.error.trim() !== text.trim())) return undefined;
+      session.row.lastTurn = { error: text, ...(session.row.lastTurn as JsonObject) };
+      return failure.turn;
+    }
+    case "turnStart":
+    case "user":
+    case "text":
+    case "thinking":
+    case "tool":
+      session.failure = undefined;
+  }
+  return undefined;
+}
+
 interface Prompt {
   requestId: string;
-  kind: "approval" | "ui";
+  kind: "approval" | "question" | "ui";
   summary: string;
   options: JsonObject[];
   /** The app feature a `ui` prompt waits for. */
   feature?: string;
+  questions?: PromptQuestion[];
 }
 
 /** A tool that waits for an app. Its prompt has the same id. */
@@ -248,7 +282,7 @@ interface UiWait {
 interface Session {
   row: JsonObject;
   events: JsonObject[];
-  partials: Map<string, string>;
+  partials: Map<string, { text: string; kind?: string }>;
   prompts: Map<string, Prompt>;
   turns: Map<string, Turn>;
   running?: string;
@@ -256,6 +290,8 @@ interface Session {
   queue: QueuedMessage[];
   /** A person sent a waiting message now: the queue goes on, however the turn ends. */
   now?: boolean;
+  /** The turn that failed last, and the reason in its `turnEnd`, while its reason can still come. */
+  failure?: { turn: string; error?: string };
   /** The last text of each turn, for its result. */
   lastText: Map<string, string>;
   workspace: FakeWorkspace;
@@ -550,10 +586,12 @@ export class FakeServer implements Target {
     const delta = emit.delta as JsonObject;
     const id = String(delta.id);
     const text = String(delta.text);
+    const kind = typeof delta.kind === "string" ? { kind: delta.kind } : {};
     if (typeof delta.offset === "number") {
-      session.partials.set(id, (session.partials.get(id) ?? "").slice(0, delta.offset) + text);
+      const old = session.partials.get(id);
+      session.partials.set(id, { ...old, ...kind, text: (old?.text ?? "").slice(0, delta.offset) + text });
     } else if (text === "") session.partials.delete(id);
-    else session.partials.set(id, text);
+    else session.partials.set(id, { ...kind, text });
     this.fanOut(String(emit.session), "sessionDelta", { session: String(emit.session), delta });
   }
 
@@ -1038,8 +1076,10 @@ export class FakeServer implements Target {
     if (kind === "child" && text.trim() === "") throw new Refusal("invalid_request", "A subsession needs a task.", "text");
     const id = `cs_${this.sessionCounter++}`;
     const titles = { fork: session.row.title ?? "", sideChat: "Side chat", child: text };
+    const { lastTurn: _, forkOf: __, ...copied } = session.row;
     const started = this.emptySession({
-      ...session.row,
+      ...copied,
+      ...(kind === "fork" ? { forkOf: source } : {}),
       ...(start.agent === undefined ? {} : { agent: start.agent }),
       id,
       title: titles[kind],
@@ -1180,8 +1220,8 @@ export class FakeServer implements Target {
     const session = this.sessions.get(sessionId);
     if (!session?.running) return;
     const turn = session.running;
-    for (const [id, text] of [...session.partials]) {
-      this.happen({ session: sessionId, turn, event: { kind: "text", id, text, parent: null } });
+    for (const [id, { kind = "text", text }] of [...session.partials]) {
+      this.happen({ session: sessionId, turn, event: { kind, id, text, parent: null } });
     }
     const event = { kind: "turnEnd", turnId: turn, status: "interrupted", costUsd: null, durationMs: 0, error: null };
     this.happen({ session: sessionId, turn, event });
@@ -1252,7 +1292,7 @@ export class FakeServer implements Target {
       const live = {
         session: sessionId,
         head,
-        partials: [...session.partials].map(([id, text]) => ({ id, text })),
+        partials: [...session.partials].map(([id, partial]) => ({ id, ...partial })),
         prompts: [...session.prompts.values()] as unknown as Json[],
         turn: this.current(session),
         queue,
@@ -1597,7 +1637,8 @@ export class FakeServer implements Target {
   private store(session: Session, event: JsonObject, turn?: string): JsonObject {
     const at = this.now();
     const seq = session.events.length + 1;
-    const turnId = turn ?? (event.kind === "turnStart" ? String(event.turnId) : session.running);
+    const explained = explains(session, event);
+    const turnId = turn ?? explained ?? (event.kind === "turnStart" ? String(event.turnId) : session.running);
     const stored: JsonObject = { seq, at, event };
     if (turnId) stored.turn = turnId;
     // A chat is kept as messages: the question is one, and the whole answer is the next. A tool that only started is in
@@ -1615,6 +1656,7 @@ export class FakeServer implements Target {
         session.running = id;
         session.queue = session.queue.filter((queued) => queued.id !== id);
         delete session.row.background;
+        delete session.row.lastTurn;
         relist(session, { settled: false });
         break;
       }
@@ -1625,9 +1667,15 @@ export class FakeServer implements Target {
         const result: JsonObject = { text: session.lastText.get(id) ?? null };
         if (typeof event.costUsd === "number") result.costUsd = event.costUsd;
         session.turns.set(id, { ...session.turns.get(id), id, state, endedAt: at, result });
+        const last: JsonObject = { state };
+        if (state === "failed" && typeof event.error === "string") last.error = event.error;
+        session.row.lastTurn = last;
         if (session.running === id) session.running = undefined;
         break;
       }
+      case "thinking":
+        session.partials.delete(String(event.id));
+        break;
       case "text":
         session.partials.delete(String(event.id));
         if (turnId && (event.parent === null || event.parent === undefined)) {
@@ -1644,6 +1692,13 @@ export class FakeServer implements Target {
             { decision: "allowSession", label: "Allow for this session" },
             { decision: "deny", label: "Deny" },
           ],
+          ...(event.tool === QUESTION_TOOL
+            ? {
+                kind: "question",
+                options: [{ decision: "allow", label: "Answer" }, { decision: "deny", label: "Deny" }],
+                questions: questionsOf(event.input),
+              }
+            : {}),
           ...(typeof event.feature === "string"
             ? { kind: "ui", feature: event.feature, options: [{ decision: "deny", label: "Deny" }] }
             : {}),

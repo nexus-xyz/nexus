@@ -367,6 +367,11 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   - Text that is no name gets `invalid_request`, and a name in use gets `name_taken`.
     The message does not name a session that the caller cannot open.
 
+- `forkOf` is the session that this one is a fork of. It may be deleted since. A side chat is no fork.
+- `lastTurn` says how the latest turn ended: `{state, error}`. `state` is `done`, `failed` or `interrupted`.
+  - `error` is why a failed turn failed, in words for the person. Without it, the agent did not say.
+  - It is absent while a turn runs, and when none ran.
+
 A row also says why a session at rest is not done. Each field is absent when it does not apply:
 
 - `limited`: the person's plan refused the last turn at its usage limit.
@@ -479,6 +484,13 @@ Rules:
 - A stored event never changes. A `tool` can come before its input is known, with an empty `input`.
   It then comes again as a new event, with the same `id` and its whole input, before its `toolResult`.
   Show one tool for each `id`: the later event counts.
+- A `tool` event comes when the tool starts, and its `toolResult` when it ends. Between the two, the tool runs.
+  In a chat, `write_page` and `edit_page` mean that the answer writes a page.
+- A failed turn can give its reason twice: as the `error` of its `turnEnd`, and in an `error` event after it.
+  That event then carries the `turn` that ended. Show one of them: the event also has the `detail`.
+  An `error` event outside a turn has no `turn`, and says something else.
+- A `notice` is for the person. With `"audience": "developer"` it is about how Nexus works inside, and the person can do
+  nothing about it: an app may leave it out. Read an unknown `audience` as the person.
 - A server that keeps a chat as messages sends `messageId` beside `seq`, `at` and `turn`.
   A question is one message. Its whole answer is another.
   An event that no stored message has yet leaves it out, such as a tool that only started.
@@ -530,6 +542,8 @@ Servers send deltas as the engine writes them, with no reveal filter. They may m
 
 - `offset` counts UTF-16 code units: the length of a JavaScript string.
 - An item's first delta, and its first after `sessionLive`, is always the whole text.
+- `kind` says what the item is, as its final event does: `text` for an answer, or `thinking`.
+  Without it, the server does not say.
 - `parent` names the sub-agent tool call that the text belongs to. Without it, the text is the main answer.
 - The final event with the same `id` replaces the partial text. Ignore later deltas for that item.
 - A delta whose `offset` is past the text so far, or splits a surrogate pair, is bad.
@@ -637,8 +651,10 @@ These operations, under the `agentWork` feature, act on what runs in a session. 
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision`, an optional `message` and optional `answers`.
-- An agent that asks questions opens a prompt whose `approval` event has the `questions` in its `input`.
-  Answer it with `allow` and `answers`: each question's `id`, or its text when it has none, and a list of the choices.
+- An agent that asks questions opens a prompt of kind `question`, from the start. Its `questions` say what it asks:
+  `{name, question, header, options, multiple, secret}`. Each option is `{label, description}`.
+  With `secret`, hide the answer while the person types, and leave it out of `message`.
+  Answer the prompt with `allow` and `answers`: each question's `name`, and a list of the labels that the person picked.
   The person's own words are one more entry in that list.
   The server gives `answers` to the agent in the form the agent reads: a question with an `id` takes the list, and one
   without takes the entries joined by a comma. `message` is what the log keeps for people.

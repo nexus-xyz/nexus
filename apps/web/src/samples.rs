@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use nexus_protocol::error::ErrorObject;
+use nexus_protocol::facts::TextKind;
 use nexus_protocol::rows::SessionRow;
 use nexus_protocol::session::{Delta, SessionDelta, SessionEvents, SessionLive, SessionPush, SubscriptionEnded};
 use nexus_session_store::SessionStore;
@@ -129,6 +130,7 @@ impl Step {
                     text,
                     offset: None,
                     parent: None,
+                    kind: Some(TextKind::Text),
                 },
             }),
         }

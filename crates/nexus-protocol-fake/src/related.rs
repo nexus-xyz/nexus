@@ -57,6 +57,12 @@ impl FakeServer {
         ] {
             row.insert(field.into(), value);
         }
+        for field in ["lastTurn", "forkOf"] {
+            row.remove(field);
+        }
+        if kind == "fork" {
+            row.insert("forkOf".into(), args.session.as_str().into());
+        }
         let mut session = Session::new(row, workspace);
         session.origin = Some(Origin { kind });
         let row = session.row();
