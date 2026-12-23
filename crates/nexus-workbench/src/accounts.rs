@@ -58,12 +58,10 @@ pub fn account_variable(agent: SessionAgent) -> Option<&'static str> {
 }
 
 /// Sets the selected account's profile in a child's environment.
-/// On Windows, clear other spellings of the Claude Code and Codex profile variables first.
+/// On Windows, clear other spellings before inserting the selected path.
 pub fn set_account_dir_env(env: &mut HashMap<String, String>, agent: SessionAgent, dir: &Path) {
     if let Some(name) = account_variable(agent) {
-        if matches!(agent, SessionAgent::Claude | SessionAgent::Codex) {
-            remove_env_var(env, name);
-        }
+        remove_env_var(env, name);
         env.insert(name.into(), dir.to_string_lossy().into_owned());
     }
 }

@@ -88,6 +88,9 @@ async fn a_child_receives_the_selected_account_profile() {
     for (agent, canonical, other_case) in [
         (SessionAgent::Claude, "CLAUDE_CONFIG_DIR", "Claude_Config_Dir"),
         (SessionAgent::Codex, "CODEX_HOME", "Codex_Home"),
+        (SessionAgent::Nexus, "NEXUS_CONFIG_DIR", "Nexus_Config_Dir"),
+        #[cfg(feature = "grok")]
+        (SessionAgent::Grok, "GROK_HOME", "Grok_Home"),
     ] {
         let selected = "selected profile";
         let ambient = "ambient profile";
