@@ -124,7 +124,7 @@ export default {
     t.check((await app.text()).messages.length === 14, "nothing goes by itself after Stop");
     t.check((await app.lines(row)).length === 1, "it still waits over the composer");
     // Resume, at the end of the line over the messages.
-    await app.page.mouse.click(1048, 668);
+    await app.page.mouse.click(1088, 674);
     const text = await app.until(answered(16), 10_000); await t.shot("resumed");
     t.check(text.messages[14]?.text === "second", "Resume lets it go");
   },
