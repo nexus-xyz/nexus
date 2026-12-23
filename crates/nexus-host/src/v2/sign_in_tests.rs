@@ -73,6 +73,8 @@ async fn an_app_moves_the_service_to_an_account_and_its_settings_stay() {
 #[tokio::test]
 async fn only_an_app_on_the_computer_says_that_the_person_picked_a_folder() {
     let server = Arc::new(local_service(true));
+    let signed_in = client(&server, Peer::Local).answer(sign_in("nx_first", "acme")).await;
+    assert_eq!(signed_in, Ok(Default::default()));
     let root = tempfile::tempdir().expect("a folder");
     for (peer, trusted) in [(Peer::Relayed, None), (Peer::Local, Some(true))] {
         let folder = root.path().join(format!("{trusted:?}"));
