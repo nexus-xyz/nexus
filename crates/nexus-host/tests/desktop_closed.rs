@@ -271,6 +271,7 @@ fn due_schedule(project: &str, now: i64) -> Schedule {
         runs: Vec::new(),
         webhook: false,
         moved: None,
+        turned_on: None,
     }
 }
 

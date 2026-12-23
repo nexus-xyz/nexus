@@ -26,9 +26,12 @@ pub(super) fn refreshed<T>(
 
 pub(super) struct ConnectorsPage {
     pub(super) refresh_errors: HashMap<&'static str, String>,
+    pub(super) revision: u64,
+    pub(super) accounts_revision: u64,
     pub(super) ctx: Ctx,
     /// Whose settings this page holds.
     pub(super) side: Side,
+    pub(super) gallery: gallery::Gallery,
     /// What each opened connector lets agents do, read when its row first opens.
     pub(super) abilities: HashMap<String, Load<Vec<Ability>>>,
     /// The connector whose abilities list is unfolded.
@@ -61,25 +64,42 @@ pub(super) struct ConnectorsPage {
 }
 
 impl ConnectorsPage {
+    /// A saved answer cannot authorize actions. Keep the account guard in `read` and reject late refreshes.
+    fn read_current(
+        &self,
+        path: &str,
+        cx: &mut Context<Self>,
+        mut apply: impl FnMut(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
+    ) {
+        let revision = self.revision;
+        let mut request = self.ctx.gateway.query(path.into());
+        request.take_cached();
+        super::read(cx, request, move |page, answer, cx| {
+            if revision == page.revision {
+                apply(page, answer, cx);
+            }
+        });
+    }
+
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(
-            cx,
-            gateway.query(nexus_client::account::TENANT.into()),
-            |this, answer, cx| match answer {
-                Ok(me) => {
-                    let rights = parse_rights(&me);
-                    refreshed(&mut this.me, Ok(rights), &mut this.refresh_errors, "access");
-                    this.load_rest(rights, cx);
-                }
-                Err(error) => refreshed(&mut this.me, Err(plain(&error)), &mut this.refresh_errors, "access"),
-            },
-        );
+        self.revision += 1;
+        self.me = Load::Loading;
+        self.gallery.shelves = Default::default();
+        self.refresh_errors.clear();
+        self.read_current(nexus_client::account::TENANT, cx, |this, answer, cx| match answer {
+            Ok(me) => {
+                let rights = parse_rights(&me);
+                refreshed(&mut this.me, Ok(rights), &mut this.refresh_errors, "access");
+                this.load_rest(rights, cx);
+            }
+            Err(error) => refreshed(&mut this.me, Err(plain(&error)), &mut this.refresh_errors, "access"),
+        });
     }
 
     pub(super) fn load_rest(&mut self, rights: Rights, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query(wire::CATALOG.into()), |this, answer, _| {
+        self.catalog = Load::Loading;
+        self.connections = Load::Loading;
+        self.read_current(wire::CATALOG, cx, |this, answer, _| {
             refreshed(
                 &mut this.catalog,
                 answer
@@ -88,17 +108,19 @@ impl ConnectorsPage {
                 &mut this.refresh_errors,
                 "catalog",
             );
+            this.update_gallery();
         });
         if rights.own {
             self.load_connections(cx);
         } else {
             self.connections = Load::Ready(Vec::new());
+            self.update_gallery();
         }
         // Only the organization's page shows who can use each connector and chat's switch.
         if rights.manage && self.side == Side::Org {
             self.availability.get_or_insert(Load::Loading);
             self.chat.get_or_insert(Load::Loading);
-            super::read(cx, gateway.query(wire::AVAILABILITY.into()), |this, answer, _| {
+            self.read_current(wire::AVAILABILITY, cx, |this, answer, _| {
                 refreshed(
                     this.availability.get_or_insert(Load::Loading),
                     answer
@@ -108,7 +130,7 @@ impl ConnectorsPage {
                     "availability",
                 );
             });
-            super::read(cx, gateway.query(wire::CHAT_WRITES.into()), |this, answer, _| {
+            self.read_current(wire::CHAT_WRITES, cx, |this, answer, _| {
                 refreshed(
                     this.chat.get_or_insert(Load::Loading),
                     answer.map_err(|error| plain(&error)).and_then(|answer| {
@@ -125,8 +147,12 @@ impl ConnectorsPage {
     }
 
     pub(super) fn load_connections(&mut self, cx: &mut Context<Self>) {
-        let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query(wire::CONNECTIONS.into()), |this, answer, _| {
+        self.accounts_revision += 1;
+        let accounts_revision = self.accounts_revision;
+        self.read_current(wire::CONNECTIONS, cx, move |this, answer, _| {
+            if this.accounts_revision != accounts_revision {
+                return;
+            }
             refreshed(
                 &mut this.connections,
                 answer
@@ -135,6 +161,7 @@ impl ConnectorsPage {
                 &mut this.refresh_errors,
                 "connections",
             );
+            this.update_gallery();
         });
     }
 
@@ -182,7 +209,7 @@ impl ConnectorsPage {
     fn load_abilities(&mut self, name: String, cx: &mut Context<Self>) {
         self.abilities.insert(name.clone(), Load::Loading);
         let path = wire::connector(&name);
-        super::read(cx, self.ctx.gateway.query(path), move |this, answer, _| {
+        self.read_current(&path, cx, move |this, answer, _| {
             match answer {
                 Ok(answer) => {
                     this.abilities

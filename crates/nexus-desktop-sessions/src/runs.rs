@@ -886,7 +886,7 @@ impl Runs {
                         .await
                         .map_err(|_| "The server's answer was lost.".to_string())??;
                     let bases: Vec<String> = serde_json::from_value(value).map_err(|error| error.to_string())?;
-                    new.base = crate::code_run::default_worktree_base(&bases).cloned();
+                    new.base = nexus_workbench::start_resolver::rules::usual_base(&bases).cloned();
                 }
                 // Larger files go up for the session this request makes.
                 let request = uuid::Uuid::new_v4().to_string();
