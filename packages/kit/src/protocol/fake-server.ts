@@ -580,7 +580,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "folders", "nestedSessions"],
       limits: this.limits,
       now: this.now(),
     };
@@ -702,6 +702,7 @@ export class FakeServer implements Target {
         this.app.watches.delete(Number(args.sub));
         return {};
       case "listSessions":
+        if (args.within !== undefined) this.session(args.within);
         return { rows: this.rows(args), next: null };
       case "watchAccount": {
         const sub = this.newSub();
@@ -713,6 +714,7 @@ export class FakeServer implements Target {
         return { sub };
       }
       case "watchSessions": {
+        if (args.within !== undefined) this.session(args.within);
         const sub = this.newSub();
         after.push(() => {
           const rows = this.rows(args);
@@ -1204,7 +1206,18 @@ export class FakeServer implements Target {
       const details = filter.details === true ? session.row.details : undefined;
       return details === undefined ? this.row(session) : { ...this.row(session), details };
     };
-    return shown.map(row).filter((row) => listed(row, filter));
+    return shown.map(row).filter((row) => listed(row, filter) && this.isWithin(row.id, filter.within));
+  }
+
+  /** Whether the session is `top`, or below it. Without `top`, every session is. */
+  private isWithin(id: Json | undefined, top: Json | undefined): boolean {
+    if (top === undefined) return true;
+    const seen = new Set<Json | undefined>();
+    for (let at = id; typeof at === "string" && !seen.has(at); at = this.sessions.get(at)?.row.parent) {
+      if (at === top) return true;
+      seen.add(at);
+    }
+    return false;
   }
 
   /** Sends each watch what changed since its last push: the messages that wait, and the list. */

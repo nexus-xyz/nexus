@@ -65,16 +65,16 @@ fn a_write_with_no_app_waits_on_disk_and_recall_sees_it() {
 
     // The host started again: the change still waits, with the session and the agent that made it.
     let again = queue(tmp.path());
-    let next = again.next(None).expect("read").expect("a change");
+    let next = again.next(None, |_| true).expect("read").expect("a change");
     assert_eq!(value["id"], next.id.to_string());
     assert_eq!((next.session.as_str(), next.agent.as_str()), ("t1", "codex"));
-    assert_eq!(again.next(Some(next.id)).expect("removed"), None);
+    assert_eq!(again.next(Some(next.id), |_| true).expect("removed"), None);
 
     // A refused write keeps nothing.
     let refused = message("remember", json!({"text": "x", "scope": "personal"}));
     let (_, failed) = result(&again.answer("t1", &refused, false).expect("answered here"));
     assert!(failed);
-    assert_eq!(again.next(None).expect("read"), None);
+    assert_eq!(again.next(None, |_| true).expect("read"), None);
 }
 
 #[test]
@@ -96,9 +96,9 @@ fn a_fresh_copy_hides_no_change_that_waits() {
     assert_eq!(shown(&kept), ["New"]);
 
     // Once the app is done with both, its copy is the whole truth.
-    let first = kept.next(None).expect("read").expect("a change");
-    let second = kept.next(Some(first.id)).expect("read").expect("a change");
-    assert_eq!(kept.next(Some(second.id)).expect("read"), None);
+    let first = kept.next(None, |_| true).expect("read").expect("a change");
+    let second = kept.next(Some(first.id), |_| true).expect("read").expect("a change");
+    assert_eq!(kept.next(Some(second.id), |_| true).expect("read"), None);
     kept.install(copy).expect("installed");
     assert_eq!(shown(&kept), ["From the app"]);
 }
@@ -538,7 +538,7 @@ fn the_host_answers_recall_from_the_copy_and_never_asks_the_app() {
     let unknown = reply(&stranger);
     assert!(unknown["result"].is_null() && unknown["error"].is_object(), "{unknown}");
 
-    let change = kept.next(None).expect("read").expect("the write waits");
+    let change = kept.next(None, |_| true).expect("read").expect("the write waits");
     assert_eq!(change.session, "t1");
 }
 
@@ -557,8 +557,8 @@ fn the_relay_keeps_a_write_while_no_app_is_connected() {
     let refused = nexus_workbench::memory::relay_write(&relay.address(), "wrong", "remember", &arguments);
     assert_eq!(refused["isError"], true);
     let waiting = relay.memory_queue().expect("the queue");
-    let first = waiting.next(None).expect("read").expect("a change");
-    assert_eq!(waiting.next(Some(first.id)).expect("read"), None);
+    let first = waiting.next(None, |_| true).expect("read").expect("a change");
+    assert_eq!(waiting.next(Some(first.id), |_| true).expect("read"), None);
 }
 
 /// A write with `operationId`, marked as the session's first try or not.
@@ -591,7 +591,7 @@ fn a_retry_after_its_change_went_to_the_app_is_refused_and_keeps_nothing() {
     let kept = queue(tmp.path());
     kept.answer("t1", &write("op-1", true), false).expect("kept here");
     let change = kept.queue.changes().expect("read")[0].id;
-    kept.next(Some(change)).expect("the app took it");
+    kept.next(Some(change), |_| true).expect("the app took it");
     let (answer, failed) = result(&kept.answer("t1", &write("op-1", false), false).expect("answered here"));
     assert!(failed);
     assert_eq!(answer["message"], UNKNOWN_RETRY);
@@ -676,7 +676,7 @@ fn a_retry_record_keeps_no_note_text_and_goes_with_its_change() {
     assert_eq!(digest(&reordered), digest(&write("op-1", true)["params"]["arguments"]));
 
     let change = kept.queue.changes().expect("read")[0].id;
-    kept.next(Some(change)).expect("the app took it");
+    kept.next(Some(change), |_| true).expect("the app took it");
     assert!(kept.operations().expect("the records").is_empty());
 }
 
@@ -744,4 +744,40 @@ fn a_crash_at_any_step_of_saving_the_retry_records_loses_no_kept_operation() {
             assert!(!result(&retry).1, "{retry}");
         }
     }
+}
+
+/// The changes a session kept wait for the app that holds it: another app of the person's, such as one with shared
+/// memory off, takes only those of sessions no app holds, and cannot let go of the holder's.
+#[test]
+fn only_the_app_that_holds_a_session_takes_its_changes() {
+    let tmp = tempfile::tempdir().expect("a folder");
+    let kept = queue(tmp.path());
+    let held = kept
+        .answer("t1", &message("remember", json!({"text": "For A"})), false)
+        .expect("kept");
+    assert!(!result(&held).1, "{held}");
+    kept.answer("t2", &message("remember", json!({"text": "Anyone's"})), false)
+        .expect("kept");
+    let apps = crate::session_apps::SessionApps::default();
+    apps.held("t1", "app-a");
+    let takes = |app: &'static str| {
+        let apps = apps.clone();
+        move |session: &str| apps.takes(Some(app), session)
+    };
+
+    let other = kept.next(None, takes("app-b")).expect("read").expect("a change");
+    assert_eq!(other.session, "t2");
+    let changes = kept.queue.changes().expect("read");
+    let for_a = changes.iter().find(|change| change.session == "t1").expect("A's").id;
+    // The other app says it is done with the holder's change: that change stays.
+    assert_eq!(
+        kept.next(Some(for_a), takes("app-b"))
+            .expect("read")
+            .map(|change| change.session),
+        Some("t2".into())
+    );
+    assert_eq!(kept.next(Some(other.id), takes("app-b")).expect("read"), None);
+
+    let mine = kept.next(None, takes("app-a")).expect("read").expect("a change");
+    assert_eq!((mine.session.as_str(), mine.id), ("t1", for_a));
 }

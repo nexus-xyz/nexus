@@ -1,4 +1,5 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CoreClient, type Session } from "@nexus/kit";
+import type { QueuedMessage } from "@nexus/kit/protocol/types";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState } from "react-native";
@@ -6,6 +7,7 @@ import type { CoreSession, OpenCoreSession, SessionCommands, StreamingText } fro
 import { cloudError, cloudResting, cloudRows, historyAfter, nextHistory, sessionMissing, type CloudRow } from "./cloud-sessions";
 
 const NONE: readonly StreamingText[] = [];
+const NOTHING_WAITS: readonly QueuedMessage[] = [];
 const PAGE_SIZE = 100;
 const POLL_MS = 5_000;
 /** How often a session at rest is read: stopped, failed or asleep, only a message wakes it. */
@@ -67,6 +69,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
   // The session over the core protocol, set while it carries the events; nothing else reads them then.
   const [commands, setCommands] = useState<SessionCommands>();
   const [streaming, setStreaming] = useState<readonly StreamingText[]>([]);
+  const [waiting, setWaiting] = useState<readonly QueuedMessage[]>(NOTHING_WAITS);
   const coreLive = useRef(false);
   const followCore = useRef<() => void>(() => undefined);
   // The page shown, for the next read's `after`. Set with the page, so a read right after another sees it.
@@ -317,6 +320,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
       session = undefined;
       setLive(undefined);
       setStreaming(NONE);
+      setWaiting(NOTHING_WAITS);
     };
 
     /** Follows the session over the core protocol from the last event held. */
@@ -336,6 +340,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
           setHistoryError("");
         },
         text: setStreaming,
+        waiting: setWaiting,
         live: (live) => {
           setLive(live ? opened : undefined);
           // The announcements were left to this connection: read what came as it dropped.
@@ -388,5 +393,5 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
   const base = found ? (byMachine ? cloudRows([], [{ ...machine!, sessionId: machine!.sessionId ?? page?.threadId ?? null }])[0] : cloudRows([session!], [])[0]) : undefined;
   // The thread the history was read from is the one the person steers.
   const row: CloudRow | undefined = base ? { ...base, threadId: page?.threadId ?? base.threadId, machineId: page?.machineId ?? base.machineId } : undefined;
-  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh, pollCount, applySleep, commands, streaming: commands ? streaming : NONE };
+  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh, pollCount, applySleep, commands, streaming: commands ? streaming : NONE, waiting: commands ? waiting : NOTHING_WAITS };
 }

@@ -20,7 +20,8 @@ use crate::workspace::{
     overlay::Overlay,
 };
 
-const WAIT: Duration = Duration::from_secs(10);
+/// The limit is for a test that hangs, not for speed: a busy runner can stop a test for seconds.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn wait_for_events<T>(runner: &CodeRunner, id: &str, ready: impl Fn(&[StoredEvent]) -> Option<T>) -> T {
     runtime().block_on(async {

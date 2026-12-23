@@ -47,6 +47,7 @@ pub struct Approved {
     effort: Option<Effort>,
     via: Via,
     worktree: bool,
+    repo: Option<String>,
     when: When,
     max_runs_per_day: u32,
     catch_up: bool,
@@ -68,6 +69,7 @@ impl Approved {
             effort: schedule.effort,
             via: schedule.via,
             worktree: schedule.worktree,
+            repo: schedule.repo.clone(),
             when: schedule.when.clone(),
             max_runs_per_day: schedule.max_runs_per_day,
             catch_up: schedule.catch_up,
@@ -101,6 +103,9 @@ pub struct ScheduleCard {
     pub model: Option<String>,
     pub permission_mode: PermissionMode,
     pub worktree: bool,
+    /// The repository each run's worktree comes from, in a project that is a folder of repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     pub when: When,
     /// The first run once it is on (epoch milliseconds). None: it runs only when started.
     pub next_run_at: Option<i64>,
@@ -143,6 +148,7 @@ where
         model: schedule.model.clone(),
         permission_mode: schedule.permission_mode,
         worktree: schedule.worktree,
+        repo: schedule.repo.clone(),
         when: schedule.when.clone(),
         next_run_at,
         next_run: next_run_at.and_then(|at| local_label(at, tz, zone)),

@@ -8,7 +8,7 @@ use std::fmt::Display;
 
 use crate::url::{enc, form};
 
-pub use nexus_client_core::search::{SearchHit, search};
+pub use crate::search::{SearchHit, search};
 
 /// `GET`: the artifacts. `POST`: share one.
 pub const ARTIFACTS: &str = "/v1/artifacts";

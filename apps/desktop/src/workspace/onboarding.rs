@@ -7,7 +7,7 @@
 //! - Plan: Settings › Agents and plans, embedded, so linking a Claude, ChatGPT or Google AI plan runs the same sign-in.
 //! - Project: the projects on this computer, or a new folder.
 //!
-//! Every step can be skipped; "Set up later" skips the rest. A skipped step stays on the sidebar's checklist ("Finish
+//! Every step can be skipped; "Set up later" skips the rest. A skipped step stays on the sidebar's checklist ("Desktop
 //! setup"), which opens that step again. The person menu's "Set up Nexus" runs the whole flow again.
 //!
 //! Motion: the progress bar's current step fills (SLOW), and each step's blocks rise in 60 ms apart (`motion::rise`). The
@@ -34,6 +34,8 @@ use crate::side::terminal::Terminal;
 pub(super) const MARK: f32 = 56.;
 /// How far apart a step's blocks rise in.
 const STAGGER: Duration = Duration::from_millis(60);
+/// The sidebar checklist's title: it names this computer's Desktop setup, not the CLI's.
+const SETUP_TITLE: &str = "Desktop setup";
 /// The text sizes Look offers, as zooms: Small, Default, Large.
 const SIZES: [(&str, f32); 3] = [("Small", 0.9), ("Default", 1.), ("Large", 1.1)];
 /// The widths Look offers. Custom stays in Settings › Appearance, with its sliders.
@@ -917,7 +919,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sidebar's checklist row: "Finish setup", how many are left, and ✕.
+    /// The sidebar's checklist row: "Desktop setup", how many are left, and ✕.
     pub(super) fn render_setup_checklist(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.onboarding.state.as_ref()?;
         let done = self.setup_done();
@@ -930,6 +932,7 @@ impl Workspace {
         Some(
             h_flex()
                 .id("finish-setup")
+                .debug_selector(|| "finish-setup".into())
                 .mx(px(8.))
                 .mb(px(4.))
                 .h(px(44.))
@@ -944,7 +947,13 @@ impl Workspace {
                     v_flex()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(div().text_size(px(13.)).child("Finish setup"))
+                        .child(
+                            div()
+                                .debug_selector(|| "finish-setup-title".into())
+                                .truncate()
+                                .text_size(px(13.))
+                                .child(SETUP_TITLE),
+                        )
                         .child(
                             div()
                                 .text_size(px(11.5))
@@ -1187,7 +1196,7 @@ const PLAN_LEDE: &str = "Nexus runs a coding agent on this computer: Claude Code
     Nexus never sees your password.";
 /// Beside the two ways on: what each does for the first answer's cost.
 const PLAN_FOOT: &str = "No plan? Your first answer uses Nexus credits, paid per call. \u{201c}Use credits for now\u{201d} also adds \
-    this step to your Finish setup list. You can link a plan later from the composer.";
+    this step to your Desktop setup list. You can link a plan later from the composer.";
 
 fn heading(text: &'static str, palette: Palette) -> AnyElement {
     div()

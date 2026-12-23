@@ -58,6 +58,7 @@ pub mod server;
 /// The boot service: a systemd unit or a launchd agent.
 #[cfg(unix)]
 pub mod service;
+pub mod session_apps;
 pub mod session_runner;
 pub mod session_sync;
 pub mod setup_check;
@@ -592,6 +593,7 @@ pub async fn serve_locked(
             }
             // A cloud machine keeps its agents' note changes while no app is connected.
             if let Some(relay) = relay.as_ref().filter(|_| on_cloud) {
+                hub.session_apps.keep_in(paths.session_apps());
                 relay.keep_memory(Arc::new(memory_queue::MemoryQueue::of_machine(&paths, sessions)));
                 keep_project_memory(relay, &paths);
             }

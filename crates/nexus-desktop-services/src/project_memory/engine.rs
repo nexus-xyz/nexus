@@ -56,20 +56,24 @@ impl Target {
     /// Open the cache, making it if need be, while the sync's epoch is current; None once a sign-out or another
     /// sign-in moved it, and while a sign-out's cleanup is unfinished ([`cleanup::cleared`]). It opens under the gate,
     /// so it waits at most [`OPEN_BUSY`] for a session that writes to the cache: a sign-out never waits on SQLite
-    /// behind it. A busy cache is an error, and the pass tries again later.
+    /// behind it. A busy cache is an error, as is a sweep in any process holding the folder, and the pass tries again
+    /// later.
     pub(super) fn open(&self) -> Option<std::io::Result<ProjectCache>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open_waiting(&self.cache, OPEN_BUSY))
+            cleanup::cleared(&self.root)
+                .map(|held| held.and_then(|_held| ProjectCache::open_waiting(&self.cache, OPEN_BUSY)))
         })
         .flatten()
     }
 
     /// Open the cache only if it exists, while the sync's epoch is current. None once the epoch moved, or while a
     /// sign-out's cleanup is unfinished; `Ok(None)` when there is no cache; an error when it exists but did not open
-    /// (busy, for one), which a caller may try again. Like [`Self::open`], it waits at most [`OPEN_BUSY`] under the gate.
+    /// (busy, for one, or a sweep holds the folder), which a caller may try again. Like [`Self::open`], it waits at most
+    /// [`OPEN_BUSY`] under the gate.
     pub(super) fn open_existing(&self) -> Option<std::io::Result<Option<ProjectCache>>> {
         gate::within(&self.root, self.epoch, || {
-            cleanup::cleared(&self.root).then(|| ProjectCache::open_existing_waiting(&self.cache, OPEN_BUSY))
+            cleanup::cleared(&self.root)
+                .map(|held| held.and_then(|_held| ProjectCache::open_existing_waiting(&self.cache, OPEN_BUSY)))
         })
         .flatten()
     }
@@ -250,6 +254,11 @@ async fn once(gateway: Fenced<Client>, target: Target) -> (Status, Option<String
         Some(Ok(cache)) => cache,
         // A sign-out or another sign-in since the sync started: its cache is not this pass's to make.
         None => return (Status::Retry, None),
+        // A sweep in another process holds the folder: it ends on its own.
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            log::debug!("project memory: a sweep holds the cache folder; trying again later");
+            return (Status::Retry, None);
+        }
         Some(Err(error)) => {
             log::warn!("project memory: the cache did not open: {}", error.kind());
             return (Status::Retry, None);
