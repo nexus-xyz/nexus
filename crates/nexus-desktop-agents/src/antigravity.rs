@@ -7,10 +7,6 @@ use super::{AgentUi, ServerSetup};
 pub(super) struct Antigravity;
 
 impl AgentUi for Antigravity {
-    fn brand_slug(&self) -> &'static str {
-        "google"
-    }
-
     fn settings_anchor(&self) -> &'static str {
         "agent-antigravity"
     }
