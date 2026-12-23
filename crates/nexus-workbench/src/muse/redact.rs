@@ -2,6 +2,8 @@ use serde_json::Value;
 
 use crate::mcp_servers::SessionMcp;
 
+const MIN_SECRET_BYTES: usize = 8;
+
 #[derive(Default)]
 pub(crate) struct Redactor(Vec<String>);
 
@@ -16,7 +18,7 @@ impl Redactor {
             .flatten()
             .filter_map(|entry| entry["value"].as_str())
             .flat_map(|value| [value, value.strip_prefix("Bearer ").unwrap_or_default()])
-            .filter(|value| !value.is_empty())
+            .filter(|value| value.len() >= MIN_SECRET_BYTES)
             .map(str::to_owned)
             .collect();
         values.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -28,16 +30,7 @@ impl Redactor {
         match value {
             Value::String(text) => self.text(text),
             Value::Array(items) => items.iter_mut().for_each(|item| self.frame(item)),
-            Value::Object(fields) => {
-                *fields = std::mem::take(fields)
-                    .into_iter()
-                    .map(|(mut key, mut value)| {
-                        self.text(&mut key);
-                        self.frame(&mut value);
-                        (key, value)
-                    })
-                    .collect();
-            }
+            Value::Object(fields) => fields.values_mut().for_each(|value| self.frame(value)),
             _ => {}
         }
     }

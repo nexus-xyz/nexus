@@ -193,7 +193,9 @@ impl Setup {
                 "Nexus sent these MCP servers: {}. Muse Code already has a server with one of these names. Rename or remove it in Muse Code's settings or the project's .mcp.json, or turn it off in Nexus.",
                 self.mcp.names().join(", ")
             ),
-            (Some("session_mcp_admission_unserved"), _) | (_, Some("experimentalRequired")) if !trusted => {
+            (Some("session_mcp_admission_unserved"), _) | (_, Some("experimentalRequired"))
+                if !trusted && self.requires_nexus() =>
+            {
                 ADMISSION_REFUSAL.into()
             }
             _ => {

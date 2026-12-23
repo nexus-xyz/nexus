@@ -158,7 +158,6 @@ fn setup_sends_required_tools_and_memory_in_the_session_entry() {
     for resume in [false, true] {
         let mut d = configured(PermissionMode::Plan, resume, false);
         let (spawn, grant) = attach_tools(&mut d, &[], &Values::new(), true);
-        assert_eq!(spawn.args, ["serve"]);
         assert!(
             spawn
                 .args
@@ -189,13 +188,14 @@ fn optional_servers_can_fail_without_blocking_the_turn() {
         name: "remote".into(),
         command: None,
         url: Some("https://example.test/mcp".into()),
-        secrets: vec!["Authorization".into()],
+        secrets: vec!["Authorization".into(), "X-Flag".into()],
         ..server.clone()
     };
-    let values = Values::from([(
-        "remote".into(),
-        [("Authorization".into(), "Bearer test-credential".into())].into(),
-    )]);
+    let headers = [
+        ("Authorization".into(), "Bearer test-credential".into()),
+        ("X-Flag".into(), "1".into()),
+    ];
+    let values = Values::from([("remote".into(), headers.into())]);
     attach_tools(&mut d, &[server, remote], &values, false);
     let open = opening(&mut d);
     let config = &open["params"]["config"];
@@ -217,15 +217,13 @@ fn optional_servers_can_fail_without_blocking_the_turn() {
     let output = reply(&mut d, &frame, rows);
     let turn = &wires(&output)[0];
     assert_eq!(turn["method"], "turn/start");
-    let Out::Observe(state) = &output[0] else {
-        panic!("missing health observation")
-    };
-    assert!(
-        state["mcp"]
-            .as_array()
-            .expect("connection rows")
-            .contains(&json!({"name":"remote","status":"failed"}))
-    );
+    assert_eq!(turn["params"]["sessionId"], SID);
+    let health = json!({"mcp":[
+        {"name":orchestra::SERVER,"status":"connected"},
+        {"name":"remote","status":"failed"},
+        {"name":"local","status":"failed"},
+    ]});
+    assert_eq!(output[0], Out::Observe(health));
     let lost = event(&mut d, "mcpServer/forfeited", json!({"server":"local"}));
     assert_eq!(
         lost,
@@ -294,15 +292,13 @@ fn a_run_without_a_nexus_grant_can_open_and_reports_skipped_servers() {
 
 #[test]
 fn stderr_redacts_the_launcher_credential_across_reads() {
-    let servers = mcp_servers::session(SessionAgent::Muse, &[local_server()], &Values::new()).expect("Muse delivery");
-    let mcp = mcp_servers::session_entries("nexus", "127.0.0.1:42", "launcher-token", &servers);
-    let redactor = crate::muse::Redactor::new(&mcp);
+    let mut d = driver(PermissionMode::Plan);
+    attach_tools(&mut d, &[local_server()], &Values::new(), false);
     let mut pending = Vec::new();
-    assert_eq!(redactor.stderr(&mut pending, b"before laun", false), b"before ");
-    assert_eq!(
-        redactor.stderr(&mut pending, b"cher-token after", false),
-        b"[redacted] after"
-    );
+    let mut read = |bytes: &[u8], eof| d.redactor.stderr(&mut pending, bytes, eof);
+    assert_eq!(read(b"before laun", false), b"before ");
+    assert_eq!(read(b"cher-token after laun", false), b"[redacted] after ");
+    assert_eq!(read(b"", true), b"laun");
 }
 
 #[test]

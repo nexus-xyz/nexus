@@ -205,6 +205,7 @@ impl Driver {
         if let Err(error) = self.setup.check_deadline() {
             return self.close(error);
         }
+        let inventory_failure = |error: RpcError| format!("{} {}", session::TOOLS_UNAVAILABLE, error.message);
         let result = match (request, result) {
             (Request::Initialize, Ok(info)) => self.open_session(&info),
             (Request::Initialize, Err(error)) => Err(format!("Muse Code could not initialize. {}", error.message)),
@@ -220,12 +221,12 @@ impl Driver {
             (Request::Session(..), Err(error)) => {
                 Err(self.setup.open_failure(&error, self.resume.is_some(), self.trusted()))
             }
-            (Request::Inventory(None), Err(_)) => Err(session::TOOLS_UNAVAILABLE.into()),
+            (Request::Inventory(None), Err(error)) => Err(inventory_failure(error)),
             (Request::Inventory(None), Ok(result)) => self.checked_inventory(&result),
             (Request::Inventory(Some(request_id)), result) => Ok(vec![Out::Answered {
                 request_id,
                 result: result
-                    .map_err(|_| session::TOOLS_UNAVAILABLE.to_string())
+                    .map_err(inventory_failure)
                     .and_then(|result| self.setup.inventory(&result))
                     .map(|servers| json!({"servers": servers})),
             }]),

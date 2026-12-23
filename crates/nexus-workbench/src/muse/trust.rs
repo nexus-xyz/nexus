@@ -91,26 +91,30 @@ fn folders(cwd: &Path) -> io::Result<Vec<&Path>> {
 
 pub(crate) fn turned_on(folder: &Path) -> Option<BTreeSet<String>> {
     let mut items = BTreeSet::new();
-    for (level, folder) in folders(folder).ok()?.into_iter().enumerate() {
+    let folder = folder.canonicalize().ok()?;
+    for (level, folder) in folders(&folder).ok()?.into_iter().rev().enumerate() {
         for (file, key) in [(HOOKS, "hooks"), (".mcp.json", "mcpServers")] {
             let path = folder.join(file);
             if !exists(&path).ok()? {
                 continue;
             }
             let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-            let Some(entries) = value.as_object()?.get(key) else {
-                continue;
-            };
-            for (name, value) in entries.as_object()? {
-                if file == HOOKS {
+            for (section, entries) in value.as_object()? {
+                if section != key {
+                    items.insert(format!("{level} {file} {section:?} {entries}"));
+                    continue;
+                }
+                for (name, entry) in entries.as_object()? {
+                    let values = if file == HOOKS {
+                        entry.as_array()?.as_slice()
+                    } else {
+                        std::slice::from_ref(entry)
+                    };
                     items.extend(
-                        value
-                            .as_array()?
+                        values
                             .iter()
-                            .map(|item| format!("{level} {file} {name} {item}")),
+                            .map(|value| format!("{level} {file} {section:?} {name:?} {value}")),
                     );
-                } else {
-                    items.insert(format!("{level} {file} {name} {value}"));
                 }
             }
         }
@@ -241,6 +245,10 @@ mod tests {
         }
         let folder = worktree.join("sub");
         let original = project.join("sub");
+        assert_eq!(
+            decision(place(&original, &worktree, Some(true), false)),
+            ProjectTrust::Trusted
+        );
         let at = place(&original, &folder, Some(true), false);
         assert_eq!(decision(at), ProjectTrust::Trusted);
         fs::rename(worktree.join(".mcp.json"), folder.join(".mcp.json")).expect("different level");
