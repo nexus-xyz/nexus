@@ -299,6 +299,10 @@ export type CreateSessionAnswer = {
  * `start_refused`, with `param` naming the field.
  */
 export type CreateSessionArgs = {
+  /**
+   * The project's id. Empty: no project, so the session starts in an empty folder. Only a server that lists
+   * `noProject` takes that.
+   */
   project: string;
   /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
   text: string;
@@ -406,7 +410,7 @@ export type EventBody = {
   [key: string]: unknown;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "folders" | "noProject" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1700,6 +1704,10 @@ export type StartFromSessionArgs = {
  * `start_refused`, with `param` naming the field.
  */
 export type StartIntent = {
+  /**
+   * The project's id. Empty: no project, so the session starts in an empty folder. Only a server that lists
+   * `noProject` takes that.
+   */
   project: string;
   /** The first message. It may be empty in `resolveSessionStart`, while the person still types. */
   text: string;
