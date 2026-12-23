@@ -402,6 +402,7 @@ where
 
 mod active_secrets;
 pub mod app_hooks;
+mod engine_start;
 mod mcp_setup;
 mod projects;
 pub mod secret_request;
@@ -2079,6 +2080,10 @@ impl CodeRunner {
         let host = self.host.clone();
         let marker = host.token().as_deref().map(nexus_desktop_core::secrets::marker);
         let sessions = self.local_sessions();
+        // A saved provider and a custom agent are this app's own: the engine starts neither.
+        let engine = (new.provider.is_none() && profile.is_none())
+            .then(|| self.engine_to_start(&authority))
+            .flatten();
         self.run(move |api| async move {
             let made = async move {
                 let current: crate::services::browser_calls::Guard = Arc::new(move || {
@@ -2095,6 +2100,13 @@ impl CodeRunner {
                         !new.attachments.files.is_empty(),
                     )?;
                 }
+                let mut request = None;
+                if let Some(engine) = engine {
+                    match engine.start(&new, &source).await? {
+                        engine_start::Start::Session(id) => return Ok(id),
+                        engine_start::Start::Older(id) => request = Some(id),
+                    }
+                }
                 if !custom && new.provider.is_none() && new.worktree && new.review.is_none() && new.base.is_none() {
                     let value = api
                         .call("wb_worktree_bases", json!({ "projectId": new.project_id }))
@@ -2106,7 +2118,8 @@ impl CodeRunner {
                     return Err("This build cannot save shared files for a local provider session.".into());
                 }
                 // Larger files go up first, in pieces, for the session this request makes; a retry sends them again.
-                let request = uuid::Uuid::new_v4().to_string();
+                let asked = request.is_some();
+                let request = request.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 let files = if !custom && new.provider.is_none() {
                     upload(&api, &nexus_workbench::creation_thread_id(&request)?, &new.attachments).await?
                 } else {
@@ -2115,7 +2128,7 @@ impl CodeRunner {
                 let create = sessions.start(
                     identity,
                     CreateArgs {
-                        request_id: (!files.is_empty()).then_some(request),
+                        request_id: (asked || !files.is_empty()).then_some(request),
                         project_id: new.project_id,
                         agent: new.agent.as_str().to_string(),
                         model: new.model,
@@ -2148,6 +2161,14 @@ impl CodeRunner {
                 Err(error) => CodeEvent::StartFailed { draft, error },
             }))
         });
+    }
+
+    /// The engine that takes a new session, with the person's `input`. None: it is not up now.
+    fn engine_to_start(&self, input: &Option<String>) -> Option<engine_start::Engine> {
+        match self.api.own() {
+            Some(api) => Some(engine_start::Engine::Own(api.clone(), input.clone())),
+            None => self.core().map(engine_start::Engine::Service),
+        }
     }
 
     /// Work that the UI's restart would interrupt. The background service and remote hosts survive it.
