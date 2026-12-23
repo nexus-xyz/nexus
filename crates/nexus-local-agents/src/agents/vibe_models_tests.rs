@@ -26,9 +26,11 @@ fn default_uses_the_opening_model_and_its_own_levels() {
     assert_eq!(efforts("first"), [Effort::Disabled, Effort::High]);
     assert!(efforts("third").is_empty());
     assert!(efforts("fourth").is_empty());
-    let mut fourth = opened;
-    fourth["configOptions"][0]["currentValue"] = json!("fourth");
-    assert!(read_models(&fourth)[0].efforts.is_empty());
+    let mut changed = opened;
+    changed["configOptions"][0]["currentValue"] = json!("fourth");
+    assert!(read_models(&changed)[0].efforts.is_empty());
+    changed["configOptions"][0]["currentValue"] = Value::Null;
+    assert!(read_models(&changed).is_empty());
 }
 
 #[tokio::test]
@@ -64,7 +66,7 @@ async fn a_stored_key_and_an_unavailable_sign_in_do_not_open_a_session() {
                 "a session was opened"
             );
         };
-        let discover = async move { models_on(&mut peer, Path::new("/fixture")).await };
+        let discover = async move { open_catalog(&mut peer, Path::new("/fixture")).await };
         let ((), result) = tokio::join!(fixture, discover);
         assert!(
             result

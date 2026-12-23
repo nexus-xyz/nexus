@@ -24,7 +24,11 @@ pub(super) async fn discover(
     env.insert("PATH".into(), path.into());
     let program = vibe_acp_program(program, &env, &std::env::current_dir()?).map_err(io::Error::other)?;
     subscription_env(&mut env);
-    for name in ["VIBE_ENABLE_MCP", "VIBE_ENABLE_CONNECTORS"] {
+    for name in [
+        "VIBE_ENABLE_MCP",
+        "VIBE_ENABLE_CONNECTORS",
+        "VIBE_SESSION_LOGGING__ENABLED",
+    ] {
         env.retain(|key, _| !key.eq_ignore_ascii_case(name));
         env.insert(name.into(), "false".into());
     }
@@ -36,12 +40,24 @@ pub(super) async fn discover(
     let mut command = crate::command(&program);
     command.env_clear().envs(env).current_dir(&cwd);
     let (mut child, mut peer) = acp_probe::spawn(Agent::Vibe, command, deadline).await?;
-    let discovered = tokio::time::timeout_at(deadline.into(), models_on(&mut peer, &cwd)).await;
+    let opened = tokio::time::timeout_at(deadline.into(), open_catalog(&mut peer, &cwd)).await;
+    if let Ok(Ok(snapshot)) = &opened
+        && let Some(session) = snapshot["sessionId"].as_str().filter(|id| !id.is_empty())
+    {
+        let close_by = deadline.min(Instant::now() + Duration::from_secs(1));
+        let _ = tokio::time::timeout_at(close_by.into(), peer.ask("session/close", json!({"sessionId":session}))).await;
+    }
     let ended = child.kill().await;
     #[cfg(unix)]
     drop(tree);
     ended?;
-    discovered.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Vibe did not list its models in time."))?
+    let opened =
+        opened.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Vibe did not list its models in time."))??;
+    let models = read_models(&opened);
+    if models.is_empty() {
+        return Err(io::Error::other(NO_CATALOG));
+    }
+    Ok(Some(models))
 }
 
 // A child can leave the probe's process group. Keep an inherited mark until cleanup.
@@ -75,10 +91,10 @@ impl Drop for ProbeTree {
     }
 }
 
-async fn models_on(
+async fn open_catalog(
     peer: &mut Peer<impl AsyncWrite + Unpin, impl AsyncBufRead + Unpin>,
     cwd: &Path,
-) -> io::Result<Option<Vec<Model>>> {
+) -> io::Result<Value> {
     let unavailable = || io::Error::other(NO_CATALOG);
     let capabilities = json!({"_meta":{"auth-status-cli-oidc":true}});
     peer.initialize(capabilities).await?.ok_or_else(unavailable)?;
@@ -104,12 +120,7 @@ async fn models_on(
     {
         return Err(io::Error::other(SIGN_IN));
     }
-    let opened = opened.result().ok_or_else(unavailable)?;
-    let models = read_models(&opened);
-    if models.is_empty() {
-        return Err(unavailable());
-    }
-    Ok(Some(models))
+    opened.result().ok_or_else(unavailable)
 }
 
 fn read_models(reply: &Value) -> Vec<Model> {
@@ -139,9 +150,10 @@ fn read_models(reply: &Value) -> Vec<Model> {
         })
         .collect();
     // The picker's Default row names the first model when every row has a selectable model id.
-    if let Some(default) = models.iter().position(|model| Some(model.id.as_str()) == current) {
-        models[..=default].rotate_right(1);
-    }
+    let Some(default) = models.iter().position(|model| Some(model.id.as_str()) == current) else {
+        return Vec::new();
+    };
+    models[..=default].rotate_right(1);
     models
 }
 
