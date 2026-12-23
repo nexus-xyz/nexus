@@ -11,6 +11,8 @@
 //! ([`start_over_service`]): it reads the sessions from the store, as the windows do, and settles, wakes and tells a
 //! session through the service's commands.
 //!
+//! Either way, what changes a session's pull requests goes over the core protocol first ([`on_engine`]).
+//!
 //! With no app connected, the service runs the watch itself (nexus-host's `pull_watch`). It stops as soon as this build
 //! connects, so the two never tell the same news.
 //!
@@ -37,8 +39,11 @@ use nexus_pull_requests::aggregate::Aggregate;
 use nexus_pull_requests::watch::{Changed, PullWatch, Shell, Watches, on_workbench};
 use nexus_workbench::Workbench;
 use nexus_workbench::event::ThreadSummary;
-use serde_json::json;
+use nexus_workbench::pushed_branches::Pushed;
+use serde_json::{Value, json};
 
+use crate::code_run::local_workspace::LocalWorkspace;
+use crate::code_run::session_logs::SessionLogs;
 use crate::notify::GpuiNotifier;
 
 /// How long after the runner starts the first look at the sessions waits: the workbench ends the sessions the last run
@@ -62,6 +67,8 @@ struct Held {
     listeners: Mutex<Vec<UnboundedSender<()>>>,
     workbench: RwLock<Option<Workbench>>,
     service: RwLock<Option<Service>>,
+    /// This computer's engine, which takes the changes over the core protocol.
+    engine: RwLock<Option<Arc<SessionLogs>>>,
     runtime: RwLock<Option<tokio::runtime::Handle>>,
 }
 
@@ -73,12 +80,37 @@ fn held() -> &'static Held {
         listeners: Mutex::default(),
         workbench: RwLock::new(None),
         service: RwLock::new(None),
+        engine: RwLock::new(None),
         runtime: RwLock::new(None),
     })
 }
 
 fn service() -> Option<Service> {
     held().service.read().ok()?.clone()
+}
+
+/// Session `thread` of this computer, on its engine.
+fn engine(thread: &str) -> Option<LocalWorkspace> {
+    let logs = held().engine.read().ok()?.clone()?;
+    let runtime = held().runtime.read().ok()?.clone()?;
+    Some(LocalWorkspace::new(logs, runtime, thread))
+}
+
+/// `call` on `engine`, or `older` when there is none or it did not do it.
+pub(crate) fn on_engine(
+    engine: Option<LocalWorkspace>,
+    call: &'static str,
+    args: Value,
+    older: impl FnOnce() -> Changed + Send + 'static,
+) -> Changed {
+    Box::pin(async move {
+        if let Some(engine) = engine
+            && let Some(done) = engine.change::<Value>(call, args).await
+        {
+            return done.map(drop);
+        }
+        older().await
+    })
 }
 
 impl GpuiShell {
@@ -162,14 +194,15 @@ impl Shell for GpuiShell {
     }
 
     fn settle_merged(&self, thread_id: &str, number: u64, archive: bool) -> Changed {
+        let args = json!({ "threadId": thread_id, "number": number, "archive": archive });
         if let Some(machine) = server_of(thread_id) {
-            let args = json!({ "threadId": thread_id, "number": number, "archive": archive });
             return crate::machines::get().pull_change(&machine, "wb_settle_merged", args);
         }
-        match service() {
-            Some(service) => service.settle_merged(thread_id, number, archive),
-            None => on_workbench::settle_merged(self.workbench(), thread_id, number, archive),
-        }
+        let (shell, thread) = (*self, thread_id.to_owned());
+        on_engine(engine(thread_id), "wb_settle_merged", args, move || match service() {
+            Some(service) => service.settle_merged(&thread, number, archive),
+            None => on_workbench::settle_merged(shell.workbench(), &thread, number, archive),
+        })
     }
 
     fn wake(&self, thread_id: &str) -> Changed {
@@ -196,36 +229,51 @@ impl Shell for GpuiShell {
     }
 
     fn link_pull_request(&self, thread_id: &str, url: &str) -> Changed {
+        let args = json!({ "threadId": thread_id, "url": url });
         if let Some(machine) = server_of(thread_id) {
-            let args = json!({ "threadId": thread_id, "url": url });
             return crate::machines::get().pull_change(&machine, "wb_link_pull_request", args);
         }
-        match service() {
-            Some(service) => service.link_pull_request(thread_id, url),
-            None => on_workbench::link_pull_request(self.workbench(), thread_id, url),
-        }
+        let (shell, thread, url) = (*self, thread_id.to_owned(), url.to_owned());
+        on_engine(engine(thread_id), "wb_link_pull_request", args, move || {
+            match service() {
+                Some(service) => service.link_pull_request(&thread, &url),
+                None => on_workbench::link_pull_request(shell.workbench(), &thread, &url),
+            }
+        })
     }
 
     fn attach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        let args = json!({ "threadId": thread_id, "urls": urls });
         if let Some(machine) = server_of(thread_id) {
-            let args = json!({ "threadId": thread_id, "urls": urls });
             return crate::machines::get().pull_change(&machine, "wb_attach_pull_requests", args);
         }
-        match service() {
-            Some(service) => service.attach_pull_requests(thread_id, urls),
-            None => on_workbench::attach_pull_requests(self.workbench(), thread_id, urls),
-        }
+        let (shell, thread, urls) = (*self, thread_id.to_owned(), urls.to_vec());
+        on_engine(
+            engine(thread_id),
+            "wb_attach_pull_requests",
+            args,
+            move || match service() {
+                Some(service) => service.attach_pull_requests(&thread, &urls),
+                None => on_workbench::attach_pull_requests(shell.workbench(), &thread, &urls),
+            },
+        )
     }
 
     fn detach_pull_requests(&self, thread_id: &str, urls: &[String]) -> Changed {
+        let args = json!({ "threadId": thread_id, "urls": urls });
         if let Some(machine) = server_of(thread_id) {
-            let args = json!({ "threadId": thread_id, "urls": urls });
             return crate::machines::get().pull_change(&machine, "wb_detach_pull_requests", args);
         }
-        match service() {
-            Some(service) => service.detach_pull_requests(thread_id, urls),
-            None => on_workbench::detach_pull_requests(self.workbench(), thread_id, urls),
-        }
+        let (shell, thread, urls) = (*self, thread_id.to_owned(), urls.to_vec());
+        on_engine(
+            engine(thread_id),
+            "wb_detach_pull_requests",
+            args,
+            move || match service() {
+                Some(service) => service.detach_pull_requests(&thread, &urls),
+                None => on_workbench::detach_pull_requests(shell.workbench(), &thread, &urls),
+            },
+        )
     }
 
     fn queue(&self, thread_id: &str, text: &str) -> Changed {
@@ -246,15 +294,22 @@ impl Shell for GpuiShell {
         if let Some((machine, thread, _)) = machines.machine_session(thread_id) {
             return machines.pushed_branches(&machine, &thread.id);
         }
-        let read = match service() {
-            Some(service) => service.pushed_branches(thread_id),
-            None => self
-                .workbench()
-                .ok_or_else(|| "The workbench is not open.".to_string())
-                .and_then(|workbench| workbench.pushed_branches(thread_id)),
-        };
-        let read = read.unwrap_or_default();
-        Box::pin(async move { read })
+        let (shell, thread) = (*self, thread_id.to_owned());
+        Box::pin(async move {
+            if let Some(engine) = engine(&thread)
+                && let Some(pushed) = engine.read("wb_pushed_branches", json!({})).await
+            {
+                return Pushed::pairs(pushed);
+            }
+            let read = match service() {
+                Some(service) => service.pushed_branches(&thread),
+                None => shell
+                    .workbench()
+                    .ok_or_else(|| "The workbench is not open.".to_string())
+                    .and_then(|workbench| workbench.pushed_branches(&thread)),
+            };
+            read.unwrap_or_default()
+        })
     }
 
     fn agent_path(&self) -> String {
@@ -276,22 +331,25 @@ fn server_of(thread_id: &str) -> Option<String> {
 }
 
 /// The runner took the store: watch its sessions, and look at the likely ones after [`FIRST_LOOK_AFTER`].
-pub fn start(workbench: Workbench, runtime: &tokio::runtime::Handle) {
+pub(crate) fn start(workbench: Workbench, engine: Arc<SessionLogs>, runtime: &tokio::runtime::Handle) {
     if let Ok(mut held) = held().workbench.write() {
         *held = Some(workbench);
     }
-    look_at_launch(runtime);
+    look_at_launch(engine, runtime);
 }
 
 /// The runner reached the background service that holds the store: watch its sessions through it.
-pub fn start_over_service(service: Service, runtime: &tokio::runtime::Handle) {
+pub(crate) fn start_over_service(service: Service, engine: Arc<SessionLogs>, runtime: &tokio::runtime::Handle) {
     if let Ok(mut held) = held().service.write() {
         *held = Some(service);
     }
-    look_at_launch(runtime);
+    look_at_launch(engine, runtime);
 }
 
-fn look_at_launch(runtime: &tokio::runtime::Handle) {
+fn look_at_launch(engine: Arc<SessionLogs>, runtime: &tokio::runtime::Handle) {
+    if let Ok(mut held) = held().engine.write() {
+        *held = Some(engine);
+    }
     if let Ok(mut held) = held().runtime.write() {
         *held = Some(runtime.clone());
     }
@@ -307,6 +365,9 @@ pub fn stop() {
         *held = None;
     }
     if let Ok(mut held) = held().service.write() {
+        *held = None;
+    }
+    if let Ok(mut held) = held().engine.write() {
         *held = None;
     }
 }

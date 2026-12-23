@@ -2,7 +2,8 @@
 //! (`nexus-desktop-new-session`). The person picks a project, and the first message starts a session in it, on a cloud
 //! machine of its own. With no project, that message starts a chat.
 //!
-//! The server fills in the rest of the start (the agent, its model, the mode), as it does for every app.
+//! The model, the effort and the mode are the composer's picker's (`cloud/settings.rs`). The server fills in what the
+//! person did not pick, as it does for every app.
 
 use std::cell::Cell;
 
@@ -17,6 +18,7 @@ use nexus_desktop_new_session::place::RunPlace;
 use nexus_desktop_new_session::project_row::{Badge, Label, pick_row, section_label};
 use nexus_desktop_new_session::where_line::{WhereLook, render_where_line};
 use nexus_desktop_ui::buttons::{focusable, glyph};
+use nexus_desktop_ui::composer_strip::StripTier;
 use nexus_desktop_ui::i18n::tr;
 use nexus_desktop_ui::menu::{menu_box, menu_label, menu_row_tagged};
 use nexus_desktop_ui::palette::Palette;
@@ -30,7 +32,7 @@ const MENU: f32 = 480.;
 
 /// What the person picks for the next new session. It stays from one to the next, as on Desktop.
 pub struct Start {
-    project: Option<String>,
+    pub(crate) project: Option<String>,
     side: MenuSide,
     /// The server has offered Code sessions. That stays through a reconnect.
     offered: bool,
@@ -75,6 +77,16 @@ impl NexusWeb {
             .find(|project| project.id == *picked)
     }
 
+    /// The project a message from the composer starts a session in. A page that has loaded again can send before the
+    /// server tells the projects: the message still goes to the one the person picked.
+    pub(crate) fn start_id(&self, cx: &App) -> Option<String> {
+        if let Some(project) = self.start_project(cx) {
+            return Some(project.id.clone());
+        }
+        let waits = self.open().id.is_none() && !self.is_preview() && !self.cloud.read(cx).knows_projects(cx);
+        self.start.project.clone().filter(|_| waits)
+    }
+
     /// A new session in `project`, from its "+" in the sidebar.
     pub(crate) fn start_in(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
         self.start.project = Some(project);
@@ -83,18 +95,20 @@ impl NexusWeb {
 
     fn pick_project(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.start.project = project;
+        self.offer_models(cx);
         self.paste_note = None;
         self.close_launch_menu(cx);
         self.composer.update(cx, |composer, cx| composer.focus(window, cx));
     }
 
-    /// What the next session works on and where it runs. None: this server starts chats only.
+    /// What the next session works on and where it runs, at the width of `tier`. None: this server starts chats only.
     pub(crate) fn render_where(
         &self,
+        tier: StripTier,
         palette: Palette,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
+    ) -> Option<Div> {
         if !self.starts_code(cx) {
             return None;
         }
@@ -106,19 +120,18 @@ impl NexusWeb {
             // A chat has no machine to name.
             machine: project.is_some().then_some(RunPlace::Cloud),
             project: project.map_or_else(|| tr("No project"), SharedString::from),
-            short_project: false,
+            short_project: tier.short_project,
             project_by_tab: true,
             project_mark: None,
             section: None,
             default_label: None,
-            machine_icon_only: false,
+            machine_icon_only: tier.where_icons,
             control_reason: None,
             workspace: None,
             measure: None,
             frosted: false,
         };
-        // Its icon stands 12 px in from the box's side, as Desktop's.
-        Some(render_where_line(self, look, palette, cx).pl(px(4.)))
+        Some(render_where_line(self, look, palette, cx))
     }
 
     fn render_project_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {

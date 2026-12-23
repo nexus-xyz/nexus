@@ -21,6 +21,7 @@ pub mod colour_theme_account;
 mod colour_theme_builtin;
 pub mod composer_marks;
 pub mod composer_parts;
+pub mod composer_strip;
 #[cfg(not(target_family = "wasm"))]
 pub mod crew_route;
 pub mod dock_pieces;
@@ -47,6 +48,7 @@ pub mod logo;
 #[cfg(not(target_family = "wasm"))]
 pub mod machine_view;
 pub mod menu;
+pub mod message_file;
 pub mod message_image;
 pub mod message_text;
 pub mod minimap;

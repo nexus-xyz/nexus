@@ -3,9 +3,10 @@
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
-use nexus_desktop_ui::message_image::fitted;
+use nexus_desktop_ui::message_file::DATA_FILE_TYPES;
+use nexus_desktop_ui::message_image::{IMAGE_TYPES, fitted};
 
-use crate::images::Offered;
+use crate::images::{Files, Offered};
 
 /// The URL's path, such as `/acme/sessions/cs_1`.
 pub fn path() -> String {
@@ -128,7 +129,7 @@ pub fn on_file_paste(pasted: impl Fn(Vec<Offered>, bool) + 'static) {
         // The browser empties the list after this call. The files stay readable.
         let items = (0..items.length()).filter_map(|at| items.get(at));
         let files = items.filter_map(|item| item.get_as_file().ok().flatten());
-        pasted(files.map(offered).collect(), words);
+        pasted(files.map(pasted_file).collect(), words);
     });
     // First on the way down: GPUI's own listener is on the field.
     let first = web_sys::AddEventListenerOptions::new();
@@ -142,17 +143,104 @@ pub fn on_file_paste(pasted: impl Fn(Vec<Offered>, bool) + 'static) {
     }
 }
 
+/// The page's file input, which [`pick_files`] presses.
+const PICKER: &str = "nexus-files";
+
+/// Calls `heard` for files the person drags over the page, drops on it, or picks. For the life of the page.
+pub fn on_files(heard: impl Fn(Files) + Clone + 'static) {
+    let Some(window) = web_sys::window() else { return };
+    let dragged = heard.clone();
+    let listener = Closure::<dyn FnMut(web_sys::DragEvent)>::new(move |event: web_sys::DragEvent| {
+        let Some(data) = event.data_transfer() else { return };
+        // Text dragged over the page is not ours.
+        if !data.types().includes(&"Files".into(), 0) {
+            return;
+        }
+        event.prevent_default();
+        match event.type_().as_str() {
+            "drop" => dragged(Files::Given(listed(data.files()))),
+            // Left for another window. Between two parts of the page, the event names the next part.
+            "dragleave" if event.related_target().is_none() => dragged(Files::Dragged(false)),
+            "dragleave" => {}
+            _ => {
+                data.set_drop_effect("copy");
+                dragged(Files::Dragged(true));
+            }
+        }
+    });
+    let call = listener.as_ref().unchecked_ref();
+    let mut kept = false;
+    for event in ["dragenter", "dragover", "dragleave", "drop"] {
+        kept |= window.add_event_listener_with_callback(event, call).is_ok();
+    }
+    if kept {
+        listener.forget();
+    }
+    if let Err(error) = add_picker(heard) {
+        log::warn!("file picker: {error:?}");
+    }
+}
+
+/// Puts the hidden file input in the page. It stays: Safari forgets one that is not in the page while it is open.
+fn add_picker(heard: impl Fn(Files) + 'static) -> Result<(), wasm_bindgen::JsValue> {
+    let document = web_sys::window()
+        .and_then(|window| window.document())
+        .ok_or("no document")?;
+    let input: web_sys::HtmlInputElement = document.create_element("input")?.dyn_into()?;
+    input.set_type("file");
+    input.set_id(PICKER);
+    input.set_multiple(true);
+    input.set_hidden(true);
+    let types = IMAGE_TYPES.iter().map(|kind| (*kind).to_owned());
+    let types = types.chain(DATA_FILE_TYPES.iter().map(|(extension, _)| format!(".{extension}")));
+    input.set_accept(&types.collect::<Vec<_>>().join(","));
+    let picked = input.clone();
+    let listener = Closure::<dyn FnMut()>::new(move || {
+        let files = listed(picked.files());
+        // Else the same file picked again changes nothing, and nobody hears it.
+        picked.set_value("");
+        heard(Files::Given(files));
+    });
+    input.add_event_listener_with_callback("change", listener.as_ref().unchecked_ref())?;
+    listener.forget();
+    document.body().ok_or("no body")?.append_child(&input)?;
+    Ok(())
+}
+
+/// Opens the browser's file picker. Only inside a press or a key: the browser refuses it later.
+pub fn pick_files() {
+    let input = web_sys::window()
+        .and_then(|window| window.document()?.get_element_by_id(PICKER))
+        .and_then(|input| input.dyn_into::<web_sys::HtmlInputElement>().ok());
+    match input {
+        Some(input) => input.click(),
+        None => log::warn!("file picker: it is not in the page"),
+    }
+}
+
+fn listed(files: Option<web_sys::FileList>) -> Vec<Offered> {
+    let files = files
+        .iter()
+        .flat_map(|files| (0..files.length()).filter_map(move |at| files.get(at)));
+    files.map(offered).collect()
+}
+
+/// Browsers call an image that has no name of its own `image.png`. Desktop's name says more.
+fn pasted_file(file: web_sys::File) -> Offered {
+    let mut offered = offered(file);
+    if let Some(extension) = offered.name.strip_prefix("image.") {
+        offered.name = format!("Pasted image.{extension}");
+    }
+    offered
+}
+
 fn offered(file: web_sys::File) -> Offered {
-    let media_type = file.type_();
-    // Browsers call an image that has no name of its own `image.png`. Desktop's name says more.
-    let name = match file.name().strip_prefix("image.") {
-        Some(extension) => format!("Pasted image.{extension}"),
-        None => file.name(),
-    };
+    let (name, media_type, size) = (file.name(), file.type_(), file.size() as usize);
     let bytes = wasm_bindgen_futures::JsFuture::from(file.array_buffer());
     Offered {
         name,
         media_type,
+        size,
         bytes: Box::pin(async move {
             let bytes = bytes.await.map_err(|error| format!("{error:?}"))?;
             Ok(js_sys::Uint8Array::new(&bytes).to_vec())
@@ -211,13 +299,25 @@ async fn draw_smaller(
     Ok(Some((blob.type_(), js_sys::Uint8Array::new(&bytes).to_vec())))
 }
 
-/// The unsent text this tab kept, by organization. It lives in the tab's own storage: it survives the way through
-/// sign-in, and goes with the tab.
+/// Calls `leaves` before the page goes away: a reload, another address, or a closed tab. For the life of the page.
+pub fn on_leave(leaves: impl FnMut() + 'static) {
+    let Some(window) = web_sys::window() else { return };
+    let listener = Closure::<dyn FnMut()>::new(leaves);
+    if window
+        .add_event_listener_with_callback("pagehide", listener.as_ref().unchecked_ref())
+        .is_ok()
+    {
+        listener.forget();
+    }
+}
+
+/// What this tab kept for its next page (`composer::Kept`), by organization. It lives in the tab's own storage: it
+/// survives the way through sign-in, and goes with the tab.
 pub fn drafts(org: &str) -> Option<String> {
     tab_storage()?.get_item(&drafts_key(org)).ok()?
 }
 
-/// Keeps the unsent text of this tab, or with None forgets it. A tab without storage keeps nothing.
+/// Keeps it for this tab, or with None forgets it. A tab without storage keeps nothing.
 pub fn keep_drafts(org: &str, json: Option<&str>) {
     let Some(storage) = tab_storage() else { return };
     let key = drafts_key(org);

@@ -312,3 +312,38 @@ async fn creates_an_empty_channel_and_recognizes_retries_without_posting() {
         assert_eq!(request.json(), json!({"path":"design"}));
     }
 }
+
+/// A sign-in that hands out short tokens is asked for a new one when the board refuses the last, once per request.
+#[tokio::test]
+async fn a_refused_token_is_asked_for_again_once() {
+    let refused = || {
+        Answer::json(
+            401,
+            json!({ "error": { "code": "unauthorized", "message": "expired" } }),
+        )
+    };
+    let posted = json!({ "message": message("812", "hello") });
+    let server = Server::start(vec![refused(), Answer::json(200, posted), refused(), refused()]).await;
+    let asked = Shared::new(std::sync::Mutex::new(Vec::new()));
+    let ask: Shared<Ask> = {
+        let asked = asked.clone();
+        Shared::new(move |fresh| {
+            asked.lock().expect("asked").push(fresh);
+            Box::pin(async move { Ok(if fresh { "new" } else { "old" }.to_owned()) })
+        })
+    };
+    let board = Board::asking(&server.url, ask).expect("board");
+
+    let message = board.post(&NewMessage::post("dev", "hello")).await.expect("posted");
+    assert_eq!(message.id, "812");
+    let requests = server.requests();
+    let sent: Vec<_> = requests.iter().map(|request| request.header("authorization")).collect();
+    assert_eq!(sent, [Some("Bearer old"), Some("Bearer new")]);
+    assert_eq!(requests[0].body, requests[1].body, "the same post, whole");
+
+    // Refused again: the person is signed out, and nothing asks a third time.
+    let error = board.channels(None, None).await.expect_err("refused");
+    assert!(matches!(error, Error::Unauthorized(_)), "{error}");
+    assert_eq!(server.requests().len(), 4);
+    assert_eq!(*asked.lock().expect("asked"), [false, true, false, true]);
+}

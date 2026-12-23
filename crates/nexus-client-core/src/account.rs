@@ -15,10 +15,23 @@ pub struct Account {
     #[serde(default)]
     pub user: Option<User>,
     pub tenant: Tenant,
+    /// The teams the person is in.
+    #[serde(default)]
+    pub teams: Vec<Team>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Team {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct User {
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -27,6 +40,8 @@ pub struct User {
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Tenant {
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     /// `personal` for the person's own account.

@@ -7,13 +7,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use nexus_protocol::args::{
-    AddProjectArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs, Empty, ProjectAnswer,
-    RewindSessionArgs, RowAnswer, SendSessionMessageArgs, SessionCommandArgs, UpdateSessionArgs,
-    UploadAttachmentAnswer, UploadAttachmentArgs,
+    AddProjectArgs, AddSessionCardArgs, AnswerSessionPromptArgs, ChangeQueuedMessageArgs, ConfigureSessionArgs,
+    DeleteSessionAnswer, DeleteSessionArgs, Empty, ProjectAnswer, RewindSessionArgs, RowAnswer, SendSessionMessageArgs,
+    SessionCommandArgs, StopSessionArgs, UpdateSessionArgs, UploadAttachmentAnswer, UploadAttachmentArgs,
 };
 use nexus_protocol::envelope::Call;
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Operation};
+use nexus_protocol::related::{FinishSessionArgs, StartFromSessionArgs};
+use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::start::CreateSessionAnswer;
 use nexus_workbench::command_answers::Kept;
 use nexus_workbench::session_commands::Refusal;
@@ -22,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
 use super::calls::{Answer, Client, args, failed, no_session, ok, project, read};
+use super::extras;
 use crate::server::Peer;
 
 /// The operations this host offers that change something.
@@ -38,6 +41,11 @@ const OFFERED: &[&str] = &[
     ops::StopSession::INFO.name,
     ops::UpdateSession::INFO.name,
     ops::DeleteSession::INFO.name,
+    ops::StartFromSession::INFO.name,
+    ops::FinishSession::INFO.name,
+    ops::AddSessionCard::INFO.name,
+    ops::AnswerSessionRequest::INFO.name,
+    ops::UndoSessionAction::INFO.name,
     ops::WriteSessionFile::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
@@ -53,6 +61,9 @@ const OFFERED: &[&str] = &[
 /// The app actions. They name no session.
 const ACTIONS: &[&str] = &[ops::RunAppAction::INFO.name, ops::UndoAppAction::INFO.name];
 
+/// The person's part in what a session's agent asks of the app.
+const REQUESTS: &[&str] = &[ops::AnswerSessionRequest::INFO.name, ops::UndoSessionAction::INFO.name];
+
 /// These hold back only the output of their terminal, and wait only for each other.
 const ON_TERMINAL: &[&str] = &[
     ops::OpenTerminal::INFO.name,
@@ -62,25 +73,35 @@ const ON_TERMINAL: &[&str] = &[
     ops::CloseTerminal::INFO.name,
 ];
 
-/// The app makes these by itself while a terminal is on screen, so they are not the person at work.
-const QUIET: &[&str] = &[ops::ResizeTerminal::INFO.name, ops::CloseTerminal::INFO.name];
+/// The app makes these by itself, for a terminal on screen or for its watch of pull requests, so they are not the
+/// person at work.
+const QUIET: &[&str] = &[
+    ops::ResizeTerminal::INFO.name,
+    ops::CloseTerminal::INFO.name,
+    ops::ChangeSessionPullRequests::INFO.name,
+];
 
 /// These change a session's folder and nothing in its log, so they hold back only the pushes of its changes.
 const ON_FOLDER: &[&str] = &[
     ops::WriteSessionFile::INFO.name,
+    ops::WriteSessionUpload::INFO.name,
     ops::RunSessionGit::INFO.name,
     ops::OpenSessionPullRequest::INFO.name,
 ];
 
-/// These can wait for an agent to start or to stop, so the session's pushes do not wait for them.
+/// These can wait for an agent to start or to stop, for a folder to be made, or for a window, so the session's pushes do not wait for them.
 const SLOW: &[&str] = &[
     ops::SendSessionMessage::INFO.name,
     ops::ConfigureSession::INFO.name,
     ops::RewindSession::INFO.name,
+    ops::StartFromSession::INFO.name,
+    ops::FinishSession::INFO.name,
+    ops::AnswerSessionRequest::INFO.name,
+    ops::UndoSessionAction::INFO.name,
 ];
 
 pub(super) fn is_command(name: &str) -> bool {
-    OFFERED.contains(&name)
+    OFFERED.contains(&name) || extras::COMMANDS.contains(&name)
 }
 
 /// What the calls of one order share.
@@ -88,13 +109,19 @@ fn lane(call: &Call) -> String {
     let field = |name: &str| call.args.get(name).and_then(Value::as_str).unwrap_or_default();
     if call.call == ops::UploadAttachment::INFO.name {
         format!("upload\n{}\n{}", field("session"), field("upload"))
-    } else if call.call == ops::CreateSession::INFO.name {
-        // It has no session yet, and waits for no other.
+    } else if [ops::CreateSession::INFO.name, ops::StartFromSession::INFO.name].contains(&call.call.as_str()) {
+        // The new session waits for no other, so a stop of the one it comes from never waits behind it.
         format!("new\n{}", field("idempotencyKey"))
     } else if call.call == ops::AddProject::INFO.name {
         "projects".to_owned()
+    } else if call.call == ops::SetProjectCommands::INFO.name {
+        // It can name a project alone, and the last list the app sent is the one that stays.
+        "project commands".to_owned()
     } else if ACTIONS.contains(&call.call.as_str()) {
         "actions".to_owned()
+    } else if REQUESTS.contains(&call.call.as_str()) {
+        // So an answer never waits behind a message that starts the agent.
+        format!("request\n{}", field("session"))
     } else if ON_FOLDER.contains(&call.call.as_str()) {
         // So an interrupt never waits behind a slow `pull`.
         format!("folder\n{}", field("session"))
@@ -428,9 +455,13 @@ impl Client {
                 ok::<ops::InterruptSession>(&done)
             }
             name if name == ops::StopSession::INFO.name => {
-                let SessionCommandArgs { session, .. } = args::<ops::StopSession>(call.args)?;
+                let StopSessionArgs { session, restart, .. } = args::<ops::StopSession>(call.args)?;
                 self.held(&session).await?;
-                api.stop(&session).map_err(|reason| refused(reason.into()))?;
+                let stopped = match restart {
+                    Some(true) => api.restart(&session),
+                    _ => api.stop(&session),
+                };
+                stopped.map_err(|reason| refused(reason.into()))?;
                 ok::<ops::StopSession>(&done)
             }
             name if name == ops::RewindSession::INFO.name => {
@@ -456,11 +487,51 @@ impl Client {
                 ok::<ops::UpdateSession>(&self.row(session).await?)
             }
             name if name == ops::DeleteSession::INFO.name => {
-                let SessionCommandArgs { session, .. } = args::<ops::DeleteSession>(call.args)?;
+                let args: DeleteSessionArgs = args::<ops::DeleteSession>(call.args)?;
+                self.held(&args.session).await?;
+                let discard = args.discard_uncommitted == Some(true);
+                let left = api.delete_session(&args.session, discard).await.map_err(refused)?;
+                self.close_terminals(args.session).await;
+                ok::<ops::DeleteSession>(&DeleteSessionAnswer { left })
+            }
+            name if name == ops::StartFromSession::INFO.name => {
+                let args: StartFromSessionArgs = args::<ops::StartFromSession>(call.args)?;
+                self.held(&args.session).await?;
+                let started = api.start_from_session(args).await.map_err(refused)?;
+                ok::<ops::StartFromSession>(&self.row(started).await?)
+            }
+            name if name == ops::FinishSession::INFO.name => {
+                let FinishSessionArgs { session, how, .. } = args::<ops::FinishSession>(call.args)?;
                 self.held(&session).await?;
-                api.delete_session(&session).await.map_err(refused)?;
-                self.close_terminals(session).await;
-                ok::<ops::DeleteSession>(&done)
+                let finished = api.finish_session(&session, how).await.map_err(refused)?;
+                if finished.deleted {
+                    self.close_terminals(session).await;
+                }
+                ok::<ops::FinishSession>(&finished)
+            }
+            name if name == ops::AddSessionCard::INFO.name => {
+                let AddSessionCardArgs { session, card, .. } = args::<ops::AddSessionCard>(call.args)?;
+                self.held(&session).await?;
+                api.add_session_card(session, card).await.map_err(refused)?;
+                ok::<ops::AddSessionCard>(&done)
+            }
+            name if name == ops::AnswerSessionRequest::INFO.name => {
+                let args: AnswerSessionRequestArgs = args::<ops::AnswerSessionRequest>(call.args)?;
+                self.held(&args.session).await?;
+                let answered = api
+                    .answer_session_request(args.session, args.request, args.answer)
+                    .await;
+                answered.map_err(|refusal| match refusal {
+                    Refusal::PromptNotOpen => super::ui::not_open(),
+                    refusal => refused(refusal),
+                })?;
+                ok::<ops::AnswerSessionRequest>(&done)
+            }
+            name if name == ops::UndoSessionAction::INFO.name => {
+                let UndoSessionActionArgs { session, run, .. } = args::<ops::UndoSessionAction>(call.args)?;
+                self.held(&session).await?;
+                api.undo_session_action(session, run).await.map_err(refused)?;
+                ok::<ops::UndoSessionAction>(&done)
             }
             name if name == ops::UploadAttachment::INFO.name => {
                 let args: UploadAttachmentArgs = args::<ops::UploadAttachment>(call.args)?;
@@ -473,6 +544,7 @@ impl Client {
             name if name == ops::WriteSessionFile::INFO.name => self.write_file(call).await,
             name if name == ops::RunSessionGit::INFO.name => self.run_git(call).await,
             name if name == ops::OpenSessionPullRequest::INFO.name => self.open_pull_request(call).await,
+            name if extras::COMMANDS.contains(&name) => self.change_extras(call).await,
             name if ON_TERMINAL.contains(&name) => self.terminal(call).await,
             name if name == ops::RunAppAction::INFO.name => self.run_action(call).await,
             name if name == ops::UndoAppAction::INFO.name => self.undo_action(call).await,

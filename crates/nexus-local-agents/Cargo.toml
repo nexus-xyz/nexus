@@ -12,6 +12,7 @@ readme = "README.md"
 
 [features]
 copilot = []
+vibe = ["nexus-agents/vibe", "dep:nexus-process-tree", "nix/dir"]
 
 [dependencies]
 nexus-task = { path = "../nexus-task" }
@@ -32,6 +33,7 @@ uuid.workspace = true
 yaml_serde.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+nexus-process-tree = { path = "../nexus-process-tree", optional = true }
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 
 [lints]

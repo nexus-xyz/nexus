@@ -385,8 +385,9 @@ impl CoreWorkspace {
             return said(output_files::WRITE_TOO_LARGE);
         }
         let most = self.client.hello().and_then(|hello| hello.limits.file_bytes);
-        if most.is_some_and(|most| new.len() > most as usize) {
-            return Err(Miss::Elsewhere);
+        let large = most.is_some_and(|most| new.len() > most as usize);
+        if large {
+            self.extras()?;
         }
         let mut file = self.named(text(args, "path")?).await?;
         let now = self.part(&mut file, 0, |_| output_files::MAX_TEXT + 1).await?;
@@ -396,16 +397,21 @@ impl CoreWorkspace {
         if now.bytes != expected.as_bytes() {
             return said(output_files::CHANGED_ON_DISK);
         }
-        let write = WriteSessionFileArgs {
-            session: self.session.clone(),
-            path: file.path,
-            content: new.to_owned(),
-            encoding: Encoding::Utf8,
-            base_sha256: BaseHash(Some(now.sha256)),
-            idempotency_key: Client::new_key(),
+        let saved = if large {
+            self.write_large(file.path, new, now.sha256).await
+        } else {
+            let write = WriteSessionFileArgs {
+                session: self.session.clone(),
+                path: file.path,
+                content: new.to_owned(),
+                encoding: Encoding::Utf8,
+                base_sha256: BaseHash(Some(now.sha256)),
+                idempotency_key: Client::new_key(),
+            };
+            self.change::<WriteSessionFile>(&write).await.map(drop)
         };
-        match self.change::<WriteSessionFile>(&write).await {
-            Ok(_) => Ok(Value::Null),
+        match saved {
+            Ok(()) => Ok(Value::Null),
             Err(miss) if miss.code() == Some("file_changed") => said(output_files::CHANGED_ON_DISK),
             Err(miss) => Err(miss),
         }

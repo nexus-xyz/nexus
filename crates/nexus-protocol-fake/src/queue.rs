@@ -25,12 +25,17 @@ fn refused(param: &str, message: &str) -> ErrorObject {
 impl FakeServer {
     pub(crate) fn change_queued(&mut self, args: &Value, after: &mut Vec<Effect>) -> Answer {
         let args: ChangeQueuedMessageArgs = parse(args)?;
+        if let QueueChange::Edit { attachments, .. } = &args.change
+            && let Some(unknown) = attachments.iter().find(|id| !self.attachments.contains(*id))
+        {
+            return Err(refused("attachments", &format!("The session has no upload {unknown}.")));
+        }
         let session = self.session_mut(&args.session)?;
         let at = session.queue.iter().position(|message| message.id == args.message);
         let at = at.ok_or_else(|| refused("message", "This message does not wait in the queue any more."))?;
         let mut effect = Effect::RunQueue(args.session.clone());
         match args.change {
-            QueueChange::Edit { text } => session.queue[at].text = text,
+            QueueChange::Edit { text, .. } => session.queue[at].text = text,
             QueueChange::Hold { held } => {
                 session.queue[at].held = held;
                 session.queue[at].by_end = false;

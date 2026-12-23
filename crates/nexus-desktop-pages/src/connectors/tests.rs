@@ -466,10 +466,16 @@ fn a_persons_page_groups_by_what_they_do_next_and_never_shows_the_organizations_
     // Jira's organization account is the organization's page's, not the person's.
     let jira = &shelves[1].1[0];
     assert!(jira.org.is_empty() && jira.mine.is_empty());
-    // A person who may not connect their own sees a usable connector as served by the organization.
+    // A connector that accepts personal accounts does not prove the organization provides an account.
     let reader = Rights::default();
-    let shelves = mine_shelves(&connectors[..1], &[], reader);
-    assert_eq!(shelves[0].0, Shelf::Shared);
+    for connector in &connectors[..2] {
+        let shelves = mine_shelves(std::slice::from_ref(connector), &connections, reader);
+        assert_eq!(shelves[0].0, Shelf::Restricted);
+        assert!(shelves[0].1[0].mine.is_empty());
+        assert!(!quick_connect(&shelves[0].1[0], reader));
+    }
+    let managed = parse_connectors(&json!({"connectors":[{"name":"internal", "usable":true,"connects":[]}]}));
+    assert_eq!(mine_shelves(&managed, &[], reader)[0].0, Shelf::Shared);
     assert!(Shelf::Shared.folds() && Shelf::Unavailable.folds() && !Shelf::Ready.folds());
 }
 

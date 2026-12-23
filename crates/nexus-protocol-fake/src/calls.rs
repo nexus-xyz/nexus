@@ -2,13 +2,14 @@
 //! `invalid_request` with its name, as a real server answers.
 
 use nexus_protocol::args::{
-    AnswerSessionPromptArgs, ConfigureSessionArgs, GetTurnArgs, ListSessionEventsArgs, ListSessionsArgs,
-    SendSessionMessageArgs, SessionArgs, SessionCommandArgs, UnwatchArgs, UpdateSessionArgs, WatchSessionArgs,
-    WatchSessionsArgs,
+    AddSessionCardArgs, AnswerSessionPromptArgs, ConfigureSessionArgs, DeleteSessionArgs, GetTurnArgs,
+    ListSessionEventsArgs, ListSessionsArgs, SendSessionMessageArgs, SessionArgs, UnwatchArgs, UpdateSessionArgs,
+    WatchSessionArgs, WatchSessionsArgs,
 };
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::ops::{self, Level};
 use nexus_protocol::prompt_events::unfit_answers;
+use nexus_protocol::requests::{AnswerSessionRequestArgs, UndoSessionActionArgs};
 use nexus_protocol::turns::Decision;
 use nexus_protocol::workspace::WatchSessionChangesArgs;
 use nexus_session_types::limit_stop::CONTINUE;
@@ -41,6 +42,11 @@ const OFFERED: &[&str] = &[
     "configureSession",
     "updateSession",
     "deleteSession",
+    "startFromSession",
+    "finishSession",
+    "addSessionCard",
+    "answerSessionRequest",
+    "undoSessionAction",
     "listSessionTools",
     "uploadAttachment",
     "resolveSessionStart",
@@ -58,6 +64,11 @@ const OFFERED: &[&str] = &[
     "getSessionGit",
     "runSessionGit",
     "openSessionPullRequest",
+    "writeSessionUpload",
+    "getSessionPullRequests",
+    "changeSessionPullRequests",
+    "getProjectCommands",
+    "setProjectCommands",
     "listTerminals",
     "openTerminal",
     "watchTerminal",
@@ -224,6 +235,8 @@ impl FakeServer {
             "listSessionTools" => self.list_tools(args),
             "resolveSessionStart" => self.resolve_start(args),
             "answerUiRequest" => self.answer_request(args, after),
+            "getSessionPullRequests" => self.pull_requests(args),
+            "getProjectCommands" => self.commands(args),
             _ => self.read_workspace(name, args, after),
         }
     }
@@ -273,6 +286,36 @@ impl FakeServer {
             }
             "changeQueuedMessage" => self.change_queued(args, after),
             "interruptSession" => self.stop_turn(args, after),
+            "addSessionCard" => {
+                let args: AddSessionCardArgs = parse(args)?;
+                self.session(&args.session)?;
+                let event = serde_json::to_value(args.card).unwrap_or_default();
+                if !matches!(event["kind"].as_str(), Some("voiceCall" | "receipt")) {
+                    let refusal = ErrorObject::new("invalid_request", "Only a voice call or a receipt can be added.");
+                    return Err(refusal.with_param("card"));
+                }
+                after.push(Effect::Store {
+                    session: args.session,
+                    event,
+                    turn: None,
+                });
+                Ok(json!({}))
+            }
+            // No agent here asks for a session or an action.
+            "answerSessionRequest" => {
+                let args: AnswerSessionRequestArgs = parse(args)?;
+                self.session(&args.session)?;
+                let message = format!("Request {} is not open.", args.request);
+                Err(ErrorObject::new("prompt_not_open", message).with_param("request"))
+            }
+            "undoSessionAction" => {
+                let args: UndoSessionActionArgs = parse(args)?;
+                self.session(&args.session)?;
+                Err(ErrorObject::new(
+                    "invalid_request",
+                    "This change can't be undone any more.",
+                ))
+            }
             "answerSessionPrompt" => {
                 let args: AnswerSessionPromptArgs = parse(args)?;
                 let session = self.session(&args.session)?;
@@ -320,6 +363,16 @@ impl FakeServer {
             "configureSession" => {
                 let args: ConfigureSessionArgs = parse(args)?;
                 let session = self.session_mut(&args.session)?;
+                if args.via.is_some() && args.agent.is_none() {
+                    let error = ErrorObject::new("invalid_request", "Who pays changes only with the agent.");
+                    return Err(error.with_param("via"));
+                }
+                let now = session.row.get("agent").and_then(Value::as_str);
+                let changes = args.agent.as_deref().is_some_and(|agent| Some(agent) != now);
+                if changes && args.expected_agent.is_some() && args.expected_agent.as_deref() != now {
+                    let error = ErrorObject::new("invalid_request", "The session has another agent now.");
+                    return Err(error.with_param("expectedAgent"));
+                }
                 if let Some(fast) = args.fast {
                     if session.row.contains_key("fast") {
                         session.row.insert("fast".into(), fast.into());
@@ -402,14 +455,19 @@ impl FakeServer {
                 Ok(json!({"row": session.row()}))
             }
             "deleteSession" => {
-                let args: SessionCommandArgs = parse(args)?;
+                let args: DeleteSessionArgs = parse(args)?;
                 self.session(&args.session)?;
                 after.push(Effect::Delete { session: args.session });
                 Ok(json!({}))
             }
+            "startFromSession" => self.start_from(args, after),
+            "finishSession" => self.finish(args, after),
             "addProject" => self.add_project(args),
             "uploadAttachment" => self.upload(args),
             "createSession" => self.create_session(args, after),
+            "writeSessionUpload" => self.write_upload(args, after),
+            "changeSessionPullRequests" => self.change_pull_requests(args),
+            "setProjectCommands" => self.set_commands(args),
             _ => self.change_workspace(name, args, after),
         }
     }

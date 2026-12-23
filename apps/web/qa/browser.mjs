@@ -107,7 +107,7 @@ export class App {
   /** The app drew, and the chat list came. */
   async ready() {
     await this.drawn();
-    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav li a"), null, { timeout: 30_000 });
+    await this.page.waitForFunction(() => document.querySelector("#nexus-a11y nav[aria-label=Chats] li a"), null, { timeout: 30_000 });
     await this.quiet();
   }
 
@@ -203,7 +203,14 @@ export class App {
   get composer() {
     const { width, height } = this.page.viewportSize();
     const left = width < 640 ? 0 : 256;
-    return { x: Math.round((left + width) / 2), y: height - 42 };
+    return { x: Math.round((left + width) / 2), y: height - 82 };
+  }
+
+  /** The model's chip, at the right end of the line under the composer of a chat with messages. */
+  get modelChip() {
+    const { width, height } = this.page.viewportSize();
+    const column = Math.min(720, width < 640 ? width - 32 : width - 256 - 48);
+    return { x: Math.round(this.composer.x + column / 2) - 30, y: height - 41 };
   }
 
   /** A click in the composer: at the window's foot, or in the middle of an empty chat. */
@@ -230,6 +237,23 @@ export class App {
       await navigator.clipboard.write([new ClipboardItem(item)]);
     }, [width, height, text]);
     await this.command("v");
+  }
+
+  /** Presses the composer's "+", in a chat with messages. */
+  async attachButton() {
+    const { x, y } = this.composer;
+    const { width } = this.page.viewportSize();
+    const column = Math.min(720, width < 640 ? width - 32 : width - 256 - 48);
+    await this.click(Math.round(x - column / 2 + 22), y);
+  }
+
+  /** What the browser tells the page when a person drags `files` (name, type, words) over it. */
+  async dragFiles(kind, files) {
+    await this.page.evaluate(([kind, files]) => {
+      const dataTransfer = new DataTransfer();
+      for (const [name, type, words] of files.length ? files : [["a.txt", "text/plain", "a"]]) dataTransfer.items.add(new File([words], name, { type }));
+      document.querySelector("canvas").dispatchEvent(new DragEvent(kind, { dataTransfer, bubbles: true, cancelable: true }));
+    }, [kind, files]);
   }
 
   clipboard() { return this.page.evaluate(() => navigator.clipboard.readText()); }

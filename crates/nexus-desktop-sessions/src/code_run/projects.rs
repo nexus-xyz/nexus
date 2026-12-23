@@ -11,6 +11,8 @@ use nexus_workbench::claude_trust::ClaudeTrust;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::scripts::ProjectScript;
 
+use crate::core_workspace::save_project_commands;
+
 use super::{Answer, GpuiHost, Sweeps, ask, sweep_once};
 use nexus_remote::engine::Engine;
 
@@ -245,7 +247,13 @@ impl Projects {
 
     /// Replace the commands; the workbench refuses a list it could not run and says why.
     pub fn set_scripts(&self, project: String, scripts: Vec<ProjectScript>) -> Answer<Vec<ProjectScript>> {
+        let engine = self.host.session_logs.client();
         ask(&self.api, &self.runtime, move |api| async move {
+            if let Some(engine) = engine
+                && let Some(saved) = save_project_commands(engine, project.clone(), scripts.clone()).await
+            {
+                return saved.map_err(String::from);
+            }
             api.project_scripts_set(project, scripts).await
         })
     }

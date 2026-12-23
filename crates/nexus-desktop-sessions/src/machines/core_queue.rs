@@ -224,7 +224,14 @@ impl Machines {
                 let text = args["text"].as_str()?.to_owned();
                 let turns = self.with_queue(machine, thread, CoreQueue::let_go)?;
                 async move {
-                    let edited = one(turn, QueueChange::Edit { text }).await;
+                    let edited = one(
+                        turn,
+                        QueueChange::Edit {
+                            text,
+                            attachments: Vec::new(),
+                        },
+                    )
+                    .await;
                     // The rewrite is over, whatever came of it.
                     release(client, session, turns).await;
                     answered(edited)

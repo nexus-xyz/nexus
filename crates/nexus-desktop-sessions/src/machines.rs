@@ -43,6 +43,7 @@ mod core_log;
 mod core_place;
 mod core_queue;
 mod core_rows;
+mod core_servers;
 mod core_shells;
 mod core_tabs;
 mod hooks;
@@ -260,6 +261,10 @@ struct Server {
     /// What changed while the connect's `wb_overview` read was on its way. It is newer than that read, so the read
     /// leaves it as it is.
     since_read: Option<SinceRead>,
+    /// The core protocol to a server's engine, once a call needed it (`machines/core_servers.rs`).
+    engine: Option<nexus_protocol_client::Client>,
+    /// The sessions' shared commands, as a Commands pane read them from that engine.
+    shells: Arc<crate::code_run::local_shells::LocalShells>,
 }
 
 /// The projects and sessions that a call's answer or a push changed after `wb_overview` was asked for.
@@ -274,6 +279,16 @@ struct SinceRead {
 }
 
 impl Server {
+    /// Its connections close. The host and its sessions keep running.
+    fn close(&self) {
+        if let Some(engine) = &self.engine {
+            engine.close();
+        }
+        if let Reach::Ssh(remote) = &self.reach {
+            remote.close();
+        }
+    }
+
     /// Keep the connect's read of the projects and sessions, under what changed since it was asked for.
     /// Answers what the hooks are told of it.
     fn read_overview(&mut self, projects: Vec<Project>, threads: Vec<ThreadSummary>) -> Vec<Told> {
@@ -359,11 +374,8 @@ pub fn get() -> Arc<Machines> {
     static MACHINES: OnceLock<Arc<Machines>> = OnceLock::new();
     MACHINES
         .get_or_init(|| {
-            let links: Links = Arc::new(|machine: &MachineSetting| {
-                Arc::new(SshLink {
-                    installer: installer(&machine.ssh),
-                }) as Arc<dyn Link>
-            });
+            let links: Links =
+                Arc::new(|machine: &MachineSetting| Arc::new(SshLink::new(installer(&machine.ssh))) as Arc<dyn Link>);
             let machines = Machines::new(links, Backoff::default(), crate::code_run::runtime());
             #[cfg(not(any(test, feature = "test-support")))]
             if let Some(hooks) = MachineHooks::of_this_app() {
@@ -634,9 +646,7 @@ impl Machines {
             state.servers = servers;
         }
         for server in gone {
-            if let Reach::Ssh(remote) = &server.reach {
-                remote.close();
-            }
+            server.close();
             // Removed, or at another address: its forwards reach the old one.
             self.close_previews(Some(&server.setting.id));
             self.known_features.forget(&server.setting.id);
@@ -666,6 +676,8 @@ impl Machines {
             threads: HashMap::new(),
             followed: HashMap::new(),
             since_read: None,
+            engine: None,
+            shells: Arc::default(),
         }
     }
 
@@ -673,9 +685,7 @@ impl Machines {
     pub fn shutdown(&self) {
         if let Ok(state) = self.state.lock() {
             for server in &state.servers {
-                if let Reach::Ssh(remote) = &server.reach {
-                    remote.close();
-                }
+                server.close();
             }
         }
         if let Some(cloud) = self.cloud_machines() {
@@ -1279,9 +1289,9 @@ impl Machines {
     }
 
     /// The person's action on a session's shared terminal on server or cloud machine `machine`, from the window that
-    /// checked it: the host's `host_terminal`, over SSH or through Gateway's relay (`Cloud::call`). A Commands pane's
-    /// poll does not wake a sleeping cloud machine ([`nexus_remote::activity::terminal_wakes`]): it waits for the
-    /// connection instead.
+    /// checked it: through a server's own engine (`core_servers.rs`), else the host's `host_terminal`, over SSH or
+    /// through Gateway's relay (`Cloud::call`). A Commands pane's poll does not wake a sleeping cloud machine
+    /// ([`nexus_remote::activity::terminal_wakes`]): it waits for the connection instead.
     pub fn terminal(
         &self,
         machine: &str,
@@ -1306,8 +1316,16 @@ impl Machines {
                 return answered;
             }
         };
-        let call = json!({ "threadId": thread, "op": op, "args": args });
+        let there = self.commands_there(machine);
+        let (thread, op) = (thread.to_owned(), op.to_owned());
         self.runtime.spawn_boxed(async move {
+            if let Some((client, shells)) = there
+                && let Some(done) = shells.call(Some(client), &thread, &op, &args).await
+            {
+                let _ = answer.send(done);
+                return;
+            }
+            let call = json!({ "threadId": thread, "op": op, "args": args });
             let answered = remote.call(nexus_workbench::terminal::SERVICE_CALL, call).await;
             let _ = answer.send(answered.map_err(String::from));
         });

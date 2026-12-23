@@ -101,9 +101,15 @@ fn the_first_message_in_a_project_starts_a_code_session(cx: &mut TestAppContext)
 fn a_new_session_is_a_chat_until_the_person_picks_a_project(cx: &mut TestAppContext) {
     let (app, mut server, made, cx) = open(None, cx);
     assert_eq!(project(&app, cx), None);
+    assert!(drawn("composer-attach", cx), "a chat takes files");
     pick(&mut server, cx);
+    assert!(
+        !drawn("composer-attach", cx),
+        "a Code session takes none in the browser"
+    );
     press("launch-project", &mut server, cx);
     press("launch-no-project", &mut server, cx);
+    assert!(drawn("composer-attach", cx));
     cx.simulate_input("Where to eat?");
     cx.simulate_keystrokes("enter");
     server.settle(cx);
@@ -156,6 +162,26 @@ fn escape_closes_the_project_menu(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     settle(&mut server, cx);
     assert!(!drawn("launch-project-menu", cx));
+}
+
+/// What the page keeps when it goes away. The next one starts from it.
+#[gpui_kit::test]
+fn a_reload_gives_back_the_project_and_what_did_not_go_out(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = open(None, cx);
+    let kept = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.to_keep(cx));
+    pick(&mut server, cx);
+    assert_eq!(kept(cx).project.as_deref(), Some("pr_1"));
+    server.drop_connection(cx);
+    cx.simulate_input("Fix the login");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Then the docs");
+    draw(cx);
+    assert_eq!(shown(&app, cx)[0], "Fix the login", "it waits for the connection");
+    assert_eq!(kept(cx).texts[""], "Fix the login\n\nThen the docs");
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    server.settle(cx);
+    let id = app.read_with(cx, |app, _| app.open().id.clone()).expect("it started");
+    assert_eq!(kept(cx).texts[&id], "Then the docs", "the server has the first one");
 }
 
 /// Such as a Gateway with no cloud machines, or an account with no project.

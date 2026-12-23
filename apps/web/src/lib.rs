@@ -7,6 +7,7 @@ pub mod a11y;
 pub mod app;
 #[cfg(target_family = "wasm")]
 mod browser;
+mod channels;
 mod chat;
 mod chat_list;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub mod health;
 pub mod images;
 pub mod lines;
 mod mac_keys;
+pub mod model_menu;
 pub mod notice;
 pub mod outbox;
 mod paste;
@@ -38,6 +40,7 @@ mod samples;
 pub mod saved;
 mod session_rows;
 mod shell;
+mod skills;
 mod start;
 mod transcript;
 

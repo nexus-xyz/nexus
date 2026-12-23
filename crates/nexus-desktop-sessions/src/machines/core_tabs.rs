@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::Machines;
 use super::editor_target::folder_of;
-use crate::core_workspace::{self, CoreWorkspace};
+use crate::core_workspace::{self, CoreWorkspace, PROJECT_COMMANDS};
 
 /// None: the server did not do it, so the machine can.
 type Work = BoxFuture<'static, Option<Result<Value, CallError>>>;
@@ -41,7 +41,11 @@ impl Machines {
 
     /// `call` with `args` over the protocol, when it is one of those views' and the session comes that way.
     pub(super) fn tabs_over_core(&self, machine: &str, call: &str, args: &Value) -> Option<Work> {
-        let thread = args["threadId"].as_str()?.to_owned();
+        let thread = match args["threadId"].as_str() {
+            Some(thread) => thread.to_owned(),
+            None if PROJECT_COMMANDS.contains(&call) => self.session_of(machine, args["projectId"].as_str()?)?,
+            None => return None,
+        };
         let workspace = self.core_workspace(machine, &thread)?;
         let (me, machine, call, args) = (self.me.clone(), machine.to_owned(), call.to_owned(), args.clone());
         let work = async move {
@@ -55,6 +59,14 @@ impl Machines {
             Some(done)
         };
         Some(work.boxed())
+    }
+
+    /// The session of cloud machine `machine`, when its project is `project`.
+    fn session_of(&self, machine: &str, project: &str) -> Option<String> {
+        let own = |server: &mut super::Server| server.setting.cloud.as_ref()?.thread_id.clone();
+        let thread = self.with_server(machine, own).flatten()?;
+        let summary = self.thread(machine, &thread)?;
+        (summary.project_id == project).then_some(thread)
     }
 
     /// The session shows its new pull request now. The machine's own word of it comes later.

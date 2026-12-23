@@ -58,10 +58,12 @@ async fn a_persons_subsession_nests_under_its_parent_on_the_parents_choices_and_
     })
     .await;
     end_relay(&s, &lead.id).await;
+    // The lead's agent did not start it, so the result says who did.
     wait_for(&s.workbench, &lead.id, |e| {
         e.iter().any(|e| {
             matches!(&e.event, WbEvent::User { text, from: Some(_), .. }
-                if text.starts_with(RESULTS_HEADER) && text.contains(&started.id))
+                if text.starts_with(RESULTS_HEADER) && text.contains(&started.id)
+                    && text.contains("started_by=\"the person, from this session\""))
         })
     })
     .await;

@@ -46,8 +46,8 @@ export default {
     const here = app.url;
     const sidebar = { x: 0, y: 0, width: 256, height: 800 };
     await app.quiet();
-    // Back from the composer: the answer's Copy, the person, then the chats.
-    await app.page.keyboard.press("Shift+Tab");
+    // Back from the composer: its "+", the answer's Copy, the person, then the chats.
+    await app.page.keyboard.press("Shift+Tab"); await app.page.keyboard.press("Shift+Tab");
     t.check(!(await same(app, () => app.page.keyboard.press("Shift+Tab"), sidebar)), "Shift+Tab leaves the composer, and the row it reaches shows it");
     await t.shot("person focused");
     await app.page.keyboard.press("Shift+Tab"); await app.quiet();
@@ -118,7 +118,7 @@ export default {
     await t.shot("chat");
     t.check(text.messages.length === 12, "a chat opens");
     t.check(await app.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page does not scroll sideways");
-    await app.page.touchscreen.tap(195, 844 - 40); await app.wait(300);
+    await app.page.touchscreen.tap(app.composer.x, app.composer.y); await app.wait(300);
     await app.page.keyboard.type("from a phone"); await app.page.keyboard.press("Enter"); await app.until(() => t.gateway.sent.length > 0);
     t.check(t.gateway.sent[0] === "from a phone", `a tap opens the composer, got ${JSON.stringify(t.gateway.sent)}`);
     await t.shot("sent");

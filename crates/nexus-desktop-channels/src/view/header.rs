@@ -48,7 +48,7 @@ impl Channels {
             } else {
                 "Search messages"
             };
-            let back = if crate::paths::new_design() {
+            let back = if crate::platform::new_design() {
                 "Back to chat"
             } else {
                 "Back to Board"
@@ -123,7 +123,11 @@ impl Channels {
                 } else if let Some(link) = self.sessions.links.get(root) {
                     if self.sessions.target.sample {
                         side = side.child(tag(if side_width < 240. { "Sample" } else { "Local sample" }, p));
-                    } else if let Some(id) = link.id.clone().filter(|id| nexus_client::sessions::valid_id(id)) {
+                    } else if let Some(id) = link
+                        .id
+                        .clone()
+                        .filter(|id| nexus_client_core::url::valid_session_id(id))
+                    {
                         side = side.child(
                             action(
                                 "board-open-session",
