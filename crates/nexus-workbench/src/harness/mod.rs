@@ -31,7 +31,7 @@ pub(crate) mod opencode;
 mod opencode_launch;
 mod opencode_mcp;
 #[cfg(feature = "vibe")]
-mod vibe;
+pub(crate) mod vibe;
 
 #[cfg(feature = "opencode")]
 pub use opencode_mcp::opencode_read_actions;

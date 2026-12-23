@@ -275,7 +275,7 @@ fn every_agent_has_a_supported_default_mode() {
             #[cfg(feature = "copilot")]
             SessionAgent::Copilot => &[M::Default],
             #[cfg(feature = "vibe")]
-            SessionAgent::Vibe => &[M::Default],
+            SessionAgent::Vibe => &[M::Default, M::AcceptEdits, M::Auto, M::BypassPermissions],
             #[cfg(feature = "muse")]
             SessionAgent::Muse => &[M::Plan, M::AcceptEdits, M::Auto, M::BypassPermissions],
             _ => &EVERY_MODE,
@@ -291,7 +291,7 @@ fn every_agent_has_a_supported_default_mode() {
             #[cfg(feature = "copilot")]
             SessionAgent::Copilot => Some("GitHub Copilot has no Auto mode in this build."),
             #[cfg(feature = "vibe")]
-            SessionAgent::Vibe => Some("Mistral Vibe has no Auto mode in this build."),
+            SessionAgent::Vibe => None,
             #[cfg(feature = "muse")]
             SessionAgent::Muse => None,
             SessionAgent::Claude
@@ -317,7 +317,7 @@ fn restart_policy_matches_every_acp_mode_mapping() {
             #[cfg(feature = "copilot")]
             SessionAgent::Copilot => continue,
             #[cfg(feature = "vibe")]
-            SessionAgent::Vibe => continue,
+            SessionAgent::Vibe => super::vibe::profile(),
             #[cfg(feature = "muse")]
             SessionAgent::Muse => continue,
             SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Acp => continue,

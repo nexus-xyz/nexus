@@ -668,7 +668,6 @@ fn catalog_only_plan_launches_remove_billing_overrides() {
                 "COPILOT_GITHUB_TOKEN",
             ][..],
         ),
-        (Agent::Vibe, &["MISTRAL_API_KEY", "VIBE_AUTH_MECHANISM"][..]),
         (Agent::Muse, &["META_API_KEY"][..]),
     ] {
         let inputs: Vec<_> = kept
@@ -681,4 +680,21 @@ fn catalog_only_plan_launches_remove_billing_overrides() {
             "{agent}"
         );
     }
+}
+
+#[test]
+fn vibe_subscription_clears_auth_overrides_and_keeps_its_environment() {
+    let (args, env) = least(
+        Agent::Vibe,
+        Route::Subscription,
+        &[
+            ("MISTRAL_API_KEY", "fixture"),
+            ("VIBE_AUTH_MECHANISM", "fixture"),
+            ("vibe_auth_mechanism", "fixture"),
+            ("VIBE_HOME", "/person/vibe"),
+            ("PATH", "/bin"),
+        ],
+    );
+    assert!(args.is_empty());
+    assert_eq!(env, vars(&[("VIBE_HOME", "/person/vibe"), ("PATH", "/bin")]));
 }

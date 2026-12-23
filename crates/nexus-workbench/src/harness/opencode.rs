@@ -75,6 +75,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         },
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
+        listed_only: false,
         accepts_unreported_opening: false,
         at_start: mode_requires_restart,
         opening_notice: |_| None,
@@ -85,6 +86,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "effort",
         value: |effort| match effort {
             Effort::Ultra | Effort::Persistent => None,

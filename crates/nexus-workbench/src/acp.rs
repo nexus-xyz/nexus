@@ -157,6 +157,8 @@ pub struct ModeMapping {
     pub observed: fn(Option<&str>) -> Option<PermissionMode>,
     /// Require a known opening mode and a successful switch before releasing the first prompt.
     pub confirm_opening: bool,
+    /// Require each requested mode to appear in the agent's advertised list.
+    pub listed_only: bool,
     /// Some agents omit the opening mode. Require an explicit set_mode acknowledgement instead.
     pub accepts_unreported_opening: bool,
     /// Selects a native mode using any available Auto evidence.
@@ -190,6 +192,7 @@ pub struct ToolPresentation {
 
 pub struct ThinkingLevels {
     pub option: &'static str,
+    pub listed_only: bool,
     pub value: fn(Effort) -> Option<&'static str>,
     pub unsupported: Cow<'static, str>,
 }
@@ -365,6 +368,7 @@ pub struct Driver {
     /// Whether the agent offers its `auto` mode: false once the session's answer lists modes without it, or the agent refused it.
     /// None while not known: a session's answer that lists no modes.
     auto_offered: Option<bool>,
+    listed_modes: Vec<String>,
     /// The `session/set_mode` requests sent so far. the agent answers out of order, but runs the mode of the last one it
     /// took, so an answer to an older one does not change the mode in force.
     modes_sent: u64,
@@ -378,6 +382,7 @@ pub struct Driver {
     /// The values of the agent's `model` option, as the conversation opened ([`Driver::model_value`]).
     model_values: Vec<String>,
     required_launch_model: bool,
+    live_default_model: bool,
     effort: Option<Effort>,
     /// The agent's first model (the picker's Default row names it).
     default_model: Option<String>,
@@ -396,7 +401,7 @@ pub struct Driver {
     first_prompt_sent: bool,
     accepts_images: bool,
     closed: bool,
-    reported_opening_mode: Option<PermissionMode>,
+    reported_mode_change: Option<String>,
     /// Thinking levels that wait for a model change the agent has not answered ([`Driver::set_level`]).
     held_levels: Vec<HeldLevel>,
     /// The agent's echo of the person's message under way, until its next update.
@@ -465,12 +470,14 @@ impl Driver {
             started_mode: mode,
             mode_settings: mode_option::State::default(),
             auto_offered: None,
+            listed_modes: Vec::new(),
             modes_sent: 0,
             in_force: (0, PermissionMode::Default),
             model: None,
             wanted_model: start.model.filter(|_| !settings_managed_by_agent).map(String::from),
             model_values: Vec::new(),
             required_launch_model: false,
+            live_default_model: true,
             effort: start.effort.filter(|_| !settings_managed_by_agent),
             default_model: None,
             levels: LevelState::default(),
@@ -482,7 +489,7 @@ impl Driver {
             settling: 0,
             first_prompt_sent: false,
             closed: false,
-            reported_opening_mode: None,
+            reported_mode_change: None,
             held_levels: Vec::new(),
             echo: None,
             prompted: None,
@@ -545,12 +552,15 @@ impl Driver {
         };
         let mut params = json!({ "cwd": self.cwd, "mcpServers": self.mcp.servers });
         if let ProfileKind::BuiltIn { meta, .. } = self.profile.kind {
-            params["_meta"] = meta(
+            let meta = meta(
                 self.started_mode,
                 open,
                 &self.mcp.app_servers,
                 self.startup_instructions.memory(),
             );
+            if !meta.is_null() {
+                params["_meta"] = meta;
+            }
         }
         if !self.additional_directories.is_empty() {
             params["additionalDirectories"] = json!(self.additional_directories);
@@ -630,6 +640,18 @@ impl Driver {
         }
     }
 
+    fn available_mode(&self, mode: PermissionMode) -> bool {
+        let Some(modes) = self.profile.modes else { return false };
+        (modes.requested)(mode, self.auto_offered)
+            .is_some_and(|id| !modes.listed_only || self.listed_modes.iter().any(|listed| listed == id))
+    }
+
+    #[cfg(feature = "vibe")]
+    pub(crate) fn with_local_model_selection(mut self) -> Self {
+        self.live_default_model = false;
+        self
+    }
+
     /// A session's model as the agent's `model` option lists it. OpenCode on Gateway lists Gateway's models under its
     /// `nexus` provider (`nexus/zai/glm-5.3`), while the session keeps Gateway's id (`zai/glm-5.3`). Any other id, and
     /// any id before the conversation opens, stays as it is.
@@ -660,7 +682,7 @@ impl Driver {
         let acp_mode = (self.profile.modes?.requested)(mode, self.auto_offered)?;
         let params = json!({ "sessionId": session, "modeId": acp_mode });
         self.modes_sent += 1;
-        self.reported_opening_mode = None;
+        self.reported_mode_change = None;
         let asked = Asked::Mode {
             request,
             mode,
@@ -721,17 +743,19 @@ impl Driver {
         if !self.resume && model_options.is_none_or(|options| options.as_array().is_some_and(Vec::is_empty)) {
             self.default_model = self.model.clone();
         }
-        let level_source = if self.resume {
+        let level_source = if self.resume && !self.profile.levels.as_ref().is_some_and(|levels| levels.listed_only) {
             DefaultSource::Preserve
         } else {
             DefaultSource::Model
         };
         self.refresh_levels(result, level_source);
-        self.auto_offered = self
-            .profile
-            .auto
-            .as_ref()
-            .and_then(|auto| Driver::offered_modes(result).map(|modes| modes.iter().any(|mode| mode == auto.id)));
+        let listed_modes = Driver::offered_modes(result);
+        self.auto_offered = self.profile.auto.as_ref().and_then(|auto| {
+            listed_modes
+                .as_ref()
+                .map(|modes| modes.iter().any(|mode| mode == auto.id))
+        });
+        self.listed_modes = listed_modes.unwrap_or_default();
         // A mode list can omit Auto. Confirm a listed mode only when the agent takes it.
         let offered = self
             .auto_offered
@@ -748,8 +772,12 @@ impl Driver {
             .and_then(|modes| (modes.observed)(opened_in.as_deref()));
         if let Some(modes) = self.profile.modes {
             if modes.confirm_opening && self.profile.mode_option.is_none() {
-                if (modes.requested)(self.mode, self.auto_offered).is_none() {
-                    return self.refuse_opening_mode("This mode is unavailable.");
+                if !self.available_mode(self.mode) {
+                    let reason = (modes.native)(self.mode).filter(|_| modes.listed_only).map_or_else(
+                        || "This mode is unavailable.".into(),
+                        |id| format!("The agent did not list {id}."),
+                    );
+                    return self.refuse_opening_mode(&reason);
                 }
                 if observed.is_none() && !modes.accepts_unreported_opening {
                     return self.refuse_opening_mode("The agent did not report a supported mode.");
@@ -1342,13 +1370,18 @@ impl Driver {
                 let mut out = match (request, error) {
                     (Some(request_id), error) => vec![Out::Ack { request_id, error }],
                     (None, None) => self.settled(),
-                    (None, Some(_)) if self.required_launch_model => {
+                    (None, Some(_)) if self.required_launch_model || !self.live_default_model => {
                         self.session = None;
                         self.deferred = None;
                         self.waiting.clear();
                         self.held_levels.clear();
+                        let setting = if self.live_default_model {
+                            "saved server model"
+                        } else {
+                            "requested model"
+                        };
                         return Driver::fail(format!(
-                            "{} could not select this session's saved server model.",
+                            "{} could not select this session's {setting}.",
                             self.profile.name
                         ));
                     }
@@ -1375,25 +1408,30 @@ impl Driver {
                 error,
             ) => {
                 let opening = request.is_none();
-                if self.confirming_opening_mode() && sent == self.modes_sent {
+                let confirming = self.confirming_opening_mode() && sent == self.modes_sent;
+                let check_report = confirming || self.profile.modes.is_some_and(|modes| modes.listed_only);
+                let error = error.or_else(|| {
+                    let different = result
+                        .get("currentModeId")
+                        .or_else(|| result.pointer("/modes/currentModeId"))
+                        .is_some_and(|reported| reported.as_str() != Some(acp_mode))
+                        || (sent == self.modes_sent
+                            && self.reported_mode_change.as_deref().is_some_and(|reported| {
+                                reported != acp_mode
+                                    && self.profile.modes.is_some_and(|modes| {
+                                        (modes.observed)(Some(reported)).is_none_or(|reported| {
+                                            reported != mode && (modes.native)(reported) != Some(acp_mode)
+                                        })
+                                    })
+                            }));
+                    (check_report && different).then(|| "The agent reported a different mode.".into())
+                });
+                if confirming {
                     if let Some(error) = error.as_deref() {
                         return self.refuse_opening_mode(error);
                     }
                     if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || !result.is_object() {
                         return self.refuse_opening_mode("The agent did not confirm the mode.");
-                    }
-                    if let Some(reported) = result
-                        .get("currentModeId")
-                        .or_else(|| result.pointer("/modes/currentModeId"))
-                        && reported.as_str() != Some(acp_mode)
-                    {
-                        return self.refuse_opening_mode("The agent confirmed a different mode.");
-                    }
-                    if let Some(reported) = self.reported_opening_mode
-                        && reported != mode
-                        && self.profile.modes.and_then(|modes| (modes.native)(reported)) != Some(acp_mode)
-                    {
-                        return self.refuse_opening_mode("The agent reported a different mode.");
                     }
                 }
                 let mut out = Vec::new();
@@ -1863,19 +1901,28 @@ impl Driver {
         };
         let kind = text("sessionUpdate");
         if kind == "current_mode_update"
-            && self.confirming_opening_mode()
             && let Some(modes) = self.profile.modes
         {
-            let Some(reported) = (modes.observed)(update.get("currentModeId").and_then(Value::as_str)) else {
-                return self.refuse_opening_mode("The agent reported an unsupported mode.");
-            };
-            if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))
-                && reported != self.mode
-                && (modes.native)(reported) != (modes.requested)(self.mode, self.auto_offered)
+            let id = field(update, "currentModeId");
+            if self.confirming_opening_mode() {
+                let Some(reported) = (modes.observed)(id) else {
+                    return self.refuse_opening_mode("The agent reported an unsupported mode.");
+                };
+                if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))
+                    && reported != self.mode
+                    && (modes.native)(reported) != (modes.requested)(self.mode, self.auto_offered)
+                {
+                    return self.refuse_opening_mode("The agent changed to a different mode.");
+                }
+                self.reported_mode_change = id.map(String::from);
+            } else if modes.listed_only
+                && self
+                    .asked
+                    .values()
+                    .any(|asked| matches!(asked, Asked::Mode { sent, .. } if *sent == self.modes_sent))
             {
-                return self.refuse_opening_mode("The agent changed to a different mode.");
+                self.reported_mode_change = id.map(String::from);
             }
-            self.reported_opening_mode = Some(reported);
         }
         if kind == "user_message_chunk" {
             if self.running {
@@ -2027,10 +2074,20 @@ impl Driver {
                 if field(update, "sessionUpdate") == Some("available_commands_update") {
                     return self.advertised_commands(params, update);
                 }
-                if self.profile.is_generic() && !self.matches_session(params) {
+                if (self.profile.is_generic()
+                    || (self.session.is_some() && self.profile.modes.is_some_and(|modes| modes.listed_only)))
+                    && !self.matches_session(params)
+                {
                     return Vec::new();
                 }
                 let kind = field(update, "sessionUpdate");
+                if self.profile.modes.is_some_and(|modes| modes.listed_only)
+                    && matches!(kind, Some("current_mode_update" | "config_option_update"))
+                    && self.matches_session(params)
+                    && let Some(modes) = Driver::offered_modes(update)
+                {
+                    self.listed_modes = modes;
+                }
                 let permission_updates = if self.profile.mode_option.is_some()
                     && matches!(kind, Some("current_mode_update" | "config_option_update"))
                     && self.matches_session(params)
@@ -2236,7 +2293,10 @@ impl Protocol for Driver {
                             )),
                         }];
                     }
-                    Some(modes) if (modes.requested)(mode, self.auto_offered).is_none() => {
+                    Some(modes)
+                        if (modes.requested)(mode, self.auto_offered).is_none()
+                            || (self.session.is_some() && !self.available_mode(mode)) =>
+                    {
                         return vec![Out::Ack {
                             request_id: request,
                             error: Some(format!("{} does not offer this permission mode.", self.profile.name)),
@@ -2267,6 +2327,12 @@ impl Protocol for Driver {
                 }]
             }
             // Back to the default: the agent's own default, once it named it; a conversation not open yet opens on it.
+            Say::Model { request, model: None } if self.session.is_some() && !self.live_default_model => {
+                vec![Out::Ack {
+                    request_id: request,
+                    error: Some("This session cannot switch to the default model.".into()),
+                }]
+            }
             Say::Model { request, model: None } => {
                 self.wanted_model = None;
                 match self
@@ -2354,3 +2420,6 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use tests::{mode_option::ready as test_mode_option_driver, test_context_usage_driver};
+
+#[cfg(all(test, feature = "vibe"))]
+pub(crate) use tests::vibe::bypass as test_vibe_driver;

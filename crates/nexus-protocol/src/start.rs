@@ -19,8 +19,10 @@ pub struct StartIntent {
     pub place: Option<Place>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The engine also takes `default`: the agent's own model, over the one that the project or the person saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The engine also takes `default`: the model's own effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// What the agent may do on its own, such as `plan`.
@@ -50,6 +52,10 @@ pub struct StartIntent {
 pub struct ResolveSessionStartAnswer {
     pub start: SessionStart,
     pub choices: StartChoices,
+    /// The signed-in account this start is for, as the server names it. Send it back in `createSession`. A server whose
+    /// connections each have one account leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// The start the server would use, or used. It leaves out `project`, `text` and `attachments`: they are always the
@@ -152,6 +158,10 @@ pub struct CreateSessionArgs {
     /// The same intent as `resolveSessionStart` takes.
     #[serde(flatten)]
     pub intent: StartIntent,
+    /// The `account` of the start that the person saw. When another account is signed in now, the server starts
+    /// nothing and answers `start_refused`, with `account` as its `param`. Absent: any account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub idempotency_key: String,
 }
 
