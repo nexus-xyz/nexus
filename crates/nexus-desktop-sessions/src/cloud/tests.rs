@@ -1415,6 +1415,17 @@ fn a_machine_reads_in_the_nexus_desktop_words() {
         words::machine_line(&waking, now()),
         Some(busy("Waking the machine · Connecting"))
     );
+    // The machine still goes to sleep: the wake says what it waits for.
+    let stopping = CloudProgress {
+        step: CloudStep::Start,
+        detail: Some(nexus_cloud::desktop::STOPPING.into()),
+        wake: true,
+        ..progress.clone()
+    };
+    assert_eq!(
+        words::machine_line(&view(info(CloudState::Stopping), Some(stopping)), now()),
+        Some(busy("Waking the machine · Waiting for it to finish going to sleep"))
+    );
     assert_eq!(words::step_line(CloudStep::Connect), "Starting Nexus");
 
     // A retry after a refusal says which one, and its failure how many ran; the last says they stopped.

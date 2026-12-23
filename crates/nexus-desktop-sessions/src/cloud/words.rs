@@ -10,7 +10,7 @@ use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::{SessionAgent, Via};
 
 use super::RECONNECTING as RETRY_STEP;
-use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, WAKING};
+use super::{AUTO_RETRIES, CloudInfo, CloudProgress, CloudRepo, CloudState, CloudStep, STOPPING, WAKING};
 use crate::machine_view::{Action, StatusView, Tone, status_view};
 use crate::machines::CloudView;
 
@@ -216,6 +216,9 @@ pub fn machine_line(machine: &CloudView, now: i64) -> Option<StartLine> {
         Some(progress) if progress.detail.as_deref() == Some(RETRY_STEP) => {
             format!("{} · {RETRY_STEP}", coming.title)
         }
+        Some(progress) if progress.detail.as_deref() == Some(STOPPING) => {
+            format!("{} · {}", coming.title, tr(STOPPING))
+        }
         Some(progress) => format!("{} · {}", coming.title, step_line(progress.step)),
         None => coming.title,
     }))
@@ -414,7 +417,9 @@ pub fn refused(error: &nexus_cloud::Error) -> String {
         nexus_cloud::Error::NotFound => start_refusal(404, None).into(),
         nexus_cloud::Error::Unauthorized(_) => start_refusal(401, None).into(),
         nexus_cloud::Error::RateLimited { .. } => start_refusal(429, None).into(),
-        nexus_cloud::Error::DataExpired | nexus_cloud::Error::LocalHost(_) => error.to_string(),
+        nexus_cloud::Error::DataExpired | nexus_cloud::Error::StillStopping(_) | nexus_cloud::Error::LocalHost(_) => {
+            error.to_string()
+        }
         nexus_cloud::Error::Other(line) if line == "Sign in to Nexus to use your cloud machine." => line.clone(),
         nexus_cloud::Error::Network(_) | nexus_cloud::Error::Other(_) => start_refusal(0, None).into(),
     }
