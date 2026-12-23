@@ -91,6 +91,27 @@ fn an_older_timer_leaves_a_newer_hold(cx: &mut TestAppContext) {
     assert_eq!(writes(&sink), 2, "the first links' timer sent nothing");
 }
 
+/// The runner answers each write on its own task, so an older write's passing refusal can come after a newer write's
+/// lasting one. It arms no retry: the hold is the newer links', and their refusal does not clear by itself.
+#[gpui_kit::test]
+fn an_older_passing_answer_after_a_newer_lasting_one_arms_no_retry(cx: &mut TestAppContext) {
+    let (workspace, sink, cx) = sent("retry-out-of-order", cx);
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace
+            .projects
+            .push(folder("l-two", Some("https://github.com/me/two"), false));
+        workspace.groups.groups.set_gateway_link("l-two", "web");
+        workspace.link_project_folders(cx);
+    });
+    send_pending(&workspace, &sink, cx);
+    assert_eq!(writes(&sink), 2, "the changed links go while the first write waits");
+    sink.answer_newest(Err(LinkRefusal::Lasting("workbench store: constraint failed".into())));
+    cx.run_until_parked();
+    sink.answer(busy());
+    wait(PAST_ANY_WAIT, cx);
+    assert_eq!(writes(&sink), 2, "the newer links stay held");
+}
+
 #[gpui_kit::test]
 fn retries_stop_at_the_cap(cx: &mut TestAppContext) {
     let (_workspace, sink, cx) = sent("retry-cap", cx);

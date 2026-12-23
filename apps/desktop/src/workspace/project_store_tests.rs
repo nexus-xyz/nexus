@@ -1061,6 +1061,12 @@ impl Sink {
         let waiting = self.answers.borrow_mut().remove(0);
         let _ = waiting.send(result);
     }
+
+    /// Answer the newest write still waiting, ahead of older ones, as the runner can.
+    pub(super) fn answer_newest(&self, result: Result<(), LinkRefusal>) {
+        let waiting = self.answers.borrow_mut().pop().expect("a write waits");
+        let _ = waiting.send(result);
+    }
 }
 
 impl super::LinkSink for Sink {
