@@ -22,9 +22,10 @@ export function ConnectHeader({ title, icon, children }: { title: string; icon?:
   );
 }
 
-export function ConnectButton({ label, onPress, icon, primary = false, disabled = false, busy = false }: {
+export function ConnectButton({ label, onPress, onPressIn, icon, primary = false, disabled = false, busy = false }: {
   label: string;
   onPress: () => void;
+  onPressIn?: () => void;
   icon?: IconName;
   primary?: boolean;
   disabled?: boolean;
@@ -39,6 +40,7 @@ export function ConnectButton({ label, onPress, icon, primary = false, disabled 
     accessibilityLabel={label}
     accessibilityState={{ disabled: unavailable, busy }}
     disabled={unavailable}
+    onPressIn={onPressIn}
     onPress={() => {
       haptic("tap");
       onPress();
