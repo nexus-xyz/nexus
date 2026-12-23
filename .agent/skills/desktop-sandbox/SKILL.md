@@ -57,7 +57,7 @@ repositories and `~/nexus-worktrees`, and `down --purge` keeps them. Remove the 
 | Command | What it does |
 | --- | --- |
 | `call NAME tools` | The outside-access tools this build offers |
-| `call NAME TOOL '{json}'` | One tool: `list_sessions`, `start_session`, `send_message`, `show_session`, `stop_session`, `name_session`, `add_project` |
+| `call NAME TOOL '{json}'` | One tool: `list_sessions`, `start_session`, `send_message`, `show_session`, `stop_session`, `name_session`, `add_project`, `list_schedules`, `pause_schedule` |
 | `project NAME PATH` | Add a folder as a project |
 | `exec NAME -- CMD...` | Run a command aimed at the sandbox: `nexus sessions list`, `nexus app do ...` |
 | `env NAME` | `export` lines for `NEXUS_CONFIG` and `NEXUS_DESKTOP_SOCKET` |

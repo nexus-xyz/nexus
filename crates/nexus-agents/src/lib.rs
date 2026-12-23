@@ -389,6 +389,18 @@ mod tests {
     }
 
     #[test]
+    fn copilot_platform_support_requires_the_session_feature() {
+        let copilot = Agent::Copilot.entry();
+        for platform in [Platform::Linux, Platform::MacOs] {
+            assert_eq!(
+                copilot.platform_refusal(Some(platform)).is_none(),
+                cfg!(feature = "copilot"),
+            );
+        }
+        assert!(copilot.platform_refusal(Some(Platform::Windows)).is_some());
+    }
+
+    #[test]
     fn catalog_features_gate_parsing_but_keep_serde_ids() {
         for (agent, id, enabled) in [
             (Agent::Grok, "grok", cfg!(feature = "grok")),

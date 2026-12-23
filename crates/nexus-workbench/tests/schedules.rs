@@ -49,6 +49,7 @@ fn input(project: &str, when: When) -> ScheduleInput {
         effort: None,
         via: Via::Subscription,
         worktree: true,
+        repo: None,
         when,
         enabled: true,
         max_runs_per_day: None,
@@ -511,6 +512,7 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         catch_up: None,
         overlap: None,
         timeout_minutes: None,
+        repo: None,
     };
     let view = s
         .workbench
@@ -583,6 +585,7 @@ async fn scheduling_opencode_in_auto_lists_the_available_modes() {
         catch_up: None,
         overlap: None,
         timeout_minutes: None,
+        repo: None,
     };
     let refused = s
         .workbench
@@ -620,6 +623,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         catch_up: None,
         overlap: None,
         timeout_minutes: None,
+        repo: None,
     };
     let schedule = async |agent| {
         s.workbench

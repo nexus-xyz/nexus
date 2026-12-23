@@ -172,6 +172,107 @@ fn a_sessions_tree_that_is_late_does_not_hold_the_list_and_files_when_it_lands(c
     );
 }
 
+/// Gateway lists the session before the machine. The first machine list must route its thread
+/// without another session read or a connection to the sleeping host.
+#[gpui_kit::test]
+fn a_late_machine_learns_its_thread_from_the_first_session_list(cx: &mut TestAppContext) {
+    use nexus_cloud::desktop::{Cloud, CloudEnv, Options};
+    use nexus_desktop_core::settings::{CloudSetting, MachineSetting, Settings};
+    use std::sync::{Arc, Mutex};
+
+    struct Device {
+        machines: std::sync::Weak<crate::machines::Machines>,
+        settings: Mutex<Settings>,
+        client: nexus_client::Client,
+    }
+
+    impl CloudEnv for Device {
+        fn settings(&self) -> Settings {
+            self.settings.lock().expect("settings").clone()
+        }
+
+        fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
+            change(&mut self.settings.lock().expect("settings"));
+            Ok(())
+        }
+
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            self.machines
+                .upgrade()
+                .expect("registry")
+                .cloud_event(event, &payload, &self.settings());
+        }
+
+        fn gateway(&self) -> Option<nexus_client::Client> {
+            Some(self.client.clone())
+        }
+
+        fn vault(&self) -> nexus_desktop_core::secrets::Vault {
+            nexus_desktop_core::secrets::Vault::Memory(Default::default())
+        }
+
+        fn sink(&self, _: &str) -> Arc<dyn nexus_remote::machine::Sink> {
+            unreachable!("the machine stays asleep")
+        }
+
+        fn source(&self) -> nexus_remote::install::Source {
+            unreachable!("no host install")
+        }
+
+        fn fetch(&self) -> Option<nexus_remote::install::Fetch> {
+            None
+        }
+
+        fn data_dir(&self) -> std::path::PathBuf {
+            unreachable!("settings stay in memory")
+        }
+    }
+
+    let backend = BackendProbe::new();
+    backend.hold_read(nexus_client::agent_routes::CLOUD_SESSIONS);
+    let (workspace, cx) = sidebar_window(cx, &backend, Auth::SignedIn);
+    cx.run_until_parked();
+    let machines = workspace.read_with(cx, |workspace, _| workspace.machine_source.clone());
+    let device = Arc::new(Device {
+        machines: Arc::downgrade(&machines),
+        settings: Mutex::default(),
+        client: nexus_client::Client::new(nexus_client::ClientOptions::new(&backend.url)),
+    });
+    {
+        let runtime = crate::code_run::runtime();
+        let _inside = runtime.enter();
+        machines.set_cloud(Cloud::new(device.clone(), Options::default()));
+    }
+    workspace.update(cx, |workspace, cx| workspace.refresh_code_overview(cx));
+    cx.run_until_parked();
+    backend.release_hold(nexus_client::agent_routes::CLOUD_SESSIONS, one_session());
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.code_state.gateway_tree.rows().len()),
+        1
+    );
+    device
+        .update_settings(&mut |settings| {
+            settings.machines.push(MachineSetting {
+                id: "cm_1".into(),
+                name: "Cloud".into(),
+                kind: "cloud".into(),
+                ssh: String::new(),
+                cloud: Some(CloudSetting {
+                    session_id: Some(tests::id(1)),
+                    state: CloudState::Sleeping,
+                    ..Default::default()
+                }),
+            });
+        })
+        .expect("list the machine");
+    // The subscription can receive a machine status and the list in the same batch.
+    device.emit("cloud:state", serde_json::json!({"machine": "cm_1"}));
+    device.emit("cloud:machines", serde_json::json!({"added": ["cm_1"], "removed": []}));
+    cx.run_until_parked();
+    assert_eq!(machines.machine_of("t_cloud").as_deref(), Some("cm_1"));
+}
+
 /// A window with no account reads nothing, and keeps the window for the read it could not make.
 #[gpui_kit::test]
 fn a_window_with_no_account_keeps_the_read_window_it_did_not_use(cx: &mut TestAppContext) {

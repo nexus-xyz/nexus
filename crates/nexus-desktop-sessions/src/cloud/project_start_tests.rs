@@ -367,6 +367,33 @@ async fn a_first_message_keeps_the_thread_gateway_made_before_it_stopped() {
     assert_eq!(run.timed_out(), None);
 }
 
+/// Gateway ended the start's session while Codex showed its code: the code goes with the old machine, so Start again
+/// shows no card for it before the new machine is named. A start that kept its session keeps the code (#2513).
+#[test]
+fn a_session_gateway_ended_forgets_its_machines_codex_code() {
+    let machines = Machines::new(
+        std::sync::Arc::new(|_| panic!("no remote machine in this test")),
+        nexus_remote::machine::Backoff::default(),
+        crate::code_run::runtime(),
+    );
+    let code = serde_json::json!({"machine": "cm_1", "state": "code", "code": "K7QF-29XD",
+        "link": "https://auth.openai.com/codex/device", "expiresAt": 900_000});
+    machines.cloud_event(nexus_cloud::desktop::codex_sign_in::EVENT, &code, &Default::default());
+    let start = start(Via::Subscription);
+    let run = run_of(&start);
+    run.on_machine("cm_1");
+    let before = run.attempt();
+
+    forget_ended_codex(&machines, &run, before);
+    assert!(
+        machines.codex_login("cm_1").is_some(),
+        "the same session keeps its code"
+    );
+    let _ = ended_why(&start, &run, &timed_out(DEADLINE));
+    forget_ended_codex(&machines, &run, before);
+    assert_eq!(machines.codex_login("cm_1"), None, "the ended session's code goes");
+}
+
 /// A reopened start reads its session, then the machine list. A session Gateway ended needs no list: a list that
 /// can't be read does not hide Gateway's reason. A live session still needs the list.
 #[tokio::test]

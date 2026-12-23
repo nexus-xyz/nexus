@@ -492,6 +492,11 @@ pub(super) struct Stack {
     pub(super) max: f64,
 }
 
+/// Subtraction can leave a fraction of a microdollar. Reports have six decimal places.
+pub(super) fn report_difference(value: f64) -> f64 {
+    (value * 1_000_000.).round() / 1_000_000.
+}
+
 /// The report as stacked columns: the top three groups in hues, the rest as one grey Other (`stackOf`).
 pub(super) fn stack_of(report: &Report) -> Stack {
     let mut ranked: Vec<&Group> = report.groups.iter().filter(|group| group.figures.spent > 0.).collect();
@@ -515,7 +520,7 @@ pub(super) fn stack_of(report: &Report) -> Stack {
                 .iter()
                 .map(|group| *day.groups.get(&group.key).unwrap_or(&0.))
                 .collect();
-            let other = (day.figures.spent - values.iter().sum::<f64>()).max(0.);
+            let other = report_difference(day.figures.spent - values.iter().sum::<f64>()).max(0.);
             let mut values = values;
             values.push(other);
             Column {
@@ -536,7 +541,7 @@ pub(super) fn stack_of(report: &Report) -> Stack {
             key: "__other".into(),
             label: "Other".into(),
             hue: 0,
-            total: other,
+            total: report_difference(other),
         });
     } else {
         for column in &mut columns {

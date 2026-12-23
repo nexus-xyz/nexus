@@ -45,10 +45,11 @@ jobs:
   # skipped, in one runner start. A decision that fails or times out runs the checks: only an explicit run=false skips
   # them. rust-cache's step is skipped with the rest, so its post step never saves a cache over the good one.
   crates:
-    # Boat (RUNNER_OPEN_L) for a push to main or a merge group (reviewed code, as on main), or a pull request whose
-    # author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else, and either variable unset:
-    # ubuntu-latest. This picks a machine; it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    # Boat (RUNNER_OPEN_M, 4 vCPU and 8 GB; RUNNER_OPEN_L while that variable is unset) for a push to main or a merge
+    # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
+    # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
+    # it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -149,8 +150,12 @@ jobs:
             fi
           fi
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
+      # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
+      # step's tests take almost twice as long on RUNNER_OPEN_M.
       - name: cargo nextest
         if: ${{ steps.paths.outputs.run != 'false' }}
+        env:
+          NEXTEST_TEST_THREADS: "8"
         run: cargo nextest run --locked $CRATES --all-features
       - name: cargo deny (licenses and sources)
         if: ${{ steps.paths.outputs.run != 'false' }}

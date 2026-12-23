@@ -372,6 +372,17 @@ fn queued_messages_wait_over_the_composer_not_in_the_history(cx: &mut TestAppCon
     let queued = cx.debug_bounds("side-steer-7").expect("queued chip is drawn");
     let composer = cx.debug_bounds("side-chat-composer").expect("composer");
     assert!(queued.bottom() <= composer.top(), "the chip sits over the composer");
+    assert!(
+        cx.debug_bounds("side-queue-resume").is_none(),
+        "it goes by itself when the turn ends"
+    );
+    // A stop holds it for the person.
+    chat.update(cx, |chat, cx| {
+        chat.queue.hold(7);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("side-queue-resume").is_some(), "Resume lets it go");
 }
 
 #[gpui_kit::test]
